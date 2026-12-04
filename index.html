@@ -143,17 +143,27 @@
         max-width: 340px;
       }
       .toast {
+        display: flex; align-items: center; gap: 8px;
         background: rgba(0, 0, 0, 0.58); border-left: 2px solid rgba(255, 255, 255, 0.5);
-        padding: 4px 14px; border-radius: 2px;
+        padding: 4px 14px 4px 10px; border-radius: 2px;
         font-size: 13px; font-weight: 600; letter-spacing: 0.03em; color: #fff;
         text-shadow: 0 1px 2px #000;
         transition: opacity 0.35s ease, transform 0.35s ease;
       }
       .toast.in { animation: toast-in 0.15s ease-out; }
       .toast.out { opacity: 0; transform: translateX(-14px); }
+      .toast img.item-icon {
+        width: 22px; height: 22px; object-fit: contain; flex: none;
+        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.8));
+      }
       .toast.damage { border-left-color: #e06050; color: #ffb0a8; }
       .toast.item { border-left-color: #e8a33d; color: #ffd9a0; }
       .toast.good { border-left-color: #6f9e58; }
+      /* Rarity colour-coding (declared after the kind classes so it wins). */
+      .toast.r-common { border-left-color: #9aa4ad; }
+      .toast.r-uncommon { border-left-color: #6f9e58; }
+      .toast.r-rare { border-left-color: #4a90d9; }
+      .toast.r-epic { border-left-color: #a05ad9; }
       @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
       /* ------------------------------------------------------------ menus */

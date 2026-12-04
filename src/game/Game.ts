@@ -11,6 +11,7 @@ import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio } from './Audio';
+import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
 import { setGunProtos } from './Tools';
@@ -28,6 +29,10 @@ const SAVE_KEY = 'grit-save-v1';
 const NIGHT_ZEN = new THREE.Color(0.010, 0.020, 0.055);
 const DAY_HOR = new THREE.Color(0.66, 0.79, 0.89);
 const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
+// Weather greys the horizon/fog (cloud cover) and a lightning strike
+// briefly brightens it.
+const GREY_HOR = new THREE.Color(0.42, 0.45, 0.50);
+const FLASH_HOR = new THREE.Color(0.72, 0.78, 0.95);
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -60,6 +65,8 @@ export class Game {
   private stars: THREE.Points;
   private water: THREE.Mesh;
   private torchLight: THREE.PointLight;
+  private lightning: THREE.DirectionalLight;
+  private rainField: THREE.LineSegments;
   private tmpColor = new THREE.Color();
 
   readonly world: World;
@@ -76,6 +83,7 @@ export class Game {
   readonly menus: Menus;
   readonly particles: Particles;
   readonly audio = new Audio();
+  readonly weather: Weather;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -97,6 +105,7 @@ export class Game {
     opts: { sandbox?: boolean } = {},
   ) {
     this.seed = seed;
+    this.weather = new Weather(seed);
     this.assets = assets;
     this.sandbox = !!opts.sandbox;
     this.saveKey = this.sandbox ? 'grit-save-v1-sandbox' : SAVE_KEY;
@@ -248,6 +257,19 @@ export class Game {
     this.water.receiveShadow = true;
     this.scene.add(this.water);
 
+    // Rain: a 70 m box of short streaks that follows the player (like the
+    // water plane). CPU-updated wraparound; opacity and tilt follow the
+    // weather profile, so it fades in/out with the rain blend.
+    this.rainField = this.buildRainField();
+    this.scene.add(this.rainField);
+
+    // Lightning: a dedicated flash light (the sun stays put so shadows do
+    // not strobe). Intensity is driven by the weather's flash envelope.
+    this.lightning = new THREE.DirectionalLight(0xbfd4ff, 0);
+    this.lightning.position.set(60, 120, 40);
+    this.scene.add(this.lightning);
+    this.scene.add(this.lightning.target);
+
     this.world = new World(seed, assets, this.scene);
     this.player = new Player(this.world);
     this.player.eyeHeight = gender === 'f' ? 1.55 : 1.62;
@@ -282,7 +304,7 @@ export class Game {
     this.interact = new Interact(
       this.world, this.player, this.input,
       this.inventory, this.survival,
-      (t) => this.hud.toast(t),
+      (t, opts) => this.hud.toast(t, opts),
     );
     this.scene.add(this.interact.ghost);
 
@@ -306,6 +328,17 @@ export class Game {
     this.interact.onPlace = (x, y, z, kind) => {
       this.particles.burst(x, y, z, kind);
       this.audio.place(kind === 'spark' ? 'metal' : 'dust');
+    };
+    this.interact.onOpen = (x, y, z) => {
+      this.particles.burst(x, y, z, 'dust');
+      this.audio.pickup();
+    };
+    this.interact.onCraftStation = () => {
+      // Mirror the KeyQ path: open the craft menu above the resume overlay.
+      this.menus.toggle('craft');
+      this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+      this.overlay.classList.toggle('hidden', !!this.menus.open);
+      this.syncPointer();
     };
 
     // Browsers block audio before a user gesture: start the engine on the
@@ -375,7 +408,7 @@ export class Game {
       }
       if (!this.input.locked) return;
       if (e.code === 'KeyF') this.player.flying = !this.player.flying;
-      if (e.code === 'KeyE') this.interact.eat();
+      if (e.code === 'KeyE') this.interact.interact();
       if (e.code === 'KeyR') this.interact.drink();
       const m = /^Digit([1-6])$/.exec(e.code);
       if (m) {
@@ -470,8 +503,15 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    this.weather.update(this.time);
     this.updateDayNight();
     this.particles.update(dt);
+
+    // Weather: vegetation sway, rain field, thunder on flash onset.
+    this.assets.swayUniforms.uTime.value = this.time;
+    this.assets.swayUniforms.uSway.value = this.weather.profile.wind;
+    this.updateRain(dt);
+    if (this.weather.lightningEdge) this.audio.thunder();
 
     const playing = this.input.locked && !this.menus.open;
     if (playing) {
@@ -515,6 +555,7 @@ export class Game {
           sprinting,
           moving,
           timeOfDay: this.timeOfDay,
+          tempMod: this.weather.profile.tempMod,
         });
 
         if (this.survival.dead) {
@@ -551,6 +592,7 @@ export class Game {
       this.survival.stats,
       this.interact.target,
       this.interact.harvestProgress,
+      WEATHER_GLYPH[this.weather.state],
     );
 
     this.saveTimer += dt;
@@ -589,19 +631,25 @@ export class Game {
 
     const day = smoothstep(-0.12, 0.2, sunY);
     const night = 1 - day;
+    const wp = this.weather.profile;
 
     // Audio beds: day/night crossfade, water proximity, campfire crackle
-    // (20 m earshot, vs 5 m for the survival warmth bonus).
+    // (20 m earshot, vs 5 m for the survival warmth bonus), rain.
     const px = this.player.pos.x;
     const pz = this.player.pos.z;
     this.audio.setFire(this.world.nearLitFire(px, pz, 20));
-    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5);
+    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain);
 
-    this.sun.intensity = 1.7 * day;
+    // Cloud cover dims the sun and the sky/ground bounce.
+    this.sun.intensity = 1.7 * day * (1 - wp.darken * 0.7);
     const warmth = 1 - Math.max(0, Math.min(1, sunY * 3));
     this.sun.color.setRGB(1, 1 - 0.45 * warmth, 1 - 0.75 * warmth);
     this.moon.intensity = 0.4 * night;
-    this.hemi.intensity = 0.16 + 0.5 * day;
+    this.hemi.intensity = (0.16 + 0.5 * day) * (1 - wp.darken * 0.5);
+    // Lightning flash: the dedicated light, aimed at the player.
+    this.lightning.intensity = this.weather.lightning * 2.5;
+    this.lightning.position.set(px + 60, 120, pz + 40);
+    this.lightning.target.position.set(px, 0, pz);
 
     // Sky: Preetham scattering by day, blended into the GRIT night gradient
     // (uNightMix) as the sun sets; the moon disc rides the same patch.
@@ -611,6 +659,8 @@ export class Game {
     (su.uMoonDir.value as THREE.Vector3).copy(dir).negate();
     su.uMoonI.value = night;
     su.time.value = this.time; // procedural cloud drift
+    su.cloudCoverage.value = wp.cloudCover;
+    su.cloudDensity.value = wp.cloudDensity;
 
     // Fog + background: match the sky's horizon so the 248 m render edge
     // dissolves into the sky instead of showing a seam. The Preetham horizon
@@ -619,6 +669,9 @@ export class Game {
     // band sits on the horizon at sunset/sunrise while the sky is still dark.
     const fogDay = smoothstep(0.02, 0.35, sunY);
     const hor = this.tmpColor.copy(NIGHT_HOR).lerp(DAY_HOR, fogDay);
+    // Weather: cloud cover greys the horizon, a strike brightens it.
+    if (wp.darken > 0) hor.lerp(GREY_HOR, wp.darken * 0.7);
+    if (this.weather.lightning > 0.01) hor.lerp(FLASH_HOR, this.weather.lightning * 0.5);
     (this.scene.background as THREE.Color).copy(hor);
     (this.scene.fog as THREE.Fog).color.copy(hor);
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
@@ -626,6 +679,66 @@ export class Game {
     // Sky dome and stars follow the camera so they always surround the view.
     this.sky.position.copy(this.camera.position);
     this.stars.position.copy(this.camera.position);
+  }
+
+  /** 650 rain streaks in a 70 m box, local-space (the mesh follows the
+   *  player, so the box never runs out of drops). */
+  private buildRainField(): THREE.LineSegments {
+    const N = 650;
+    const pos = new Float32Array(N * 6);
+    for (let i = 0; i < N; i++) {
+      const x = (Math.random() - 0.5) * 70;
+      const y = Math.random() * 40;
+      const z = (Math.random() - 0.5) * 70;
+      pos[i * 6 + 0] = x;
+      pos[i * 6 + 1] = y;
+      pos[i * 6 + 2] = z;
+      pos[i * 6 + 3] = x;
+      pos[i * 6 + 4] = y - 0.5;
+      pos[i * 6 + 5] = z;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: 0x9fb4c8,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.frustumCulled = false;
+    return lines;
+  }
+
+  /** Advance the rain field: fall + wind tilt, wrap at the box edges. */
+  private updateRain(dt: number): void {
+    const p = this.weather.profile;
+    const mat = this.rainField.material as THREE.LineBasicMaterial;
+    mat.opacity = 0.3 * p.rain;
+    this.rainField.visible = p.rain > 0.02;
+    if (!this.rainField.visible) return;
+    this.rainField.position.set(
+      Math.round(this.player.pos.x), 0, Math.round(this.player.pos.z),
+    );
+    const attr = this.rainField.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const fall = 22 * dt;
+    const tilt = p.wind * 0.35;
+    for (let i = 0; i < arr.length; i += 6) {
+      let y = arr[i + 1] - fall;
+      if (y < 0) y += 40;
+      let x = arr[i + 0] + tilt * fall;
+      let z = arr[i + 2] + tilt * fall * 0.4;
+      if (x > 35) x -= 70; else if (x < -35) x += 70;
+      if (z > 35) z -= 70; else if (z < -35) z += 70;
+      arr[i + 0] = x;
+      arr[i + 1] = y;
+      arr[i + 2] = z;
+      arr[i + 3] = x;
+      arr[i + 4] = y - 0.5;
+      arr[i + 5] = z;
+    }
+    attr.needsUpdate = true;
   }
 
   /** Stream chunks around the player; unload far ones. */

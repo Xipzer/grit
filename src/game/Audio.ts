@@ -30,6 +30,7 @@ const SFX_NAMES = [
 const LOOP_NAMES = [
   'amb_day', 'amb_night', 'amb_wind', 'amb_water', 'fire',
   'step_grass', 'step_dirt', 'step_stone',
+  'rain', // synthesized in init(), not fetched
 ] as const;
 
 export type HarvestSound =
@@ -72,13 +73,44 @@ export class Audio {
     this.ambBus.connect(this.master);
 
     await Promise.all(
-      [...SFX_NAMES, ...LOOP_NAMES].map(async (n) => {
+      [...SFX_NAMES, ...LOOP_NAMES.filter((n) => n !== 'rain')].map(async (n) => {
         const res = await fetch(`assets/audio/${n}.ogg`);
         if (!res.ok) throw new Error(`audio ${n}: HTTP ${res.status}`);
         const data = await res.arrayBuffer();
         this.buffers[n] = await ctx.decodeAudioData(data);
       }),
     );
+
+    // Synthesized weather buffers (no asset files): rain is 2 s of white
+    // noise through a one-pole lowpass (~1400 Hz); thunder is 1.8 s of
+    // noise * exp(-t*3.5) through a ~120 Hz lowpass.
+    const sr = ctx.sampleRate;
+    {
+      const n = sr * 2;
+      const buf = ctx.createBuffer(1, n, sr);
+      const d = buf.getChannelData(0);
+      let lp = 0;
+      const a = Math.exp((-2 * Math.PI * 1400) / sr);
+      for (let i = 0; i < n; i++) {
+        lp = a * lp + (1 - a) * (Math.random() * 2 - 1);
+        d[i] = lp * 1.8;
+      }
+      this.buffers.rain = buf;
+    }
+    {
+      const n = Math.floor(sr * 1.8);
+      const buf = ctx.createBuffer(1, n, sr);
+      const d = buf.getChannelData(0);
+      let lp = 0;
+      const a = Math.exp((-2 * Math.PI * 120) / sr);
+      const a2 = a * a;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        lp = a2 * lp + (1 - a2) * (Math.random() * 2 - 1);
+        d[i] = lp * Math.exp(-t * 3.5) * 2.2;
+      }
+      this.buffers.thunder = buf;
+    }
 
     for (const n of LOOP_NAMES) this.startLoop(n);
     this.ready = true;
@@ -103,9 +135,10 @@ export class Audio {
 
   /**
    * Smooth the ambient beds toward their targets. Called every frame.
-   * night in [0,1] (1 = full night), nearWater enables the water bed.
+   * night in [0,1] (1 = full night), nearWater enables the water bed,
+   * rain in [0,1] drives the synthesized rain bed.
    */
-  update(night: number, nearWater: boolean): void {
+  update(night: number, nearWater: boolean, rain = 0): void {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const targets: Record<string, number> = {
@@ -114,6 +147,7 @@ export class Audio {
       amb_wind: 0.28,
       amb_water: nearWater ? 0.5 : 0,
       fire: this.fireOn ? 0.55 : 0,
+      rain: 0.55 * rain,
       step_grass: 0, step_dirt: 0, step_stone: 0, // slices, not beds
     };
     for (const n in targets) {
@@ -192,6 +226,11 @@ export class Audio {
 
   splash(): void {
     this.play('splash', { rate: 0.95, gain: 0.55 });
+  }
+
+  /** Thunder rumble on a lightning flash. */
+  thunder(): void {
+    this.play('thunder', { rate: 0.9 + Math.random() * 0.2, gain: 0.9 });
   }
 
   uiOpen(): void {

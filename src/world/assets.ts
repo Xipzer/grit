@@ -97,6 +97,17 @@ const KENNEY: ReadonlySet<string> = new Set(Object.keys(GLB_PATH));
 const isTree = (n: string): boolean =>
   /^(commontree|pinetree|birchtree|willow)_/.test(n);
 
+/** Wind-sway models: grass, plants, flowers and all trees. */
+const SWAY: ReadonlySet<string> = new Set(
+  GLB_NAMES.filter((n) => /^(grass|plant_|flowers|willow_|commontree|pinetree|birchtree)/.test(n)),
+);
+
+/** Shared wind-sway uniforms (written by Game every frame). */
+export interface SwayUniforms {
+  uTime: { value: number };
+  uSway: { value: number };
+}
+
 export interface GlbModel {
   /** Merged, normalized geometry: base at y=0, centered on x/z.
    *  Guns are the exception — origin at the rear-bottom of the grip,
@@ -124,6 +135,8 @@ export interface Assets {
   /** The loaded GLB catalog. */
   glbs: Record<GlbName, GlbModel>;
   glb(name: GlbName): GlbModel;
+  /** Wind-sway uniforms shared by all swaying vegetation materials. */
+  swayUniforms: SwayUniforms;
 }
 
 const COLS = 4;
@@ -273,12 +286,42 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   kenneyTex.colorSpace = THREE.SRGBColorSpace;
   const kenneyMat = new THREE.MeshStandardMaterial({ map: kenneyTex, roughness: 0.9 });
 
+  // Wind sway: a second flat material whose vertex shader offsets
+  // transformed.x/z by a phase (instance world x/z) and height weight,
+  // so grass tips and tall canopy tops bend while trunks stay planted.
+  const swayUniforms: SwayUniforms = { uTime: { value: 0 }, uSway: { value: 0.25 } };
+  const swayMat = flatMat.clone();
+  swayMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = swayUniforms.uTime;
+    shader.uniforms.uSway = swayUniforms.uSway;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        'void main() {',
+        `uniform float uTime;
+uniform float uSway;
+void main() {`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  vec3 swayPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+  float swayPhase = swayPos.x * 0.35 + swayPos.z * 0.35;
+  float swayWeight = smoothstep(0.05, 0.5, position.y) * 0.25
+                   + smoothstep(2.0, 7.0, position.y) * 0.75;
+  float swayAmp = uSway * 0.4 * swayWeight;
+  transformed.x += sin(uTime * 1.4 + swayPhase) * swayAmp;
+  transformed.z += cos(uTime * 1.1 + swayPhase * 1.3) * swayAmp * 0.6;
+#endif`,
+      );
+  };
+
   const glbs = {} as Record<GlbName, GlbModel>;
   await Promise.all(
     GLB_NAMES.map(async (name) => {
       const path = GLB_PATH[name] ?? `${name}.glb`;
       const scene = (await loader.loadAsync(`assets/models/${path}`)).scene;
-      glbs[name] = processGlb(name, scene, flatMat, kenneyMat);
+      glbs[name] = processGlb(name, scene, flatMat, kenneyMat, swayMat);
       tick();
     }),
   );
@@ -290,6 +333,7 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
     tint: (t) => tints[t] ?? 0xffffff,
     glbs,
     glb: (name) => glbs[name],
+    swayUniforms,
   };
 }
 
@@ -304,6 +348,7 @@ function processGlb(
   scene: THREE.Group,
   flatMat: THREE.Material,
   kenneyMat: THREE.Material,
+  swayMat: THREE.Material,
 ): GlbModel {
   scene.updateMatrixWorld(true);
   const meshes: THREE.Mesh[] = [];
@@ -374,6 +419,7 @@ function processGlb(
 
   let mat: THREE.Material;
   if (textured) mat = KENNEY.has(name) ? kenneyMat : matOf(meshes[0]);
+  else if (SWAY.has(name)) mat = swayMat;
   else mat = flatMat;
 
   const size = bb.getSize(new THREE.Vector3());

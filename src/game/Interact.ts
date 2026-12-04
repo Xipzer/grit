@@ -3,7 +3,7 @@ import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
 import { Survival } from './Survival';
-import { ITEMS, item } from './items';
+import { ITEMS, item, ToastOpts } from './items';
 import { WATER_LEVEL } from '../world/terrain';
 import * as THREE from 'three';
 
@@ -44,6 +44,12 @@ const RARE: Record<string, [number, string][]> = {
   milcrate: [[0.05, 'pistol'], [0.03, 'rifle']],
 };
 
+/** Containers opened with E instead of punched (one roll = full loot). */
+const LOOT_ONLY: ReadonlySet<ObjType> = new Set(['barrel', 'crate', 'milcrate', 'ammo']);
+
+/** Placed stations that open the craft menu with E. */
+const CRAFT_STATIONS: ReadonlySet<string> = new Set(['workbench1', 'workbench2', 'workbench3', 'furnace']);
+
 const rand = (a: number, b: number): number => a + Math.floor(Math.random() * (b - a + 1));
 
 function rollLoot(type: string): [string, number][] {
@@ -71,6 +77,8 @@ export interface TargetInfo {
   name: string;
   hp: number;
   maxHp: number;
+  /** Action hint shown next to the name ("Press E to open"). */
+  hint?: string;
 }
 
 /**
@@ -87,6 +95,10 @@ export class Interact {
   onPickup: ((id: string, n: number) => void) | null = null;
   /** Placement / campfire relight: dust or spark burst. */
   onPlace: ((x: number, y: number, z: number, kind: 'dust' | 'spark') => void) | null = null;
+  /** E on a loot container: dust burst at the hit point. */
+  onOpen: ((x: number, y: number, z: number) => void) | null = null;
+  /** E on a placed workbench/furnace: Game opens the craft menu. */
+  onCraftStation: ((type: string) => void) | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -100,7 +112,7 @@ export class Interact {
     private input: Input,
     private inventory: Inventory,
     private survival: Survival,
-    private toast: (text: string) => void,
+    private toast: (text: string, opts?: ToastOpts) => void,
   ) {
     const mat = new THREE.MeshBasicMaterial({
       color: 0x40ff60, transparent: true, opacity: 0.3, depthWrite: false,
@@ -112,9 +124,21 @@ export class Interact {
   /** The object currently under the crosshair (for the HUD). */
   get target(): TargetInfo | null {
     const h = this.hit;
-    if (!h || h.kind !== 'object' || !h.obj) return null;
-    const o = h.obj;
-    return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp };
+    if (!h) return null;
+    if (h.kind === 'object' && h.obj) {
+      const o = h.obj;
+      if (o.hp <= 0) return null;
+      const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
+      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint };
+    }
+    if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
+      return {
+        name: item(h.placed.type).name,
+        hp: 0, maxHp: 0,
+        hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
+      };
+    }
+    return null;
   }
 
   /** Harvest progress 0..1 while chopping the current target. */
@@ -198,7 +222,7 @@ export class Interact {
     // Loot containers: one roll, then gone.
     for (const [it, n] of rollLoot(o.type)) {
       const left = this.inventory.add(it, n);
-      if (n - left > 0) this.toast(`+${n - left} ${item(it).name}`);
+      if (n - left > 0) this.toast(`+${n - left} ${item(it).name}`, { item: it });
     }
   }
 
@@ -291,6 +315,45 @@ export class Interact {
     (this.ghost.material as THREE.MeshBasicMaterial).color.setHex(occupied ? 0xff5040 : 0x40ff60);
   }
 
+  // ------------------------------------------------------------ E interact
+
+  /**
+   * E key: open loot containers (barrel/crate/milcrate/ammo) and craft
+   * stations (workbenches, furnace); otherwise eat the selected food.
+   * Containers can still be destroyed with melee — both paths roll once.
+   */
+  interact(): void {
+    const h = this.hit;
+    if (h?.kind === 'object' && h.obj && LOOT_ONLY.has(h.obj.type) && h.obj.hp > 0) {
+      this.openContainer(h.obj);
+      return;
+    }
+    if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
+      if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    this.eat();
+  }
+
+  /** One full loot roll, then the container is gone (parity with melee). */
+  private openContainer(o: WorldObject): void {
+    const loot = rollLoot(o.type);
+    o.hp = 0;
+    this.world.deplete(o);
+    this.world.objHp[o.id] = 0;
+    if (this.onOpen) this.onOpen(o.x, o.y + 1, o.z);
+    if (loot.length === 0) {
+      this.toast('Empty', { kind: 'item' });
+      return;
+    }
+    for (const [it, n] of loot) {
+      const left = this.inventory.add(it, n);
+      const got = n - left;
+      if (got <= 0) continue;
+      this.toast(`+${got} ${item(it).name}`, { item: it });
+    }
+  }
+
   // ------------------------------------------------------------ eat/drink
 
   eat(): void {
@@ -298,7 +361,7 @@ export class Interact {
     if (sel !== 'food') return;
     if (this.survival.eat()) {
       this.inventory.remove('food', 1);
-      this.toast('Ate food (+40 hunger)');
+      this.toast('Ate food (+40 hunger)', { item: 'food' });
     }
   }
 

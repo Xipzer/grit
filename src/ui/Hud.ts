@@ -1,6 +1,6 @@
 import { Inventory } from '../game/Inventory';
 import { iconHtml } from '../game/icons';
-import { item } from '../game/items';
+import { item, rarityOf, ToastOpts } from '../game/items';
 import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
 
@@ -113,10 +113,19 @@ export class Hud {
     this.setSelected(inv.selected);
   }
 
-  toast(text: string, kind?: 'damage' | 'item' | 'good'): void {
+  /**
+   * Bottom-left toast. `opts.item` prepends the 3D item icon and colours
+   * the left border by the item's rarity (grey/green/blue/purple);
+   * `opts.kind` styles plain (non-item) toasts.
+   */
+  toast(text: string, opts?: ToastOpts): void {
     const el = document.createElement('div');
-    el.className = `toast in${kind ? ' ' + kind : ''}`;
-    el.textContent = text;
+    const rarity = opts?.item ? ` r-${rarityOf(opts.item)}` : '';
+    el.className = `toast in${opts?.kind ? ' ' + opts.kind : ''}${rarity}`;
+    if (opts?.item) el.innerHTML = iconHtml(opts.item);
+    const span = document.createElement('span');
+    span.textContent = text;
+    el.appendChild(span);
     this.toasts.appendChild(el);
 
     // Cap the stack: gracefully dismiss the oldest (topmost) live toasts.
@@ -168,6 +177,7 @@ export class Hud {
     stats: Stats,
     target: TargetInfo | null,
     harvest: number,
+    weather?: string,
   ): void {
     const inst = 1 / Math.max(dt, 1e-4);
     this.fps = this.fps * 0.95 + inst * 0.05;
@@ -178,7 +188,7 @@ export class Hud {
     this.stats.textContent =
       `FPS ${Math.round(this.fps)}   ` +
       `x ${pos.x.toFixed(1)}  z ${pos.z.toFixed(1)}   ` +
-      `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}   ` +
+      `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}${weather ? ` ${weather}` : ''}   ` +
       `seed ${seed}`;
 
     // Compass: heading in degrees, clockwise from north. yaw=0 faces -Z (north);
@@ -202,7 +212,9 @@ export class Hud {
     this.bars.temp.style.background = tempColor(stats.temp);
 
     if (target) {
-      this.target.textContent = `${target.name}  ${target.hp}/${target.maxHp}`;
+      const hp = target.maxHp > 0 ? `  ${target.hp}/${target.maxHp}` : '';
+      const hint = target.hint ? `   ${target.hint}` : '';
+      this.target.textContent = `${target.name}${hp}${hint}`;
       this.target.style.display = 'block';
     } else {
       this.target.style.display = 'none';

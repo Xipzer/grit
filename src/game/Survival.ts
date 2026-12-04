@@ -17,6 +17,8 @@ export interface SurvivalCtx {
   moving: boolean;
   /** 0..1 day fraction; 0.25 = noon, 0.75 = midnight. */
   timeOfDay: number;
+  /** Weather temperature offset (rain/storm chill). */
+  tempMod?: number;
 }
 
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
@@ -32,9 +34,10 @@ export class Survival {
     // Thirst: ~1 per 20 s.
     s.thirst = clamp(s.thirst - dt * (1 / 20), 0, 100);
 
-    // Temperature: drift toward ambient (day 30 / night 10), 40 near fire.
+    // Temperature: drift toward ambient (day 30 / night 10, weather-modified),
+    // 40 near fire.
     const day = ctx.timeOfDay > 0.05 && ctx.timeOfDay < 0.45;
-    const ambient = day ? 30 : 10;
+    const ambient = (day ? 30 : 10) + (ctx.tempMod ?? 0);
     const target = ctx.nearFire ? 40 : ctx.inWater ? 18 : ambient;
     const rate = ctx.nearFire ? 0.8 : 0.06;
     s.temp = clamp(s.temp + (target - s.temp) * Math.min(1, rate * dt), 0, 50);

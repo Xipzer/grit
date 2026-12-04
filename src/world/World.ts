@@ -100,6 +100,17 @@ const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
   ammo: 'ammo_box_sk',
 };
 
+/** Non-interactive biome decoration (instanced, never targetable).
+ *  Includes the grass/fern models — without these the instanced grass
+ *  layer silently skipped every lookup. */
+const DECOR_MODELS: GlbName[] = [
+  'grass', 'grass_2', 'plant_1',
+  'flowers', 'bushberries_2', 'treestump_moss', 'plant_3',
+  'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
+  'rock_4', 'rock_5', 'rock_7',
+  'willow_1', 'willow_2', 'willow_3', 'willow_4', 'willow_5',
+];
+
 export class World {
   readonly seed: number;
   readonly terrainMat: THREE.MeshStandardMaterial;
@@ -135,8 +146,8 @@ export class World {
     const leaf = assets.leafTexture;
     this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0xd8e8a8, roughness: 0.95, emissive: 0x2a4418, emissiveIntensity: 0.4 });
 
-    // Prop geometry/materials from the GLB catalog.
-    for (const name of new Set(Object.values(PROP_MODEL))) {
+    // Prop geometry/materials from the GLB catalog (harvestable + decor).
+    for (const name of new Set([...Object.values(PROP_MODEL), ...DECOR_MODELS])) {
       const gm = assets.glb(name);
       this.propGeos.set(name, gm.geo);
       this.propMats.set(name, gm.mat);
@@ -265,6 +276,29 @@ export class World {
       c.group.add(im);
     }
 
+    // Biome decoration: flowers, shrubs, mossy rock, water's-edge willows.
+    const decor = this.generateDecoration(cx, cz);
+    for (const [model, list] of decor) {
+      const geo = this.propGeos.get(model);
+      const mat = this.propMats.get(model);
+      if (!geo || !mat) continue;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      const m4 = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      list.forEach((g, i) => {
+        q.setFromAxisAngle(up, g.rot);
+        m4.compose(
+          new THREE.Vector3(g.x, g.y, g.z),
+          q,
+          new THREE.Vector3(g.scale, g.scale, g.scale),
+        );
+        im.setMatrixAt(i, m4);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      c.group.add(im);
+    }
+
     scene.add(c.group);
     this.chunks.set(k, c);
     return c;
@@ -361,7 +395,15 @@ export class World {
           if (type === 'tree_pine') variant = `pinetree_${1 + Math.floor(vr * 5)}`;
           else if ((biome === 'grass' || biome === 'forest') && vr > 0.8) variant = `birchtree_${1 + Math.floor(hash2(wx, wz, seed ^ 0x45) * 5)}`;
           else variant = `commontree_${1 + Math.floor(vr * 5)}`;
-          push(type, wx, h, wz, 0.85 + 0.4 * hash2(wx, wz, seed ^ 0x31), hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2, variant);
+          // Size variation: 8% saplings (0.5–0.75×), 7% giants (1.9–3.2×,
+          // well above the player), the rest 0.7–1.7×.
+          const sr = hash2(wx, wz, seed ^ 0x31);
+          const size = sr < 0.08
+            ? 0.5 + 0.25 * hash2(wx, wz, seed ^ 0x9d)
+            : sr < 0.15
+              ? 1.9 + 1.3 * hash2(wx, wz, seed ^ 0x9f)
+              : 0.7 + 1.0 * hash2(wx, wz, seed ^ 0x9c);
+          push(type, wx, h, wz, size, hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2, variant);
           continue;
         }
 
@@ -456,6 +498,67 @@ export class World {
     if (g1.length) out.push(['grass', g1]);
     if (g2.length) out.push(['grass_2', g2]);
     if (fern.length) out.push(['plant_1', fern]);
+    return out;
+  }
+
+  /**
+   * Non-interactive biome decoration on the 2 m grid (same cadence as
+   * grass, hash-driven): flowers and shrubs in grass/forest, scattered
+   * rock in desert/snow/rock, willows at the water's edge.
+   */
+  private generateDecoration(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
+    const seed = this.seed;
+    const lists = new Map<GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]>();
+    const push = (model: GlbName, x: number, y: number, z: number, scale: number, rot: number): void => {
+      let l = lists.get(model);
+      if (!l) { l = []; lists.set(model, l); }
+      l.push({ x, y, z, scale, rot });
+    };
+
+    for (let i = 0; i < 32; i++) {
+      for (let j = 0; j < 32; j++) {
+        const wx = cx * CHUNK + i * 2 + 1;
+        const wz = cz * CHUNK + j * 2 + 1;
+        const h = terrainHeight(wx, wz, seed);
+        if (h < WATER_LEVEL + 0.3) continue;
+        const biome = biomeAt(wx, wz, seed);
+        const nearWater = Math.abs(h - WATER_LEVEL) < 2.5;
+        const s = 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x7b5);
+        const rot = hash2(wx, wz, seed ^ 0x7c5) * Math.PI * 2;
+        const r = hash2(wx, wz, seed ^ 0x7a5);
+        /** Hash-pick a model variant: `rock_1`..`rock_7`, etc. */
+        const pick = (prefix: string, n: number, salt: number): GlbName =>
+          `${prefix}${1 + Math.floor(hash2(wx, wz, seed ^ salt) * n)}` as GlbName;
+
+        if (biome === 'grass') {
+          if (r < 0.05) push('flowers', wx, h, wz, s, rot);
+          else if (r < 0.08) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.1) push('plant_3', wx, h, wz, s, rot);
+          else if (r < 0.108) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+        } else if (biome === 'forest') {
+          if (r < 0.05) push('plant_2', wx, h, wz, s, rot);
+          else if (r < 0.08) push('plant_3', wx, h, wz, s, rot);
+          else if (r < 0.1) push('flowers', wx, h, wz, s, rot);
+          else if (r < 0.11) push('rock_moss_1', wx, h, wz, 0.7 + 0.6 * s, rot);
+          else if (r < 0.118) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+        } else if (biome === 'desert') {
+          if (r < 0.015) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
+        } else if (biome === 'snow') {
+          if (r < 0.012) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.02) push('treestump', wx, h, wz, 0.7 + 0.5 * s, rot);
+        } else if (biome === 'rock') {
+          if (r < 0.03) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.7 + 0.6 * s, rot);
+          else if (r < 0.05) push(pick('rock_', 7, 0x7c6), wx, h, wz, 0.6 + 0.7 * s, rot);
+        }
+
+        // Willows line the water's edge in grass and forest.
+        if ((biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
+          push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
+        }
+      }
+    }
+    const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
+    for (const [model, list] of lists) if (list.length) out.push([model, list]);
     return out;
   }
 
@@ -747,9 +850,10 @@ export class World {
     for (const o of this.objectsNear(ox, oz, maxDist + 4)) {
       if (o.hp <= 0) continue; // depleted: mesh hidden, not targetable
       const cx = o.x;
-      const cy = o.y + o.radius * 0.8;
+      const cy = o.y + o.radius * 0.8 * o.scale;
       const cz = o.z;
-      const r = o.radius;
+      // Scale-aware: giants are bigger to hit, saplings smaller.
+      const r = o.radius * Math.min(1.6, Math.max(0.6, o.scale));
       const fx = ox - cx;
       const fy = oy - cy;
       const fz = oz - cz;
@@ -757,8 +861,10 @@ export class World {
       const c = fx * fx + fy * fy + fz * fz - r * r;
       const disc = b * b - c;
       if (disc < 0) continue;
-      const t = -b - Math.sqrt(disc);
-      if (t < 0.3 || t > maxDist) continue;
+      // c < 0: the eye is inside the sphere (standing right up against the
+      // trunk) — the near root is negative, so clamp t to the minimum reach.
+      const t = c < 0 ? 0.3 : Math.max(0.3, -b - Math.sqrt(disc));
+      if (t > maxDist) continue;
       if (best && t > best.dist) continue;
       const px = ox + dx * t;
       const py = oy + dy * t;
