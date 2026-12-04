@@ -121,19 +121,88 @@ const TOOL_GRIP: Record<string, number> = {
   battleaxe: 0.12,
 };
 
+/** Per-item held pose (applied on top of the wrist placement). One entry per
+ *  item so the audit fixes are data, not scattered code: position offset in
+ *  camera space (m), Euler rotation (rad) replacing the old flat tilt, and an
+ *  optional viewmodel scale. Items without an entry use the defaults below. */
+interface HeldPose {
+  pos?: [number, number, number];
+  rot: [number, number, number];
+  scale?: number;
+}
+const DEFAULT_TOOL_POSE: HeldPose = { rot: [-0.15, 0, 0] };
+const TOOL_POSE: Record<string, HeldPose> = {
+  // Tools: handle along the forearm (up-forward), head high and forward, so
+  // the working plane is the sagittal plane (body-parallel), not across the
+  // chest. Values in radians.
+  stone_hatchet: { rot: [1.0, 0.18, 0], pos: [0.02, 0.01, -0.14], scale: 0.85 },
+  metal_hatchet: { rot: [1.0, 0.18, 0], pos: [0.02, 0.01, -0.14], scale: 0.85 },
+  stone_pickaxe: { rot: [0.95, 0.12, -0.55], pos: [0.02, 0.01, -0.16], scale: 0.85 },
+  metal_pickaxe: { rot: [0.95, 0.12, -0.55], pos: [0.02, 0.01, -0.16], scale: 0.85 },
+  machete: { rot: [0.75, 0.25, 0.15], pos: [0.01, 0, -0.1], scale: 0.9 },
+  spear: { rot: [0.12, 0.08, 0], pos: [0, 0.02, 0] },
+  bow: { rot: [0, 0, -0.15], pos: [0.06, 0.1, -0.02] },
+  // Melee GLBs: blade forward and up, handle along the forearm.
+  knife: { rot: [0.55, 0.25, -0.3], pos: [-0.01, 0.02, -0.04], scale: 1.1 },
+  fireaxe: { rot: [0.9, 0.2, -0.1], pos: [0.02, 0.01, -0.14], scale: 0.85 },
+  katana: { rot: [0.55, 0.2, -0.15], pos: [0.02, 0.02, -0.1], scale: 0.9 },
+  sledge: { rot: [0.9, 0.15, -0.2], pos: [0.02, 0.01, -0.18], scale: 0.85 },
+  battleaxe: { rot: [0.95, 0.18, -0.1], pos: [0.02, 0.01, -0.16], scale: 0.85 },
+};
+
 /** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
  *  along -z from the grip origin, so the muzzle is a fixed distance down -z. */
-const MUZZLE_LOCAL: Record<string, [number, number, number]> = {
-  // Muzzle face in gun-local (unscaled) space, from the GLB geometry probe
+const MUZZLE_LOCAL: Record<string, [number, number, number]> = {  // Muzzle face in gun-local (unscaled) space, from the GLB geometry probe
   // (barrel front). Used for the projectile origin and the ADS centre shift.
-  pistol: [0.005, 0.048, -0.1305],
-  rifle: [0, 0.039, -0.5355],
-  sniper: [0, 0.016, -0.5245],
-  shotgun: [0, -0.069, -0.4055],
+  pistol: [0.0048, 0.1165, -0.2557],
+  rifle: [-0.0009, 0.199, -0.8588],
+  sniper: [-0.004, 0.379, -1.1201],
+  shotgun: [-0.0012, 0.2302, -1.2192],
   // Tier guns: normalized-space barrel tip (grip at origin, barrel -z).
   ak47: [-0.0025, 0.2211, -0.8765],
   suomi: [-0.0043, 0.1749, -0.8749],
   luger: [0.0284, 0.1416, -0.2938],
+};
+
+/** Rear-sight (or optic) centre in gun-local space: the point the eye looks
+ *  through. ADS aligns THIS to the camera axis, never the muzzle (the muzzle
+ *  sits 2.5-4 cm below the sight line, which is why pinning it misaligned the
+ *  sights). Probed from each GLB's topmost rear vertex cluster. */
+/** Hip framing per weapon class: where the MUZZLE should sit in camera space.
+ *  Modern FPS references put it just right of centre and just below the
+ *  crosshair (x 55-63% of screen width, y 50-55% of height), at the given
+ *  distance. NDC is derived from those screen fractions (see muzzleTarget). */
+const HIP_MUZZLE: Record<string, { z: number; ndcX: number; ndcY: number }> = {
+  pistol: { z: -0.5, ndcX: 0.3, ndcY: -0.1 },
+  smg: { z: -0.8, ndcX: 0.16, ndcY: -0.04 },
+  rifle: { z: -0.85, ndcX: 0.16, ndcY: -0.04 },
+  shotgun: { z: -1.0, ndcX: 0.12, ndcY: -0.04 },
+  sniper: { z: -1.0, ndcX: 0.12, ndcY: -0.04 },
+};
+/** Viewmodel camera FOV (must match Game.vmCamera). */
+const VM_FOV = 54;
+const VM_ASPECT = 16 / 9;
+/** Weapon id -> framing class. */
+const WEAPON_CLASS: Record<string, string> = {
+  pistol: 'pistol', luger: 'pistol',
+  rifle: 'rifle', ak47: 'rifle',
+  sniper: 'sniper', shotgun: 'shotgun', suomi: 'smg',
+};
+
+/** Distance from the camera to the sight plane at full ADS. */
+const EYE_RELIEF: Record<string, number> = {
+  pistol: 0.3, rifle: 0.24, sniper: 0.2, shotgun: 0.26,
+  ak47: 0.24, suomi: 0.26, luger: 0.3,
+};
+
+const SIGHT_LOCAL: Record<string, [number, number, number]> = {
+  pistol: [0.0048, 0.1245, -0.0982],
+  rifle: [-0.0006, 0.2547, -0.2533],
+  sniper: [-0.0037, 0.3836, -1.0659],
+  shotgun: [-0.0011, 0.231, -0.4352],
+  ak47: [-0.0025, 0.2493, -0.4612],
+  suomi: [-0.0043, 0.1966, -0.3992],
+  luger: [0.0284, 0.149, -0.0611],
 };
 
 // ---- Animated arms (Godot FPS template, MIT) --------------------------------
@@ -142,9 +211,7 @@ const MUZZLE_LOCAL: Record<string, [number, number, number]> = {
 // bones on top of that. Guns are parented into the right hand with a fixed
 // local transform tuned at the ADS pose, so the muzzle sits on the crosshair
 // when aiming and sweeps to the "slightly below-right" hip look automatically.
-const HIP_POS = new THREE.Vector3(0.15, -0.1, -0.25);
 const HIP_QUAT = new THREE.Quaternion(-0.04358, -0.04358, 0.0019, 0.9981);
-const ADS_POS = new THREE.Vector3(0, 0, 0);
 const ADS_QUAT = new THREE.Quaternion(); // identity
 /** Gun local transform in the handR frame (tuned at the ADS pose). */
 const ARM_GUN_LOCAL: Record<string, { pos: [number, number, number]; quat: [number, number, number, number] }> = {
@@ -164,6 +231,8 @@ const SHOULDER_R = new THREE.Vector3(0.3, -0.52, -0.05);
 const SHOULDER_L = new THREE.Vector3(-0.3, -0.52, -0.05);
 /** Wrist targets (camera space) for tools and the relaxed pose. */
 const WRIST_TOOL = new THREE.Vector3(0.26, -0.32, -0.42);
+/** Left-hand wrist target (bow arm), mirrored. */
+const WRIST_TOOL_L = new THREE.Vector3(-0.26, -0.32, -0.42);
 const RELAXED_R = new THREE.Vector3(0.24, -0.36, -0.36);
 const RELAXED_L = new THREE.Vector3(-0.22, -0.38, -0.32);
 
@@ -249,6 +318,44 @@ function buildHand(side: 1 | -1, axis: 'vertical' | 'horizontal'): THREE.Group {
   return shadowed(g);
 }
 
+/** Radial muzzle-flash sprite: hot white core, orange petals, transparent edge. */
+function flashTexture(): THREE.CanvasTexture {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const ctx = cv.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,235,1)');
+  g.addColorStop(0.22, 'rgba(255,225,140,0.95)');
+  g.addColorStop(0.5, 'rgba(255,150,50,0.55)');
+  g.addColorStop(1, 'rgba(255,90,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  // Four tapered petals so the flash reads as a star, not a blob.
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    ctx.save();
+    ctx.translate(64, 64);
+    ctx.rotate(a);
+    const pg = ctx.createLinearGradient(0, 0, 62, 0);
+    pg.addColorStop(0, 'rgba(255,240,200,0.9)');
+    pg.addColorStop(1, 'rgba(255,120,20,0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.moveTo(0, -7);
+    ctx.lineTo(62, 0);
+    ctx.lineTo(0, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const FLASH_DUR = 0.055;
+
 export class Character {
   readonly group = new THREE.Group();
   /** Viewmodel animation node: guns (with hands) are children of the rig so
@@ -265,6 +372,10 @@ export class Character {
   private heldIsGun = false;
   /** Camera-space shift that centres the muzzle on the crosshair (ADS). */
   private adsShift = new THREE.Vector3();
+  /** Per-weapon ADS offset that puts the rear sight on the camera axis. */
+  private adsPos = new THREE.Vector3();
+  /** Per-weapon hip offset that puts the hand web at the AAA hip framing. */
+  private hipPos = new THREE.Vector3();
   private swing = 0; // 0..1 harvest swing phase
   private bobT = 0;
   private thin: number;
@@ -272,6 +383,11 @@ export class Character {
   private v2 = new THREE.Vector3();
   private q1 = new THREE.Quaternion();
   private q2 = new THREE.Quaternion();
+
+  // ---- muzzle flash ------------------------------------------------------
+  private flashSprite: THREE.Sprite;
+  private flashLight: THREE.PointLight;
+  private flashT = 0;
 
   // ---- animated arms (Godot FPS template, MIT) ---------------------------
   private armsRoot: THREE.Object3D | null = null;
@@ -292,6 +408,22 @@ export class Character {
     this.rightArm.add(this.limbsR);
     this.leftArm.add(this.limbsL);
     this.group.add(this.rig, this.rightArm, this.leftArm);
+    // Muzzle flash lives in the character group (camera space) and is
+    // positioned from the real muzzle each frame it is alive. Kept in the
+    // scene from the start so the light count never changes (no shader
+    // recompiles when equipping or firing).
+    this.flashSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: flashTexture(),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true,
+        opacity: 0,
+      }),
+    );
+    this.flashSprite.visible = false;
+    this.flashLight = new THREE.PointLight(0xffa050, 0, 8, 1.5);
+    this.group.add(this.flashSprite, this.flashLight);
     if (arms) this.setupArms(arms);
     this.rebuildArms();
   }
@@ -450,6 +582,8 @@ export class Character {
     if (id) {
       const m = buildItemMesh(id);
       if (m) {
+        // The viewmodel is drawn by its own pass (layer 1).
+        m.traverse((o) => o.layers.set(1));
         this.held = m;
         if (isGun) {
           this.heldIsGun = true;
@@ -498,18 +632,27 @@ export class Character {
         } else {
           // Tool/rock: held in the right hand, a child of the right arm so
           // the harvest swing carries it. The grip point (gripZ ahead of
-          // the handle butt) lands on the wrist.
+          // the handle butt) lands on the wrist; TOOL_POSE then tunes the
+          // hold per item (audit fixes live in that table).
           const gripZ = TOOL_GRIP[id] ?? 0.12;
-          const wristLocal = WRIST_TOOL.clone().sub(SHOULDER_R);
+          const pose = TOOL_POSE[id] ?? DEFAULT_TOOL_POSE;
+          // The bow is held in the bow arm (left); everything else in the
+          // right hand. A right-handed archer draws with the right.
+          const left = id === 'bow';
+          const wristLocal = (left ? WRIST_TOOL_L : WRIST_TOOL).clone().sub(
+            left ? SHOULDER_L : SHOULDER_R,
+          );
           m.position.copy(wristLocal);
           m.position.z += gripZ;
-          m.rotation.x = -0.15;
+          if (pose.pos) m.position.add(new THREE.Vector3(...pose.pos));
+          m.rotation.set(pose.rot[0], pose.rot[1], pose.rot[2]);
+          if (pose.scale) m.scale.setScalar(pose.scale);
           // Hand is a child of the tool so it is removed with it; its local
           // offset (-gripZ) lands it back on the wrist.
-          const handR = buildHand(1, 'vertical');
-          handR.position.set(0, 0, -gripZ);
-          m.add(handR);
-          this.rightArm.add(m);
+          const hand = buildHand(left ? -1 : 1, 'vertical');
+          hand.position.set(0, 0, -gripZ);
+          m.add(hand);
+          (left ? this.leftArm : this.rightArm).add(m);
         }
       }
     }
@@ -551,6 +694,80 @@ export class Character {
     }
     if (oldFire && oldFire !== this.fireAction) oldFire.setEffectiveWeight(0);
     if (oldReload && oldReload !== this.reloadAction) oldReload.setEffectiveWeight(0);
+    // Pose the new clip at its ready frame, then solve the hip framing and
+    // the ADS offset that puts this weapon's rear sight on the camera axis.
+    mixer.update(0.0001);
+    this.adsPos.copy(this.solveAdsPos(id));
+    this.hipPos.copy(this.solveHipPos(id));
+  }
+
+  /**
+   * ADS offset for a weapon: the arms-root shift that moves the rear sight
+   * onto the camera -Z axis. The sight is the eye's reference point; aligning
+   * it (not the muzzle) is what makes iron sights and optics read true.
+   */
+  private solveAdsPos(id: string): THREE.Vector3 {
+    const out = new THREE.Vector3();
+    const hand = this.armsRoot?.getObjectByName('handR');
+    const local = ARM_GUN_LOCAL[id];
+    const sightLocal = SIGHT_LOCAL[id];
+    if (!hand || !local || !sightLocal) return out;
+    // Hand transform in arms-root space (walk the bone chain; independent of
+    // where the arms root itself is posed).
+    const hm = new THREE.Matrix4();
+    let o: THREE.Object3D | null = hand;
+    while (o && o !== this.armsRoot) {
+      o.updateMatrix();
+      hm.premultiply(o.matrix);
+      o = o.parent;
+    }
+    const gm = new THREE.Matrix4().compose(
+      new THREE.Vector3(...local.pos),
+      new THREE.Quaternion(...local.quat),
+      new THREE.Vector3(1, 1, 1),
+    );
+    const sight = new THREE.Vector3(...sightLocal).applyMatrix4(gm).applyMatrix4(hm);
+    // Eye relief: keep the sight plane at a fixed distance so the gun does
+    // not fill the screen (and the stock clips behind the near plane).
+    const relief = EYE_RELIEF[id] ?? 0.24;
+    out.set(-sight.x, -sight.y, -relief - sight.z);
+    return out;
+  }
+
+  /** A gun-local point in arms-root space at the current ready pose. */
+  private gunPoint(id: string, point: [number, number, number]): THREE.Vector3 | null {
+    const hand = this.armsRoot?.getObjectByName('handR');
+    const local = ARM_GUN_LOCAL[id];
+    if (!hand || !local) return null;
+    const hm = new THREE.Matrix4();
+    let o: THREE.Object3D | null = hand;
+    while (o && o !== this.armsRoot) {
+      o.updateMatrix();
+      hm.premultiply(o.matrix);
+      o = o.parent;
+    }
+    const gm = new THREE.Matrix4().compose(
+      new THREE.Vector3(...local.pos),
+      new THREE.Quaternion(...local.quat),
+      new THREE.Vector3(1, 1, 1),
+    );
+    return new THREE.Vector3(...point).applyMatrix4(gm).applyMatrix4(hm);
+  }
+
+  /** Hip offset: place the muzzle where the class's hip framing expects it. */
+  private solveHipPos(id: string): THREE.Vector3 {
+    const out = new THREE.Vector3();
+    const cls = WEAPON_CLASS[id];
+    const spec = cls ? HIP_MUZZLE[cls] : undefined;
+    const muzzleLocal = MUZZLE_LOCAL[id];
+    if (!spec || !muzzleLocal) return out;
+    const muzzle = this.gunPoint(id, muzzleLocal);
+    if (!muzzle) return out;
+    // Screen fraction -> camera-space target at the spec distance.
+    const tan = Math.tan((VM_FOV * Math.PI) / 360);
+    const tx = spec.ndcX * -spec.z * tan * VM_ASPECT;
+    const ty = spec.ndcY * -spec.z * tan;
+    return out.set(tx - muzzle.x, ty - muzzle.y, spec.z - muzzle.z);
   }
 
   /** Play the fire clip (wired to Weapon.onShot). Auto weapons outpace the
@@ -564,13 +781,27 @@ export class Character {
     }
   }
 
-  /** Play the reload clip (wired to Weapon.onReloadStart). */
-  playReload(): void {
+  /** Play the reload clip, time-scaled to the gameplay reload duration so
+   *  the animation finishes exactly when the authoritative timer does. */
+  playReload(duration?: number): void {
     const ra = this.reloadAction;
     if (!ra || !this.armsRoot?.visible) return;
     ra.reset().play();
     ra.setEffectiveWeight(1);
+    const clipDur = ra.getClip().duration;
+    ra.timeScale = duration && clipDur > 0 ? clipDur / duration : 1;
     if (this.fireAction) this.fireAction.setEffectiveWeight(0);
+  }
+
+  /** Fire the muzzle flash (wired to Weapon.onShot for guns). */
+  playMuzzleFlash(): void {
+    this.flashT = FLASH_DUR;
+    const s = 0.12 + Math.abs(MUZZLE_LOCAL[this.heldId ?? '']?.[2] ?? 0.2) * 0.14;
+    this.flashSprite.scale.setScalar(s * (0.85 + Math.random() * 0.3));
+    this.flashSprite.material.rotation = Math.random() * Math.PI * 2;
+    this.flashSprite.material.opacity = 1;
+    this.flashSprite.visible = true;
+    this.flashLight.intensity = 3;
   }
 
   /** Return the arms to the ready (idle) frame. */
@@ -620,6 +851,23 @@ export class Character {
   update(dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
 
+    // ---- muzzle flash: short additive burst at the real muzzle -----------
+    if (this.flashT > 0) {
+      this.flashT = Math.max(0, this.flashT - dt);
+      const k = this.flashT / FLASH_DUR;
+      this.flashSprite.material.opacity = k;
+      this.flashLight.intensity = k * 3;
+      if (this.muzzleWorld(this.v1)) {
+        this.group.worldToLocal(this.v1);
+        this.flashSprite.position.copy(this.v1);
+        this.flashLight.position.copy(this.v1);
+      }
+      if (this.flashT === 0) {
+        this.flashSprite.visible = false;
+        this.flashLight.intensity = 0;
+      }
+    }
+
     // ---- viewmodel: recoil + ADS + sway ----------------------------------
     if (this.heldIsGun && this.armsRoot && this.armsRoot.visible) {
       // Animated arms: the scene root carries the hip<->ADS blend (the
@@ -628,7 +876,7 @@ export class Character {
       const ads = w?.ads ?? 0;
       const recoil = w?.recoil ?? 0;
       this.armsMixer!.update(dt);
-      this.v1.lerpVectors(HIP_POS, ADS_POS, ads);
+      this.v1.lerpVectors(this.hipPos, this.adsPos, ads);
       this.armsRoot.position.copy(this.v1);
       this.armsRoot.position.z += recoil * 0.055;
       this.q1.slerpQuaternions(HIP_QUAT, ADS_QUAT, ads);

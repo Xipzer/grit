@@ -429,7 +429,7 @@ const findFlat = () => {
     const r = shootTree(6);
     if (!r) return { detail: 'no tree' };
     steps(3);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return { fov: +g.camera.fov.toFixed(1), mag: g.weapon.mag };
   `);
 
@@ -442,7 +442,7 @@ const findFlat = () => {
       steps(2);
       mdown(0);
       steps(45); // full draw — string pulled, nocked arrow visible
-      g.renderer.render(g.scene, g.camera);
+      g.render();
       mup(0);
       steps(1);
       return { draw: +g.weapon.drawT.toFixed(2) };
@@ -457,7 +457,7 @@ const findFlat = () => {
     steps(2);
     mdown(2); // ADS
     steps(60);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     mup(2);
     steps(1);
     return { fov: +g.camera.fov.toFixed(1), ads: +g.weapon.ads.toFixed(2) };

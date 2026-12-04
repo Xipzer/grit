@@ -497,7 +497,7 @@ const findCreature = (opts) => {
     if (!ref) return { detail: 'creature gone' };
     aimAt(ref.x, ref.y, ref.z);
     steps(2);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return { species: r.species, state: ref.state, target: document.querySelector('#target').textContent };
   `);
 

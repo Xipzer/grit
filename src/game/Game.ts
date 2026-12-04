@@ -61,6 +61,7 @@ export class Game {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
+  private vmCamera: THREE.PerspectiveCamera;
   private sun: THREE.DirectionalLight;
   private moon: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
@@ -133,6 +134,13 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 900);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
+    // Viewmodel pass: the first-person weapon is drawn with a narrower FOV
+    // and a much closer near plane (AAA convention: ~54 deg gun FOV, 1 cm
+    // near), so it can sit close to the body without clipping. The character
+    // group lives on layer 1; the world camera only sees layer 0.
+    this.vmCamera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.01, 10);
+    this.vmCamera.rotation.order = 'YXZ';
+    this.vmCamera.layers.set(1); // viewmodel only
 
     // Sky: three.js Sky addon (Preetham atmospheric scattering + procedural
     // clouds), patched with a GRIT night blend (gradient + moon disc) that
@@ -308,9 +316,14 @@ export class Game {
 
     this.character = new Character(gender, assets.arms);
     this.camera.add(this.character.group);
+    this.character.group.traverse((o) => o.layers.set(1));
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
     this.torchLight.position.set(0.3, -0.1, -0.5);
     this.camera.add(this.torchLight);
+    // The viewmodel pass needs the same lights; lights are per-layer too.
+    for (const l of [this.hemi, this.sun, this.moon, this.lightning, this.torchLight]) {
+      l.layers.enable(1);
+    }
 
     this.interact = new Interact(
       this.world, this.player, this.input,
@@ -378,13 +391,19 @@ export class Game {
       this.audio.gunshot(this.weapon.id);
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
+      if (this.weapon.kind === 'gun') this.character.playMuzzleFlash();
       // Gunshots are loud: creatures within 40 m hear it.
       this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
-    this.weapon.onReloadStart = () => {
+    this.weapon.onKick = (pitch, yaw) => {
+      // Aim punch: the shot pattern moves the actual aim (Rust-style climb).
+      this.input.pitch = Math.min(1.55, this.input.pitch + pitch);
+      this.input.yaw += yaw;
+    };
+    this.weapon.onReloadStart = (duration) => {
       this.audio.reload();
-      this.character.playReload();
+      this.character.playReload(duration);
     };
     this.weapon.onBowRelease = () => this.audio.bowRelease();
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
@@ -595,9 +614,27 @@ export class Game {
       requestAnimationFrame(frame);
       const dt = Math.min(clock.getDelta(), 0.05);
       this.update(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.render();
     };
     frame();
+  }
+
+  /** Draw the world, then the viewmodel pass on top of it (the gun renders
+   *  with its own FOV and near plane). Public so headless harnesses capture
+   *  exactly what the player sees. */
+  render(): void {
+    this.renderer.render(this.scene, this.camera);
+    this.vmCamera.position.copy(this.camera.position);
+    this.vmCamera.quaternion.copy(this.camera.quaternion);
+    this.renderer.autoClear = false;
+    this.renderer.clearDepth();
+    // three force-clears when scene.background is a Color, even with
+    // autoClear off; hide it so the viewmodel pass draws over the world.
+    const bg = this.scene.background;
+    this.scene.background = null;
+    this.renderer.render(this.scene, this.vmCamera);
+    this.scene.background = bg;
+    this.renderer.autoClear = true;
   }
 
   private update(dt: number): void {

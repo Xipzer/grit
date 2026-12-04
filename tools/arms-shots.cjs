@@ -157,7 +157,7 @@ const horizon = () => {
     await shot('arms-' + gun + '-hip', `
       arm(${JSON.stringify(gun)}, ${JSON.stringify(ammo)});
       if (!horizon()) return { ok: false, detail: 'no flat spot' };
-      g.renderer.render(g.scene, g.camera);
+      g.render();
       return { ok: true, ads: +g.weapon.ads.toFixed(3), fov: +g.camera.fov.toFixed(1) };
     `);
     // ADS: RMB must be HELD across the screenshot (the ads lerp + FOV zoom
@@ -166,7 +166,7 @@ const horizon = () => {
     const adsPos = await run('arms-' + gun + '-ads', `
       mdown(2);
       steps(70);
-      g.renderer.render(g.scene, g.camera);
+      g.render();
       return { ok: true, ads: +g.weapon.ads.toFixed(3), fov: +g.camera.fov.toFixed(1) };
     `);
     await page.screenshot({ path: OUT + '-arms-' + gun + '-ads.png' });
@@ -189,7 +189,7 @@ const horizon = () => {
     mup(0);
     steps(4); // ~66 ms — mid-clip (rifle_fire is 0.33 s)
     const running = g.character.fireAction && g.character.fireAction.isRunning();
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return { ok: true, running, kick: +(root.position.z - z0).toFixed(4) };
   `);
 

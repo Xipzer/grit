@@ -285,7 +285,7 @@ const stubLock = () => {
     g.input.locked = true;
     g.input.yaw = 0; g.input.pitch = -0.12;
     steps(400);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return { x: +g.player.pos.x.toFixed(1), y: +g.player.pos.y.toFixed(1), z: +g.player.pos.z.toFixed(1) };
   `);
 

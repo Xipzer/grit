@@ -56,11 +56,22 @@ export class Weapon {
   swingT = 0;
   /** Sway phase (advances while moving). */
   private swayT = 0;
+  /** Shot pattern index (resets after a pause) + time since last shot. */
+  private shotIndex = 0;
+  private sinceShot = 10;
+  /** Spread bloom multiplier (0 = first shot accurate). */
+  private bloom = 0;
+  /** Gameplay reload duration for the current reload (s). */
+  private reloadDur = 0;
+  /** True once the current reload has transferred ammo. */
+  private reloadDone = false;
 
   // ---- callbacks wired by Game -------------------------------------------
   onShot: ((shots: Shot[]) => void) | null = null;
+  /** Aim punch: the shot pattern's camera kick (radians, pitch up + yaw). */
+  onKick: ((pitch: number, yaw: number) => void) | null = null;
   onDryClick: (() => void) | null = null;
-  onReloadStart: (() => void) | null = null;
+  onReloadStart: ((duration: number) => void) | null = null;
   onReloadEnd: (() => void) | null = null;
   onBowRelease: (() => void) | null = null;
   onBowDrawStart: (() => void) | null = null;
@@ -87,7 +98,11 @@ export class Weapon {
   get reloadPhase(): number {
     const s = this.stats;
     if (this.reloadT <= 0 || !s || s.kind !== 'gun') return 0;
-    return 1 - this.reloadT / (s.reloadTime ?? 1.5);
+    return 1 - this.reloadT / (this.reloadDur || 1);
+  }
+  /** True while the current reload is the empty-mag (longer) variant. */
+  get reloadEmpty(): boolean {
+    return this.reloadT > 0 && this.mag === 0;
   }
   get drawing(): boolean {
     return this.drawT > 0;
@@ -151,6 +166,8 @@ export class Weapon {
     // Viewmodel state decays regardless of weapon kind.
     this.recoil *= Math.exp(-6.5 * dt);
     if (this.recoil < 0.001) this.recoil = 0;
+    this.sinceShot += dt;
+    this.bloom = Math.max(0, this.bloom - dt * 2.2);
     const adsTarget = f.aiming && s?.kind === 'gun' ? 1 : 0;
     this.ads += (adsTarget - this.ads) * Math.min(1, dt * 14);
     if (adsTarget === 0 && this.ads < 0.001) this.ads = 0;
@@ -178,14 +195,18 @@ export class Weapon {
     this.fireT -= dt;
     if (this.reloadT > 0) {
       this.reloadT -= dt;
-      if (this.reloadT <= 0) {
-        this.reloadT = 0;
+      // Ammo transfers at ~72% (mag seated), not at the start or end.
+      if (!this.reloadDone && 1 - this.reloadT / this.reloadDur >= 0.72) {
+        this.reloadDone = true;
         const cap = s.magSize ?? 8;
         const take = Math.min(cap - this.mag, this.getAmmo());
         if (take > 0) {
           this.mag += take;
           this.spendAmmo(take);
         }
+      }
+      if (this.reloadT <= 0) {
+        this.reloadT = 0;
         this.onReloadEnd?.();
       }
       return; // no firing mid-reload
@@ -207,14 +228,26 @@ export class Weapon {
     if (!s || s.kind !== 'gun' || this.reloadT > 0) return;
     const cap = s.magSize ?? 8;
     if (this.mag >= cap || this.getAmmo() <= 0) return;
-    this.reloadT = s.reloadTime ?? 1.5;
-    this.onReloadStart?.();
+    // Empty-mag reloads are longer (bolt/charging handle stage).
+    this.reloadDur = (s.reloadTime ?? 1.5) * (this.mag === 0 ? 1.25 : 1);
+    this.reloadT = this.reloadDur;
+    this.reloadDone = false;
+    this.onReloadStart?.(this.reloadDur);
   }
 
   private fire(s: WeaponStats): void {
     this.mag -= 1;
     this.fireT = s.fireInterval ?? 0.18;
     this.recoil = Math.min(1, this.recoil + (s.recoil ?? 0.5));
+    // Aim punch: ramp-then-plateau vertical, drifting horizontal (the aim
+    // actually climbs, Rust-style; the player pulls it back).
+    this.shotIndex = this.sinceShot > 0.25 ? 1 : this.shotIndex + 1;
+    this.sinceShot = 0;
+    const i = this.shotIndex;
+    const ramp = 0.45 + 0.55 * (1 - Math.exp(-i / 3.2));
+    const drift = Math.sin((i / 7) * Math.PI) * 1.7 + (Math.random() - 0.5) * 0.6;
+    const r = s.recoil ?? 0.5;
+    this.onKick?.(r * 0.012 * ramp, r * 0.005 * drift);
     const pellets = s.pellets ?? 1;
     const dmg = (this.def?.damage ?? 10) / pellets;
     this.muzzleWorld(this.v1);
@@ -223,13 +256,13 @@ export class Weapon {
     const shots: Shot[] = [];
     for (let i = 0; i < pellets; i++) {
       const dir = new THREE.Vector3().copy(d);
+      // Bloom widens the cone per shot; ADS tightens it; first shot is base.
       const sp = s.spread ?? 0;
       if (sp > 0) {
-        // Random cone around the crosshair; ADS tightens it.
         const a = Math.random() * Math.PI * 2;
-        const r = Math.sqrt(Math.random()) * sp * (1 - this.ads * 0.6);
-        dir.x += Math.cos(a) * r;
-        dir.y += Math.sin(a) * r;
+        const rr = Math.sqrt(Math.random()) * sp * (1 + this.bloom) * (1 - this.ads * 0.6);
+        dir.x += Math.cos(a) * rr;
+        dir.y += Math.sin(a) * rr;
         dir.normalize();
       }
       shots.push({
@@ -242,6 +275,7 @@ export class Weapon {
         gun: this.id,
       });
     }
+    this.bloom = Math.min(2.2, this.bloom + 0.55);
     this.onShot?.(shots);
   }
 
@@ -267,6 +301,7 @@ export class Weapon {
     if (this.getAmmo() <= 0) return;
     this.spendAmmo(1);
     this.recoil = Math.min(1, this.recoil + (s.recoil ?? 0.3) * 0.6);
+    this.onKick?.(0.0045, (Math.random() - 0.5) * 0.003);
     this.muzzleWorld(this.v1);
     const o = this.v1;
     const d = this.viewDir(this.v2);

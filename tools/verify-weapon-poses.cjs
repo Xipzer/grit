@@ -71,7 +71,7 @@ const LONG = new Set(['rifle', 'sniper', 'shotgun']);
     await page.evaluate(() => {
       const g = window.__game;
       g.input.yaw = 0; g.input.pitch = 0; g.update(1 / 60);
-      g.renderer.render(g.scene, g.camera);
+      g.render();
     });
     await page.screenshot({ path: `${OUT}-${id}.png` });
   }

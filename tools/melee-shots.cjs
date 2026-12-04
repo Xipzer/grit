@@ -80,7 +80,7 @@ const arm = (id) => {
     await run('melee-' + m, `
       arm(${JSON.stringify(m)});
       steps(6);
-      g.renderer.render(g.scene, g.camera);
+      g.render();
       const held = g.character.held;
       return { ok: !!held, children: held ? held.children.length : 0 };
     `);

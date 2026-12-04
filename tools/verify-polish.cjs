@@ -269,7 +269,7 @@ const aimAt = (x, y, z) => {
       g.player.eyePosition(e);
       g.camera.position.set(e.x, e.y + 2.5, e.z);
       g.camera.lookAt(e.x, e.y - 4, e.z - 40);
-      g.renderer.render(g.scene, g.camera);
+      g.render();
       return { state: g.weather.state, flash: g.weather.lightning.toFixed(3) };
     `);
   }
@@ -287,7 +287,7 @@ const aimAt = (x, y, z) => {
       g.player.eyePosition(e);
       g.camera.position.set(e.x, e.y + 2.5, e.z);
       g.camera.lookAt(e.x, e.y - 4, e.z - 40);
-      g.renderer.render(g.scene, g.camera);
+      g.render();
       return { state: g.weather.state };
     `);
   }
@@ -307,7 +307,7 @@ const aimAt = (x, y, z) => {
     g.player.eyePosition(e);
     g.camera.position.set(e.x, e.y + 3, e.z);
     g.camera.lookAt(e.x - 14, e.y - 2, e.z - 26);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return { state: g.weather.state };
   `);
 
@@ -321,7 +321,7 @@ const aimAt = (x, y, z) => {
     g.player.eyePosition(e);
     g.camera.position.set(t.x + 12, t.y + 2, t.z + 12);
     g.camera.lookAt(t.x, t.y + t.scale * 5, t.z);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return { scale: +t.scale.toFixed(2), type: t.type };
   `);
 

@@ -57,7 +57,7 @@ const OUT = '/tmp/opencode/grit-icons-ui';
     g.inventory.add('wall', 8);
     g.inventory.add('torch', 4);
     for (let i = 0; i < 60; i++) g.update(DT);
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return {
       ok: true,
       hotbar: g.inventory.slots.slice(0, 6),
@@ -73,7 +73,7 @@ const OUT = '/tmp/opencode/grit-icons-ui';
   await page.evaluate(() => {
     const g = window.__game;
     g.menus.toggle('inv');
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return {
       invImgs: document.querySelectorAll('.inv-slot .icon img').length,
       invSlots: document.querySelectorAll('.inv-slot').length,
@@ -87,7 +87,7 @@ const OUT = '/tmp/opencode/grit-icons-ui';
     const g = window.__game;
     g.menus.toggle('inv');
     g.menus.toggle('craft');
-    g.renderer.render(g.scene, g.camera);
+    g.render();
     return {
       recipeImgs: document.querySelectorAll('.r-icon img').length,
       costImgs: document.querySelectorAll('.cost img').length,
