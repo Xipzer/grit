@@ -526,6 +526,47 @@ const findFlat = () => {
       scope0: +scope0.toFixed(3), scope1: +scope1.toFixed(3), scope2: +scope2.toFixed(3) };
   `);
 
+  // Reload-end flicker (found while fixing review high 9): when the reload
+  // clip finished, the fire carrier action accumulated one frame with a stale
+  // reload weight (total < 1), so the mixer blended the GLB bind pose in and
+  // the gun jumped ~0.45 m right for exactly one frame. Fix: playReload
+  // re-activates the fire action after the reload action so the mixer
+  // processes the reload first and the 'finished' weight swap lands before
+  // the fire action accumulates. Shotgun is the probe: damped clip
+  // (weight 0.35), 1.2 s reload, and the flicker was measured on it.
+  // Normal max frame-to-frame gun motion across a full reload is ~5 mm
+  // (the reload-start dip); the flicker was ~458 mm. Threshold 30 mm.
+  await run('reload: no 1-frame flicker at clip end (weight swap)', `
+    arm('shotgun', ['ammo_12', 10]);
+    steps(5);
+    const ch = g.character;
+    ch.swayX = 0; ch.swayY = 0; ch.swayVX = 0; ch.swayVY = 0;
+    const camPos = (obj) => {
+      obj.updateWorldMatrix(true, false);
+      const p = obj.getWorldPosition(new T.Vector3());
+      const camQ = new T.Quaternion();
+      g.camera.getWorldQuaternion(camQ);
+      const camP = new T.Vector3();
+      g.camera.getWorldPosition(camP);
+      return p.sub(camP).applyQuaternion(camQ.invert());
+    };
+    const gun = ch.held;
+    g.weapon.mag = 1;
+    steps(2);
+    g.weapon.startReload();
+    steps(1);
+    let prev = camPos(gun), maxJump = 0, maxJumpF = 0, sawEnd = false;
+    for (let i = 0; i < 80; i++) {
+      g.update(DT);
+      if (!g.weapon.reloading) sawEnd = true;
+      const gp = camPos(gun);
+      const j = gp.distanceTo(prev);
+      if (j > maxJump) { maxJump = j; maxJumpF = i; }
+      prev = gp;
+    }
+    return { ok: sawEnd && maxJump < 0.03, maxJump: +maxJump.toFixed(4), maxJumpF };
+  `);
+
   // -------------------------------------------------------- projectile tests
   await run('bullet: pistol one-shots tree via onImpact -> damageObject, wood drops', `
     arm('pistol', ['ammo_9', 16]);

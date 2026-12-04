@@ -295,22 +295,22 @@ const RELOAD_ARC: Record<string, ReloadKey[]> = {
     { t: 0.0 },
     { t: 0.18, px: -0.03, py: -0.05, rx: -0.1, rz: 0.22 },
     { t: 0.42, px: -0.05, py: -0.1, rx: -0.18, rz: 0.42 }, // mag out (lowest)
-    { t: 0.62, px: -0.04, py: -0.06, rx: -0.1, rz: 0.26 }, // mag in
-    { t: 0.85, px: -0.01, py: -0.01, rx: -0.02, rz: 0.04 },
+    { t: 0.72, px: -0.04, py: -0.06, rx: -0.1, rz: 0.26 }, // mag in (lands on the 0.72 ammo transfer)
+    { t: 0.9, px: -0.01, py: -0.01, rx: -0.02, rz: 0.04 },
     { t: 1.0 },
   ],
   pistol: [
     { t: 0.0 },
     { t: 0.2, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 },
     { t: 0.45, px: -0.025, py: -0.07, rx: -0.12, rz: 0.28 }, // mag out
-    { t: 0.65, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 }, // mag in
+    { t: 0.72, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 }, // mag in (ammo transfer)
     { t: 1.0 },
   ],
   smg: [
     { t: 0.0 },
     { t: 0.22, px: -0.02, py: -0.04, rx: -0.08, rz: 0.16 },
     { t: 0.48, px: -0.03, py: -0.07, rx: -0.14, rz: 0.3 }, // mag out
-    { t: 0.68, px: -0.02, py: -0.035, rx: -0.07, rz: 0.14 }, // mag in
+    { t: 0.72, px: -0.02, py: -0.035, rx: -0.07, rz: 0.14 }, // mag in (ammo transfer)
     { t: 1.0 },
   ],
   shotgun: [
@@ -330,12 +330,20 @@ const RELOAD_ARC: Record<string, ReloadKey[]> = {
   ],
 };
 
-/** The shotgun and sniper template clips carry a big, odd root swing (the
- *  gun jumps up / sweeps right). Damp the baked clip for those two so the
- *  hand-authored pose leads and the hands still move subtly on top. */
+/** Clip weights per class. The shotgun and sniper template clips carry a big,
+ *  odd root swing (the gun jumps up / sweeps right), so the baked clip is
+ *  damped for those two and the hand-authored pose (RELOAD_ARC) leads: the
+ *  shotgun's pump is a whole-arm (root-bone) swing with near-static hands, so
+ *  the clip adds little hand detail and RELOAD_ARC drives the pump. The
+ *  sniper's charge, by contrast, lives in the hand/holder bones (a bolt
+ *  sweep), so it gets a higher weight to stay visible (review high 9). */
 const RELOAD_CLIP_WEIGHT: Record<string, number> = {
-  pistol: 1, rifle: 1, smg: 1, shotgun: 0.35, sniper: 0.15,
+  pistol: 1, rifle: 1, smg: 1, shotgun: 0.35, sniper: 0.35,
 };
+
+/** How long a mid-fire clip eases back to the ready frame when a reload
+ *  interrupts it (review high 9: blend, don't snap). */
+const FIRE_SNAP_DUR = 0.08;
 
 /** Interpolate a reload pose at phase t (0..1). Smoothstep between keys;
  *  clamped to the first/last key outside the range. */
@@ -630,6 +638,11 @@ export class Character {
   private armsClips: Map<string, THREE.AnimationClip> = new Map();
   private fireAction: THREE.AnimationAction | null = null;
   private reloadAction: THREE.AnimationAction | null = null;
+  // Mid-fire clip blending: when a reload starts while the fire clip is still
+  // playing, ease its time back to the ready frame (0) over FIRE_SNAP_DUR
+  // instead of snapping (review high 9). 0 = not blending.
+  private fireSnapT = 0;
+  private fireSnapFrom = 0;
 
   constructor(
     gender: 'm' | 'f',
@@ -1083,13 +1096,31 @@ export class Character {
     ra.setEffectiveWeight(w);
     const clipDur = ra.getClip().duration;
     ra.timeScale = duration && clipDur > 0 ? clipDur / duration : 1;
-    if (this.fireAction) {
-      // Pin the idle carrier to frame 0 so it counterbalances the damped
-      // reload clip (the blend stays idle<->reload, never the bind pose).
-      if (!this.fireAction.isRunning()) this.fireAction.play();
-      this.fireAction.paused = true;
-      this.fireAction.time = 0;
-      this.fireAction.setEffectiveWeight(1 - w);
+    const fa = this.fireAction;
+    if (fa) {
+      // A shot fired just before the reload may have left the fire clip
+      // mid-play; remember where so we can ease it back (review high 9).
+      const midFire = fa.time;
+      // Re-activate the idle carrier AFTER the reload action so the mixer
+      // processes the reload clip first. On the frame the clip finishes, its
+      // 'finished' event then swaps the weights before the idle carrier is
+      // accumulated, keeping the total weight at 1.0 — otherwise the carrier
+      // is processed with its stale reload weight for one frame and the saved
+      // bind pose leaks in (a 1-frame gun flicker at reload end).
+      fa.stop();
+      fa.play();
+      fa.paused = true;
+      if (midFire > 0.01) {
+        // Blend the mid-fire clip back to the ready frame instead of snapping
+        // it to frame 0 (review high 9). The ease runs in the update loop.
+        this.fireSnapFrom = midFire;
+        this.fireSnapT = 1;
+      } else {
+        // Pin the idle carrier to frame 0 so it counterbalances the damped
+        // reload clip (the blend stays idle<->reload, never the bind pose).
+        fa.time = 0;
+      }
+      fa.setEffectiveWeight(1 - w);
     }
   }
 
@@ -1205,6 +1236,16 @@ export class Character {
       // template applies it to the root, not the skeleton). Recoil kicks the
       // root back + up; the fire/reload clips animate the bones on top.
       const recoil = w?.recoil ?? 0;
+      // Ease a mid-fire clip back to the ready frame (started by playReload).
+      // The carrier stays paused; we drive its time directly so the mixer
+      // evaluates the fire clip at the eased time each frame.
+      if (this.fireSnapT > 0 && this.fireAction) {
+        this.fireSnapT = Math.max(0, this.fireSnapT - dt / FIRE_SNAP_DUR);
+        // u runs 1 -> 0; u^2 eases the clip back fast at first, settling
+        // slowly onto the ready frame (ease-out). Ends exactly at 0.
+        const u = this.fireSnapT;
+        this.fireAction.time = this.fireSnapFrom * u * u;
+      }
       this.armsMixer!.update(dt);
       this.v1.lerpVectors(this.hipPos, this.adsPos, ads);
       this.armsRoot.position.copy(this.v1);
