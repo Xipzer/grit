@@ -1,5 +1,9 @@
+import * as THREE from 'three';
 import { Game } from './game/Game';
 import { loadAssets, Assets } from './world/assets';
+
+// Debug hook for headless tooling (marker meshes, Vector3, ...).
+(window as unknown as Record<string, unknown>).__THREE = THREE;
 
 const app = document.getElementById('app')!;
 const canvas = document.createElement('canvas');

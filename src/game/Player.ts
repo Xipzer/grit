@@ -117,7 +117,29 @@ export class Player {
       this.onGround = true;
     }
 
-    this.pushOutOfTrunks();
+    // Placed-object support: land on wall/roof tops instead of falling
+    // through, and step onto low slabs (foundations, roofs).
+    if (this.vel.y <= 0) {
+      const prevY = this.pos.y - this.vel.y * dt;
+      for (const p of this.world.placedList()) {
+        const ph = this.world.placedHeight(p.type);
+        if (ph < 0.1) continue;
+        const top = p.y + ph;
+        if (this.pos.x < p.x - HALF_WIDTH || this.pos.x > p.x + 1 + HALF_WIDTH) continue;
+        if (this.pos.z < p.z - HALF_WIDTH || this.pos.z > p.z + 1 + HALF_WIDTH) continue;
+        if (top < this.pos.y) continue;
+        const crossed = top <= prevY + 0.05; // fell through the top this frame
+        const stepOnto = top - this.pos.y <= 0.25; // low slab: walk up onto it
+        if (crossed || stepOnto) {
+          this.pos.y = top;
+          this.vel.y = 0;
+          this.onGround = true;
+          break;
+        }
+      }
+    }
+
+    this.pushOutOfObjects();
     this.pushOutOfPlaced();
   }
 
@@ -127,7 +149,11 @@ export class Player {
     const h = this.world.heightAt(x, z);
     const rise = h - this.pos.y;
     if (rise > STEP_UP) return true; // step too high: wall
-    if (rise > 0.3 && this.world.slopeAt(x, z) > SLOPE_WALL) return true; // steep climb
+    if (rise > 0) {
+      // Gradient over the actual step, so the wall threshold is frame-rate independent.
+      const dist = Math.hypot(x - this.pos.x, z - this.pos.z);
+      if (dist > 1e-6 && rise / dist > SLOPE_WALL) return true; // steep climb
+    }
     return false;
   }
 
@@ -151,12 +177,24 @@ export class Player {
     this.pos.z = nz;
   }
 
-  /** Push out of tree trunks (small cylinders). */
-  private pushOutOfTrunks(): void {
+  /** Push out of solid objects: tree trunks and props (barrels, rocks...). */
+  private pushOutOfObjects(): void {
     for (const o of this.world.objectsNear(this.pos.x, this.pos.z, 3)) {
-      if (o.type !== 'tree_oak' && o.type !== 'tree_pine') continue;
-      if (this.pos.y > o.y + 2.9 * o.scale || this.pos.y < o.y - 0.6) continue;
-      const r = 0.45 * o.scale + HALF_WIDTH;
+      if (o.hp <= 0) continue; // depleted
+      let r: number;
+      let yTop: number;
+      let yBot: number;
+      if (o.type === 'tree_oak' || o.type === 'tree_pine') {
+        r = 0.45 * o.scale;
+        yTop = o.y + 2.9 * o.scale;
+        yBot = o.y - 0.6;
+      } else {
+        r = o.radius * o.scale;
+        yTop = o.y + 1.6 * o.scale;
+        yBot = o.y - 0.3;
+      }
+      if (this.pos.y > yTop || this.pos.y < yBot) continue;
+      r += HALF_WIDTH;
       const dx = this.pos.x - o.x;
       const dz = this.pos.z - o.z;
       const d2 = dx * dx + dz * dz;
@@ -173,7 +211,7 @@ export class Player {
       const h = this.world.placedHeight(p.type);
       if (h < 0.5) continue; // foundations/roofs: step over
       if (Math.abs(p.x + 0.5 - this.pos.x) > 2 || Math.abs(p.z + 0.5 - this.pos.z) > 2) continue;
-      if (this.pos.y + PLAYER_HEIGHT <= p.y || this.pos.y >= p.y + h + 0.3) continue;
+      if (this.pos.y + PLAYER_HEIGHT <= p.y || this.pos.y >= p.y + h - 0.05) continue;
       const cx = Math.max(p.x, Math.min(this.pos.x, p.x + 1));
       const cz = Math.max(p.z, Math.min(this.pos.z, p.z + 1));
       const dx = this.pos.x - cx;

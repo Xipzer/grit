@@ -141,6 +141,11 @@ export class Interact {
       return;
     }
     const o = h.obj;
+    if (o.hp <= 0) {
+      this.progress = 0;
+      this.targetId = null;
+      return;
+    }
     const heldId = this.inventory.selectedId();
     const def = heldId ? ITEMS[heldId] : null;
     const mult = def?.harvest?.[o.type] ?? 0;

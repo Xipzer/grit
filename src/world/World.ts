@@ -79,7 +79,7 @@ const OBJ_HP: Record<ObjType, number> = {
   barrel: 1, crate: 1, milcrate: 1, ammo: 1,
 };
 
-const OBJ_RADIUS: Record<ObjType, number> = {
+export const OBJ_RADIUS: Record<ObjType, number> = {
   tree_oak: 1.3, tree_pine: 1.3, stump: 0.65,
   stone: 0.75, metal: 0.75, sulfur: 0.65, boulder: 1.15,
   hemp: 0.5, bush: 0.75,
@@ -745,6 +745,7 @@ export class World {
 
     // Objects: ray vs sphere.
     for (const o of this.objectsNear(ox, oz, maxDist + 4)) {
+      if (o.hp <= 0) continue; // depleted: mesh hidden, not targetable
       const cx = o.x;
       const cy = o.y + o.radius * 0.8;
       const cz = o.z;
@@ -780,6 +781,7 @@ export class World {
       let tmin = 0.3;
       let tmax = maxDist;
       let hitAxis = -1;
+      let entry = -Infinity;
       const o = [ox, oy, oz];
       const d = [dx, dy, dz];
       const mn = [minx, miny, minz];
@@ -791,10 +793,10 @@ export class World {
           let t1 = (mn[i] - o[i]) / d[i];
           let t2 = (mx[i] - o[i]) / d[i];
           if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          if (t1 > entry) { entry = t1; hitAxis = i; } // true entry face
           tmin = Math.max(tmin, t1);
           tmax = Math.min(tmax, t2);
           if (tmin > tmax) { tmin = Infinity; break; }
-          hitAxis = i;
         }
       }
       if (tmin === Infinity || tmin > maxDist) continue;
