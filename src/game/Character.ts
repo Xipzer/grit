@@ -1028,37 +1028,43 @@ export class Character {
     }
 
     // ---- viewmodel: recoil + ADS + sway ----------------------------------
+    // Spring sway (look deltas push a damped spring; ADS stiffens it and
+    // scales the response down) and stride-locked bob (phase follows distance
+    // travelled, vertical at twice the horizontal frequency) run for every
+    // held item, so the viewmodel moves with the player whether a gun or a
+    // tool is in hand. The branches below apply the offsets to the right
+    // object.
+    const ads = w?.ads ?? 0;
+    const sw = 13 + 9 * ads;
+    const sz = 0.74 + 0.14 * ads;
+    const sg = 1 - 0.8 * ads;
+    if (vm) {
+      this.swayVX += -vm.dYaw * 6 * sg;
+      this.swayVY += vm.dPitch * 5 * sg;
+    }
+    // Fixed substeps keep the spring stable and frame-rate independent.
+    const sub = Math.min(8, Math.max(1, Math.ceil(dt / (1 / 240))));
+    const h = dt / sub;
+    for (let i = 0; i < sub; i++) {
+      this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * h;
+      this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * h;
+      this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * h));
+      this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * h));
+    }
+    const spd = vm?.speed ?? (moving ? 4 : 0);
+    this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
+    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.8 * ads);
+    const bobX = 0.012 * bw * Math.sin(this.bobPhase);
+    const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
+    const bobRx = 0.004 * bw * Math.cos(this.bobPhase * 2);
+    const bobRz = 0.01 * bw * Math.sin(this.bobPhase);
+
     if (this.heldIsGun && this.armsRoot && this.armsRoot.visible) {
       // Animated arms: the scene root carries the hip<->ADS blend (the
       // template applies it to the root, not the skeleton). Recoil kicks the
       // root back + up; the fire/reload clips animate the bones on top.
-      const ads = w?.ads ?? 0;
       const recoil = w?.recoil ?? 0;
       this.armsMixer!.update(dt);
-      // Spring sway: look deltas push a damped spring; ADS stiffens it and
-      // scales the response down. Stride-locked bob: phase follows distance
-      // travelled, vertical at twice the horizontal frequency.
-      const sw = 13 + 9 * ads;
-      const sz = 0.74 + 0.14 * ads;
-      const sg = 1 - 0.8 * ads;
-      if (vm) {
-        this.swayVX += -vm.dYaw * 6 * sg;
-        this.swayVY += vm.dPitch * 5 * sg;
-      }
-      // Fixed substeps keep the spring stable and frame-rate independent.
-      const sub = Math.min(8, Math.max(1, Math.ceil(dt / (1 / 240))));
-      const h = dt / sub;
-      for (let i = 0; i < sub; i++) {
-        this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * h;
-        this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * h;
-        this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * h));
-        this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * h));
-      }
-      const spd = vm?.speed ?? (moving ? 4 : 0);
-      this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
-      const bw = Math.min(1.45, spd / 4.4) * (1 - 0.8 * ads);
-      const bobX = 0.012 * bw * Math.sin(this.bobPhase);
-      const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
       this.v1.lerpVectors(this.hipPos, this.adsPos, ads);
       this.armsRoot.position.copy(this.v1);
       this.armsRoot.position.z += recoil * 0.055;
@@ -1067,8 +1073,6 @@ export class Character {
       this.q1.slerpQuaternions(HIP_QUAT, ADS_QUAT, ads);
       this.q2.setFromAxisAngle(X_AXIS, recoil * 0.1);
       this.q1.multiply(this.q2);
-      const bobRx = 0.004 * bw * Math.cos(this.bobPhase * 2);
-      const bobRz = 0.01 * bw * Math.sin(this.bobPhase);
       this.q2.setFromEuler(new THREE.Euler(
         this.swayY * 0.25 + bobRx, this.swayX * 0.25, this.swayX * 0.3 + bobRz,
       ));
@@ -1099,7 +1103,13 @@ export class Character {
       this.rig.position.x += this.v1.x;
       this.rig.position.y += this.v1.y;
     } else {
-      this.rig.position.multiplyScalar(0.8);
+      // Non-gun (melee/bow/tools): sway + bob the rig so the held arm (and the
+      // tool parented to it) moves with head turns and walking, like a gun.
+      // The follow block below carries this to the arms; the rotation offsets
+      // are added after the harvest/melee block so they layer on the swing.
+      this.rig.position.set(this.swayX * 0.02, this.swayY * 0.02, 0);
+      this.rig.position.x += bobX;
+      this.rig.position.y += bobY;
       this.rig.rotation.x *= 0.8;
       this.rig.rotation.z *= 0.8;
     }
@@ -1184,5 +1194,19 @@ export class Character {
     this.group.position.y = 0;
     // Subtle idle sway on the left arm (breathing).
     this.leftArm.rotation.x = Math.sin(this.bobT * 0.5) * 0.008;
+
+    // Non-gun tools: layer the head-turn sway + stride bob rotation on the
+    // held arm, on top of the swing arc (or rest). Guns get this on the
+    // animated arms above; melee/bow/tools are parented to the procedural
+    // arms. The bow is drawn in the left arm, so sway that one too.
+    if (!this.heldIsGun) {
+      this.rightArm.rotation.x += this.swayY * 0.25 + bobRx;
+      this.rightArm.rotation.y += this.swayX * 0.25;
+      this.rightArm.rotation.z += this.swayX * 0.3 + bobRz;
+      if (this.heldId === 'bow') {
+        this.leftArm.rotation.x += this.swayY * 0.25 + bobRx;
+        this.leftArm.rotation.z += this.swayX * 0.3 + bobRz;
+      }
+    }
   }
 }
