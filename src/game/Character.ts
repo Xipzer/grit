@@ -26,7 +26,14 @@ import type { Weapon } from './Weapon';
 const SLEEVE = new THREE.MeshStandardMaterial({ color: 0x33372e, roughness: 0.9 });
 const GLOVE = new THREE.MeshStandardMaterial({ color: 0x20232a, roughness: 0.85 });
 
-const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun']);
+const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger']);
+
+/** Tier guns borrow the arms template's clips for their weapon class. */
+const CLIP_ALIAS: Record<string, string> = {
+  ak47: 'rifle',
+  suomi: 'smg',
+  luger: 'pistol',
+};
 
 /** Camera-space pose per gun: origin (grip rear-bottom) position + Euler
  *  rotation, and the local offsets of the right/left hand grips.
@@ -107,6 +114,11 @@ const TOOL_GRIP: Record<string, number> = {
   spear: 0.3,
   bow: 0,
   rock: 0.05,
+  knife: 0.06,
+  fireaxe: 0.1,
+  katana: 0.12,
+  sledge: 0.12,
+  battleaxe: 0.12,
 };
 
 /** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
@@ -118,6 +130,10 @@ const MUZZLE_LOCAL: Record<string, [number, number, number]> = {
   rifle: [0, 0.039, -0.5355],
   sniper: [0, 0.016, -0.5245],
   shotgun: [0, -0.069, -0.4055],
+  // Tier guns: normalized-space barrel tip (grip at origin, barrel -z).
+  ak47: [-0.0025, 0.2211, -0.8765],
+  suomi: [-0.0043, 0.1749, -0.8749],
+  luger: [0.0284, 0.1416, -0.2938],
 };
 
 // ---- Animated arms (Godot FPS template, MIT) --------------------------------
@@ -136,6 +152,10 @@ const ARM_GUN_LOCAL: Record<string, { pos: [number, number, number]; quat: [numb
   rifle: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
   sniper: { pos: [-0.0008, 0.05, -0.105], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
   shotgun: { pos: [0.0034, 0.0298, -0.095], quat: [0.7059, -0.0405, -0.0405, 0.7059] },
+  // Tier guns: grip placed at the approved gun's on-screen hold point.
+  ak47: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
+  suomi: { pos: [0.0224, -0.0677, -0.0694], quat: [0.7368, 0.0056, 0.0052, 0.6761] },
+  luger: { pos: [-0.0002, 0.01, -0.045], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
 };
 const X_AXIS = new THREE.Vector3(1, 0, 0);
 
@@ -324,20 +344,22 @@ export class Character {
     let wristL = RELAXED_L.clone();
     if (this.heldIsGun && this.held) {
       const pose = GUN_POSE[this.heldId!];
-      const q = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
-      );
-      const p = new THREE.Vector3(...pose.pos);
-      // Hands are children of the (scaled) gun, so their camera-space position
-      // is the scaled local offset rotated by the gun quaternion.
-      wristR = p
-        .clone()
-        .add(new THREE.Vector3(...pose.handR).multiplyScalar(pose.scale).applyQuaternion(q));
-      wristL = pose.handL
-        ? p
-            .clone()
-            .add(new THREE.Vector3(...pose.handL).multiplyScalar(pose.scale).applyQuaternion(q))
-        : RELAXED_L.clone();
+      if (pose) {
+        const q = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
+        );
+        const p = new THREE.Vector3(...pose.pos);
+        // Hands are children of the (scaled) gun, so their camera-space position
+        // is the scaled local offset rotated by the gun quaternion.
+        wristR = p
+          .clone()
+          .add(new THREE.Vector3(...pose.handR).multiplyScalar(pose.scale).applyQuaternion(q));
+        wristL = pose.handL
+          ? p
+              .clone()
+              .add(new THREE.Vector3(...pose.handL).multiplyScalar(pose.scale).applyQuaternion(q))
+          : RELAXED_L.clone();
+      }
     } else if (this.held) {
       wristR = WRIST_TOOL.clone();
     }
@@ -506,8 +528,10 @@ export class Character {
     const oldReload = this.reloadAction;
     this.fireAction = null;
     this.reloadAction = null;
-    const fireClip = this.armsClips.get(`${id}_fire`);
-    const reloadClip = this.armsClips.get(`${id}_reload`);
+    // Tier guns reuse the template's proven clips for their weapon class.
+    const clipId = CLIP_ALIAS[id] ?? id;
+    const fireClip = this.armsClips.get(`${clipId}_fire`);
+    const reloadClip = this.armsClips.get(`${clipId}_reload`);
     if (fireClip) {
       const fa = mixer.clipAction(fireClip);
       fa.setLoop(THREE.LoopOnce, 1);

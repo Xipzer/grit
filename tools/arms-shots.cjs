@@ -147,6 +147,9 @@ const horizon = () => {
     ['rifle', ['ammo_556', 60]],
     ['sniper', ['ammo_556', 10]],
     ['shotgun', ['ammo_12', 8]],
+    ['ak47', ['ammo_762', 60]],
+    ['suomi', ['ammo_9', 80]],
+    ['luger', ['ammo_9', 16]],
   ];
 
   for (const [gun, ammo] of GUNS) {

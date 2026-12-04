@@ -14,7 +14,7 @@ import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
-import { setGunProtos } from './Tools';
+import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
@@ -292,15 +292,19 @@ export class Game {
       onCraft: (r) => this.craft(r),
     });
 
-    // First-person gun prototypes (realistic GLBs from the catalog).
-    const guns: Record<string, THREE.Object3D> = {};
-    for (const n of ['pistol', 'rifle', 'sniper', 'shotgun'] as const) {
+    // First-person held prototypes (realistic GLBs from the catalog):
+    // firearms + melee weapons share the grip-origin convention.
+    const held: Record<string, THREE.Object3D> = {};
+    for (const n of [
+      'pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger',
+      'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
+    ] as const) {
       const gm = assets.glb(n);
       const m = new THREE.Mesh(gm.geo, gm.mat);
       m.castShadow = true;
-      guns[n] = m;
+      held[n] = m;
     }
-    setGunProtos(guns);
+    setHeldProtos(held);
 
     this.character = new Character(gender, assets.arms);
     this.camera.add(this.character.group);
@@ -563,13 +567,16 @@ export class Game {
     const kit: [string, number][] = [
       // hotbar 0-5: weapons, first-person inspectable
       ['pistol', 1], ['rifle', 1], ['sniper', 1], ['shotgun', 1], ['spear', 1], ['bow', 1],
+      // tier weapons + melee
+      ['ak47', 1], ['suomi', 1], ['luger', 1],
+      ['knife', 1], ['fireaxe', 1], ['katana', 1], ['sledge', 1], ['battleaxe', 1],
       // tools
       ['rock', 1], ['stone_hatchet', 1], ['metal_hatchet', 1],
       ['stone_pickaxe', 1], ['metal_pickaxe', 1], ['machete', 1], ['torch', 10],
       // resources
       ['wood', 500], ['stone', 500], ['metal_ore', 200], ['metal_fragment', 200],
       ['scrap', 100], ['cloth', 200], ['sulfur_ore', 100], ['sulfur', 100],
-      ['ammo_9', 500], ['ammo_556', 500], ['ammo_12', 500], ['arrow', 100],
+      ['ammo_9', 500], ['ammo_556', 500], ['ammo_12', 500], ['ammo_762', 500], ['arrow', 100],
       // buildings
       ['campfire', 5], ['workbench1', 3], ['workbench2', 3], ['workbench3', 3],
       ['furnace', 5], ['foundation', 50], ['wall', 50], ['roof', 50],

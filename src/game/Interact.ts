@@ -34,8 +34,8 @@ const DROPS: Partial<Record<ObjType, [string, number, number][]>> = {
 const LOOT: Record<string, [number, string, number, number][]> = {
   barrel: [[40, 'metal_fragment', 1, 3], [30, 'scrap', 1, 1], [20, 'food', 1, 1], [10, 'sulfur', 1, 2]],
   crate: [[30, 'metal_fragment', 2, 4], [25, 'scrap', 1, 2], [20, 'food', 1, 2], [15, 'ammo_9', 5, 10], [10, 'cloth', 5, 10]],
-  milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3]],
-  ammo: [[60, 'ammo_9', 5, 15], [40, 'ammo_556', 3, 8]],
+  milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [10, 'ammo_762', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3]],
+  ammo: [[50, 'ammo_9', 5, 15], [35, 'ammo_556', 3, 8], [15, 'ammo_762', 3, 6]],
 };
 
 /** Rare "skip ahead" loot: [chance, item]. */

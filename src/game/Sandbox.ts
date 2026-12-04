@@ -17,16 +17,19 @@ import { ITEMS } from './items';
 const HELD = new Set([
   'pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow',
   'stone_hatchet', 'metal_hatchet', 'stone_pickaxe', 'metal_pickaxe',
-  'machete', 'torch',
+  'machete', 'torch', 'ak47', 'suomi', 'luger',
+  'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
 ]);
 
 /** Pedestal ring order: weapons first (dead-ahead), then tools, resources,
  *  buildings, consumable. */
 const RING: string[] = [
   'pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow',
+  'ak47', 'suomi', 'luger',
+  'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
   'rock', 'stone_hatchet', 'metal_hatchet', 'stone_pickaxe', 'metal_pickaxe', 'machete', 'torch',
   'wood', 'stone', 'metal_ore', 'metal_fragment', 'scrap', 'cloth', 'sulfur_ore', 'sulfur',
-  'ammo_9', 'ammo_556', 'ammo_12',
+  'ammo_9', 'ammo_556', 'ammo_12', 'ammo_762',
   'campfire', 'workbench1', 'workbench2', 'workbench3', 'furnace',
   'foundation', 'wall', 'roof', 'door', 'sapling', 'sleeping_bag',
   'food',

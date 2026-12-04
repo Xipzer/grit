@@ -3,7 +3,7 @@ import * as THREE from 'three';
 /**
  * Held-item meshes for first person. Melee tools and food are procedural
  * low-poly; firearms are realistic GLB prototypes (Makarov, M4A1, sniper,
- * shotgun) registered via setGunProtos. Every mesh points "forward" (-z).
+ * shotgun) registered via setHeldProtos. Every mesh points "forward" (-z).
  */
 
 const WOOD = new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.9 });
@@ -14,11 +14,11 @@ const IRON = new THREE.MeshStandardMaterial({ color: 0x4a4d55, roughness: 0.5, m
 const BLADE = new THREE.MeshStandardMaterial({ color: 0xd4d8de, roughness: 0.25, metalness: 0.9 });
 const FLAME = new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 });
 
-let gunProtos: Record<string, THREE.Object3D> = {};
+let heldProtos: Record<string, THREE.Object3D> = {};
 
 /** Register loaded gun prototypes (item id -> prototype Object3D). */
-export function setGunProtos(protos: Record<string, THREE.Object3D>): void {
-  gunProtos = protos;
+export function setHeldProtos(protos: Record<string, THREE.Object3D>): void {
+  heldProtos = protos;
 }
 
 function box(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
@@ -148,7 +148,7 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       return g;
     }
     case 'pistol': {
-      const proto = gunProtos.pistol;
+      const proto = heldProtos.pistol;
       if (proto) return proto.clone();
       const g = new THREE.Group();
       g.add(box(0.05, 0.09, 0.22, IRON, 0, 0, -0.16));
@@ -159,7 +159,7 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       return g;
     }
     case 'rifle': {
-      const proto = gunProtos.rifle;
+      const proto = heldProtos.rifle;
       if (proto) return proto.clone();
       const g = new THREE.Group();
       g.add(box(0.05, 0.07, 0.7, IRON, 0, 0, -0.4));
@@ -172,7 +172,7 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       return g;
     }
     case 'sniper': {
-      const proto = gunProtos.sniper;
+      const proto = heldProtos.sniper;
       if (proto) return proto.clone();
       const g = new THREE.Group();
       g.add(box(0.05, 0.07, 0.9, IRON, 0, 0, -0.45));
@@ -189,7 +189,7 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       return g;
     }
     case 'shotgun': {
-      const proto = gunProtos.shotgun;
+      const proto = heldProtos.shotgun;
       if (proto) return proto.clone();
       const g = new THREE.Group();
       g.add(box(0.06, 0.07, 0.75, IRON, 0, 0, -0.38));
@@ -199,6 +199,24 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       g.add(barrel);
       const stock = box(0.055, 0.09, 0.26, WOOD_DARK, 0, -0.02, -0.06);
       g.add(stock);
+      return g;
+    }
+    // ---- tier guns + melee (CC0 GLB prototypes) ----
+    case 'ak47':
+    case 'greaser':
+    case 'suomi':
+    case 'luger':
+    case 'knife':
+    case 'fireaxe':
+    case 'katana':
+    case 'sledge':
+    case 'battleaxe': {
+      const proto = heldProtos[id];
+      if (proto) return proto.clone();
+      // Fallback before the GLBs finish loading: a plain held stick.
+      const g = new THREE.Group();
+      g.add(handle(0.5));
+      g.add(box(0.06, 0.1, 0.2, METAL, 0, 0.02, -0.5));
       return g;
     }
     case 'torch': {

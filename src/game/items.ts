@@ -93,6 +93,7 @@ export const ITEMS: Record<string, ItemDef> = {
   ammo_9: I({ id: 'ammo_9', name: '9mm Ammo', icon: '🟤', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Pistol rounds.' }),
   ammo_556: I({ id: 'ammo_556', name: '5.56 Ammo', icon: '🟣', max: 100, kind: 'resource', rarity: 'rare', desc: 'Rifle rounds.' }),
   ammo_12: I({ id: 'ammo_12', name: '12 Gauge Shells', icon: '🟥', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Shotgun shells.' }),
+  ammo_762: I({ id: 'ammo_762', name: '7.62 Ammo', icon: '🟠', max: 100, kind: 'resource', rarity: 'rare', desc: 'AK-47 rounds.' }),
   arrow: I({ id: 'arrow', name: 'Arrow', icon: '➤', max: 100, kind: 'resource', rarity: 'common', desc: '2 wood + 1 stone. Bow ammo.' }),
 
   // ---- creature resources (fauna layer) ----
@@ -174,6 +175,51 @@ export const ITEMS: Record<string, ItemDef> = {
     id: 'shotgun', name: 'Shotgun', icon: '💥', max: 1, kind: 'weapon', rarity: 'rare', damage: 28, ammo: 'ammo_12',
     desc: 'Workbench 2. 12 gauge, 2-shell tube, 9 pellets per shell. R reloads.',
     weapon: { kind: 'gun', auto: false, fireInterval: 0.85, magSize: 2, reloadTime: 1.2, pellets: 9, spread: 0.05, speed: 320, range: 60, recoil: 0.95, zoom: 1.3 },
+  }),
+
+  // ---- melee tiers (CC0 Melee Weapons Pack) ----
+  knife: I({
+    id: 'knife', name: 'Combat Knife', icon: '🔪', max: 1, kind: 'weapon', rarity: 'common', damage: 8,
+    desc: 'Workbench 1. Fast swing, short reach.',
+    weapon: { kind: 'melee', swingTime: 0.38, reach: 1.7 },
+  }),
+  fireaxe: I({
+    id: 'fireaxe', name: 'Fire Axe', icon: '🪓', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 15,
+    desc: 'Workbench 2. Heavy swing, fells trees.',
+    weapon: { kind: 'melee', swingTime: 0.62, reach: 2.1 },
+    harvest: { tree_oak: 3, tree_pine: 3, stump: 3, bush: 2, hemp: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
+  }),
+  katana: I({
+    id: 'katana', name: 'Katana', icon: '⚔️', max: 1, kind: 'weapon', rarity: 'rare', damage: 20,
+    desc: 'Workbench 3. Fast swing, long reach.',
+    weapon: { kind: 'melee', swingTime: 0.45, reach: 2.2 },
+  }),
+  battleaxe: I({
+    id: 'battleaxe', name: 'Battle Axe', icon: '🪓', max: 1, kind: 'weapon', rarity: 'epic', damage: 24,
+    desc: 'Workbench 3. Two-handed, brutal.',
+    weapon: { kind: 'melee', swingTime: 0.75, reach: 2.3 },
+  }),
+  sledge: I({
+    id: 'sledge', name: 'Sledgehammer', icon: '🔨', max: 1, kind: 'weapon', rarity: 'epic', damage: 28,
+    desc: 'Workbench 3. Slowest swing, biggest hit.',
+    weapon: { kind: 'melee', swingTime: 0.85, reach: 2.1 },
+  }),
+
+  // ---- gun tiers (CC0 Guns & Explosives pack) ----
+  ak47: I({
+    id: 'ak47', name: 'AK-47', icon: '🔫', max: 1, kind: 'weapon', rarity: 'rare', damage: 26, ammo: 'ammo_762',
+    desc: 'Workbench 2. 7.62, full auto, 30-round mag. R reloads.',
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.1, magSize: 30, reloadTime: 2.7, spread: 0.015, speed: 700, range: 220, recoil: 0.5, zoom: 1.5 },
+  }),
+  suomi: I({
+    id: 'suomi', name: 'Suomi KP', icon: '🔫', max: 1, kind: 'weapon', rarity: 'epic', damage: 12, ammo: 'ammo_9',
+    desc: 'Workbench 3. 9mm, 71-round drum, very fast. R reloads.',
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.055, magSize: 71, reloadTime: 3.0, spread: 0.022, speed: 480, range: 80, recoil: 0.18, zoom: 1.2 },
+  }),
+  luger: I({
+    id: 'luger', name: 'Luger', icon: '🔫', max: 1, kind: 'weapon', rarity: 'rare', damage: 20, ammo: 'ammo_9',
+    desc: 'Workbench 3. 9mm, semi-auto, 8-round mag. R reloads.',
+    weapon: { kind: 'gun', auto: false, fireInterval: 0.15, magSize: 8, reloadTime: 1.4, spread: 0.008, speed: 420, range: 140, recoil: 0.45, zoom: 1.35 },
   }),
 
   // ---- building ----

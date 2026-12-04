@@ -120,6 +120,8 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
     case 'stone_pickaxe': case 'metal_pickaxe': case 'machete':
     case 'spear': case 'bow': case 'pistol': case 'rifle':
     case 'sniper': case 'shotgun':
+    case 'ak47': case 'suomi': case 'luger':
+    case 'knife': case 'fireaxe': case 'katana': case 'sledge': case 'battleaxe':
     case 'torch':
       return buildItemMesh(id);
   }
@@ -217,8 +219,9 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
     }
     case 'ammo_9':
     case 'ammo_556':
-    case 'ammo_12': {
-      const long = id === 'ammo_556';
+    case 'ammo_12':
+    case 'ammo_762': {
+      const long = id === 'ammo_556' || id === 'ammo_762';
       const shells = id === 'ammo_12' ? 2 : 3;
       for (let i = 0; i < shells; i++) {
         const b = bullet(long);

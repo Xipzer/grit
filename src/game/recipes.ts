@@ -30,12 +30,21 @@ export const RECIPES: Recipe[] = [
   { id: 'metal_hatchet', level: 1, cost: { wood: 100, metal_fragment: 40 } },
   { id: 'metal_pickaxe', level: 1, cost: { wood: 100, metal_fragment: 40 } },
   { id: 'machete', level: 1, cost: { wood: 100, metal_fragment: 40 } },
+  { id: 'knife', level: 1, cost: { wood: 150, metal_fragment: 60 } },
   { id: 'bow', level: 1, cost: { wood: 300, cloth: 300 } },
   { id: 'pistol', level: 1, cost: { wood: 1000, metal_fragment: 1000, cloth: 400 } },
   { id: 'workbench2', level: 1, cost: { wood: 1000, metal_fragment: 1000, scrap: 50 } },
   // ---- tier 2 (workbench 2) ----
+  { id: 'fireaxe', level: 2, cost: { wood: 400, metal_fragment: 250 } },
+  { id: 'ak47', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 400 } },
   { id: 'rifle', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 500 } },
   { id: 'workbench3', level: 2, cost: { wood: 2000, metal_fragment: 2000, scrap: 100 } },
+  // ---- tier 3 (workbench 3) ----
+  { id: 'katana', level: 3, cost: { wood: 300, metal_fragment: 800 } },
+  { id: 'battleaxe', level: 3, cost: { wood: 400, metal_fragment: 600 } },
+  { id: 'sledge', level: 3, cost: { wood: 300, metal_fragment: 700 } },
+  { id: 'suomi', level: 3, cost: { wood: 1800, metal_fragment: 1800, scrap: 60 } },
+  { id: 'luger', level: 3, cost: { wood: 600, metal_fragment: 900, scrap: 30 } },
   // ---- furnace ----
   { id: 'metal_fragment', level: 0, cost: { metal_ore: 1 }, smelt: true },
   { id: 'sulfur', level: 0, cost: { sulfur_ore: 1 }, smelt: true },

@@ -45,6 +45,9 @@ export const GLB_NAMES = [
   'ammo_box_sk', 'combat_knife',
   // Realistic firearms (CC0 Guns & Explosives pack), real-world scale.
   'pistol', 'rifle', 'sniper', 'shotgun',
+  'ak47', 'suomi', 'luger',
+  // Melee weapons (CC0 Melee Weapons Pack), held grip-first like the guns.
+  'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
 ] as const;
 export type GlbName = (typeof GLB_NAMES)[number];
 
@@ -92,7 +95,26 @@ const GLB_PART_FIX: Partial<Record<GlbName, Record<string, [number, number, numb
   pistol: { Magazine: [0, 0, -0.085] },
 };
 
-const GUNS: ReadonlySet<string> = new Set(['pistol', 'rifle', 'sniper', 'shotgun']);
+/** Whole-model yaw (radians) applied before normalization. The Luger ships
+ *  barrel-toward +z, so it is turned to face -z like every other holdable. */
+const GLB_ROT: Partial<Record<GlbName, number>> = { luger: Math.PI };
+
+/** Extra z shift after grip normalization: moves the origin from the rear
+ *  extreme (stock butt) forward to the actual pistol grip. Unused today;
+ *  kept for models whose stock swallows the view. */
+const GLB_GRIP: Partial<Record<GlbName, number>> = {};
+
+const GUNS: ReadonlySet<string> = new Set([
+  'pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger',
+]);
+
+/** Held melee weapons share the gun grip origin (handle at 0, blade -z). */
+export const HELD_MELEE: ReadonlySet<string> = new Set([
+  'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
+]);
+
+/** Models normalized with the grip at the origin and the business end -z. */
+const GRIP: ReadonlySet<string> = new Set([...GUNS, ...HELD_MELEE]);
 const KENNEY: ReadonlySet<string> = new Set(Object.keys(GLB_PATH));
 const isTree = (n: string): boolean =>
   /^(commontree|pinetree|birchtree|willow)_/.test(n);
@@ -402,13 +424,16 @@ function processGlb(
   const merged = mergeGeometries(parts)!;
   for (const p of parts) p.dispose();
 
+  const yaw = GLB_ROT[name];
+  if (yaw) merged.rotateY(yaw);
+
   const s = GLB_SCALE[name] ?? 1;
   if (s !== 1) merged.scale(s, s, s);
   merged.computeBoundingBox();
   const bb = merged.boundingBox!;
-  if (GUNS.has(name)) {
-    // Rear-bottom of the grip at the origin, barrel along -z.
-    merged.translate(0, -bb.min.y, -bb.max.z);
+  if (GRIP.has(name)) {
+    // Rear-bottom of the grip at the origin, barrel/blade along -z.
+    merged.translate(0, -bb.min.y, -bb.max.z + (GLB_GRIP[name] ?? 0));
   } else {
     merged.translate(
       -(bb.min.x + bb.max.x) / 2,
