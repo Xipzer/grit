@@ -396,6 +396,45 @@ const findFlat = () => {
     })();
   `);
 
+  // Hatchet/pickaxe forward orientation (review blocker 6): the shared -1.57
+  // roll in TOOL_POSE is only correct if all four variants share the same
+  // local frame (head offset +X from the handle). Measure the tool-local +X
+  // axis (hatchet cutting edge / pickaxe spike) in CAMERA space at rest and
+  // require its horizontal projection to point along the view axis
+  // (dot > 0.9). A wrong local frame swings the head across the body and the
+  // horizontal dot collapses (~0.1 at roll 0, <=0.69 at neighbouring rolls),
+  // so this catches a per-variant frame mismatch the manual probe used to.
+  await run('tools: hatchet/pickaxe striking face points forward at rest (roll -1.57)', `
+    const headDir = () => {
+      const held = g.character.held;
+      held.updateWorldMatrix(true, false);
+      const x = new T.Vector3(1, 0, 0).applyQuaternion(held.getWorldQuaternion(new T.Quaternion()));
+      const camQ = new T.Quaternion();
+      g.camera.getWorldQuaternion(camQ);
+      const cam = x.applyQuaternion(camQ.invert());
+      const right = cam.x, up = cam.y, forward = -cam.z;
+      return { right: +right.toFixed(3), up: +up.toFixed(3), forward: +forward.toFixed(3),
+        horizFwd: +(forward / Math.hypot(right, forward)).toFixed(3) };
+    };
+    const settle = () => {
+      const ch = g.character;
+      ch.swayX = 0; ch.swayY = 0; ch.swayVX = 0; ch.swayVY = 0;
+      steps(30);
+      ch.swayX = 0; ch.swayY = 0; ch.swayVX = 0; ch.swayVY = 0;
+    };
+    const TOOLS = ['stone_hatchet', 'metal_hatchet', 'stone_pickaxe', 'metal_pickaxe'];
+    const dirs = {};
+    let ok = true;
+    for (const id of TOOLS) {
+      arm(id);
+      settle();
+      const d = headDir();
+      dirs[id] = d;
+      if (d.horizFwd <= 0.9) ok = false;
+    }
+    return { ok, dirs };
+  `);
+
   // --------------------------------------------------------------- ADS test
   await run('ADS: FOV 75 -> 60 (pistol 1.25x) -> 75 on release', `
     arm('pistol', ['ammo_9', 16]);
