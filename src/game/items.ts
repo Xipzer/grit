@@ -214,7 +214,7 @@ export const ITEMS: Record<string, ItemDef> = {
   sledge: I({
     id: 'sledge', name: 'Sledgehammer', icon: '🔨', max: 1, kind: 'weapon', rarity: 'epic', damage: 28,
     desc: 'Workbench 3. Slowest swing, biggest hit.',
-    weapon: { kind: 'melee', swingTime: 0.85, reach: 2.1, contactTime: 0.58 },
+    weapon: { kind: 'melee', swingTime: 0.85, reach: 2.1, contactTime: 0.52 },
   }),
 
   // ---- gun tiers (CC0 Guns & Explosives pack) ----

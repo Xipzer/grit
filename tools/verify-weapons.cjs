@@ -435,6 +435,48 @@ const findFlat = () => {
     return { ok, dirs };
   `);
 
+  // Contact-frame silhouettes (review high 8): at the strike beat the katana
+  // blade must cut HORIZONTAL (level across the crosshair, not a diagonal) and
+  // the pickaxe spike must strike in the SAGITTAL plane (forward, less lateral
+  // than the hatchet chop). Measured in camera space at the contact keyframe.
+  await run('melee: contact-frame silhouettes (katana level, pickaxe sagittal)', `
+    const settle = () => {
+      const ch = g.character;
+      ch.swayX = 0; ch.swayY = 0; ch.swayVX = 0; ch.swayVY = 0;
+      steps(30);
+      ch.swayX = 0; ch.swayY = 0; ch.swayVX = 0; ch.swayVY = 0;
+    };
+    // A tool-local axis (lx,ly,lz) expressed in camera space.
+    const camDir = (lx, ly, lz) => {
+      const held = g.character.held;
+      held.updateWorldMatrix(true, false);
+      const q = held.getWorldQuaternion(new T.Quaternion());
+      const v = new T.Vector3(lx, ly, lz).applyQuaternion(q);
+      const camQ = new T.Quaternion();
+      g.camera.getWorldQuaternion(camQ);
+      const cam = v.applyQuaternion(camQ.invert());
+      const right = cam.x, up = cam.y, forward = -cam.z;
+      return { right: +right.toFixed(3), up: +up.toFixed(3), forward: +forward.toFixed(3),
+        angle: +(Math.atan2(up, Math.hypot(right, forward)) * 180 / Math.PI).toFixed(1),
+        horizFwd: +(forward / Math.hypot(right, forward)).toFixed(3) };
+    };
+    const atContact = (id) => {
+      arm(id);
+      settle();
+      const ct = g.weapon.stats.contactTime;
+      g.weapon.swingT = ct; steps(1);
+      return ct;
+    };
+    // Katana blade runs along local -Z (grip-origin GLB, points forward).
+    const kct = atContact('katana');
+    const kat = camDir(0, 0, -1);
+    // Pickaxe spike runs along local +X (head offset +X from the handle).
+    const pct = atContact('stone_pickaxe');
+    const pik = camDir(1, 0, 0);
+    return { ok: Math.abs(kat.angle) < 10 && pik.horizFwd > 0.9,
+      katana: { contact: kct, blade: kat }, pickaxe: { contact: pct, spike: pik } };
+  `);
+
   // --------------------------------------------------------------- ADS test
   await run('ADS: FOV 75 -> 60 (pistol 1.25x) -> 75 on release', `
     arm('pistol', ['ammo_9', 16]);

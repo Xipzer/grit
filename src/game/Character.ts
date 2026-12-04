@@ -218,10 +218,11 @@ const TOOL_POSE: Record<string, HeldPose> = {
  *   - CHOPS (hatchets/fireaxe/battleaxe): overhead, the head winds up high,
  *     strikes down with the handle near-vertical at an EARLY contact, then
  *     recoils up/right and clears the centre.
- *   - PICKS: the axe rig with reduced pitch; the spike leads a more lateral
- *     arc.
- *   - SLASHES (katana/machete): a low diagonal inward sweep — the blade
- *     crosses the crosshair, no overhead arc, quick recovery.
+ *   - PICKS: the axe rig with reduced pitch; the spike strikes in the
+ *     sagittal (front-back) plane — LESS lateral than the hatchet chop.
+ *   - SLASHES: the blade crosses the crosshair, no overhead arc, quick
+ *     recovery. Katana cuts HORIZONTAL (arm pitches down to level the blade);
+ *     the machete keeps a downward diagonal.
  *   - STAB (knife): a short forward jab along the view axis (ext channel).
  *   - THRUST (spear): a forward lunge along the view axis — near-level arm,
  *     the ext channel drives the whole arm + spear into the target.
@@ -238,12 +239,17 @@ const MELEE_ARC: Record<string, MeleeArc> = {
   metal_hatchet: { contact: 2, keys: [[0, 0, 0], [0.25, 0.3, -0.08], [0.45, -0.4, 0.25], [0.7, 0.1, -0.2], [1, 0, 0]] },
   fireaxe: { contact: 2, keys: [[0, 0, 0], [0.24, 0.35, -0.1], [0.46, -0.45, 0.3], [0.72, 0.12, -0.25], [1, 0, 0]] },
   battleaxe: { contact: 2, keys: [[0, 0, 0], [0.26, 0.4, -0.12], [0.5, -0.5, 0.32], [0.75, 0.14, -0.28], [1, 0, 0]] },
-  // Picks: the axe rig with reduced pitch; the spike leads a more lateral arc.
-  stone_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.4], [0.72, 0.08, -0.22], [1, 0, 0]] },
-  metal_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.4], [0.72, 0.08, -0.22], [1, 0, 0]] },
-  // Slashes: a low diagonal inward sweep — the blade crosses the crosshair,
-  // no overhead arc, quick recovery.
-  katana: { contact: 2, keys: [[0, 0, 0], [0.22, 0.26, -0.1], [0.48, -0.35, 0.35], [0.7, 0.08, -0.18], [1, 0, 0]] },
+  // Picks: the axe rig with reduced pitch; the spike strikes in the sagittal
+  // (front-back) plane, so it is LESS lateral than the hatchet chop (z 0.15
+  // vs 0.25) — a forward punch, not a lateral sweep (review high 8).
+  stone_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.15], [0.72, 0.08, -0.22], [1, 0, 0]] },
+  metal_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.15], [0.72, 0.08, -0.22], [1, 0, 0]] },
+  // Slashes: the blade crosses the crosshair, no overhead arc, quick recovery.
+  // Katana: a HORIZONTAL cut — the arm pitches DOWN at contact (x -0.4) to
+  // cancel the TOOL_POSE up-tilt, so the blade crosses the crosshair level
+  // (probed 4 deg, was 21 deg diagonal); wide z sweep, distinct from the
+  // machete's downward diagonal (review high 8).
+  katana: { contact: 2, keys: [[0, 0, 0], [0.22, 0.18, -0.18], [0.48, -0.4, 0.45], [0.7, 0.1, -0.22], [1, 0, 0]] },
   machete: { contact: 2, keys: [[0, 0, 0], [0.2, 0.22, -0.09], [0.46, -0.32, 0.33], [0.68, 0.07, -0.16], [1, 0, 0]] },
   // Stab: a short forward jab — the blade leads along the view axis (ext
   // channel), only a slight diagonal, quick retract (review blocker 2).
@@ -254,7 +260,10 @@ const MELEE_ARC: Record<string, MeleeArc> = {
   spear: { contact: 2, keys: [[0, 0, 0, 0], [0.18, 0.1, -0.02, 0.03], [0.42, -0.05, 0.03, 0.3], [0.6, 0.0, 0, 0.1], [1, 0, 0, 0]] },
   // Smashes: a heavy overhead with a big windup and a slow return.
   rock: { contact: 2, keys: [[0, 0, 0], [0.3, 0.42, -0.12], [0.55, -0.52, 0.35], [0.78, 0.16, -0.3], [1, 0, 0]] },
-  sledge: { contact: 2, keys: [[0, 0, 0], [0.32, 0.05, -0.05], [0.58, -0.5, 0.35], [0.8, 0.1, -0.1], [1, 0, 0]] },
+  // Sledge: heavy overhead, but the contact beat is pulled EARLIER (0.52,
+  // was 0.58) toward the ~40% guidance — the long windup is kept, the strike
+  // just lands sooner (review high 8).
+  sledge: { contact: 2, keys: [[0, 0, 0], [0.3, 0.05, -0.05], [0.52, -0.5, 0.35], [0.78, 0.1, -0.1], [1, 0, 0]] },
 };
 /** Fallback arc for a melee weapon without an entry: the old shared swing,
  *  expressed as keyframes (peak at t=0.5). */
