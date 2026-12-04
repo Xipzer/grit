@@ -372,7 +372,8 @@ const findCreature = (opts) => {
     }
     const hp0 = ref.hp;
     mdown(0);
-    // 0.55 s swing; hit registers at swingT crossing 0.5. The target lunges
+    // 0.55 s swing; hit registers on the weapon's contact beat (swingT crossing
+    // contactTime, 0.45 for the stone hatchet). The target lunges
     // toward the player's FEET (below the eye) during the swing, so freeze its
     // position and re-park neighbors every frame; keep the crosshair on it.
     const home = { x: ref.x, z: ref.z };

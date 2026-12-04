@@ -47,6 +47,10 @@ export interface WeaponStats {
   swingTime?: number;
   /** Melee: reach for creature hits (m). */
   reach?: number;
+  /** Melee: fraction of the swing (0..1) at which the tool makes contact —
+   *  the hit registers here, and the viewmodel arc strikes on the same beat.
+   *  Defaults to 0.5 (mid-swing) when unset. */
+  contactTime?: number;
   /** Bow: seconds to full draw. */
   drawTime?: number;
   /** Bow: ammo item id. */
@@ -110,37 +114,37 @@ export const ITEMS: Record<string, ItemDef> = {
   rock: I({
     id: 'rock', name: 'Rock', icon: '👊', max: 1, kind: 'tool', rarity: 'common', damage: 3,
     desc: 'Your spawn kit. Slow at everything, but it is there.',
-    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.8 },
+    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.8, contactTime: 0.55 },
     harvest: { tree_oak: 1, tree_pine: 1, stump: 1, stone: 0.8, metal: 0.5, sulfur: 0.5, boulder: 0.6, hemp: 1, bush: 1, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   stone_hatchet: I({
     id: 'stone_hatchet', name: 'Stone Hatchet', icon: '🪓', max: 1, kind: 'tool', rarity: 'common', damage: 8,
     desc: 'Fast on wood. 200 wood + 100 stone.',
-    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.0 },
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.0, contactTime: 0.45 },
     harvest: { tree_oak: 3, tree_pine: 3, stump: 3, stone: 1, hemp: 2, bush: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   metal_hatchet: I({
     id: 'metal_hatchet', name: 'Metal Hatchet', icon: '🪓', max: 1, kind: 'tool', rarity: 'uncommon', damage: 12,
     desc: 'The best wood tool. Workbench 1.',
-    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.0 },
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.0, contactTime: 0.45 },
     harvest: { tree_oak: 5, tree_pine: 5, stump: 5, stone: 1, hemp: 2, bush: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   stone_pickaxe: I({
     id: 'stone_pickaxe', name: 'Stone Pickaxe', icon: '⛏️', max: 1, kind: 'tool', rarity: 'common', damage: 6,
     desc: 'Fast on stone and ore. 200 wood + 100 stone.',
-    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.9 },
+    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.9, contactTime: 0.48 },
     harvest: { stone: 3, metal: 2, sulfur: 2, boulder: 2, tree_oak: 0.5, tree_pine: 0.5, stump: 0.5, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   metal_pickaxe: I({
     id: 'metal_pickaxe', name: 'Metal Pickaxe', icon: '⛏️', max: 1, kind: 'tool', rarity: 'uncommon', damage: 10,
     desc: 'The best mining tool. Workbench 1.',
-    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.9 },
+    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.9, contactTime: 0.48 },
     harvest: { stone: 5, metal: 4, sulfur: 4, boulder: 4, tree_oak: 0.5, tree_pine: 0.5, stump: 0.5, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   machete: I({
     id: 'machete', name: 'Machete', icon: '🔪', max: 1, kind: 'tool', rarity: 'uncommon', damage: 9,
     desc: 'Fast on plants. Workbench 1.',
-    weapon: { kind: 'melee', swingTime: 0.45, reach: 2.0 },
+    weapon: { kind: 'melee', swingTime: 0.45, reach: 2.0, contactTime: 0.46 },
     harvest: { hemp: 4, bush: 4, tree_oak: 2, tree_pine: 2, stump: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
 
@@ -148,7 +152,7 @@ export const ITEMS: Record<string, ItemDef> = {
   spear: I({
     id: 'spear', name: 'Spear', icon: '🗡️', max: 1, kind: 'weapon', rarity: 'common', damage: 10,
     desc: '300 wood. Melee: swings, harvests, stabs.',
-    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.2 },
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.2, contactTime: 0.42 },
     harvest: { tree_oak: 2, tree_pine: 2, stump: 2, bush: 2, hemp: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   bow: I({
@@ -181,28 +185,28 @@ export const ITEMS: Record<string, ItemDef> = {
   knife: I({
     id: 'knife', name: 'Combat Knife', icon: '🔪', max: 1, kind: 'weapon', rarity: 'common', damage: 8,
     desc: 'Workbench 1. Fast swing, short reach.',
-    weapon: { kind: 'melee', swingTime: 0.38, reach: 1.7 },
+    weapon: { kind: 'melee', swingTime: 0.38, reach: 1.7, contactTime: 0.42 },
   }),
   fireaxe: I({
     id: 'fireaxe', name: 'Fire Axe', icon: '🪓', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 15,
     desc: 'Workbench 2. Heavy swing, fells trees.',
-    weapon: { kind: 'melee', swingTime: 0.62, reach: 2.1 },
+    weapon: { kind: 'melee', swingTime: 0.62, reach: 2.1, contactTime: 0.46 },
     harvest: { tree_oak: 3, tree_pine: 3, stump: 3, bush: 2, hemp: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   katana: I({
     id: 'katana', name: 'Katana', icon: '⚔️', max: 1, kind: 'weapon', rarity: 'rare', damage: 20,
     desc: 'Workbench 3. Fast swing, long reach.',
-    weapon: { kind: 'melee', swingTime: 0.45, reach: 2.2 },
+    weapon: { kind: 'melee', swingTime: 0.45, reach: 2.2, contactTime: 0.48 },
   }),
   battleaxe: I({
     id: 'battleaxe', name: 'Battle Axe', icon: '🪓', max: 1, kind: 'weapon', rarity: 'epic', damage: 24,
     desc: 'Workbench 3. Two-handed, brutal.',
-    weapon: { kind: 'melee', swingTime: 0.75, reach: 2.3 },
+    weapon: { kind: 'melee', swingTime: 0.75, reach: 2.3, contactTime: 0.5 },
   }),
   sledge: I({
     id: 'sledge', name: 'Sledgehammer', icon: '🔨', max: 1, kind: 'weapon', rarity: 'epic', damage: 28,
     desc: 'Workbench 3. Slowest swing, biggest hit.',
-    weapon: { kind: 'melee', swingTime: 0.85, reach: 2.1 },
+    weapon: { kind: 'melee', swingTime: 0.85, reach: 2.1, contactTime: 0.58 },
   }),
 
   // ---- gun tiers (CC0 Guns & Explosives pack) ----

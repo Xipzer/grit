@@ -122,6 +122,15 @@ export class Weapon {
   get reach(): number {
     return this.stats?.kind === 'melee' ? (this.stats.reach ?? 2) : 0;
   }
+  /** Melee: fraction of the swing (0..1) at which the tool makes contact. The
+   *  creature hit registers on this beat and the viewmodel arc strikes on the
+   *  same one, so the blow lands exactly as the tool reaches the crosshair.
+   *  0.5 (mid-swing) when unset. */
+  get contactTime(): number {
+    if (this.stats?.kind !== 'melee') return 0.5;
+    const c = this.stats.contactTime;
+    return c != null ? Math.max(0.05, Math.min(0.95, c)) : 0.5;
+  }
   /** ADS zoom factor (1 for non-guns). */
   get zoom(): number {
     return this.stats?.kind === 'gun' ? (this.stats.zoom ?? 1) : 1;

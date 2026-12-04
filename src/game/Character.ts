@@ -62,6 +62,23 @@ function meleeArcRot(arc: MeleeArc, t: number): { x: number; z: number } {
   return { x: last[1], z: last[2] };
 }
 
+/** Return a copy of `arc` whose contact keyframe lands exactly at
+ *  `contactTime` (clamped between its neighbours so the keyframes stay
+ *  ordered). This keeps the on-screen strike and the creature-hit beat on the
+ *  same frame, with the weapon's contactTime (items.ts) as the single source
+ *  of truth. Returns the original arc unchanged when already aligned. */
+function arcAtContact(arc: MeleeArc, contactTime: number): MeleeArc {
+  const k = arc.keys;
+  const ci = arc.contact;
+  const lo = ci > 0 ? k[ci - 1][0] : 0;
+  const hi = ci < k.length - 1 ? k[ci + 1][0] : 1;
+  const t = Math.max(lo, Math.min(hi, contactTime));
+  if (Math.abs(t - k[ci][0]) < 1e-6) return arc;
+  const keys = k.slice();
+  keys[ci] = [t, k[ci][1], k[ci][2]];
+  return { keys, contact: ci };
+}
+
 const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger']);
 
 /** Tier guns borrow the arms template's clips for their weapon class. */
@@ -1122,8 +1139,13 @@ export class Character {
     } else if (w && w.swingT > 0 && w.kind === 'melee') {
       // One-shot melee swing (whiff or creature hit): a per-weapon arc
       // (MELEE_ARC) so chops, slashes, thrusts and smashes read as distinct
-      // silhouettes — fast travel into an early contact, slow recovery.
-      const rot = meleeArcRot(MELEE_ARC[w.id] ?? DEFAULT_MELEE_ARC, w.swingT);
+      // silhouettes — fast travel into an early contact, slow recovery. The
+      // contact keyframe is pinned to the weapon's contactTime so the strike
+      // lands on the same beat the creature hit registers (Interact.tickMelee).
+      const rot = meleeArcRot(
+        arcAtContact(MELEE_ARC[w.id] ?? DEFAULT_MELEE_ARC, w.contactTime),
+        w.swingT,
+      );
       this.rightArm.rotation.x = rot.x;
       this.rightArm.rotation.z = rot.z;
     } else if (w && w.id === 'bow' && w.drawT > 0) {

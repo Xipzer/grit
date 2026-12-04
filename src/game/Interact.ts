@@ -201,15 +201,17 @@ export class Interact {
   }
 
   /**
-   * Melee weapons and tools swing at creatures: the hit registers at the
-   * swing midpoint (swingT crossing 0.5) if the crosshair is on a creature
-   * within reach. Guns/bows go through the projectile system instead.
+   * Melee weapons and tools swing at creatures: the hit registers on the
+   * weapon's contact beat (swingT crossing `contactTime`, the same fraction
+   * the viewmodel arc strikes at) if the crosshair is on a creature within
+   * reach. Guns/bows go through the projectile system instead.
    */
   private tickMelee(): void {
     const w = this.weapon;
     if (w && w.kind === 'melee') {
       const s = w.swingT;
-      if (this.prevSwing < 0.5 && s >= 0.5) {
+      const contact = w.contactTime;
+      if (this.prevSwing < contact && s >= contact) {
         const h = this.hit;
         if (h?.kind === 'creature' && h.creature) {
           const c = h.creature;
