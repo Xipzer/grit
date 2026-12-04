@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildItemMesh } from './Tools';
+import type { Weapon } from './Weapon';
 
 /**
  * First-person character: tactical arms + held item, positioned CoD/Battlefield
@@ -91,7 +92,8 @@ const GUN_POSE: Record<string, GunPose> = {
   },
 };
 
-/** Tool grip offsets (item-local, origin at handle butt, handle along -z). */
+/** Tool grip offsets (item-local, origin at handle butt, handle along -z).
+ *  The bow's origin is already on the grip, so its offset is 0. */
 const TOOL_GRIP: Record<string, number> = {
   stone_hatchet: 0.1,
   metal_hatchet: 0.1,
@@ -99,7 +101,17 @@ const TOOL_GRIP: Record<string, number> = {
   metal_pickaxe: 0.12,
   machete: 0.11,
   spear: 0.3,
+  bow: 0,
   rock: 0.05,
+};
+
+/** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
+ *  along -z from the grip origin, so the muzzle is a fixed distance down -z. */
+const MUZZLE_LOCAL: Record<string, [number, number, number]> = {
+  pistol: [0, 0.01, -0.175],
+  rifle: [0, 0.02, -0.86],
+  sniper: [0, 0.03, -1.12],
+  shotgun: [0, 0.03, -1.22],
 };
 
 /** Shoulders sit below the bottom of the frame so only forearms show. */
@@ -194,6 +206,10 @@ function buildHand(side: 1 | -1, axis: 'vertical' | 'horizontal'): THREE.Group {
 
 export class Character {
   readonly group = new THREE.Group();
+  /** Viewmodel animation node: guns (with hands) are children of the rig so
+   *  recoil / reload / ADS / sway move the weapon as a unit. Tools stay
+   *  children of the right arm so the harvest swing carries them. */
+  readonly rig = new THREE.Group();
 
   private rightArm: THREE.Group;
   private leftArm: THREE.Group;
@@ -202,9 +218,13 @@ export class Character {
   private held: THREE.Object3D | null = null;
   private heldId: string | null = null;
   private heldIsGun = false;
+  /** Camera-space shift that centres the muzzle on the crosshair (ADS). */
+  private adsShift = new THREE.Vector3();
   private swing = 0; // 0..1 harvest swing phase
   private bobT = 0;
   private thin: number;
+  private v1 = new THREE.Vector3();
+  private v2 = new THREE.Vector3();
 
   constructor(gender: 'm' | 'f') {
     this.thin = gender === 'f' ? 0.82 : 1;
@@ -214,7 +234,7 @@ export class Character {
     this.leftArm.position.copy(SHOULDER_L);
     this.rightArm.add(this.limbsR);
     this.leftArm.add(this.limbsL);
-    this.group.add(this.rightArm, this.leftArm);
+    this.group.add(this.rig, this.rightArm, this.leftArm);
     this.rebuildArms();
   }
 
@@ -320,6 +340,10 @@ export class Character {
       this.held = null;
     }
     this.heldIsGun = false;
+    this.adsShift.set(0, 0, 0);
+    // Reset the rig so a swap never inherits recoil/reload offsets.
+    this.rig.position.set(0, 0, 0);
+    this.rig.rotation.set(0, 0, 0);
     if (id) {
       const m = buildItemMesh(id);
       if (m) {
@@ -344,7 +368,16 @@ export class Character {
             handL.scale.setScalar(handScale);
             m.add(handL);
           }
-          this.group.add(m);
+          this.rig.add(m);
+          // ADS target: the camera-space muzzle position, so the rig shift
+          // (-x, -y) centres the muzzle on the crosshair when ads = 1.
+          const q = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
+          );
+          const ml = MUZZLE_LOCAL[id] ?? [0, 0, -0.5];
+          this.v1.set(ml[0], ml[1], ml[2]).multiplyScalar(pose.scale).applyQuaternion(q);
+          this.v2.set(pose.pos[0], pose.pos[1], pose.pos[2]).add(this.v1);
+          this.adsShift.set(-this.v2.x, -this.v2.y, 0);
         } else {
           // Tool/rock: held in the right hand, a child of the right arm so
           // the harvest swing carries it. The grip point (gripZ ahead of
@@ -367,20 +400,120 @@ export class Character {
   }
 
   /**
-   * Animate: walk bob + harvest swing.
-   * @param harvesting true while the player is actively chopping/mining.
+   * World-space muzzle position (guns) — the projectile origin.
+   * The caller must have updated the camera's matrix world first.
    */
-  update(dt: number, moving: boolean, harvesting: boolean): void {
+  muzzleWorld(out: THREE.Vector3): boolean {
+    if (!this.heldIsGun || !this.held || !this.heldId) return false;
+    const ml = MUZZLE_LOCAL[this.heldId];
+    if (!ml) return false;
+    this.held.updateWorldMatrix(true, false);
+    out.set(ml[0], ml[1], ml[2]).applyMatrix4(this.held.matrixWorld);
+    return true;
+  }
+
+  /**
+   * World-space bow nock position (the arrow origin while drawing).
+   * The nock rests on the string and is pulled back toward the face.
+   */
+  bowNockWorld(out: THREE.Vector3, draw: number): boolean {
+    if (this.heldId !== 'bow' || !this.held) return false;
+    const ud = this.held.userData;
+    if (!ud.bow) return false;
+    this.held.updateWorldMatrix(true, false);
+    out.copy(ud.nockRest as THREE.Vector3).lerp(ud.nockDraw as THREE.Vector3, draw);
+    out.applyMatrix4(this.held.matrixWorld);
+    return true;
+  }
+
+  /**
+   * Animate: walk bob, harvest swing, and weapon viewmodel motion
+   * (recoil kick, reload dip, ADS blend, sway, bow draw, melee swing).
+   * @param harvesting true while the player is actively chopping/mining.
+   * @param weapon the held weapon's state machine (null for tools/food).
+   */
+  update(dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null): void {
+    const w = weapon && weapon.id === this.heldId ? weapon : null;
+
+    // ---- viewmodel rig: recoil + reload dip + ADS + sway ----------------
+    if (this.heldIsGun && w) {
+      const dip = Math.sin(w.reloadPhase * Math.PI);
+      this.rig.position.set(
+        w.ads * this.adsShift.x,
+        w.ads * this.adsShift.y - dip * 0.14,
+        w.recoil * 0.055,
+      );
+      this.rig.rotation.set(
+        w.recoil * 0.1 + dip * 0.18,
+        0,
+        dip * 0.3,
+      );
+      w.sway(this.v1);
+      this.rig.position.x += this.v1.x;
+      this.rig.position.y += this.v1.y;
+    } else {
+      this.rig.position.multiplyScalar(0.8);
+      this.rig.rotation.x *= 0.8;
+      this.rig.rotation.z *= 0.8;
+    }
+
+    // Arms follow the rig with a lag so the hands stay near the grips.
+    const follow = 0.7;
+    this.rightArm.position.set(
+      SHOULDER_R.x + this.rig.position.x * follow,
+      SHOULDER_R.y + this.rig.position.y * follow,
+      SHOULDER_R.z + this.rig.position.z * follow,
+    );
+    this.leftArm.position.set(
+      SHOULDER_L.x + this.rig.position.x * follow,
+      SHOULDER_L.y + this.rig.position.y * follow,
+      SHOULDER_L.z + this.rig.position.z * follow,
+    );
+
+    // ---- right arm: harvest swing / melee whiff / bow draw pull ----------
     if (harvesting && !this.heldIsGun) {
+      // Continuous time-based harvest swing (pacing unchanged).
       this.swing += dt * 2.2;
       const s = Math.sin(this.swing * Math.PI);
       this.rightArm.rotation.x = -0.9 * s;
       this.rightArm.rotation.z = 0.25 * s;
+    } else if (w && w.swingT > 0 && w.id === 'spear') {
+      // Punchy one-shot melee swing (whiff or creature hit).
+      const s = Math.sin(w.swingT * Math.PI);
+      this.rightArm.rotation.x = -1.15 * s;
+      this.rightArm.rotation.z = 0.35 * s;
+    } else if (w && w.id === 'bow' && w.drawT > 0) {
+      // Draw: the arm pulls the string back slightly.
+      this.rightArm.rotation.x = -0.12 * w.drawT;
+      this.rightArm.rotation.z = 0;
     } else {
       this.rightArm.rotation.x *= 0.85;
       this.rightArm.rotation.z *= 0.85;
     }
 
+    // ---- bow string + nocked arrow (local to the bow mesh) ---------------
+    if (this.heldId === 'bow' && this.held) {
+      const ud = this.held.userData;
+      if (ud.bow) {
+        const draw = w?.drawT ?? 0;
+        const tips = ud.tips as THREE.Vector3[];
+        const nock = this.v2
+          .copy(ud.nockRest as THREE.Vector3)
+          .lerp(ud.nockDraw as THREE.Vector3, draw);
+        const pos = (ud.string as THREE.Line).geometry.getAttribute(
+          'position',
+        ) as THREE.BufferAttribute;
+        pos.setXYZ(0, tips[0].x, tips[0].y, tips[0].z);
+        pos.setXYZ(1, nock.x, nock.y, nock.z);
+        pos.setXYZ(2, tips[1].x, tips[1].y, tips[1].z);
+        pos.needsUpdate = true;
+        const arrow = ud.arrow as THREE.Group;
+        arrow.visible = draw > 0.02;
+        arrow.position.copy(nock);
+      }
+    }
+
+    // ---- walk bob + idle breathing ---------------------------------------
     if (moving) this.bobT += dt * 7;
     const bob = moving ? Math.sin(this.bobT) * 0.012 : 0;
     this.group.position.y = bob;

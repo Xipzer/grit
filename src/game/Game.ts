@@ -15,6 +15,8 @@ import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
 import { setGunProtos } from './Tools';
+import { Weapon } from './Weapon';
+import { Projectiles } from './Projectiles';
 import { buildSandboxDisplay } from './Sandbox';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
@@ -79,6 +81,8 @@ export class Game {
   readonly sandbox: boolean;
   readonly character: Character;
   readonly interact: Interact;
+  readonly weapon: Weapon;
+  readonly projectiles: Projectiles;
   readonly hud: Hud;
   readonly menus: Menus;
   readonly particles: Particles;
@@ -341,6 +345,48 @@ export class Game {
       this.syncPointer();
     };
 
+    // Weapon state machine + pooled projectiles. Ammo is owned by the
+    // inventory; the weapon borrows it through getAmmo/spendAmmo so a
+    // future server can take authority over it.
+    this.weapon = new Weapon();
+    this.projectiles = new Projectiles(this.world, this.scene);
+    this.weapon.getAmmo = () => {
+      const id = this.weapon.ammoId();
+      return id ? this.inventory.count(id) : 0;
+    };
+    this.weapon.spendAmmo = (n) => {
+      const id = this.weapon.ammoId();
+      if (id) this.inventory.remove(id, n);
+    };
+    this.weapon.muzzleWorld = (out) =>
+      this.weapon.id === 'bow'
+        ? this.character.bowNockWorld(out, this.weapon.drawT)
+        : this.character.muzzleWorld(out);
+    this.weapon.viewDir = (out) => {
+      this.input.viewDirection(out);
+      return out;
+    };
+    this.weapon.onShot = (shots) => {
+      for (const s of shots) this.projectiles.fire(s);
+      this.audio.gunshot(this.weapon.id);
+      this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
+    };
+    this.weapon.onDryClick = () => this.audio.emptyClick();
+    this.weapon.onReloadStart = () => this.audio.reload();
+    this.weapon.onBowRelease = () => this.audio.bowRelease();
+    this.weapon.onBowDrawStart = () => this.audio.bowDraw();
+    this.weapon.onSwing = () => this.audio.swingWhoosh();
+    this.projectiles.onImpact = (hit, shot) => {
+      if (hit.obj) {
+        this.interact.damageObject(hit.obj, shot.damage, hit.x, hit.y, hit.z);
+      } else if (hit.placed) {
+        this.interact.damagePlaced(hit.placed, shot.damage, hit.x, hit.y, hit.z);
+      } else {
+        this.particles.burst(hit.x, hit.y, hit.z, 'dust');
+      }
+    };
+    this.weapon.set(this.inventory.selectedId());
+
     // Browsers block audio before a user gesture: start the engine on the
     // first click (the "click to resume" overlay) or pointer-lock acquire.
     const startAudio = (): void => {
@@ -357,6 +403,7 @@ export class Game {
     this.inventory.onChange = () => {
       this.hud.renderHotbar(this.inventory);
       this.character.setHeld(this.inventory.selectedId());
+      this.weapon.set(this.inventory.selectedId());
       this.updateTorch();
       if (this.menus.open) this.menus.refresh();
     };
@@ -409,7 +456,7 @@ export class Game {
       if (!this.input.locked) return;
       if (e.code === 'KeyF') this.player.flying = !this.player.flying;
       if (e.code === 'KeyE') this.interact.interact();
-      if (e.code === 'KeyR') this.interact.drink();
+      // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
       const m = /^Digit([1-6])$/.exec(e.code);
       if (m) {
         this.inventory.setSelected(parseInt(m[1], 10) - 1);
@@ -477,7 +524,7 @@ export class Game {
       // resources
       ['wood', 500], ['stone', 500], ['metal_ore', 200], ['metal_fragment', 200],
       ['scrap', 100], ['cloth', 200], ['sulfur_ore', 100], ['sulfur', 100],
-      ['ammo_9', 500], ['ammo_556', 500], ['ammo_12', 500],
+      ['ammo_9', 500], ['ammo_556', 500], ['ammo_12', 500], ['arrow', 100],
       // buildings
       ['campfire', 5], ['workbench1', 3], ['workbench2', 3], ['workbench3', 3],
       ['furnace', 5], ['foundation', 50], ['wall', 50], ['roof', 50],
@@ -513,6 +560,20 @@ export class Game {
     this.updateRain(dt);
     if (this.weather.lightningEdge) this.audio.thunder();
 
+    // Camera follows the eye. This runs before the weapon update so the
+    // muzzle/nock world transforms see this frame's view.
+    this.player.eyePosition(this.eye);
+    this.camera.position.copy(this.eye);
+    this.camera.rotation.set(this.player.pitch, this.player.yaw, 0);
+    this.camera.updateMatrixWorld(true);
+
+    // ADS: zoom the FOV toward the weapon's zoom factor (75 when idle).
+    const targetFov = 75 / (1 + this.weapon.ads * (this.weapon.zoom - 1));
+    if (Math.abs(this.camera.fov - targetFov) > 0.01) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 14);
+      this.camera.updateProjectionMatrix();
+    }
+
     const playing = this.input.locked && !this.menus.open;
     if (playing) {
       const sprinting =
@@ -527,7 +588,19 @@ export class Game {
         this.inventory.setSelected((((this.inventory.selected + wheel) % n) + n) % n);
       }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
-      this.character.update(dt, moving, this.interact.harvesting);
+      // Weapon: fire / reload / draw / swing + viewmodel state.
+      this.weapon.update(dt, {
+        triggerHeld: this.input.harvestHeld,
+        triggerEdge: this.input.consumeTriggerEdge(),
+        aiming: this.input.aimHeld,
+        moving,
+      });
+      if (this.input.consumeReload()) {
+        if (this.weapon.kind === 'gun') this.weapon.startReload();
+        else this.interact.drink();
+      }
+      this.character.update(dt, moving, this.interact.harvesting, this.weapon);
+      this.projectiles.update(dt);
 
       // Footsteps: accumulate ground distance, fire a biome-appropriate
       // slice every ~2.2 m (louder when sprinting, quiet on snow).
@@ -573,16 +646,12 @@ export class Game {
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
     }
 
-    // Camera follows the eye.
-    this.player.eyePosition(this.eye);
-    this.camera.position.copy(this.eye);
-    this.camera.rotation.set(this.player.pitch, this.player.yaw, 0);
-
     // Water plane follows the player so its edges are never visible.
     this.water.position.x = Math.round(this.player.pos.x);
     this.water.position.z = Math.round(this.player.pos.z);
 
     this.updateChunks();
+    this.hud.updateAmmo(this.weapon);
     this.hud.update(
       dt,
       this.player.pos,

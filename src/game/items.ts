@@ -14,6 +14,45 @@ export type ItemKind = 'resource' | 'tool' | 'weapon' | 'building' | 'consumable
 /** Rust-style rarity ladder: drives toast colour-coding. */
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic';
 
+/**
+ * Full mechanical description of a weapon:
+ *  - 'gun':   magazine + semi/auto fire, pellets (shotgun), reload time
+ *  - 'bow':   draw-and-release, consumes `arrow`
+ *  - 'melee': timed swing (harvest multipliers live in `harvest`)
+ * Damage per hit is `ItemDef.damage`.
+ */
+export interface WeaponStats {
+  kind: 'melee' | 'bow' | 'gun';
+  /** Gun: fires while held (true) vs one shot per click (false). */
+  auto?: boolean;
+  /** Gun: seconds between shots. */
+  fireInterval?: number;
+  /** Gun: rounds per magazine. */
+  magSize?: number;
+  /** Gun: seconds per full reload. */
+  reloadTime?: number;
+  /** Gun: pellets per shot (shotgun). */
+  pellets?: number;
+  /** Half-angle cone spread in radians (reduced while aiming). */
+  spread?: number;
+  /** Projectile speed (m/s). */
+  speed?: number;
+  /** Max range (m). */
+  range?: number;
+  /** Recoil impulse per shot (drives viewmodel kick). */
+  recoil?: number;
+  /** ADS zoom factor (FOV / zoom). */
+  zoom?: number;
+  /** Melee: seconds per swing. */
+  swingTime?: number;
+  /** Melee: reach for creature hits (m). */
+  reach?: number;
+  /** Bow: seconds to full draw. */
+  drawTime?: number;
+  /** Bow: ammo item id. */
+  bowAmmo?: string;
+}
+
 export interface ItemDef {
   id: string;
   name: string;
@@ -26,6 +65,7 @@ export interface ItemDef {
   damage?: number;
   ammo?: string;
   placeable?: string;
+  weapon?: WeaponStats;
 }
 
 /** Options for HUD toasts: kind styling + an item icon with rarity colour. */
@@ -53,6 +93,7 @@ export const ITEMS: Record<string, ItemDef> = {
   ammo_9: I({ id: 'ammo_9', name: '9mm Ammo', icon: '🟤', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Pistol rounds.' }),
   ammo_556: I({ id: 'ammo_556', name: '5.56 Ammo', icon: '🟣', max: 100, kind: 'resource', rarity: 'rare', desc: 'Rifle rounds.' }),
   ammo_12: I({ id: 'ammo_12', name: '12 Gauge Shells', icon: '🟥', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Shotgun shells.' }),
+  arrow: I({ id: 'arrow', name: 'Arrow', icon: '➤', max: 100, kind: 'resource', rarity: 'common', desc: '2 wood + 1 stone. Bow ammo.' }),
 
   // ---- tools ----
   rock: I({
@@ -87,12 +128,37 @@ export const ITEMS: Record<string, ItemDef> = {
   }),
 
   // ---- weapons ----
-  spear: I({ id: 'spear', name: 'Spear', icon: '🗡️', max: 1, kind: 'weapon', rarity: 'common', damage: 10, desc: '300 wood. Melee.' }),
-  bow: I({ id: 'bow', name: 'Bow', icon: '🏹', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 15, desc: 'Workbench 1. Ranged.' }),
-  pistol: I({ id: 'pistol', name: 'Pistol', icon: '🔫', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 14, ammo: 'ammo_9', desc: 'Workbench 1. 9mm.' }),
-  rifle: I({ id: 'rifle', name: 'Rifle', icon: '🎯', max: 1, kind: 'weapon', rarity: 'rare', damage: 22, ammo: 'ammo_556', desc: 'Workbench 2. 5.56.' }),
-  sniper: I({ id: 'sniper', name: 'Sniper Rifle', icon: '🔭', max: 1, kind: 'weapon', rarity: 'epic', damage: 40, ammo: 'ammo_556', desc: 'Workbench 3. Long range.' }),
-  shotgun: I({ id: 'shotgun', name: 'Shotgun', icon: '💥', max: 1, kind: 'weapon', rarity: 'rare', damage: 28, ammo: 'ammo_12', desc: 'Workbench 2. Close range.' }),
+  spear: I({
+    id: 'spear', name: 'Spear', icon: '🗡️', max: 1, kind: 'weapon', rarity: 'common', damage: 10,
+    desc: '300 wood. Melee: swings, harvests, stabs.',
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.2 },
+    harvest: { tree_oak: 2, tree_pine: 2, stump: 2, bush: 2, hemp: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
+  }),
+  bow: I({
+    id: 'bow', name: 'Bow', icon: '🏹', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 15,
+    desc: 'Workbench 1. Draw (hold LMB) and release. Fires arrows.',
+    weapon: { kind: 'bow', drawTime: 0.7, spread: 0.008, speed: 38, range: 80, recoil: 0.25, bowAmmo: 'arrow' },
+  }),
+  pistol: I({
+    id: 'pistol', name: 'Pistol', icon: '🔫', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 14, ammo: 'ammo_9',
+    desc: 'Workbench 1. 9mm, semi-auto, 8-round mag. R reloads.',
+    weapon: { kind: 'gun', auto: false, fireInterval: 0.18, magSize: 8, reloadTime: 1.6, spread: 0.012, speed: 380, range: 120, recoil: 0.55, zoom: 1.25 },
+  }),
+  rifle: I({
+    id: 'rifle', name: 'Rifle', icon: '🎯', max: 1, kind: 'weapon', rarity: 'rare', damage: 22, ammo: 'ammo_556',
+    desc: 'Workbench 2. 5.56, full auto, 30-round mag. R reloads.',
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.09, magSize: 30, reloadTime: 2.6, spread: 0.016, speed: 850, range: 250, recoil: 0.35, zoom: 1.6 },
+  }),
+  sniper: I({
+    id: 'sniper', name: 'Sniper Rifle', icon: '🔭', max: 1, kind: 'weapon', rarity: 'epic', damage: 40, ammo: 'ammo_556',
+    desc: 'Workbench 3. 5.56, semi-auto, 5-round mag. Long range, big zoom.',
+    weapon: { kind: 'gun', auto: false, fireInterval: 1.1, magSize: 5, reloadTime: 2.8, spread: 0.004, speed: 1400, range: 400, recoil: 1.0, zoom: 3.0 },
+  }),
+  shotgun: I({
+    id: 'shotgun', name: 'Shotgun', icon: '💥', max: 1, kind: 'weapon', rarity: 'rare', damage: 28, ammo: 'ammo_12',
+    desc: 'Workbench 2. 12 gauge, 2-shell tube, 9 pellets per shell. R reloads.',
+    weapon: { kind: 'gun', auto: false, fireInterval: 0.85, magSize: 2, reloadTime: 1.2, pellets: 9, spread: 0.05, speed: 320, range: 60, recoil: 0.95, zoom: 1.3 },
+  }),
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', rarity: 'common', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),

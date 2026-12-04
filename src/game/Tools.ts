@@ -87,15 +87,64 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       return g;
     }
     case 'bow': {
+      // Vertical bow: limb tips up/down (±y), string vertical, arrow along -z.
+      // The arc is a semicircle in the YZ plane; the belly (grip) sits on the
+      // group origin (where the right hand is) and the tips extend up/down and
+      // slightly forward. The string is the chord in front of the grip; the
+      // nocked arrow rests on it and is pulled back toward the face on draw.
+      // userData hooks drive the draw animation (Character updates them):
+      //   tips / nockRest / nockDraw : local anchors
+      //   string : 3-point line (tipTop, nock, tipBottom)
+      //   arrow  : nocked arrow, visible while drawing
       const g = new THREE.Group();
-      const arc = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.02, 6, 12, Math.PI * 0.8), WOOD_DARK);
-      arc.rotation.z = Math.PI / 2 - Math.PI * 0.4;
-      arc.position.z = -0.2;
+      const R = 0.3;
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(R, 0.022, 6, 24, Math.PI), WOOD_DARK);
+      // Orient the half-torus into the YZ plane: tips to ±y, belly to +z.
+      // (Default half-torus: tips at ±x, belly at +y, in the XY plane.)
+      // Euler XYZ composes as Rx·Ry·Rz; with x=0 that is Ry·Rz, which maps
+      // tips (±R,0,0) -> (0,±R,0) and belly (0,R,0) -> (0,0,R).
+      arc.rotation.set(0, Math.PI / 2, Math.PI / 2);
+      // Shift the arc so the belly (grip) lands on the group origin.
+      arc.position.set(0, 0, -R);
       g.add(arc);
-      const string = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.62, 4), IRON);
-      string.rotation.x = Math.PI / 2;
-      string.position.set(0, 0, -0.08);
+      // Limb tip caps (string nubs).
+      for (const sy of [1, -1]) {
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), WOOD);
+        tip.position.set(0, sy * R, -R);
+        g.add(tip);
+      }
+      // Grip handle on the belly (at the origin, where the hand is).
+      g.add(box(0.05, 0.16, 0.05, WOOD, 0, 0, 0));
+      // String: dynamic 3-point line (updated per frame by Character).
+      const stringGeo = new THREE.BufferGeometry();
+      stringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+      const string = new THREE.Line(
+        stringGeo,
+        new THREE.LineBasicMaterial({ color: 0xcfc8b8 }),
+      );
+      string.frustumCulled = false;
       g.add(string);
+      // Nocked arrow (head along -z), origin at the nock.
+      const arrow = new THREE.Group();
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.55, 6), WOOD);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.z = -0.275;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.09, 6), BLADE);
+      head.rotation.x = -Math.PI / 2;
+      head.position.z = -0.59;
+      const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.008, 0.09), new THREE.MeshStandardMaterial({ color: 0xd8d2c0, roughness: 0.9 }));
+      fletch.position.z = -0.05;
+      arrow.add(shaft, head, fletch);
+      arrow.visible = false;
+      g.add(arrow);
+      g.userData = {
+        bow: true,
+        tips: [new THREE.Vector3(0, R, -R), new THREE.Vector3(0, -R, -R)],
+        nockRest: new THREE.Vector3(0, 0, -R),
+        nockDraw: new THREE.Vector3(0, 0, -R + 0.18),
+        string,
+        arrow,
+      };
       return g;
     }
     case 'pistol': {

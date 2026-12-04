@@ -47,7 +47,7 @@ export interface Placed {
   x: number; // grid cell (integers)
   y: number; // terrain height at the cell
   z: number;
-  extra?: { lit?: number; grow?: number };
+  extra?: { lit?: number; grow?: number; hp?: number };
 }
 
 export interface Hit {
@@ -77,6 +77,12 @@ const OBJ_HP: Record<ObjType, number> = {
   stone: 3, metal: 4, sulfur: 3, boulder: 5,
   hemp: 2, bush: 1,
   barrel: 1, crate: 1, milcrate: 1, ammo: 1,
+};
+
+/** Max HP of destructible placed structures (types without an entry are
+ *  indestructible for now). */
+const PLACED_HP: Record<string, number> = {
+  foundation: 15, wall: 15, roof: 15, door: 10,
 };
 
 export const OBJ_RADIUS: Record<ObjType, number> = {
@@ -635,6 +641,22 @@ export class World {
     }
   }
 
+  /**
+   * Damage a placed structure. Returns true when this hit destroyed it
+   * (the mesh is removed). Types without HP in PLACED_HP return false.
+   */
+  damagePlaced(p: Placed, dmg: number): boolean {
+    const max = PLACED_HP[p.type];
+    if (max === undefined) return false;
+    const hp = (p.extra?.hp ?? max) - dmg;
+    if (hp <= 0) {
+      this.removePlaced(p.id);
+      return true;
+    }
+    p.extra = { ...p.extra, hp };
+    return false;
+  }
+
   private buildPlacedMesh(p: Placed): THREE.Object3D {
     const g = new THREE.Group();
     const planks = this.placedMat('planks');
@@ -811,11 +833,14 @@ export class World {
   ): Hit | null {
     let best: Hit | null = null;
 
-    // Terrain: march, then bisect.
+    // Terrain: march, then bisect. The first sample sits behind the origin
+    // and the last lands exactly on maxDist, so short substep raycasts
+    // (arrow impact, <= 0.4 m) always bracket a crossing — a fixed march
+    // step left a gap where an arrow could slip underground undetected.
     const step = 0.3;
-    let prevD = 0.2;
-    let prevBelow = oy - 0.01 < this.heightAt(ox, oz);
-    for (let d = 0.5; d <= maxDist; d += step) {
+    let prevD = -0.15;
+    let prevBelow = oy - 0.01 < this.heightAt(ox - dx * 0.15, oz - dz * 0.15);
+    for (let d = Math.min(0.15, maxDist); ; d = Math.min(d + step, maxDist)) {
       const x = ox + dx * d;
       const y = oy + dy * d;
       const z = oz + dz * d;
@@ -842,6 +867,7 @@ export class World {
         };
         break;
       }
+      if (d >= maxDist) break;
       prevBelow = below;
       prevD = d;
     }

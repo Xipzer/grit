@@ -25,6 +25,8 @@ const SFX_NAMES = [
   'place_wood', 'place_metal', 'thud',
   'splash',
   'ui_click', 'ui_open',
+  'gun_pistol', 'gun_rifle', 'gun_sniper', 'gun_shotgun',
+  'bow_release', 'swing_whoosh',
 ] as const;
 
 const LOOP_NAMES = [
@@ -110,6 +112,16 @@ export class Audio {
         d[i] = lp * Math.exp(-t * 3.5) * 2.2;
       }
       this.buffers.thunder = buf;
+    }
+    // Bow draw: the release buffer reversed (string pulled back).
+    {
+      const rel = this.buffers.bow_release;
+      const n = rel.length;
+      const buf = ctx.createBuffer(1, n, rel.sampleRate);
+      const d = rel.getChannelData(0);
+      const rd = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) rd[i] = d[n - 1 - i];
+      this.buffers.bow_draw = buf;
     }
 
     for (const n of LOOP_NAMES) this.startLoop(n);
@@ -231,6 +243,85 @@ export class Audio {
   /** Thunder rumble on a lightning flash. */
   thunder(): void {
     this.play('thunder', { rate: 0.9 + Math.random() * 0.2, gain: 0.9 });
+  }
+
+  /** Gunshot: the sample through a lowpass + decay envelope so all four
+   *  guns read as one family. */
+  gunshot(weapon: string): void {
+    const name =
+      weapon === 'pistol' ? 'gun_pistol'
+      : weapon === 'rifle' ? 'gun_rifle'
+      : weapon === 'sniper' ? 'gun_sniper'
+      : weapon === 'shotgun' ? 'gun_shotgun'
+      : null;
+    if (!name) return;
+    const ctx = this.ctx;
+    const buf = ctx && this.buffers[name];
+    if (!ctx || !buf) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.95 + Math.random() * 0.1;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 7000;
+    const gain = ctx.createGain();
+    const t = ctx.currentTime;
+    gain.gain.setValueAtTime(0.85, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + buf.duration * 0.9);
+    src.connect(lp);
+    lp.connect(gain);
+    gain.connect(this.sfxBus!);
+    src.start();
+    src.onended = () => gain.disconnect();
+  }
+
+  /** Synthesized mechanical click: decaying noise burst through a bandpass. */
+  private click(gain: number, freq: number, when = 0): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const n = Math.floor(ctx.sampleRate * 0.03);
+    const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-(i / n) * 18);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = freq;
+    bp.Q.value = 1.2;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxBus!);
+    src.start(ctx.currentTime + when);
+  }
+
+  /** Empty chamber: a single dry click. */
+  emptyClick(): void {
+    this.click(0.5, 2400);
+  }
+
+  /** Reload: mag out, pause, mag in, bolt. */
+  reload(): void {
+    this.click(0.45, 1800);
+    this.click(0.5, 2200, 0.35);
+    this.click(0.6, 1500, 0.7);
+  }
+
+  /** Bow string release. */
+  bowRelease(): void {
+    this.play('bow_release', { gain: 0.7 });
+  }
+
+  /** Bow string draw (reversed release, stretched to the draw time). */
+  bowDraw(): void {
+    this.play('bow_draw', { rate: 0.3, gain: 0.25 });
+  }
+
+  /** Melee swing whoosh. */
+  swingWhoosh(): void {
+    this.play('swing_whoosh', { rate: 0.9 + Math.random() * 0.2, gain: 0.5 });
   }
 
   uiOpen(): void {

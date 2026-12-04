@@ -3,6 +3,7 @@ import { iconHtml } from '../game/icons';
 import { item, rarityOf, ToastOpts } from '../game/items';
 import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
+import { Weapon } from '../game/Weapon';
 
 /**
  * Rust-style HUD:
@@ -33,6 +34,11 @@ export class Hud {
   private toastTimers: number[] = [];
   private pickupEl: HTMLElement;
   private pickupTimer: number | null = null;
+  private ammoEl: HTMLElement;
+  private ammoName: HTMLElement;
+  private ammoMag: HTMLElement;
+  private ammoReserve: HTMLElement;
+  private ammoReload: HTMLElement;
 
   constructor() {
     this.stats = document.getElementById('stats')!;
@@ -43,6 +49,11 @@ export class Hud {
     this.compassTape = document.getElementById('compass-tape')!;
     this.hpVal = document.getElementById('ci-hp-val')!;
     this.hpEl = document.getElementById('ci-health')!;
+    this.ammoEl = document.getElementById('ammo')!;
+    this.ammoName = this.ammoEl.querySelector('.ammo-name')!;
+    this.ammoMag = this.ammoEl.querySelector('.ammo-mag')!;
+    this.ammoReserve = this.ammoEl.querySelector('.ammo-reserve')!;
+    this.ammoReload = this.ammoEl.querySelector('.ammo-reload')!;
 
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < Hud.HOTBAR; i++) {
@@ -169,6 +180,30 @@ export class Hud {
       el.classList.remove('in');
       el.classList.add('out');
     }, 900);
+  }
+
+  /**
+   * Ammo readout (bottom-right, above the vitals): weapon name, magazine
+   * count (big) and reserve (small) for guns, arrow count for the bow.
+   * Hidden for everything else.
+   */
+  updateAmmo(w: Weapon): void {
+    const id = w.ammoId();
+    if (!id || !w.id) {
+      this.ammoEl.style.display = 'none';
+      return;
+    }
+    this.ammoEl.style.display = 'block';
+    this.ammoName.textContent = item(w.id).name;
+    if (w.kind === 'gun') {
+      this.ammoMag.textContent = String(w.mag);
+      this.ammoReserve.textContent = ` / ${w.reserve()}`;
+      this.ammoReload.style.display = w.reloading ? 'block' : 'none';
+    } else {
+      this.ammoMag.textContent = String(w.reserve());
+      this.ammoReserve.textContent = '';
+      this.ammoReload.style.display = 'none';
+    }
   }
 
   update(

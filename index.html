@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GRIT</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23111'/%3E%3Cpath d='M3 13L8 3l5 10z' fill='%23d97757'/%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -133,6 +134,37 @@
       #ci-hunger .bar-fill { background: #c98a3d; }
       #ci-thirst .bar-fill { background: #3d7fb8; }
       /* #ci-temp fill color is set in JS (blue cold -> white -> red hot). */
+
+      /* Ammo readout (bottom-right, above the vitals): weapon name, big
+         magazine count, small reserve. Hidden for non-ammo items. */
+      #ammo {
+        position: absolute; right: 16px; bottom: 118px;
+        display: none; flex-direction: column; align-items: flex-end;
+        pointer-events: none;
+      }
+      .ammo-name {
+        font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.7); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        margin-bottom: 1px;
+      }
+      .ammo-row { display: flex; align-items: baseline; gap: 4px; }
+      .ammo-mag {
+        font-size: 34px; font-weight: 800; line-height: 1; color: #fff;
+        text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
+        font-variant-numeric: tabular-nums;
+      }
+      .ammo-reserve {
+        font-size: 14px; font-weight: 700; line-height: 1; color: rgba(255, 255, 255, 0.55);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        font-variant-numeric: tabular-nums;
+      }
+      .ammo-reload {
+        margin-top: 2px;
+        font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+        color: #ffd9a0; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        animation: ammo-blink 0.8s ease-in-out infinite;
+      }
+      @keyframes ammo-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
       /* Target readout under the crosshair. */
       #target {
@@ -338,6 +370,11 @@
       <div id="target"></div>
       <div id="pickup"></div>
       <div id="hotbar"></div>
+      <div id="ammo">
+        <div class="ammo-name"></div>
+        <div class="ammo-row"><span class="ammo-mag">0</span><span class="ammo-reserve"></span></div>
+        <div class="ammo-reload">Reloading</div>
+      </div>
       <div id="charinfo">
         <div class="ci-row" id="ci-health"><div class="bar-fill"></div><span class="ci-ico"><svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor"><path d="M5.4 1.6h3.2v3.8h3.8v3.2H8.6v3.8H5.4V8.6H1.6V5.4h3.8Z"/></svg></span><span class="ci-val" id="ci-hp-val">100</span></div>
         <div class="ci-row" id="ci-stamina"><div class="bar-fill"></div><span class="ci-ico"><svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor"><path d="M7.6 1 3.2 7.8h2.6L5.2 13l5.6-7.2H8.2Z"/></svg></span></div>

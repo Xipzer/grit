@@ -216,6 +216,23 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       }
       break;
     }
+    case 'arrow': {
+      // Shaft + iron head + cross fletch, head along -z (matches the projectile).
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.5, 8), M.wood);
+      shaft.rotation.x = Math.PI / 2;
+      g.add(shaft);
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.14, 8), M.iron);
+      head.rotation.x = -Math.PI / 2;
+      head.position.z = -0.32;
+      g.add(head);
+      const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.012, 0.13), M.cloth);
+      f1.position.z = 0.18;
+      g.add(f1);
+      const f2 = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.08, 0.13), M.cloth);
+      f2.position.z = 0.18;
+      g.add(f2);
+      break;
+    }
     case 'campfire': {
       const pit = assets.glb('campfire-pit');
       g.add(new THREE.Mesh(pit.geo, pit.mat));

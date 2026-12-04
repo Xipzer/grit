@@ -1,4 +1,4 @@
-import { World, WorldObject, ObjType } from '../world/World';
+import { World, WorldObject, ObjType, Placed } from '../world/World';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
@@ -49,6 +49,14 @@ const LOOT_ONLY: ReadonlySet<ObjType> = new Set(['barrel', 'crate', 'milcrate', 
 
 /** Placed stations that open the craft menu with E. */
 const CRAFT_STATIONS: ReadonlySet<string> = new Set(['workbench1', 'workbench2', 'workbench3', 'furnace']);
+
+/** Drops when a destructible placed structure is destroyed. */
+const PLACED_DROPS: Record<string, [string, number][]> = {
+  foundation: [['wood', 30]],
+  wall: [['wood', 30]],
+  roof: [['wood', 30]],
+  door: [['wood', 100]],
+};
 
 const rand = (a: number, b: number): number => a + Math.floor(Math.random() * (b - a + 1));
 
@@ -146,9 +154,24 @@ export class Interact {
     return this.progress;
   }
 
-  /** True while actively harvesting (drives the arm swing). */
+  /** True while actively harvesting (drives the arm swing). The held item
+   *  must actually harvest the target type — a bow on a tree is a draw,
+   *  not a chop. */
   get harvesting(): boolean {
-    return this.input.locked && this.input.harvestHeld && this.hit?.kind === 'object';
+    return (
+      this.input.locked &&
+      this.input.harvestHeld &&
+      this.hit?.kind === 'object' &&
+      !!this.hit.obj &&
+      this.harvestMult(this.hit.obj) > 0
+    );
+  }
+
+  /** Speed multiplier of the selected item on the given object type. */
+  private harvestMult(o: WorldObject): number {
+    const heldId = this.inventory.selectedId();
+    const def = heldId ? ITEMS[heldId] : null;
+    return def?.harvest?.[o.type] ?? 0;
   }
 
   update(dt: number): void {
@@ -177,9 +200,7 @@ export class Interact {
       this.targetId = null;
       return;
     }
-    const heldId = this.inventory.selectedId();
-    const def = heldId ? ITEMS[heldId] : null;
-    const mult = def?.harvest?.[o.type] ?? 0;
+    const mult = this.harvestMult(o);
     if (mult <= 0) {
       this.progress = 0;
       this.targetId = null;
@@ -204,7 +225,40 @@ export class Interact {
     }
   }
 
-  private dropFor(o: WorldObject): void {
+  /**
+   * Damage an object from a projectile (or future creature combat).
+   * Depletes on the killing blow and rolls drops once per hp point dealt —
+   * the same loot pacing as melee harvesting.
+   */
+  damageObject(o: WorldObject, dmg: number, x: number, y: number, z: number): void {
+    if (o.hp <= 0) return;
+    const before = o.hp;
+    o.hp -= dmg;
+    if (this.onHit) this.onHit(o, x, y, z);
+    if (o.hp <= 0) {
+      o.hp = 0;
+      this.world.deplete(o);
+      this.world.objHp[o.id] = 0;
+    }
+    for (let i = 0; i < Math.min(dmg, before); i++) this.dropFor(o);
+  }
+
+  /**
+   * Damage a placed structure from a projectile. On the killing blow the
+   * structure is removed and its refund drops are granted.
+   */
+  damagePlaced(p: Placed, dmg: number, _x: number, _y: number, _z: number): void {
+    if (this.world.damagePlaced(p, dmg)) {
+      for (const [it, n] of PLACED_DROPS[p.type] ?? []) {
+        const left = this.inventory.add(it, n);
+        if (n - left > 0) this.toast(`+${n - left} ${item(it).name}`, { item: it });
+      }
+      this.toast(`${item(p.type).name} destroyed`, { kind: 'item' });
+    }
+  }
+
+  /** Roll the object's drop table once (public for projectile kills). */
+  dropFor(o: WorldObject): void {
     const drops = DROPS[o.type];
     if (drops) {
       for (const [it, a, b] of drops) {

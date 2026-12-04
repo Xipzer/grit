@@ -9,10 +9,18 @@ export class Input {
   pitch = 0;
   locked = false;
 
-  /** Left mouse held (harvest). */
+  /** Left mouse held (harvest / primary action: fire, draw, swing). */
   harvestHeld = false;
+  /** Left mouse pressed this frame (edge), consumed by the game. */
+  private triggerEdge = false;
+  /** Left mouse released this frame (edge), consumed by the game. */
+  private releaseEdge = false;
+  /** Right mouse held: ADS when a gun is selected. */
+  aimHeld = false;
   /** Edge-triggered right click, consumed by the game each frame. */
   private placeQueued = false;
+  /** R key pressed (reload), consumed by the game each frame. */
+  private reloadQueued = false;
   /** Hotbar wheel scroll, consumed by the game each frame. */
   private wheel = 0;
 
@@ -50,6 +58,7 @@ export class Input {
       if (!this.locked) {
         this.keys.clear();
         this.harvestHeld = false;
+        this.aimHeld = false;
       }
     });
 
@@ -65,6 +74,7 @@ export class Input {
       if (!this.locked) return;
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code === 'Tab') e.preventDefault();
+      if (e.code === 'KeyR' && !e.repeat) this.reloadQueued = true;
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
@@ -72,15 +82,26 @@ export class Input {
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.harvestHeld = false;
+      this.aimHeld = false;
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
       if (!this.locked) return;
-      if (e.button === 0) this.harvestHeld = true;
-      if (e.button === 2) this.placeQueued = true;
+      if (e.button === 0) {
+        this.harvestHeld = true;
+        this.triggerEdge = true;
+      }
+      if (e.button === 2) {
+        this.placeQueued = true;
+        this.aimHeld = true;
+      }
     });
     window.addEventListener('mouseup', (e) => {
-      if (e.button === 0) this.harvestHeld = false;
+      if (e.button === 0) {
+        this.harvestHeld = false;
+        this.releaseEdge = true;
+      }
+      if (e.button === 2) this.aimHeld = false;
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     this.canvas.addEventListener('wheel', (e) => {
@@ -92,6 +113,27 @@ export class Input {
   consumePlace(): boolean {
     const v = this.placeQueued;
     this.placeQueued = false;
+    return v;
+  }
+
+  /** True once per left-mouse press (semi-auto fire, swing, draw start). */
+  consumeTriggerEdge(): boolean {
+    const v = this.triggerEdge;
+    this.triggerEdge = false;
+    return v;
+  }
+
+  /** True once per left-mouse release (bow let-down / release). */
+  consumeReleaseEdge(): boolean {
+    const v = this.releaseEdge;
+    this.releaseEdge = false;
+    return v;
+  }
+
+  /** True once per R press (reload). */
+  consumeReload(): boolean {
+    const v = this.reloadQueued;
+    this.reloadQueued = false;
     return v;
   }
 

@@ -545,10 +545,15 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
       let clean = true;
       for (const o of g.world.objectsNear(eye.x, eye.z, 12)) {
         if (o.hp <= 0) continue;
-        const cx = o.x - eye.x, cy = o.y + o.radius * 0.8 - eye.y, cz = o.z - eye.z;
-        const t = cx * dx + cz * dz;
-        if (t < 0.3 || t > 6) continue;
-        if (Math.hypot(cx - dx * t, cz - dz * t) < o.radius + 0.2 && Math.abs(cy) < o.radius + 0.5) { clean = false; break; }
+        // Same scale-aware sphere-ray quadratic as World.raycast (pitch 0).
+        const r = o.radius * Math.min(1.6, Math.max(0.6, o.scale));
+        const cx = o.x - eye.x, cy = o.y + o.radius * 0.8 * o.scale - eye.y, cz = o.z - eye.z;
+        const b = cx * dx + cz * dz;
+        const c = cx * cx + cy * cy + cz * cz - r * r;
+        const disc = b * b - c;
+        if (disc < 0) continue;
+        const tHit = c < 0 ? 0.3 : Math.max(0.3, -b - Math.sqrt(disc));
+        if (tHit <= 6) { clean = false; break; }
       }
       if (clean) for (const p of g.world.placedList()) {
         const cx = p.x + 0.5 - eye.x, cz = p.z + 0.5 - eye.z;

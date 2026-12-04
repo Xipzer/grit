@@ -31,3 +31,9 @@ loop-seam fades via ffmpeg.
 | place_metal.ogg | Tool drop | 835 |
 | splash.ogg | Water splash | 1311 |
 | thud.ogg | Short bass hit | 2299 |
+| gun_pistol.ogg | Pistol shot | 1664 |
+| gun_rifle.ogg | Rifle shot | 1665 |
+| gun_sniper.ogg | Sniper rifle shot | 1666 |
+| gun_shotgun.ogg | Shotgun shot | 1668 |
+| bow_release.ogg | Bow string release (whoosh) | 3005 |
+| swing_whoosh.ogg | Sword swing whoosh | 1485 |

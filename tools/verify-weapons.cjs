@@ -1,0 +1,472 @@
+// GRIT weapon & tool mechanics verification — headless puppeteer.
+//
+// Freezes the rAF game loop (shimmed requestAnimationFrame), drives
+// g.update(1/60) manually, and validates the full weapon system:
+//   - guns: magazine drain, semi vs auto cadence, pellets, reload timing +
+//     reserve spend, auto-reload on empty mag, dry click
+//   - bow: draw ramp over drawTime, release fires one arrow, spends one
+//   - melee: timed swing on LMB edge, harvest multiplier
+//   - projectiles: bullet damage via onImpact -> damageObject, arrow sticks
+//     in terrain, placed-structure destruction with refund drops
+//   - ADS: FOV zoom in/out, ammo HUD readout
+// and captures first-person viewmodel screenshots (pistol, drawn bow,
+// sniper ADS).
+//
+// Every test arms from a CLEAN inventory (arm helper) so the weapon under
+// test always sits in a hotbar slot — setSelected only accepts 0-5, and a
+// backpack slot would silently no-op the selection.
+//
+// Usage: node tools/verify-weapons.cjs [outPrefix]
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const OUT = process.argv[2] || '/tmp/opencode/grit-weapons';
+
+// Shared page-side helpers, prepended to every test body.
+const H = `
+const SX = ctx.SX, SZ = ctx.SZ;
+const g = window.__game;
+const T = window.__THREE;
+const DT = 1 / 60;
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const ground = (x, z) => g.world.heightAt(x, z);
+const teleport = (x, z, off = 0) => {
+  g.player.pos.set(x, ground(x, z) + off, z);
+  g.player.vel.set(0, 0, 0);
+};
+const aimAt = (tx, ty, tz) => {
+  const eye = new T.Vector3();
+  g.player.eyePosition(eye);
+  const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
+  const l = Math.hypot(dx, dy, dz);
+  g.input.yaw = Math.atan2(-dx, -dz);
+  g.input.pitch = Math.max(-1.55, Math.min(1.55, Math.asin(dy / l)));
+};
+const clearKeys = () => { g.input.keys.clear(); g.input.harvestHeld = false; };
+const canvas = document.querySelector('canvas');
+const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
+// --- weapon helpers -----------------------------------------------------
+const mdown = (b) => canvas.dispatchEvent(new MouseEvent('mousedown', { button: b }));
+const mup = (b) => window.dispatchEvent(new MouseEvent('mouseup', { button: b }));
+const pressR = () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR' }));
+/** Reset the inventory to just the given items and select the weapon.
+ *  weapon.set('') forces a full state reset first, so each test starts
+ *  from a deterministic magazine. */
+const arm = (id, ammo) => {
+  g.inventory.slots.fill(null);
+  g.inventory.counts.fill(0);
+  g.weapon.set('');
+  if (ammo) g.inventory.add(ammo[0], ammo[1]);
+  g.inventory.add(id, 1);
+  g.inventory.setSelected(g.inventory.slots.indexOf(id));
+  steps(1);
+};
+/** One semi-auto trigger pull: press, fire, release, wait out the cooldown. */
+const fireSemi = (cool = 12) => { mdown(0); steps(1); mup(0); steps(cool); };
+/** Teleport to a standoff spot and aim at an object, verifying with a
+ *  world raycast that the FIRST hit along the view is that object.
+ *  Returns { o, x, z } or null when no candidate has a clear line. */
+const aimObject = (types, standoff, aimH) => {
+  const objs = g.world.objectsNear(SX, SZ, 200);
+  const cands = objs.filter((o) => types.includes(o.type) && o.hp > 0)
+    .sort((a, b) => dist(a.x, a.z, SX, SZ) - dist(b.x, b.z, SX, SZ));
+  for (const o of cands) {
+    const ang = Math.atan2(o.z - SZ, o.x - SX);
+    const x = o.x - Math.cos(ang) * standoff, z = o.z - Math.sin(ang) * standoff;
+    if (g.world.objectsNear(x, z, 2).length > 0) continue;
+    teleport(x, z);
+    aimAt(o.x, o.y + aimH, o.z);
+    steps(1);
+    const eye = new T.Vector3();
+    g.player.eyePosition(eye);
+    const d = new T.Vector3();
+    g.input.viewDirection(d);
+    const h = g.world.raycast(eye.x, eye.y, eye.z, d.x, d.y, d.z, standoff + 5);
+    if (h && h.kind === 'object' && h.obj && h.obj.id === o.id) return { o, x, z };
+  }
+  return null;
+};
+const shootTree = (standoff = 10) => aimObject(['tree_oak', 'tree_pine'], standoff, 1.2);
+/** Find a flat, object-free spot (stand + 10 m ahead + 15 m behind clear). */
+const findFlat = () => {
+  for (let r = 4; r <= 200; r += 5) {
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
+      const x = SX + Math.cos(ang) * r, z = SZ + Math.sin(ang) * r;
+      const h = ground(x, z);
+      if (h < 13 || h > 40) continue;
+      if (g.world.slopeAt(x, z) < 0.15 && g.world.objectsNear(x, z, 3).length === 0) {
+        const tx = x + 10, tz = z;
+        if (g.world.slopeAt(tx, tz) < 0.3 && g.world.objectsNear(tx, tz, 2).length === 0) {
+          const bx = x - 15, bz = z;
+          if (g.world.slopeAt(bx, bz) < 0.3 && g.world.objectsNear(bx, bz, 2).length === 0) {
+            return { x, z };
+          }
+        }
+      }
+    }
+  }
+  return null;
+};
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  // Freeze the rAF loop before the app loads: callbacks are collected, never fired.
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const CTX = {};
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('ctx', 'return (function () { ' + H + '\n' + body + '\n})();'), CTX);
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 300) };
+    }
+    const ok = detail && detail.ok === true;
+    results.push({ name, ok, ...detail });
+    console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 240));
+    return detail;
+  };
+
+  // ---------------------------------------------------------------- setup
+  const setup = await run('setup: lock + build 49 chunks', `
+    g.input.locked = true;
+    let n = 0;
+    for (let i = 0; i < 400; i++) {
+      g.update(DT);
+      n = 0;
+      for (const c of g.world.entries()) n++;
+      if (n >= 49) break;
+    }
+    return { ok: n >= 49, chunks: n, sx: Math.round(g.player.pos.x * 10) / 10, sz: Math.round(g.player.pos.z * 10) / 10 };
+  `);
+  CTX.SX = setup.sx;
+  CTX.SZ = setup.sz;
+
+  // ------------------------------------------------------------ gun tests
+  await run('pistol: 8-shot mag drains, empty mag auto-reloads from reserve', `
+    arm('pistol', ['ammo_9', 8]);
+    const mag0 = g.weapon.mag;
+    for (let i = 0; i < 8; i++) fireSemi();
+    const mag1 = g.weapon.mag;
+    fireSemi(); // 9th pull: empty mag + reserve -> auto reload
+    const reloading = g.weapon.reloading;
+    steps(100);
+    const mag2 = g.weapon.mag;
+    const res2 = g.inventory.count('ammo_9');
+    return { ok: mag0 === 8 && mag1 === 0 && reloading && mag2 === 8 && res2 === 0, mag0, mag1, reloading, mag2, res2 };
+  `);
+
+  await run('pistol: dry click when mag + reserve empty', `
+    arm('pistol'); // no ammo: mag 0, reserve 0
+    let dry = 0;
+    const orig = g.weapon.onDryClick;
+    g.weapon.onDryClick = () => { dry++; };
+    fireSemi();
+    g.weapon.onDryClick = orig;
+    return { ok: g.weapon.mag === 0 && dry === 1, mag: g.weapon.mag, dry };
+  `);
+
+  await run('pistol: R reload takes 1.6 s, partial refill spends reserve', `
+    arm('pistol', ['ammo_9', 32]); // mag 8, reserve 32
+    fireSemi(); fireSemi(); fireSemi(); // mag 5
+    const magMid = g.weapon.mag;
+    pressR();
+    steps(1);
+    const reloading = g.weapon.reloading;
+    steps(90); // 1.5 s — 0.1 s left
+    const midReload = g.weapon.reloading;
+    const phase = g.weapon.reloadPhase;
+    steps(12); // crosses the 1.6 s mark
+    const done = !g.weapon.reloading;
+    const magEnd = g.weapon.mag;
+    const resEnd = g.inventory.count('ammo_9');
+    return { ok: magMid === 5 && reloading && midReload && phase > 0.9 && phase < 1 && done && magEnd === 8 && resEnd === 29,
+      magMid, reloading, midReload, phase: +phase.toFixed(3), done, magEnd, resEnd };
+  `);
+
+  await run('rifle: auto fire ~11/s while held (2 s -> ~20 rounds)', `
+    arm('rifle', ['ammo_556', 60]); // mag 30
+    const mag0 = g.weapon.mag;
+    let shots = 0;
+    const orig = g.weapon.onShot;
+    g.weapon.onShot = (s) => { shots += s.length; orig(s); };
+    mdown(0);
+    steps(120); // 2 s
+    mup(0);
+    g.weapon.onShot = orig;
+    const mag1 = g.weapon.mag;
+    return { ok: mag0 === 30 && shots >= 19 && shots <= 21 && mag1 === mag0 - shots, mag0, shots, mag1 };
+  `);
+
+  await run('shotgun: 9 pellets per trigger pull, 2-shell mag', `
+    arm('shotgun', ['ammo_12', 10]); // mag 2
+    let events = 0, pellets = 0;
+    const orig = g.weapon.onShot;
+    g.weapon.onShot = (s) => { events++; pellets += s.length; orig(s); };
+    fireSemi(60);
+    g.weapon.onShot = orig;
+    const mag1 = g.weapon.mag;
+    return { ok: events === 1 && pellets === 9 && mag1 === 1, events, pellets, mag1 };
+  `);
+
+  await run('sniper: one-shots a bush (40 dmg vs 1 hp), drops food', `
+    arm('sniper', ['ammo_556', 10]); // mag 5
+    const r = aimObject(['bush'], 5, 0.5);
+    if (!r) return { ok: false, detail: 'no bush with clear line' };
+    const bush = r.o;
+    const food0 = g.inventory.count('food');
+    fireSemi(70);
+    steps(5);
+    const food1 = g.inventory.count('food');
+    return { ok: bush.hp === 0 && food1 - food0 >= 1, bushHp: bush.hp, food: food1 - food0 };
+  `);
+
+  // ------------------------------------------------------------- bow tests
+  await run('bow: draw ramps over 0.7 s, release fires 1 arrow, spends 1', `
+    arm('bow', ['arrow', 10]);
+    const flat = findFlat();
+    if (flat) { teleport(flat.x, flat.z); aimAt(flat.x + 20, ground(flat.x + 20, flat.z) + 1, flat.z); }
+    steps(2);
+    mdown(0);
+    steps(30); // 0.5 s of the 0.7 s draw
+    const draw = g.weapon.drawT;
+    mup(0);
+    steps(2);
+    const arrowsLeft = g.inventory.count('arrow');
+    const active = g.projectiles.arrows.filter((a) => a.active).length;
+    return { ok: draw > 0.6 && draw < 0.8 && g.weapon.drawT === 0 && arrowsLeft === 9 && active >= 1,
+      draw: +draw.toFixed(3), arrowsLeft, activeArrows: active };
+  `);
+
+  // ----------------------------------------------------------- melee tests
+  await run('spear: LMB edge triggers timed swing (0.55 s), whoosh fires', `
+    arm('spear');
+    let swings = 0;
+    const orig = g.weapon.onSwing;
+    g.weapon.onSwing = () => { swings++; };
+    mdown(0);
+    steps(1);
+    mup(0);
+    const swinging = g.weapon.swinging;
+    const s0 = g.weapon.swingT;
+    steps(33); // 0.55 s
+    const s1 = g.weapon.swingT;
+    g.weapon.onSwing = orig;
+    return { ok: swings === 1 && swinging && s0 > 0 && s1 === 0, swings, swinging, s0: +s0.toFixed(4), s1 };
+  `);
+
+  await run('spear: harvests tree at 2x (1 s hold -> 2 hp)', `
+    arm('spear');
+    const r = shootTree(3);
+    if (!r) return { ok: false, detail: 'no tree with clear line' };
+    const t = r.o;
+    const hp0 = t.hp;
+    mdown(0);
+    // 72 frames (1.2 s): at 2x the ticks land on frames 31 and 61 — the
+    // first is late by one frame because 30 * (2/60) is 0.9999999999999998.
+    steps(72);
+    mup(0);
+    const hp1 = t.hp;
+    return { ok: hp1 === hp0 - 2, hp0, hp1 };
+  `);
+
+  // --------------------------------------------------------------- ADS test
+  await run('ADS: FOV 75 -> 60 (pistol 1.25x) -> 75 on release', `
+    arm('pistol', ['ammo_9', 16]);
+    steps(5);
+    const fov0 = g.camera.fov;
+    mdown(2);
+    steps(60);
+    const fov1 = g.camera.fov;
+    const ads = g.weapon.ads;
+    mup(2);
+    steps(60);
+    const fov2 = g.camera.fov;
+    return { ok: Math.abs(fov0 - 75) < 0.1 && Math.abs(fov1 - 60) < 0.5 && ads > 0.99 && Math.abs(fov2 - 75) < 0.5,
+      fov0: +fov0.toFixed(2), fov1: +fov1.toFixed(2), ads: +ads.toFixed(3), fov2: +fov2.toFixed(2) };
+  `);
+
+  // -------------------------------------------------------- projectile tests
+  await run('bullet: pistol one-shots tree via onImpact -> damageObject, wood drops', `
+    arm('pistol', ['ammo_9', 16]);
+    const r = shootTree(10);
+    if (!r) return { ok: false, detail: 'no tree with clear line' };
+    const t = r.o;
+    const hp0 = t.hp;
+    const wood0 = g.inventory.count('wood');
+    fireSemi();
+    steps(5);
+    const hp1 = t.hp;
+    const wood1 = g.inventory.count('wood');
+    return { ok: hp1 < hp0 && wood1 - wood0 >= 3, hp0, hp1, wood: wood1 - wood0 };
+  `);
+
+  await run('arrow: sticks in terrain (inactive, mesh stays visible)', `
+    arm('bow', ['arrow', 10]);
+    const flat = findFlat();
+    if (!flat) return { ok: false, detail: 'no flat spot' };
+    teleport(flat.x, flat.z);
+    const tx = flat.x + 10, tz = flat.z;
+    aimAt(tx, ground(tx, tz) + 0.2, tz);
+    steps(2);
+    // The pool reuses the stuck arrow's slot for the next shot, so detect
+    // the landing by position, not object identity.
+    const key = (a) => a.mesh.position.x.toFixed(1) + ',' + a.mesh.position.z.toFixed(1);
+    const stuckBefore = new Set(g.projectiles.arrows.filter((a) => !a.active && a.mesh.visible).map(key));
+    mdown(0);
+    steps(45); // full draw
+    mup(0);
+    let landed = null;
+    for (let i = 0; i < 180 && !landed; i++) {
+      steps(1);
+      landed = g.projectiles.arrows.find((a) => !a.active && a.mesh.visible && !stuckBefore.has(key(a)));
+    }
+    return { ok: !!landed, stuckBefore: stuckBefore.size, stuckAfter: g.projectiles.arrows.filter((a) => !a.active && a.mesh.visible).length };
+  `);
+
+  await run('placed: sniper destroys wall (15 hp), +30 wood refund', `
+    g.inventory.slots.fill(null);
+    g.inventory.counts.fill(0);
+    g.weapon.set('');
+    g.inventory.add('wall', 2);
+    g.inventory.add('sniper', 1);
+    g.inventory.add('ammo_556', 10);
+    g.inventory.setSelected(g.inventory.slots.indexOf('wall'));
+    steps(1);
+    const flat = findFlat();
+    if (!flat) return { ok: false, detail: 'no flat spot' };
+    teleport(flat.x, flat.z);
+    const wx = flat.x + 2, wz = flat.z;
+    aimAt(wx, ground(wx, wz) + 0.5, wz);
+    steps(1);
+    const hit = g.interact.hit;
+    if (!hit || hit.kind !== 'terrain') return { ok: false, detail: 'no terrain hit for placement' };
+    mdown(2);
+    steps(1);
+    const cellX = Math.floor(hit.x), cellZ = Math.floor(hit.z);
+    const p = g.world.placedAt(cellX, cellZ);
+    if (!p) return { ok: false, detail: 'wall not placed' };
+    g.inventory.setSelected(g.inventory.slots.indexOf('sniper'));
+    steps(1);
+    const wood0 = g.inventory.count('wood');
+    const bx = flat.x - 15, bz = flat.z;
+    teleport(bx, bz);
+    aimAt(cellX + 0.5, p.y + 0.9, cellZ + 0.5);
+    steps(1);
+    const eye = new T.Vector3();
+    g.player.eyePosition(eye);
+    const d = new T.Vector3();
+    g.input.viewDirection(d);
+    const h2 = g.world.raycast(eye.x, eye.y, eye.z, d.x, d.y, d.z, 25);
+    if (!h2 || h2.kind !== 'placed' || h2.placed.id !== p.id) return { ok: false, detail: 'wall not in clear line of sight' };
+    fireSemi(70);
+    steps(5);
+    const p2 = g.world.placedAt(cellX, cellZ);
+    const wood1 = g.inventory.count('wood');
+    return { ok: !p2 && wood1 - wood0 === 30, placed: !!p, destroyed: !p2, wood: wood1 - wood0 };
+  `);
+
+  // --------------------------------------------------------------- HUD test
+  await run('HUD: ammo readout (mag/reserve, RELOADING) + hidden for non-ammo', `
+    arm('pistol', ['ammo_9', 32]); // mag 8, reserve 32
+    fireSemi(); fireSemi(); fireSemi(); // mag 5 (shots don't touch reserve)
+    steps(2);
+    const el = document.querySelector('#ammo');
+    const nameEl = document.querySelector('.ammo-name');
+    const magEl = document.querySelector('.ammo-mag');
+    const resEl = document.querySelector('.ammo-reserve');
+    const reloadEl = document.querySelector('.ammo-reload');
+    const v1 = el.style.display === 'block' && nameEl.textContent === 'Pistol' &&
+      magEl.textContent === '5' && resEl.textContent === ' / 32';
+    pressR();
+    steps(1);
+    const v2 = reloadEl.style.display === 'block' && g.weapon.reloading;
+    steps(100);
+    const v3 = g.weapon.mag === 8 && g.inventory.count('ammo_9') === 29 &&
+      magEl.textContent === '8' && resEl.textContent === ' / 29';
+    g.inventory.add('wood', 5);
+    g.inventory.setSelected(g.inventory.slots.indexOf('wood'));
+    steps(2);
+    const v4 = el.style.display === 'none';
+    return { ok: v1 && v2 && v3 && v4, v1, v2, v3, v4 };
+  `);
+
+  // ------------------------------------------------------------- screenshots
+  const shot = async (name, body) => {
+    const pos = await page.evaluate(new Function('ctx', 'return (function () { ' + H + '\n' + body + '\n})();'), CTX);
+    await page.screenshot({ path: OUT + '-' + name + '.png' });
+    console.log('SHOT  ' + name + '  ' + JSON.stringify(pos).slice(0, 160));
+    return pos;
+  };
+
+  await shot('fp-pistol', `
+    arm('pistol', ['ammo_9', 16]);
+    const r = shootTree(6);
+    if (!r) return { detail: 'no tree' };
+    steps(3);
+    g.renderer.render(g.scene, g.camera);
+    return { fov: +g.camera.fov.toFixed(1), mag: g.weapon.mag };
+  `);
+
+  await shot('fp-bow-draw', `
+    arm('bow', ['arrow', 10]);
+    const flat = findFlat();
+    if (flat) {
+      teleport(flat.x, flat.z);
+      aimAt(flat.x + 30, ground(flat.x + 30, flat.z) + 2, flat.z);
+      steps(2);
+      mdown(0);
+      steps(45); // full draw — string pulled, nocked arrow visible
+      g.renderer.render(g.scene, g.camera);
+      mup(0);
+      steps(1);
+      return { draw: +g.weapon.drawT.toFixed(2) };
+    }
+    return { detail: 'no flat spot' };
+  `);
+
+  await shot('fp-sniper-ads', `
+    arm('sniper', ['ammo_556', 10]);
+    const r = shootTree(30);
+    if (!r) return { detail: 'no tree' };
+    steps(2);
+    mdown(2); // ADS
+    steps(60);
+    g.renderer.render(g.scene, g.camera);
+    mup(2);
+    steps(1);
+    return { fov: +g.camera.fov.toFixed(1), ads: +g.weapon.ads.toFixed(2) };
+  `);
+
+  // ------------------------------------------------------------------ report
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n=== SUMMARY ===');
+  console.log(results.length + ' tests, ' + failed.length + ' failed');
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  await browser.close();
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});
