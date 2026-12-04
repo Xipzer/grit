@@ -1,0 +1,517 @@
+// GRIT damage model verification — headless puppeteer.
+//
+// Freezes the rAF game loop (shimmed requestAnimationFrame), drives
+// g.update(1/60) manually, and validates the projectile damage layer:
+//   - distance falloff: full damage out to 40% of the weapon's range, then
+//     linear down to a 40% floor at max range (bullets and arrows alike)
+//   - headshots: a hit above the creature's shoulder line deals 2x
+//   - sprint-to-fire: the first shot after starting a sprint is delayed
+//     (~0.12 s; the semi-auto trigger edge is held back, not lost) and
+//     shots while sprinting carry 1.5x spread (statistical cone test)
+// and captures first-person screenshots (long-range shot, headshot blood).
+//
+// Damage is measured as the creature's HP delta around a single shot. The
+// target is frozen every frame (a fast flee would carry it off the aim line
+// during the bullet's flight), and spread is zeroed for the falloff tests so
+// the bullet always hits the small distant target — the falloff math, not
+// the cone, is under test there.
+//
+// Usage: node tools/damage-test.cjs [outPrefix]
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const OUT = process.argv[2] || '/tmp/opencode/grit-damage';
+
+// Shared page-side helpers, prepended to every test body.
+const H = `
+const SX = ctx.SX, SZ = ctx.SZ;
+const g = window.__game;
+const T = window.__THREE;
+const DT = 1 / 60;
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const ground = (x, z) => g.world.heightAt(x, z);
+const walkable = (x, z) => ground(x, z) > 12.5 && g.world.slopeAt(x, z) < 0.5;
+const teleport = (x, z, off = 0) => {
+  g.player.pos.set(x, ground(x, z) + off, z);
+  g.player.vel.set(0, 0, 0);
+};
+const eyePos = () => { const v = new T.Vector3(); g.player.eyePosition(v); return v; };
+const muzzlePos = () => { const v = new T.Vector3(); g.character.muzzleWorld(v); return v; };
+const aimAt = (tx, ty, tz) => {
+  const eye = eyePos();
+  const dx = tx - eye.x, dy = ty - eye.y, dz = tz - eye.z;
+  const l = Math.hypot(dx, dy, dz);
+  g.input.yaw = Math.atan2(-dx, -dz);
+  g.input.pitch = Math.max(-1.55, Math.min(1.55, Math.asin(dy / l)));
+};
+/** Aim so the ray from the MUZZLE passes through (tx,ty,tz). The muzzle
+ *  sits below and in front of the eye (more so for long barrels), so
+ *  aiming the eye at the target would make the shot pass under it. */
+const aimAtMuzzle = (tx, ty, tz) => {
+  const o = muzzlePos();
+  const e = eyePos();
+  const dx = tx - o.x, dy = ty - o.y, dz = tz - o.z;
+  const l = Math.hypot(dx, dy, dz) || 1;
+  aimAt(e.x + (dx / l) * 500, e.y + (dy / l) * 500, e.z + (dz / l) * 500);
+};
+const clearKeys = () => { g.input.keys.clear(); g.input.harvestHeld = false; };
+const canvas = document.querySelector('canvas');
+const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
+const mdown = (b) => canvas.dispatchEvent(new MouseEvent('mousedown', { button: b }));
+const mup = (b) => window.dispatchEvent(new MouseEvent('mouseup', { button: b }));
+const key = (code, down) => window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code }));
+// Flyers orbit the player's position (teleport re-centers them at orbit
+// radius) and swimmers circle at depth — neither holds a standoff distance.
+// Falloff/headshot tests need a target that stays where it is, so exclude
+// the non-ground species (mirror src/game/creatures.ts — keep in sync).
+const NO_GROUND = new Set(['bat', 'eagle', 'dragon', 'fish', 'piranha', 'whale']);
+/** Reset the inventory to just the given items and select the weapon. */
+const arm = (id, ammo) => {
+  g.inventory.slots.fill(null);
+  g.inventory.counts.fill(0);
+  g.weapon.set('');
+  if (ammo) g.inventory.add(ammo[0], ammo[1]);
+  g.inventory.add(id, 1);
+  g.inventory.setSelected(g.inventory.slots.indexOf(id));
+  steps(1);
+};
+/** Zero the held weapon's spread (save/restore) so distant shots are
+ *  deterministic — the falloff math is what's under test, not the cone. */
+const zeroSpread = () => { const s = g.weapon.stats; if (s) { s.__sp0 = s.spread; s.spread = 0; } };
+const restoreSpread = () => { const s = g.weapon.stats; if (s && s.__sp0 !== undefined) { s.spread = s.__sp0; delete s.__sp0; } };
+/** The kick is applied to the input BEFORE the shot dir is read, so a single
+ *  shot lands ~0.4 m high at 90 m. Zero it for damage tests (the kick is a
+ *  viewmodel effect, not part of the damage). */
+const zeroKick = () => { if (!window.__kick0) window.__kick0 = g.weapon.onKick; g.weapon.onKick = () => {}; };
+const restoreKick = () => { if (window.__kick0) g.weapon.onKick = window.__kick0; };
+/** Wrap onImpact to record the last shot's { dist, range, damage, headshot geometry }. */
+const lastShot = { dist: undefined, range: undefined, damage: undefined, creature: false, hy: undefined, cy: undefined, cr: undefined };
+let impactCount = 0;
+const origImpact = g.projectiles.onImpact;
+g.projectiles.onImpact = (hit, shot, stick) => {
+  impactCount++;
+  lastShot.dist = shot.dist;
+  lastShot.range = shot.range;
+  lastShot.damage = shot.damage;
+  lastShot.creature = !!(hit && hit.creature);
+  lastShot.hy = hit ? hit.y : undefined;
+  lastShot.cy = hit && hit.creature ? hit.creature.y : undefined;
+  lastShot.cr = hit && hit.creature ? hit.creature.radius : undefined;
+  origImpact(hit, shot, stick);
+};
+/** Park the target creature at a fixed point (frozen for the shot). */
+const park = (id, home) => {
+  const lv = g.creatures.live.get(id);
+  if (lv && home) { lv.c.group.position.x = home.x; lv.c.group.position.z = home.z; }
+};
+/** Park every creature except targetId far away so a neighbor can't sit on
+ *  the aim line. Call before each g.update in a shot loop. */
+const parkOthers = (targetId) => {
+  for (const l of g.creatures.live.values()) {
+    if (l.c.id !== targetId) { const p = l.c.group.position; p.x = -9999; p.z = -9999; }
+  }
+};
+/** The target's current frozen home (x, z). */
+const freeze = (id) => {
+  const lv = g.creatures.live.get(id);
+  if (!lv) return null;
+  const p = lv.c.group.position;
+  return { x: p.x, z: p.z };
+};
+/** Pick a live creature matching opts, teleport the player to a standoff
+ *  point with a verified clear muzzle line, aim at it. For each candidate
+ *  it tries 8 standoff directions around the creature (a long line of sight
+ *  is often blocked by terrain/objects, so more directions = more chances
+ *  of a clear one). Retries while creatures stream in (spawns are 2/frame,
+ *  so a fresh area needs frames).
+ *  opts: { standoff, maxDist, minRadius, minHp, grounded }
+ *  Returns { id, ref, species, x, z } or null. */
+const findCreature = (opts) => {
+  const standoffs = Array.isArray(opts.standoff) ? opts.standoff : [opts.standoff];
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const cands = g.creatures.list()
+      .filter((c) => {
+        const r = g.world.creatures.get(c.id);
+        return r && r.hp > 0 && r.radius >= (opts.minRadius ?? 0.3) &&
+          (opts.minHp === undefined || r.hp >= opts.minHp) &&
+          (!opts.grounded || !NO_GROUND.has(c.species));
+      })
+      .filter((c) => {
+        const r = g.world.creatures.get(c.id);
+        return dist(r.x, r.z, g.player.pos.x, g.player.pos.z) <= (opts.maxDist ?? 190);
+      })
+      .sort((a, b) => {
+        const ra = g.world.creatures.get(a.id), rb = g.world.creatures.get(b.id);
+        return dist(ra.x, ra.z, g.player.pos.x, g.player.pos.z) -
+          dist(rb.x, rb.z, g.player.pos.x, g.player.pos.z);
+      });
+    for (const c of cands) {
+      const r = g.world.creatures.get(c.id);
+      if (!r) continue;
+      // Optional: keep the standoff point within maxGroundDiff of the
+      // creature's ground (used by the headshot test so the muzzle sits
+      // near the body height and the entry point stays on the right side
+      // of the shoulder line).
+      const cGround = opts.maxGroundDiff !== undefined ? g.world.heightAt(r.x, r.z) : null;
+      // Try each standoff distance, 8 directions each.
+      for (const so of standoffs) {
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2;
+          const x = r.x + Math.cos(ang) * so, z = r.z + Math.sin(ang) * so;
+          if (!walkable(x, z)) continue;
+          if (cGround !== null && Math.abs(ground(x, z) - cGround) > opts.maxGroundDiff) continue;
+          teleport(x, z);
+          steps(1);
+          const r2 = g.world.creatures.get(c.id);
+          if (!r2) continue;
+          aimAtMuzzle(r2.x, r2.y, r2.z);
+          steps(1);
+          const o = muzzlePos();
+          const d = new T.Vector3();
+          g.input.viewDirection(d);
+          const h = g.world.raycast(o.x, o.y, o.z, d.x, d.y, d.z, so + 6);
+          if (h && h.kind === 'creature' && h.creature && h.creature.id === c.id) {
+            return { id: c.id, ref: r2, species: c.species, x, z, standoff: so };
+          }
+        }
+      }
+    }
+    steps(30); // let streaming + spawning progress, then re-gather
+  }
+  return null;
+};
+/** Fire one shot at the (frozen) target, wait for the impact, return the
+ *  HP delta. The target and the other creatures are re-parked every frame
+ *  during the bullet's flight. aim = { x, y, z } world point to aim at. */
+const shootFrozen = (id, home, aim) => {
+  const ref0 = g.world.creatures.get(id);
+  const hp0 = ref0 ? ref0.hp : 0;
+  const c0 = impactCount;
+  aimAtMuzzle(aim.x, aim.y, aim.z);
+  park(id, home); parkOthers(id);
+  mdown(0);
+  steps(1);
+  mup(0);
+  let guard = 0;
+  while (impactCount === c0 && guard++ < 120) { park(id, home); parkOthers(id); steps(1); }
+  const ref = g.world.creatures.get(id);
+  const hp1 = ref ? ref.hp : 0;
+  return { hp0, hp1, delta: hp0 - hp1, dead: !ref, hitCreature: lastShot.creature, dist: lastShot.dist };
+};
+/** Find a flat, object-free spot (stand + 10 m ahead + 15 m behind clear). */
+const findFlat = () => {
+  for (let r = 4; r <= 200; r += 5) {
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
+      const x = SX + Math.cos(ang) * r, z = SZ + Math.sin(ang) * r;
+      const h = ground(x, z);
+      if (h < 13 || h > 40) continue;
+      if (g.world.slopeAt(x, z) < 0.15 && g.world.objectsNear(x, z, 3).length === 0) {
+        const tx = x + 10, tz = z;
+        if (g.world.slopeAt(tx, tz) < 0.3 && g.world.objectsNear(tx, tz, 2).length === 0) {
+          const bx = x - 15, bz = z;
+          if (g.world.slopeAt(bx, bz) < 0.3 && g.world.objectsNear(bx, bz, 2).length === 0) {
+            return { x, z };
+          }
+        }
+      }
+    }
+  }
+  return null;
+};
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  // Freeze the rAF loop before the app loads: callbacks are collected, never fired.
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const CTX = {};
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('ctx', 'return (function () { ' + H + '\n' + body + '\n})();'), CTX);
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 200), stack: (e.stack || '').split('\n').slice(0, 4).join(' | ') };
+    }
+    const ok = detail && detail.ok === true;
+    results.push({ name, ok, ...detail });
+    console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 300));
+    return detail;
+  };
+
+  // ---------------------------------------------------------------- setup
+  const setup = await run('setup: lock + build 49 chunks', `
+    g.input.locked = true;
+    let n = 0;
+    for (let i = 0; i < 400; i++) {
+      g.update(DT);
+      n = 0;
+      for (const c of g.world.entries()) n++;
+      if (n >= 49) break;
+    }
+    return { ok: n >= 49, chunks: n, sx: Math.round(g.player.pos.x * 10) / 10, sz: Math.round(g.player.pos.z * 10) / 10 };
+  `);
+  CTX.SX = setup.sx;
+  CTX.SZ = setup.sz;
+
+  // ------------------------------------------------------------- protos
+  await run('protos: all 21 species protos load', `
+    return (async () => {
+      let n = 0;
+      for (let i = 0; i < 60; i++) {
+        n = g.creatures.protoCount();
+        if (n >= 21) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return { ok: n === 21, protos: n };
+    })();
+  `);
+
+  // ------------------------------------------------------- distance falloff
+  // Each test: full damage out to 40% of range, then linear to a 40% floor.
+  // expected is computed from the ACTUAL muzzle-to-impact distance the
+  // projectile reports, so the test checks both the dist plumbing and the
+  // falloff math. On a pre-falloff build (no dist field) it falls back to
+  // "delta equals base damage" — which is exactly what the old code did.
+  // aimBelow: aim this fraction of the radius below the body center. The
+  // pistol's muzzle sits close to the eye, so aiming below center keeps the
+  // sphere entry point in the body region (no 2x headshot confound). The
+  // sniper's long barrel puts the muzzle ~0.3 m below the eye line, so it
+  // must aim at the center or the ray passes under the sphere.
+  const falloff = async (name, weapon, ammo, standoff, minRadius, minHp, aimBelow) => {
+    const so = JSON.stringify(standoff);
+    const ab = aimBelow === undefined ? 0.5 : aimBelow;
+    return await run(name, `
+      arm('${weapon}', ['${ammo}', 30]);
+      zeroSpread(); zeroKick();
+      const r = findCreature({ standoff: ${so}, maxDist: 190, minRadius: ${minRadius}, minHp: ${minHp}, grounded: true });
+      if (!r) { restoreSpread(); restoreKick(); return { ok: false, detail: 'no grounded creature with clear line at ${so} m' }; }
+      const home = freeze(r.id);
+      const refNow = g.world.creatures.get(r.id);
+      if (!refNow) { restoreSpread(); restoreKick(); return { ok: false, detail: 'target despawned' }; }
+      const res = shootFrozen(r.id, home, { x: refNow.x, y: refNow.y - refNow.radius * ${ab}, z: refNow.z });
+      restoreSpread(); restoreKick();
+      const hasFalloff = typeof lastShot.dist === 'number';
+      const t = hasFalloff ? Math.min(1, lastShot.dist / lastShot.range) : 0;
+      const expected = hasFalloff && typeof lastShot.damage === 'number' ? lastShot.damage * (t > 0.4 ? 1.4 - t : 1) : lastShot.damage;
+      const num = (v, p) => (typeof v === 'number' && isFinite(v) ? +v.toFixed(p) : null);
+      return {
+        ok: res.hitCreature && typeof expected === 'number' && Math.abs(res.delta - expected) < 0.05,
+        species: r.species, falloff: hasFalloff,
+        dist: num(lastShot.dist, 1), range: lastShot.range,
+        t: num(t, 3), base: lastShot.damage,
+        expected: num(expected, 2), delta: num(res.delta, 2),
+        hit: res.hitCreature,
+        lastShot: { dist: lastShot.dist, range: lastShot.range, damage: lastShot.damage, creature: lastShot.creature, hy: lastShot.hy, cy: lastShot.cy, cr: lastShot.cr },
+        headshot: (typeof lastShot.hy === 'number' && typeof lastShot.cy === 'number') ? lastShot.hy > lastShot.cy + lastShot.cr * 0.3 : null,
+        hy: num(lastShot.hy, 3), cy: num(lastShot.cy, 3), cr: lastShot.cr,
+        hp: res.hp0 + '->' + res.hp1,
+      };
+    `);
+  };
+
+  await falloff('falloff: close range (20 m, pistol) deals full damage', 'pistol', 'ammo_9', 20, 0.3, 20);
+  await falloff('falloff: mid range (90 m, pistol) scales damage linearly', 'pistol', 'ammo_9', 90, 0.3, 20);
+  await falloff('falloff: near max range (110 m, pistol) floors near 40%', 'pistol', 'ammo_9', 110, 0.3, 20);
+  await falloff('falloff: long range (180 m, sniper) scales damage linearly', 'sniper', 'ammo_556', [180, 170, 160], 0.3, 20, 0);
+
+  // ------------------------------------------------------------- headshot
+  await run('headshot: hit above the shoulder line deals 2x, body 1x', `
+    arm('pistol', ['ammo_9', 24]);
+    zeroSpread(); zeroKick();
+    let r = findCreature({ standoff: 20, maxDist: 190, minRadius: 0.4, minHp: 0, grounded: true, maxGroundDiff: 3 });
+    if (!r) r = findCreature({ standoff: 20, maxDist: 190, minRadius: 0.3, minHp: 0, grounded: true, maxGroundDiff: 3 });
+    if (!r) { restoreSpread(); restoreKick(); return { ok: false, detail: 'no grounded creature at 20 m' }; }
+    const home = freeze(r.id);
+    // Set a known hp so the body shot (14) can't kill and the headshot (28)
+    // is measurable regardless of damage the target took in earlier tests.
+    const lv0 = g.creatures.live.get(r.id);
+    if (lv0) lv0.c.hp = 60;
+    steps(1);
+    // Body shot first (keeps the target alive for the headshot).
+    const refB = g.world.creatures.get(r.id);
+    const body = shootFrozen(r.id, home, { x: refB.x, y: refB.y - refB.radius * 0.5, z: refB.z });
+    // Hold the target at home through the cooldown (passives flee when hit).
+    for (let i = 0; i < 14; i++) { park(r.id, home); parkOthers(r.id); steps(1); }
+    const ref1 = g.world.creatures.get(r.id);
+    if (!ref1) { restoreSpread(); restoreKick(); return { ok: false, detail: 'body shot killed the target', body }; }
+    const head = shootFrozen(r.id, home, { x: ref1.x, y: ref1.y + ref1.radius * 0.5, z: ref1.z });
+    restoreSpread(); restoreKick();
+    const bodyOk = body.hitCreature && Math.abs(body.delta - 14) < 0.05;
+    const headOk = head.hitCreature && Math.abs(head.delta - 28) < 0.05;
+    return {
+      ok: bodyOk && headOk, species: r.species,
+      bodyDelta: +body.delta.toFixed(2), headDelta: +head.delta.toFixed(2),
+      bodyHp: body.hp0 + '->' + body.hp1, headHp: head.hp0 + '->' + head.hp1,
+      headHy: lastShot.hy, headCy: lastShot.cy, headCr: lastShot.cr,
+    };
+  `);
+
+  // -------------------------------------------------------- sprint stagger
+  await run('sprint stagger: first shot after sprinting is delayed ~0.12 s', `
+    arm('pistol', ['ammo_9', 24]);
+    const flat = findFlat();
+    if (!flat) return { ok: false, detail: 'no flat spot' };
+    teleport(flat.x, flat.z);
+    aimAt(flat.x + 20, ground(flat.x + 20, flat.z) + 1.5, flat.z);
+    steps(2);
+    const mag0 = g.weapon.mag;
+    // Baseline: a standing shot fires on the trigger frame.
+    mdown(0); steps(1); mup(0);
+    const baseline = g.weapon.mag;
+    steps(14); // wait out fireT (0.18 s)
+    // Start sprinting: the stagger arms on this frame (0.12 s).
+    clearKeys();
+    key('KeyW', true); key('ShiftLeft', true);
+    steps(1);
+    // Pull the trigger during the stagger: the shot must be held back.
+    mdown(0); steps(1); mup(0);
+    const heldMag = g.weapon.mag;
+    steps(2);
+    const stillHeld = g.weapon.mag;
+    // The stagger ends ~0.12 s after sprint start: the held shot fires.
+    let firedFrame = -1;
+    for (let f = 0; f < 12; f++) {
+      steps(1);
+      if (g.weapon.mag < stillHeld) { firedFrame = f + 1; break; }
+    }
+    const firedMag = g.weapon.mag;
+    clearKeys();
+    return {
+      ok: baseline === mag0 - 1 && heldMag === mag0 - 1 && stillHeld === mag0 - 1 &&
+          firedMag === mag0 - 2 && firedFrame >= 3 && firedFrame <= 9,
+      mag0, baseline, heldMag, stillHeld, firedMag, firedFrame,
+    };
+  `);
+
+  // -------------------------------------------------------- sprint spread
+  await run('sprint spread: shots while sprinting carry 1.5x the cone', `
+    arm('rifle', ['ammo_556', 60]);
+    const flat = findFlat();
+    if (!flat) return { ok: false, detail: 'no flat spot' };
+    teleport(flat.x, flat.z);
+    // Face +Z: the spread is added in world x/y, and the pinned random
+    // (a = PI) puts the whole perturbation along -X. Facing +X would make
+    // it anti-parallel to the aim line and the measured angle ~0; facing
+    // +-Z makes it perpendicular, so the angle equals the cone radius.
+    aimAt(flat.x, ground(flat.x, flat.z + 30) + 2, flat.z + 30);
+    steps(2);
+    const dirs = [];
+    const origShot = g.weapon.onShot;
+    g.weapon.onShot = (shots) => {
+      for (const s of shots) dirs.push(s.dir.clone());
+      origShot(shots);
+    };
+    // Pin Math.random so both bursts draw the identical random sequence
+    // (spread angle, radial draw, kick drift): the ratio then isolates the
+    // 1.5x sprint multiplier exactly instead of averaging cone noise.
+    const origRandom = Math.random;
+    Math.random = () => 0.5;
+    // Fire 15 shots (mag 30, so no mid-burst auto-reload); record the angle
+    // between each shot's dir and the post-kick view dir (the kick is applied
+    // to the input before the shot dir is read, so the current viewDirection
+    // IS the shot's base dir) — that angle is the spread. The player is
+    // pinned while sprinting so the aim line stays put; vel still reads
+    // sprint speed, so moving stays true.
+    const burst = (sprint) => {
+      const n0 = dirs.length;
+      const out = [];
+      clearKeys();
+      g.weapon.bloom = 0; // normalize bloom so both bursts share a trajectory
+      if (sprint) {
+        key('KeyW', true); key('ShiftLeft', true);
+        steps(10); // let the 0.12 s sprint stagger run out BEFORE the burst
+      }
+      mdown(0);
+      const px = g.player.pos.x, pz = g.player.pos.z;
+      while (dirs.length - n0 < 15) {
+        const before = dirs.length;
+        steps(1);
+        if (dirs.length > before) {
+          const d = new T.Vector3();
+          g.input.viewDirection(d);
+          out.push(dirs[dirs.length - 1].angleTo(d));
+        }
+        if (sprint) g.player.pos.set(px, ground(px, pz), pz); // pin the player
+      }
+      mup(0);
+      if (sprint) { key('KeyW', false); key('ShiftLeft', false); }
+      return out;
+    };
+    const stand = burst(false);
+    steps(70); // let the bloom decay between bursts
+    const sprint = burst(true);
+    Math.random = origRandom;
+    g.weapon.onShot = origShot;
+    clearKeys();
+    const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+    const mStand = mean(stand), mSprint = mean(sprint);
+    const ratio = mStand > 0 ? mSprint / mStand : 0;
+    return {
+      ok: ratio > 1.4 && ratio < 1.6,
+      n: 15, stand: +mStand.toFixed(5), sprint: +mSprint.toFixed(5), ratio: +ratio.toFixed(3),
+    };
+  `);
+
+  // ---------------------------------------------------------- screenshots
+  await run('shot: long-range shot at 90 m (screenshot)', `
+    arm('pistol', ['ammo_9', 24]);
+    zeroSpread(); zeroKick();
+    const r = findCreature({ standoff: 90, maxDist: 190, minRadius: 0.3, minHp: 0, grounded: true });
+    if (!r) { restoreSpread(); restoreKick(); return { ok: false, detail: 'no grounded creature at 90 m' }; }
+    const home = freeze(r.id);
+    parkOthers(r.id);
+    const ref = g.world.creatures.get(r.id);
+    aimAtMuzzle(ref.x, ref.y, ref.z);
+    park(r.id, home);
+    mdown(0); steps(1); mup(0);
+    steps(2); // tracer mid-flight
+    restoreSpread(); restoreKick();
+    return { ok: true, species: r.species };
+  `);
+  await page.screenshot({ path: OUT + '-far.png' });
+
+  await run('shot: headshot with blood (screenshot)', `
+    arm('pistol', ['ammo_9', 24]);
+    zeroSpread(); zeroKick();
+    let r = findCreature({ standoff: 12, maxDist: 190, minRadius: 0.4, minHp: 0, grounded: true, maxGroundDiff: 3 });
+    if (!r) r = findCreature({ standoff: 12, maxDist: 190, minRadius: 0.3, minHp: 0, grounded: true, maxGroundDiff: 3 });
+    if (!r) { restoreSpread(); restoreKick(); return { ok: false, detail: 'no grounded creature at 12 m' }; }
+    const home = freeze(r.id);
+    parkOthers(r.id);
+    const ref = g.world.creatures.get(r.id);
+    aimAtMuzzle(ref.x, ref.y + ref.radius * 0.5, ref.z);
+    park(r.id, home);
+    mdown(0); steps(1); mup(0);
+    steps(3); // blood burst still visible
+    restoreSpread(); restoreKick();
+    return { ok: lastShot.creature, species: r.species, delta: +(ref.hp - (g.world.creatures.get(r.id) ? g.world.creatures.get(r.id).hp : 0)).toFixed(1) };
+  `);
+  await page.screenshot({ path: OUT + '-headshot.png' });
+
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  const passed = results.filter((r) => r.ok).length;
+  console.log('\n' + passed + '/' + results.length + ' passed');
+  await browser.close();
+  process.exit(passed === results.length ? 0 : 1);
+})().catch((e) => { console.error(e); process.exit(1); });

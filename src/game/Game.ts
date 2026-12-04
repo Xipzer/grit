@@ -488,16 +488,27 @@ export class Game {
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
     this.weapon.onSwing = () => this.audio.swingWhoosh();
     this.projectiles.onImpact = (hit, shot) => {
+      // Distance falloff: full damage out to 40% of the weapon's range,
+      // then linear down to 40% at max range (bullets and arrows alike).
+      let dmg = shot.damage;
+      if (shot.range > 0) {
+        const t = Math.min(1, shot.dist / shot.range);
+        if (t > 0.4) dmg *= 1.4 - t;
+      }
+      // Headshot: a hit above the creature's shoulder line deals 2x.
+      const headshot = !!(hit.creature && hit.y > hit.creature.y + hit.creature.radius * 0.3);
+      if (headshot) dmg *= 2;
       if (hit.creature) {
-        if (this.creatures.damage(hit.creature.id, shot.damage, hit.x, hit.y, hit.z)) {
+        if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
+          if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
       }
       if (hit.obj) {
-        this.interact.damageObject(hit.obj, shot.damage, hit.x, hit.y, hit.z);
+        this.interact.damageObject(hit.obj, dmg, hit.x, hit.y, hit.z);
       } else if (hit.placed) {
-        this.interact.damagePlaced(hit.placed, shot.damage, hit.x, hit.y, hit.z);
+        this.interact.damagePlaced(hit.placed, dmg, hit.x, hit.y, hit.z);
       } else {
         this.particles.burst(hit.x, hit.y, hit.z, 'dust');
       }
@@ -781,6 +792,7 @@ export class Game {
         triggerEdge: this.input.consumeTriggerEdge(),
         aiming: this.input.aimHeld,
         moving,
+        sprinting,
       });
       if (this.input.consumeReload()) {
         if (this.weapon.kind === 'gun') this.weapon.startReload();

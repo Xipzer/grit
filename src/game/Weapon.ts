@@ -24,6 +24,8 @@ export interface WeaponFrame {
   aiming: boolean;
   /** Player moving (drives viewmodel sway). */
   moving: boolean;
+  /** Player sprinting (drives the sprint-to-fire penalty). */
+  sprinting?: boolean;
 }
 
 /**
@@ -65,6 +67,12 @@ export class Weapon {
   private reloadDur = 0;
   /** True once the current reload has transferred ammo. */
   private reloadDone = false;
+  /** Sprint-to-fire stagger remaining (s); blocks the next shot. */
+  private staggerT = 0;
+  /** Was the player sprinting last frame (edge detection for the stagger). */
+  private wasSprinting = false;
+  /** Semi-auto trigger edge held back by the sprint stagger (fires when it ends). */
+  private pendingEdge = false;
 
   // ---- callbacks wired by Game -------------------------------------------
   onShot: ((shots: Shot[]) => void) | null = null;
@@ -182,6 +190,12 @@ export class Weapon {
     if (this.recoil < 0.001) this.recoil = 0;
     this.sinceShot += dt;
     this.bloom = Math.max(0, this.bloom - dt * 2.2);
+    // Sprint-to-fire: starting a sprint staggers the next shot (0.12 s);
+    // shots while sprinting carry extra spread (read in fire/releaseBow).
+    const sprinting = !!(f.sprinting && f.moving);
+    if (sprinting && !this.wasSprinting) this.staggerT = 0.12;
+    this.wasSprinting = sprinting;
+    this.staggerT = Math.max(0, this.staggerT - dt);
     const adsTarget = f.aiming && s?.kind === 'gun' ? 1 : 0;
     this.ads += (adsTarget - this.ads) * Math.min(1, dt * 14);
     if (adsTarget === 0 && this.ads < 0.001) this.ads = 0;
@@ -225,13 +239,18 @@ export class Weapon {
       }
       return; // no firing mid-reload
     }
-    const want = s.auto ? f.triggerHeld : f.triggerEdge;
-    if (!want || this.fireT > 0) return;
+    // Sprint stagger: the first shot after starting a sprint is delayed.
+    // A semi-auto pull during the stagger is held back, not lost.
+    if (!s.auto && f.triggerEdge && this.staggerT > 0) this.pendingEdge = true;
+    const want = s.auto ? f.triggerHeld : (f.triggerEdge || this.pendingEdge);
+    if (!want || this.fireT > 0 || this.staggerT > 0) return;
     if (this.mag > 0) {
-      this.fire(s);
+      this.pendingEdge = false;
+      this.fire(s, !!(f.sprinting && f.moving));
     } else if (this.getAmmo() > 0) {
       this.startReload(); // empty mag + reserve: auto reload
     } else {
+      this.pendingEdge = false;
       this.onDryClick?.();
     }
   }
@@ -249,7 +268,7 @@ export class Weapon {
     this.onReloadStart?.(this.reloadDur);
   }
 
-  private fire(s: WeaponStats): void {
+  private fire(s: WeaponStats, sprinting: boolean): void {
     this.mag -= 1;
     this.fireT = s.fireInterval ?? 0.18;
     this.recoil = Math.min(1, this.recoil + (s.recoil ?? 0.5));
@@ -270,11 +289,12 @@ export class Weapon {
     const shots: Shot[] = [];
     for (let i = 0; i < pellets; i++) {
       const dir = new THREE.Vector3().copy(d);
-      // Bloom widens the cone per shot; ADS tightens it; first shot is base.
+      // Bloom widens the cone per shot; ADS tightens it; sprinting widens it
+      // (sprint-to-fire penalty); first shot is base.
       const sp = s.spread ?? 0;
       if (sp > 0) {
         const a = Math.random() * Math.PI * 2;
-        const rr = Math.sqrt(Math.random()) * sp * (1 + this.bloom) * (1 - this.ads * 0.6);
+        const rr = Math.sqrt(Math.random()) * sp * (1 + this.bloom) * (1 - this.ads * 0.6) * (sprinting ? 1.5 : 1);
         dir.x += Math.cos(a) * rr;
         dir.y += Math.sin(a) * rr;
         dir.normalize();
@@ -299,7 +319,7 @@ export class Weapon {
     const s = this.stats!;
     if (this.drawT > 0) {
       this.drawT = Math.min(1, this.drawT + dt / (s.drawTime ?? 0.7));
-      if (!f.triggerHeld) this.releaseBow();
+      if (!f.triggerHeld) this.releaseBow(!!(f.sprinting && f.moving));
       return;
     }
     if (f.triggerEdge && this.getAmmo() > 0) {
@@ -308,7 +328,7 @@ export class Weapon {
     }
   }
 
-  private releaseBow(): void {
+  private releaseBow(sprinting: boolean): void {
     const s = this.stats!;
     const power = 0.45 + 0.55 * this.drawT; // 45-100% damage by draw
     this.drawT = 0;
@@ -323,7 +343,7 @@ export class Weapon {
     const sp = s.spread ?? 0;
     if (sp > 0) {
       const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * sp;
+      const r = Math.sqrt(Math.random()) * sp * (sprinting ? 1.5 : 1);
       dir.x += Math.cos(a) * r;
       dir.y += Math.sin(a) * r;
       dir.normalize();

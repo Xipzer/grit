@@ -45,7 +45,9 @@ const TRACER_LIFE = 0.07;
 export class Projectiles {
   /** Impact callback. `stick` is true when an arrow embeds in the terrain
    *  (its mesh stays visible until the pool recycles it). */
-  onImpact: ((hit: Hit, shot: { damage: number; gun: string; arrow: boolean }, stick: boolean) => void) | null = null;
+  /** dist: muzzle-to-impact distance (m); range: the weapon's range stat.
+   *  Both feed the distance falloff applied by the impact handler. */
+  onImpact: ((hit: Hit, shot: { damage: number; gun: string; arrow: boolean; dist: number; range: number }, stick: boolean) => void) | null = null;
 
   private world: World;
   private bullets: Bullet[] = [];
@@ -147,7 +149,7 @@ export class Projectiles {
       if (h && h.dist <= step + 1e-4) {
         b.active = false;
         this.tracer(b.pos, h);
-        this.onImpact?.(h, { damage: b.damage, gun: b.gun, arrow: false }, false);
+        this.onImpact?.(h, { damage: b.damage, gun: b.gun, arrow: false, dist: (b.dist - step) + h.dist, range: b.range }, false);
       } else {
         b.pos.addScaledVector(b.dir, step);
         if (b.dist >= b.range) b.active = false;
@@ -184,7 +186,7 @@ export class Projectiles {
         // on objects/structures they are absorbed.
         const stick = hit.kind === 'terrain';
         if (!stick) a.mesh.visible = false;
-        this.onImpact?.(hit, { damage: a.damage, gun: 'bow', arrow: true }, stick);
+        this.onImpact?.(hit, { damage: a.damage, gun: 'bow', arrow: true, dist: a.dist, range: a.range }, stick);
       } else if (a.dist >= a.range) {
         a.active = false;
         a.mesh.visible = false;
