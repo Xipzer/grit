@@ -308,6 +308,39 @@ const findFlat = () => {
       fov0: +fov0.toFixed(2), fov1: +fov1.toFixed(2), ads: +ads.toFixed(3), fov2: +fov2.toFixed(2) };
   `);
 
+  // Reload cancels ADS (review blocker 3): the scope overlay and the FOV
+  // zoom both key off `ads`, so a reload must drop them (the lens fades out
+  // and the camera un-zooms while RELOAD_ARC swings the root), and they
+  // re-engage once the reload finishes while the player is still aiming.
+  // Sniper: scoped (zoom 3.0, fov 75 -> 25), 2.8 s reload.
+  await run('ADS: cancelled during reload, re-engages after (scope drops)', `
+    arm('sniper', ['ammo_556', 10]);
+    steps(5);
+    // Partial mag: a full mag ignores R.
+    mdown(0); steps(1); mup(0); steps(70); // one shot, wait out fireInterval (1.1 s)
+    steps(30); // let the recoil punch decay
+    mdown(2);
+    steps(60); // ads -> 1, fov -> 25, scope overlay -> 1
+    const ads0 = g.weapon.ads, fov0 = g.camera.fov, scope0 = g.character.scopeAmount;
+    pressR();
+    steps(2);
+    const reloading = g.weapon.reloading;
+    steps(40); // 0.67 s into the 2.8 s reload
+    const ads1 = g.weapon.ads, fov1 = g.camera.fov, scope1 = g.character.scopeAmount;
+    const mid = g.weapon.reloading;
+    steps(130); // out of the reload (168 frames total)
+    steps(60); // ads re-engages while still aiming
+    const ads2 = g.weapon.ads, fov2 = g.camera.fov, scope2 = g.character.scopeAmount;
+    mup(2);
+    return { ok: ads0 > 0.99 && Math.abs(fov0 - 25) < 0.5 && scope0 > 0.99 &&
+      reloading && mid &&
+      ads1 < 0.1 && fov1 > 70 && scope1 < 0.05 &&
+      ads2 > 0.99 && Math.abs(fov2 - 25) < 0.5 && scope2 > 0.99,
+      ads0: +ads0.toFixed(3), ads1: +ads1.toFixed(3), ads2: +ads2.toFixed(3),
+      fov0: +fov0.toFixed(1), fov1: +fov1.toFixed(1), fov2: +fov2.toFixed(1),
+      scope0: +scope0.toFixed(3), scope1: +scope1.toFixed(3), scope2: +scope2.toFixed(3) };
+  `);
+
   // -------------------------------------------------------- projectile tests
   await run('bullet: pistol one-shots tree via onImpact -> damageObject, wood drops', `
     arm('pistol', ['ammo_9', 16]);

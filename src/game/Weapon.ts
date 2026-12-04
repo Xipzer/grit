@@ -196,7 +196,11 @@ export class Weapon {
     if (sprinting && !this.wasSprinting) this.staggerT = 0.12;
     this.wasSprinting = sprinting;
     this.staggerT = Math.max(0, this.staggerT - dt);
-    const adsTarget = f.aiming && s?.kind === 'gun' ? 1 : 0;
+    // Reload cancels ADS (viewmodel-research S9): the scope overlay and the
+    // FOV zoom both key off `ads`, so dropping it here fades the lens out and
+    // un-zooms the camera while RELOAD_ARC swings the root. If the player is
+    // still aiming, ads re-engages smoothly once the reload finishes.
+    const adsTarget = f.aiming && !this.reloading && s?.kind === 'gun' ? 1 : 0;
     this.ads += (adsTarget - this.ads) * Math.min(1, dt * 14);
     if (adsTarget === 0 && this.ads < 0.001) this.ads = 0;
     if (f.moving) this.swayT += dt * 1.7;
