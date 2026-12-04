@@ -119,6 +119,23 @@
         font-variant-numeric: tabular-nums;
       }
 
+      /* Pickup feedback: compact "+N Item" label above the crosshair. */
+      #pickup {
+        position: absolute; left: 50%; top: calc(50% - 52px);
+        transform: translate(-50%, 5px);
+        display: flex; align-items: center; gap: 6px;
+        font-size: 13px; font-weight: 700; letter-spacing: 0.03em;
+        color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+        opacity: 0; pointer-events: none;
+        transition: opacity 0.25s ease, transform 0.25s ease;
+      }
+      #pickup.in { opacity: 1; transform: translate(-50%, 0); }
+      #pickup.out { opacity: 0; transform: translate(-50%, -6px); }
+      #pickup img {
+        width: 16px; height: 16px; object-fit: contain;
+        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.8));
+      }
+
       /* Toasts (bottom-left, stack upward, capped, graceful dismissal). */
       #toasts {
         position: absolute; left: 16px; bottom: 16px;
@@ -243,6 +260,7 @@
         <div class="ch-dot"></div>
       </div>
       <div id="target"></div>
+      <div id="pickup"></div>
       <div id="hotbar"></div>
       <div id="charinfo">
         <div id="ci-hp"><span class="ci-heart">&#9829;</span><span id="ci-hp-val">100</span></div>

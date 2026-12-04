@@ -81,6 +81,13 @@ export class Interact {
   /** Ghost preview for the selected placeable item. */
   readonly ghost: THREE.Mesh;
 
+  /** Harvest hit: impact burst at the hit point (wired by Game). */
+  onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
+  /** DROPS-table pickup: HUD pickup label instead of a toast. */
+  onPickup: ((id: string, n: number) => void) | null = null;
+  /** Placement / campfire relight: dust or spark burst. */
+  onPlace: ((x: number, y: number, z: number, kind: 'dust' | 'spark') => void) | null = null;
+
   private progress = 0;
   private targetId: string | null = null;
   private eye = new THREE.Vector3();
@@ -164,6 +171,7 @@ export class Interact {
     this.progress = 0;
 
     o.hp -= 1;
+    if (this.onHit) this.onHit(o, h.x, h.y, h.z);
     this.dropFor(o);
     if (o.hp <= 0) {
       this.world.deplete(o);
@@ -178,7 +186,12 @@ export class Interact {
       for (const [it, a, b] of drops) {
         const n = rand(a, b);
         const left = this.inventory.add(it, n);
-        this.toast(`+${n - left} ${item(it).name}`);
+        const got = n - left;
+        if (got <= 0) continue;
+        // Routine drops use the crosshair pickup label; toasts stay for
+        // rarer loot-container events.
+        if (this.onPickup) this.onPickup(it, got);
+        else this.toast(`+${got} ${item(it).name}`);
       }
       return;
     }
@@ -201,6 +214,7 @@ export class Interact {
       if (this.inventory.has('wood', 5)) {
         this.inventory.remove('wood', 5);
         this.world.relightCampfire(h.placed.id);
+        if (this.onPlace) this.onPlace(h.x, h.y + 0.5, h.z, 'spark');
         this.toast('Campfire relit');
       } else {
         this.toast('Need 5 Wood to relight');
@@ -233,6 +247,7 @@ export class Interact {
       z: cell.z,
       extra: def.placeable === 'campfire' ? { lit: 1 } : undefined,
     });
+    if (this.onPlace) this.onPlace(cell.x + 0.5, cell.y + 0.15, cell.z + 0.5, 'dust');
     this.toast(`${def.name} placed`);
   }
 

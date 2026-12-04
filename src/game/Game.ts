@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { World, Placed } from '../world/World';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { World, Placed, ObjType } from '../world/World';
 import { Assets } from '../world/assets';
 import { WATER_LEVEL, CHUNK } from '../world/terrain';
 import { Player } from './Player';
@@ -8,6 +9,7 @@ import { Character } from './Character';
 import { Interact } from './Interact';
 import { Inventory } from './Inventory';
 import { Survival } from './Survival';
+import { Particles, ParticleKind } from './Particles';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
 import { setGunProtos } from './Tools';
@@ -19,10 +21,10 @@ const DAY_LENGTH = 600; // seconds per full day/night cycle
 const GEN_PER_FRAME = 2;
 const SAVE_KEY = 'grit-save-v1';
 
-// Sky gradient stops (night -> day).
-const DAY_ZEN = new THREE.Color(0.16, 0.42, 0.75);
+// Sky night-patch + fog stops (night -> day). The daytime sky itself is the
+// Preetham scattering model from the three.js Sky addon.
 const NIGHT_ZEN = new THREE.Color(0.010, 0.020, 0.055);
-const DAY_HOR = new THREE.Color(0.62, 0.80, 0.92);
+const DAY_HOR = new THREE.Color(0.66, 0.79, 0.89);
 const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
 
 function smoothstep(a: number, b: number, x: number): number {
@@ -53,9 +55,10 @@ export class Game {
   private moon: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
   private sky: THREE.Mesh;
-  private skyMat: THREE.ShaderMaterial;
+  private stars: THREE.Points;
   private water: THREE.Mesh;
   private torchLight: THREE.PointLight;
+  private tmpColor = new THREE.Color();
 
   readonly world: World;
   readonly assets: Assets;
@@ -67,6 +70,7 @@ export class Game {
   readonly interact: Interact;
   readonly hud: Hud;
   readonly menus: Menus;
+  readonly particles: Particles;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -102,47 +106,101 @@ export class Game {
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    // Sky dome: gradient zenith->horizon with a sun and moon disc.
-    // Follows the camera each frame; not affected by fog.
-    this.skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        uZenith: { value: new THREE.Color() },
-        uHorizon: { value: new THREE.Color() },
-        uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-        uSunColor: { value: new THREE.Color(1, 0.96, 0.82) },
-        uSunI: { value: 1 },
-        uMoonDir: { value: new THREE.Vector3(0, -1, 0) },
-        uMoonColor: { value: new THREE.Color(0.72, 0.8, 1) },
-        uMoonI: { value: 0 },
-      },
-      vertexShader: `
-        varying vec3 vDir;
-        void main() {
-          vDir = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: `
-        uniform vec3 uZenith; uniform vec3 uHorizon;
-        uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uSunI;
-        uniform vec3 uMoonDir; uniform vec3 uMoonColor; uniform float uMoonI;
-        varying vec3 vDir;
-        void main() {
-          vec3 d = normalize(vDir);
-          float h = clamp(d.y, 0.0, 1.0);
-          vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
-          float sd = max(dot(d, normalize(uSunDir)), 0.0);
-          col += uSunColor * (pow(sd, 900.0) * 1.6 + pow(sd, 20.0) * 0.20) * uSunI;
-          float md = max(dot(d, normalize(uMoonDir)), 0.0);
-          col += uMoonColor * (pow(md, 1400.0) * 0.9 + pow(md, 40.0) * 0.05) * uMoonI;
-          gl_FragColor = vec4(col, 1.0);
-        }`,
-    });
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(700, 32, 16), this.skyMat);
+    // Sky: three.js Sky addon (Preetham atmospheric scattering + procedural
+    // clouds), patched with a GRIT night blend (gradient + moon disc) that
+    // takes over when the sun is below the horizon. The shader's vSunfade
+    // expects sunPosition on a 450000-scale sphere (sunPosition.y / 450000),
+    // so the dome is scaled to 450000 and the sun passed as dir * 450000;
+    // the shader pins its depth to the far plane, so the size is safe with
+    // camera.far 900.
+    this.sky = new Sky();
+    this.sky.scale.setScalar(450000);
+    // @types/three drops Sky's `material: ShaderMaterial` redeclaration
+    // (TS2612, silenced by skipLibCheck), so cast to the real type.
+    const skyMat = this.sky.material as THREE.ShaderMaterial;
+    const su = skyMat.uniforms;
+    su.turbidity.value = 3.5;
+    su.rayleigh.value = 1.1;
+    su.mieCoefficient.value = 0.0035;
+    su.mieDirectionalG.value = 0.8;
+    su.cloudCoverage.value = 0.3;
+    su.cloudDensity.value = 0.45;
+    su.cloudElevation.value = 0.55;
+    skyMat.fragmentShader = skyMat.fragmentShader
+      .replace(
+        'uniform float time;',
+        'uniform float time;\n' +
+          '\t\tuniform float uNightMix;\n' +
+          '\t\tuniform vec3 uNightZenith;\n' +
+          '\t\tuniform vec3 uNightHorizon;\n' +
+          '\t\tuniform vec3 uMoonDir;\n' +
+          '\t\tuniform float uMoonI;',
+      )
+      .replace(
+        'gl_FragColor = vec4( texColor, 1.0 );',
+        '// GRIT night patch: zenith->horizon gradient + moon disc, blended\n' +
+          '// over the (near-black) Preetham night sky.\n' +
+          'if ( uNightMix > 0.001 ) {\n' +
+          '  float h = clamp( direction.y, 0.0, 1.0 );\n' +
+          '  vec3 nightSky = mix( uNightHorizon, uNightZenith, pow( h, 0.6 ) );\n' +
+          '  float m = dot( direction, uMoonDir );\n' +
+          '  float moonDisc = smoothstep( 0.99985, 0.99995, m );\n' +
+          '  float moonHalo = pow( clamp( m, 0.0, 1.0 ), 96.0 ) * 0.12;\n' +
+          '  nightSky += vec3( 0.78, 0.85, 1.0 ) * ( moonDisc * 1.3 + moonHalo ) * uMoonI;\n' +
+          '  texColor = mix( texColor, nightSky, uNightMix );\n' +
+          '}\n' +
+          'gl_FragColor = vec4( texColor, 1.0 );',
+      );
+    su.uNightMix = { value: 0 };
+    su.uNightZenith = { value: NIGHT_ZEN.clone() };
+    su.uNightHorizon = { value: NIGHT_HOR.clone() };
+    su.uMoonDir = { value: new THREE.Vector3(0, -1, 0) };
+    su.uMoonI = { value: 0 };
     this.sky.renderOrder = -1;
     this.scene.add(this.sky);
+
+    // Starfield: fixed world-space directions on a sphere just inside the
+    // camera's far plane; opacity follows the night factor.
+    const N_STARS = 1000;
+    const starPos = new Float32Array(N_STARS * 3);
+    for (let i = 0; i < N_STARS; i++) {
+      let y = Math.random() * 2 - 1;
+      if (y < -0.1 && Math.random() < 0.9) y = Math.random() * 0.5; // keep most above the horizon
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      starPos[i * 3] = Math.cos(a) * r * 850;
+      starPos[i * 3 + 1] = y * 850;
+      starPos[i * 3 + 2] = Math.sin(a) * r * 850;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const starCanvas = document.createElement('canvas');
+    starCanvas.width = starCanvas.height = 32;
+    const sg = starCanvas.getContext('2d')!;
+    const grad = sg.createRadialGradient(16, 16, 0, 16, 16, 16);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.4, 'rgba(255,255,255,0.7)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    sg.fillStyle = grad;
+    sg.fillRect(0, 0, 32, 32);
+    const starMat = new THREE.PointsMaterial({
+      color: 0xcdd8ff,
+      size: 1.6,
+      sizeAttenuation: false,
+      map: new THREE.CanvasTexture(starCanvas),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    });
+    this.stars = new THREE.Points(starGeo, starMat);
+    this.stars.frustumCulled = false;
+    this.stars.renderOrder = -1;
+    this.scene.add(this.stars);
+
+    // Pooled harvest/impact particles.
+    this.particles = new Particles();
+    this.scene.add(this.particles.points);
 
     this.scene.background = new THREE.Color();
     // Fog fully closes at the render boundary so chunk edges never show.
@@ -215,6 +273,18 @@ export class Game {
       (t) => this.hud.toast(t),
     );
     this.scene.add(this.interact.ghost);
+
+    // Harvest/impact feedback: material-colored particle bursts at the hit
+    // point, a crosshair pickup label for routine drops, dust/sparks on
+    // placement and campfire relight.
+    this.interact.onHit = (o, x, y, z) => {
+      this.particles.burst(x, y, z, this.harvestKind(o.type));
+      if (o.type === 'tree_oak' || o.type === 'tree_pine') {
+        this.particles.burst(x, y + 0.5, z, 'leaf');
+      }
+    };
+    this.interact.onPickup = (id, n) => this.hud.pickup(id, n);
+    this.interact.onPlace = (x, y, z, kind) => this.particles.burst(x, y, z, kind);
 
     this.input.onLockChange = (locked) => {
       if (locked) this.overlay.classList.add('hidden');
@@ -328,6 +398,7 @@ export class Game {
   private update(dt: number): void {
     this.time += dt;
     this.updateDayNight();
+    this.particles.update(dt);
 
     const playing = this.input.locked && !this.menus.open;
     if (playing) {
@@ -395,6 +466,20 @@ export class Game {
     }
   }
 
+  /** Harvest impact particle kind per object type. */
+  private harvestKind(t: ObjType): ParticleKind {
+    switch (t) {
+      case 'tree_oak': case 'tree_pine': case 'stump':
+      case 'barrel': case 'crate': return 'wood';
+      case 'stone': case 'boulder': return 'stone';
+      case 'metal': case 'milcrate': case 'ammo': return 'metal';
+      case 'sulfur': return 'sulfur';
+      case 'hemp': return 'cloth';
+      case 'bush': return 'berry';
+      default: return 'dust';
+    }
+  }
+
   private updateDayNight(): void {
     const t = (this.time / DAY_LENGTH) % 1;
     this.timeOfDay = t;
@@ -416,21 +501,29 @@ export class Game {
     this.moon.intensity = 0.4 * night;
     this.hemi.intensity = 0.16 + 0.5 * day;
 
-    // Sky gradient (night -> day).
-    const zen = NIGHT_ZEN.lerp(DAY_ZEN, day);
-    const hor = NIGHT_HOR.lerp(DAY_HOR, day);
-    this.skyMat.uniforms.uZenith.value.copy(zen);
-    this.skyMat.uniforms.uHorizon.value.copy(hor);
-    this.skyMat.uniforms.uSunDir.value.copy(dir);
-    this.skyMat.uniforms.uSunI.value = day;
-    this.skyMat.uniforms.uMoonDir.value.copy(dir).negate();
-    this.skyMat.uniforms.uMoonI.value = night;
+    // Sky: Preetham scattering by day, blended into the GRIT night gradient
+    // (uNightMix) as the sun sets; the moon disc rides the same patch.
+    const su = (this.sky.material as THREE.ShaderMaterial).uniforms;
+    (su.sunPosition.value as THREE.Vector3).copy(dir).multiplyScalar(450000);
+    su.uNightMix.value = night;
+    (su.uMoonDir.value as THREE.Vector3).copy(dir).negate();
+    su.uMoonI.value = night;
+    su.time.value = this.time; // procedural cloud drift
 
+    // Fog + background: match the sky's horizon so the 248 m render edge
+    // dissolves into the sky instead of showing a seam. The Preetham horizon
+    // only brightens once the sun is actually up, so the fog follows a
+    // delayed curve (sunY 0.02 -> 0.35) instead of `day` — otherwise a pale
+    // band sits on the horizon at sunset/sunrise while the sky is still dark.
+    const fogDay = smoothstep(0.02, 0.35, sunY);
+    const hor = this.tmpColor.copy(NIGHT_HOR).lerp(DAY_HOR, fogDay);
     (this.scene.background as THREE.Color).copy(hor);
     (this.scene.fog as THREE.Fog).color.copy(hor);
+    (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
 
-    // Sky dome follows the camera so it always surrounds the view.
+    // Sky dome and stars follow the camera so they always surround the view.
     this.sky.position.copy(this.camera.position);
+    this.stars.position.copy(this.camera.position);
   }
 
   /** Stream chunks around the player; unload far ones. */

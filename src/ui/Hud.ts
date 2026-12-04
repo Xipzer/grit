@@ -1,5 +1,6 @@
 import { Inventory } from '../game/Inventory';
 import { iconHtml } from '../game/icons';
+import { item } from '../game/items';
 import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
 
@@ -28,11 +29,14 @@ export class Hud {
   private bars: Record<string, HTMLElement> = {};
   private fps = 60;
   private toastTimers: number[] = [];
+  private pickupEl: HTMLElement;
+  private pickupTimer: number | null = null;
 
   constructor() {
     this.stats = document.getElementById('stats')!;
     this.toasts = document.getElementById('toasts')!;
     this.target = document.getElementById('target')!;
+    this.pickupEl = document.getElementById('pickup')!;
     this.ring = document.getElementById('ch-ring')!;
     this.compassTape = document.getElementById('compass-tape')!;
     this.hpVal = document.getElementById('ci-hp-val')!;
@@ -135,6 +139,24 @@ export class Hud {
     el.classList.remove('in');
     el.classList.add('out');
     window.setTimeout(() => el.remove(), 400);
+  }
+
+  /**
+   * Rust-style pickup feedback: a compact "+N Item" label above the
+   * crosshair that fades out after ~0.9 s. Used for routine harvest drops;
+   * toasts stay for rarer loot-container events.
+   */
+  pickup(id: string, n: number): void {
+    const el = this.pickupEl;
+    el.innerHTML = `${iconHtml(id)}<span>+${n} ${item(id).name}</span>`;
+    el.classList.remove('out');
+    el.classList.add('in');
+    if (this.pickupTimer !== null) window.clearTimeout(this.pickupTimer);
+    this.pickupTimer = window.setTimeout(() => {
+      this.pickupTimer = null;
+      el.classList.remove('in');
+      el.classList.add('out');
+    }, 900);
   }
 
   update(
