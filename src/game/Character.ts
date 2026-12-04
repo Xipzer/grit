@@ -54,38 +54,42 @@ interface GunPose {
 // origin; `rot` = (pitch, yaw, 0) XYZ; `scale` shrinks the viewmodel.
 const GUN_POSE: Record<string, GunPose> = {
   // Makarov: 17 cm. Short gun — the whole pistol stays in frame (butt visible
-  // low-right is correct). One-handed.
+  // low-right is correct). One-handed. Muzzle pinned just right+below the
+  // crosshair; barrel reads forward (not pitched at the sky).
   pistol: {
-    pos: [0.1476, -0.2431, -0.2897],
-    rot: [0.15, 0.25, 0],
-    scale: 0.89,
+    pos: [0.0841, -0.1549, -0.3114],
+    rot: [0.25, 0.4, 0],
+    scale: 1.02,
     handR: [0.0, 0.03, -0.06],
     handL: null,
     leftHorizontal: false,
   },
-  // M4A1: 86 cm. Held small + close; stock butt exits the bottom of the frame.
+  // M4A1: 86 cm. Muzzle near the crosshair, stock clipped at the bottom-right.
+  // Moderate pitch so the barrel reads forward.
   rifle: {
-    pos: [0.2192, -0.4629, -0.5647],
-    rot: [0.95, 0.25, 0],
-    scale: 0.42,
+    pos: [0.1443, -0.1963, -0.3708],
+    rot: [0.4, 0.28, 0],
+    scale: 0.5,
     handR: [0.0, 0.1, -0.09],
     handL: [0.0, 0.15, -0.5],
     leftHorizontal: true,
   },
-  // Sniper: 112 cm. Steepest pitch; left hand cradles the fore-end.
+  // Sniper: 112 cm. Muzzle near the crosshair; long body runs to the
+  // bottom-right. Left hand cradles the fore-end.
   sniper: {
-    pos: [0.2347, -0.6558, -0.779],
-    rot: [1.2, 0.25, 0],
-    scale: 0.45,
+    pos: [0.1566, -0.1984, -0.4633],
+    rot: [0.5, 0.26, 0],
+    scale: 0.5,
     handR: [0.0, 0.07, -0.13],
     handL: [0.0, 0.13, -0.66],
     leftHorizontal: true,
   },
-  // Shotgun: 122 cm (longest). Smallest scale so the rear grip stays in frame.
+  // Shotgun: 122 cm (longest). Muzzle near the crosshair, long barrel to the
+  // bottom-right.
   shotgun: {
-    pos: [0.2326, -0.4908, -0.6086],
-    rot: [0.9, 0.25, 0],
-    scale: 0.34,
+    pos: [0.1667, -0.2331, -0.3307],
+    rot: [0.5, 0.28, 0],
+    scale: 0.42,
     handR: [0.0, 0.1, -0.06],
     handL: [0.0, 0.12, -0.55],
     leftHorizontal: true,
@@ -108,10 +112,12 @@ const TOOL_GRIP: Record<string, number> = {
 /** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
  *  along -z from the grip origin, so the muzzle is a fixed distance down -z. */
 const MUZZLE_LOCAL: Record<string, [number, number, number]> = {
-  pistol: [0, 0.01, -0.175],
-  rifle: [0, 0.02, -0.86],
-  sniper: [0, 0.03, -1.12],
-  shotgun: [0, 0.03, -1.22],
+  // Muzzle face in gun-local (unscaled) space, from the GLB geometry probe
+  // (barrel front). Used for the projectile origin and the ADS centre shift.
+  pistol: [0.005, 0.048, -0.1305],
+  rifle: [0, 0.039, -0.5355],
+  sniper: [0, 0.016, -0.5245],
+  shotgun: [0, -0.069, -0.4055],
 };
 
 /** Shoulders sit below the bottom of the frame so only forearms show. */
