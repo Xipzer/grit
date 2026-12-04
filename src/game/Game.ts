@@ -488,12 +488,17 @@ export class Game {
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
     this.weapon.onSwing = () => this.audio.swingWhoosh();
     this.projectiles.onImpact = (hit, shot) => {
-      // Distance falloff: full damage out to 40% of the weapon's range,
-      // then linear down to 40% at max range (bullets and arrows alike).
+      // Distance falloff (creatures only): full damage out to the weapon's
+      // fullRange, then linear down to a 40% floor at max range (bullets and
+      // arrows alike). Objects and placed structures keep full damage at any
+      // distance — ranged harvesting is not weakened (review high 7).
       let dmg = shot.damage;
-      if (shot.range > 0) {
-        const t = Math.min(1, shot.dist / shot.range);
-        if (t > 0.4) dmg *= 1.4 - t;
+      if (hit.creature && shot.range > 0) {
+        const full = shot.fullRange > 0 ? shot.fullRange : shot.range * 0.4;
+        if (shot.dist > full) {
+          const f = Math.min(1, (shot.dist - full) / (shot.range - full));
+          dmg *= 1.0 - f * 0.6; // 1.0 at fullRange, 0.4 at range
+        }
       }
       // Headshot: a hit in the creature's head region (the top 25% of its
       // height, measured from the body centre) deals the weapon's per-class

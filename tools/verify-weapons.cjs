@@ -499,6 +499,65 @@ const findFlat = () => {
     return { ok: hp1 < hp0 && wood1 - wood0 >= 3, hp0, hp1, wood: wood1 - wood0 };
   `);
 
+  await run('falloff: object keeps full damage at range (creatures-only gate)', `
+    arm('pistol', ['ammo_9', 16]);
+    const s = g.weapon.stats;
+    const sp0 = s.spread, kick0 = g.weapon.onKick;
+    s.spread = 0; g.weapon.onKick = () => {};
+    const muzzle = () => { const v = new T.Vector3(); g.character.muzzleWorld(v); return v; };
+    const eye = () => { const v = new T.Vector3(); g.player.eyePosition(v); return v; };
+    // Aim the EYE at a 500 m point along (target - muzzle) so the muzzle
+    // ray passes through the target (kick/spread are zeroed above).
+    const aimMuzzle = (tx, ty, tz) => {
+      const o = muzzle(), e = eye();
+      const dx = tx - o.x, dy = ty - o.y, dz = tz - o.z;
+      const l = Math.hypot(dx, dy, dz) || 1;
+      const ex = e.x + (dx / l) * 500, ey = e.y + (dy / l) * 500, ez = e.z + (dz / l) * 500;
+      const ddx = ex - e.x, ddy = ey - e.y, ddz = ez - e.z;
+      const ll = Math.hypot(ddx, ddy, ddz);
+      g.input.yaw = Math.atan2(-ddx, -ddz);
+      g.input.pitch = Math.max(-1.55, Math.min(1.55, Math.asin(ddy / ll)));
+    };
+    // A tree beyond the pistol's fullRange (40 m): a creature there would
+    // take falloff damage, but the object must take the full 14 (review high 7).
+    const cands = g.world.objectsNear(SX, SZ, 200)
+      .filter((o) => (o.type === 'tree_oak' || o.type === 'tree_pine') && o.hp > 0)
+      .sort((a, b) => dist(a.x, a.z, SX, SZ) - dist(b.x, b.z, SX, SZ));
+    let res = null;
+    for (const o of cands) {
+      const d0 = dist(o.x, o.z, SX, SZ);
+      if (d0 < 80 || d0 > 95) continue;
+      const ang = Math.atan2(o.z - SZ, o.x - SX);
+      const x = o.x - Math.cos(ang) * d0, z = o.z - Math.sin(ang) * d0;
+      if (ground(x, z) < 12.5 || ground(x, z) > 40) continue;
+      if (g.world.slopeAt(x, z) >= 0.5) continue;
+      if (g.world.objectsNear(x, z, 2).length > 0) continue;
+      if (Math.abs(ground(x, z) - ground(o.x, o.z)) > 15) continue;
+      teleport(x, z);
+      const cy = o.y + o.radius * 0.8 * o.scale; // raycast sphere centre
+      aimMuzzle(o.x, cy, o.z);
+      steps(1);
+      const o0 = muzzle();
+      const dv = new T.Vector3(); g.input.viewDirection(dv);
+      const h = g.world.raycast(o0.x, o0.y, o0.z, dv.x, dv.y, dv.z, d0 + 6);
+      if (!h || h.kind !== 'object' || h.obj.id !== o.id) continue;
+      const captured = [];
+      const orig = g.interact.damageObject;
+      g.interact.damageObject = (ob, dmg, px, py, pz) => { captured.push(dmg); orig.call(g.interact, ob, dmg, px, py, pz); };
+      const hp0 = o.hp;
+      fireSemi(20); // 87 m / 380 m/s ~ 14 frames of flight
+      steps(5);
+      g.interact.damageObject = orig;
+      s.spread = sp0; g.weapon.onKick = kick0;
+      const hp1 = o.hp;
+      const d = Math.hypot(h.x - o0.x, h.y - o0.y, h.z - o0.z);
+      res = { ok: captured.length === 1 && Math.abs(captured[0] - 14) < 0.01 && d > 40 && hp1 < hp0,
+        dist: +d.toFixed(1), dmg: captured[0], hp0, hp1 };
+      break;
+    }
+    return res || { ok: false, detail: 'no tree 80-95 m with clear line' };
+  `);
+
   await run('arrow: sticks in terrain (inactive, mesh stays visible)', `
     arm('bow', ['arrow', 10]);
     const flat = findFlat();

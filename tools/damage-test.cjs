@@ -2,8 +2,9 @@
 //
 // Freezes the rAF game loop (shimmed requestAnimationFrame), drives
 // g.update(1/60) manually, and validates the projectile damage layer:
-//   - distance falloff: full damage out to 40% of the weapon's range, then
-//     linear down to a 40% floor at max range (bullets and arrows alike)
+//   - distance falloff (creatures only): full damage out to the weapon's
+//     fullRange, then linear down to a 40% floor at max range (bullets and
+//     arrows alike); objects/placed keep full damage at any distance
 //   - headshots: a hit above the creature's shoulder line deals 2x
 //   - sprint-to-fire: the first shot after starting a sprint is delayed
 //     (~0.12 s; the semi-auto trigger edge is held back, not lost) and
@@ -87,13 +88,14 @@ const restoreSpread = () => { const s = g.weapon.stats; if (s && s.__sp0 !== und
 const zeroKick = () => { if (!window.__kick0) window.__kick0 = g.weapon.onKick; g.weapon.onKick = () => {}; };
 const restoreKick = () => { if (window.__kick0) g.weapon.onKick = window.__kick0; };
 /** Wrap onImpact to record the last shot's { dist, range, damage, headshot geometry }. */
-const lastShot = { dist: undefined, range: undefined, damage: undefined, creature: false, hy: undefined, cy: undefined, cr: undefined, ch: undefined, gun: undefined };
+const lastShot = { dist: undefined, range: undefined, fullRange: undefined, damage: undefined, creature: false, hy: undefined, cy: undefined, cr: undefined, ch: undefined, gun: undefined };
 let impactCount = 0;
 const origImpact = g.projectiles.onImpact;
 g.projectiles.onImpact = (hit, shot, stick) => {
   impactCount++;
   lastShot.dist = shot.dist;
   lastShot.range = shot.range;
+  lastShot.fullRange = shot.fullRange;
   lastShot.damage = shot.damage;
   lastShot.creature = !!(hit && hit.creature);
   lastShot.hy = hit ? hit.y : undefined;
@@ -303,8 +305,8 @@ const despawnTestTargets = () => {
   `);
 
   // ------------------------------------------------------- distance falloff
-  // Each test: full damage out to 40% of range, then linear to a 40% floor.
-  // expected is computed from the ACTUAL muzzle-to-impact distance the
+  // Each test: full damage out to the weapon's fullRange, then linear to a
+  // 40% floor at max range (creatures only). expected is computed from the
   // projectile reports, so the test checks both the dist plumbing and the
   // falloff math. On a pre-falloff build (no dist field) it falls back to
   // "delta equals base damage" — which is exactly what the old code did.
@@ -327,17 +329,21 @@ const despawnTestTargets = () => {
       const res = shootFrozen(r.id, home, -refNow.radius * ${ab});
       restoreSpread(); restoreKick();
       const hasFalloff = typeof lastShot.dist === 'number';
-      const t = hasFalloff ? Math.min(1, lastShot.dist / lastShot.range) : 0;
-      const expected = hasFalloff && typeof lastShot.damage === 'number' ? lastShot.damage * (t > 0.4 ? 1.4 - t : 1) : lastShot.damage;
+      // Mirror the game's falloff (creatures only): full out to fullRange,
+      // linear to a 40% floor at range. expected is computed from the ACTUAL
+      // muzzle-to-impact distance the projectile reports.
+      const full = hasFalloff ? (typeof lastShot.fullRange === 'number' && lastShot.fullRange > 0 ? lastShot.fullRange : lastShot.range * 0.4) : 0;
+      const f = hasFalloff ? Math.min(1, (lastShot.dist - full) / (lastShot.range - full)) : 0;
+      const expected = hasFalloff && typeof lastShot.damage === 'number' ? lastShot.damage * (lastShot.dist > full ? 1.0 - f * 0.6 : 1) : lastShot.damage;
       const num = (v, p) => (typeof v === 'number' && isFinite(v) ? +v.toFixed(p) : null);
       return {
         ok: res.hitCreature && typeof expected === 'number' && Math.abs(res.delta - expected) < 0.05,
         species: r.species, falloff: hasFalloff,
-        dist: num(lastShot.dist, 1), range: lastShot.range,
-        t: num(t, 3), base: lastShot.damage,
+        dist: num(lastShot.dist, 1), range: lastShot.range, fullRange: num(full, 1),
+        f: num(f, 3), base: lastShot.damage,
         expected: num(expected, 2), delta: num(res.delta, 2),
         hit: res.hitCreature,
-        lastShot: { dist: lastShot.dist, range: lastShot.range, damage: lastShot.damage, creature: lastShot.creature, hy: lastShot.hy, cy: lastShot.cy, cr: lastShot.cr },
+        lastShot: { dist: lastShot.dist, range: lastShot.range, fullRange: lastShot.fullRange, damage: lastShot.damage, creature: lastShot.creature, hy: lastShot.hy, cy: lastShot.cy, cr: lastShot.cr },
         headshot: (typeof lastShot.hy === 'number' && typeof lastShot.cy === 'number' && typeof lastShot.ch === 'number') ? lastShot.hy > lastShot.cy + lastShot.ch * 0.25 : null,
         hy: num(lastShot.hy, 3), cy: num(lastShot.cy, 3), ch: lastShot.ch,
         hp: res.hp0 + '->' + res.hp1,

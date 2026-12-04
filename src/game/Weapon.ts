@@ -8,6 +8,8 @@ export interface Shot {
   damage: number;
   speed: number;
   range: number;
+  /** Full-damage distance (m); linear falloff from here to `range` (review high 7). */
+  fullRange: number;
   /** True for bow arrows: visible mesh + gravity. */
   arrow: boolean;
   /** Weapon id, for SFX ('pistol' | 'rifle' | 'sniper' | 'shotgun' | 'bow'). */
@@ -309,6 +311,7 @@ export class Weapon {
         damage: dmg,
         speed: s.speed ?? 300,
         range: s.range ?? 100,
+        fullRange: s.fullRange ?? (s.range ?? 100) * 0.4,
         arrow: false,
         gun: this.id,
       });
@@ -359,6 +362,7 @@ export class Weapon {
         damage: (this.def?.damage ?? 15) * power,
         speed: (s.speed ?? 38) * (0.75 + 0.25 * power),
         range: s.range ?? 80,
+        fullRange: s.fullRange ?? (s.range ?? 80) * 0.4,
         arrow: true,
         gun: 'bow',
       },
