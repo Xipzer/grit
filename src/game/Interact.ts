@@ -211,6 +211,12 @@ export class Interact {
     if (w && w.kind === 'melee') {
       const s = w.swingT;
       const contact = w.contactTime;
+      // swingT climbs monotonically within a swing (0.0001 -> 1, wraps to 0).
+      // A drop means a new swing or a mid-swing weapon swap (Weapon.set
+      // resets swingT). Reset prevSwing there: a stale value above the new
+      // weapon's contactTime would suppress the contact crossing, so the hit
+      // fires late or not at all (review blocker 10).
+      if (this.prevSwing > s) this.prevSwing = 0;
       if (this.prevSwing < contact && s >= contact) {
         const h = this.hit;
         if (h?.kind === 'creature' && h.creature) {

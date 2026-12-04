@@ -1329,12 +1329,31 @@ export class Character {
     // animated arms above; melee/bow/tools are parented to the procedural
     // arms. The bow is drawn in the left arm, so sway that one too.
     if (!this.heldIsGun) {
-      this.rightArm.rotation.x += this.swayY * 0.25 + bobRx;
-      this.rightArm.rotation.y += this.swayX * 0.25;
-      this.rightArm.rotation.z += this.swayX * 0.3 + bobRz;
+      // Damp the layered sway near the melee contact beat: the hit is
+      // crosshair-raycast, so at the strike frame the tool must sit where
+      // the arc says. At full look sway the rotation moves the hand ~10 cm,
+      // which read as a whiff (review blocker 4). The weight ramps 0 -> 1
+      // from 0.08 to 0.25 swingT around contactTime.
+      let swayW = 1;
+      if (w && w.kind === 'melee' && w.swingT > 0) {
+        swayW = smooth(0.08, 0.25, Math.abs(w.swingT - w.contactTime));
+      }
+      const rx = (this.swayY * 0.25 + bobRx) * swayW;
+      const ry = this.swayX * 0.25 * swayW;
+      const rz = (this.swayX * 0.3 + bobRz) * swayW;
+      // x/z are set absolutely by the arc/harvest/breathing writes above, so
+      // the sway layers on top and resets every frame. y has no other writer,
+      // so it must be absolute too — `+=` accumulated the sway into a ~0.95
+      // rad roll over one swing and moved the tool ~0.38 m at contact.
+      this.rightArm.rotation.x += rx;
+      this.rightArm.rotation.y = ry;
+      this.rightArm.rotation.z += rz;
       if (this.heldId === 'bow') {
-        this.leftArm.rotation.x += this.swayY * 0.25 + bobRx;
-        this.leftArm.rotation.z += this.swayX * 0.3 + bobRz;
+        // Same three channels as the right arm: the left (draw) hand and the
+        // bow must move together or the string desyncs from the draw hand.
+        this.leftArm.rotation.x += rx;
+        this.leftArm.rotation.y = ry;
+        this.leftArm.rotation.z += rz;
       }
     }
   }

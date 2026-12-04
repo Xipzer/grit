@@ -292,6 +292,110 @@ const findFlat = () => {
     return { ok: hp1 === hp0 - 2, hp0, hp1 };
   `);
 
+  // A mid-swing weapon swap must not leave a stale prevSwing (review blocker
+  // 10): swingT wraps to 0 on Weapon.set, so a prevSwing above the new
+  // weapon's contactTime would suppress the contact crossing and the next
+  // hit fires late or not at all.
+  await run('melee: mid-swing swap resets swing state, next contact still fires', `
+    return (async () => {
+      arm('spear');
+      // The previous test teleported the player next to a tree trunk; that
+      // trunk's raycast sphere would steal the crosshair at 1.8 m. Move to a
+      // clean, object-free flat spot before spawning the target.
+      clearKeys();
+      const flat = findFlat();
+      if (!flat) return { ok: false, detail: 'no flat spot for melee test' };
+      teleport(flat.x, flat.z);
+      steps(2);
+      // The setup disabled fauna (it would intercept weapon raycasts);
+      // re-enable it just long enough to get a donor + a spawn.
+      g.creatures.setEnabled(true);
+      for (let i = 0; i < 120 && g.creatures.live.size === 0; i++) {
+        steps(10);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const NO_GROUND = ['bat', 'eagle', 'dragon', 'fish', 'piranha', 'whale'];
+      let donor = null;
+      for (const l of g.creatures.live.values()) {
+        if (!NO_GROUND.includes(l.c.species.id)) { donor = l.c; break; }
+      }
+      if (!donor) return { ok: false, detail: 'no grounded donor creature' };
+      // Despawn the natural spawns (they would steal the line-of-sight
+      // check); the scan below re-checks after each candidate update.
+      for (const l of [...g.creatures.live.values()]) g.creatures.despawn(l.c.id);
+      const proto = g.creatures.protos.get(donor.species.id);
+      // Find a spot 1.8 m away with flat, object-free ground at the player's
+      // level AND a verified clear line of sight (the melee reach check runs
+      // from the feet, and a trunk between player and target would steal the
+      // crosshair raycast).
+      const eye = new T.Vector3();
+      g.player.eyePosition(eye);
+      const baseYaw = g.input.yaw;
+      let c = null, id = null;
+      for (let a = 0; a < 16 && !c; a++) {
+        const ang = baseYaw + (a / 16) * Math.PI * 2;
+        const px = eye.x + Math.sin(ang) * 1.8, pz = eye.z + Math.cos(ang) * 1.8;
+        const h = g.world.heightAt(px, pz);
+        if (Math.abs(h - (eye.y - 1.6)) > 0.4) continue;
+        if (g.world.objectsNear(px, pz, 1).length > 0) continue;
+        const candId = 'test_sw_cand';
+        const cand = new donor.constructor(candId, donor.species, proto, px, pz, 123, () => {});
+        cand.hp = 999;
+        cand.state = 'idle';
+        // Freeze the simulation: at 1.8 m the creature sees the player and
+        // flees mid-swing, which would fail the reach check. The raycast refs
+        // are rebuilt from bodyCenter (group position) regardless.
+        cand.update = () => {};
+        g.creatures.scene.add(cand.group);
+        const ccx = Math.floor(px / 64), ccz = Math.floor(pz / 64);
+        g.creatures.live.set(candId, { c: cand, chunk: ccx + ',' + ccz });
+        g.update(1 / 60); // rebuild the raycast refs
+        const bc2 = new T.Vector3();
+        cand.bodyCenter(bc2);
+        const ddx = bc2.x - eye.x, ddy = bc2.y - eye.y, ddz = bc2.z - eye.z;
+        const ll = Math.hypot(ddx, ddy, ddz);
+        const hit = g.world.raycast(eye.x, eye.y, eye.z, ddx / ll, ddy / ll, ddz / ll, ll + 0.5);
+        if (hit && hit.kind === 'creature' && hit.creature.id === candId && hit.dist > 1.0) {
+          c = cand;
+          id = candId;
+        } else {
+          g.creatures.scene.remove(cand.group);
+          g.creatures.live.delete(candId);
+        }
+      }
+      if (!c) return { ok: false, detail: 'no clear line to a flat spot 1.8 m ahead' };
+      // Aim at the body centre (the raycast sphere centre). Creature keeps
+      // x/z only in group.position — there is no c.x field.
+      const bc = new T.Vector3();
+      c.bodyCenter(bc);
+      const dx = bc.x - eye.x, dy = bc.y - eye.y, dz = bc.z - eye.z;
+      const l = Math.hypot(dx, dy, dz);
+      g.input.yaw = Math.atan2(-dx, -dz);
+      g.input.pitch = Math.max(-1.55, Math.min(1.55, Math.asin(dy / l)));
+      steps(2);
+      // Swing the spear to ~88% (swingT 0.0001 + 29 * 0.0303).
+      mdown(0); steps(1); mup(0);
+      for (let i = 0; i < 29; i++) g.update(1 / 60);
+      const sMid = g.weapon.swingT;
+      // Swap to the knife mid-swing (weapon.set resets swingT to 0).
+      g.inventory.add('knife', 1);
+      g.inventory.setSelected(g.inventory.slots.indexOf('knife'));
+      g.update(1 / 60);
+      const prevAfter = g.interact.prevSwing;
+      const contact = g.weapon.contactTime;
+      // Swing the knife: the contact crossing must still fire.
+      const hp0 = c.hp;
+      mdown(0); steps(1); mup(0);
+      for (let i = 0; i < 12; i++) g.update(1 / 60);
+      const hp1 = c.hp;
+      g.creatures.scene.remove(c.group);
+      g.creatures.live.delete(id);
+      g.creatures.setEnabled(false); // fauna off for the remaining tests
+      return { ok: g.weapon.id === 'knife' && sMid > 0.8 && prevAfter < contact && hp1 === hp0 - 8,
+        sMid: +sMid.toFixed(3), prevAfter: +prevAfter.toFixed(3), contact, dmg: hp0 - hp1 };
+    })();
+  `);
+
   // --------------------------------------------------------------- ADS test
   await run('ADS: FOV 75 -> 60 (pistol 1.25x) -> 75 on release', `
     arm('pistol', ['ammo_9', 16]);
