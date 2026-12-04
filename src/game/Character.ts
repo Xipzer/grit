@@ -173,7 +173,7 @@ const MUZZLE_LOCAL: Record<string, [number, number, number]> = {  // Muzzle face
  *  crosshair (x 55-63% of screen width, y 50-55% of height), at the given
  *  distance. NDC is derived from those screen fractions (see muzzleTarget). */
 const HIP_MUZZLE: Record<string, { z: number; ndcX: number; ndcY: number }> = {
-  pistol: { z: -0.5, ndcX: 0.3, ndcY: -0.1 },
+  pistol: { z: -0.5, ndcX: 0.25, ndcY: -0.1 },
   smg: { z: -0.8, ndcX: 0.16, ndcY: -0.04 },
   rifle: { z: -0.85, ndcX: 0.16, ndcY: -0.04 },
   shotgun: { z: -1.0, ndcX: 0.12, ndcY: -0.04 },
@@ -181,7 +181,6 @@ const HIP_MUZZLE: Record<string, { z: number; ndcX: number; ndcY: number }> = {
 };
 /** Viewmodel camera FOV (must match Game.vmCamera). */
 const VM_FOV = 54;
-const VM_ASPECT = 16 / 9;
 /** Weapon id -> framing class. */
 const WEAPON_CLASS: Record<string, string> = {
   pistol: 'pistol', luger: 'pistol',
@@ -735,7 +734,10 @@ export class Character {
     // Eye relief: keep the sight plane at a fixed distance so the gun does
     // not fill the screen (and the stock clips behind the near plane).
     const relief = EYE_RELIEF[id] ?? 0.24;
-    out.set(-sight.x, -sight.y, -relief - sight.z);
+    // Long sight radii (sniper) would push the arms root behind the camera;
+    // clamp so the hands stay in front of the near plane.
+    const z = Math.max(-0.5, Math.min(0.05, -relief - sight.z));
+    out.set(-sight.x, -sight.y, z);
     return out;
   }
 
@@ -768,9 +770,13 @@ export class Character {
     if (!spec || !muzzleLocal) return out;
     const muzzle = this.gunPoint(id, muzzleLocal);
     if (!muzzle) return out;
+    // The hip pose applies HIP_QUAT to the arms root, so solve
+    // P = target - Q*local (ADS is exact because its quat is identity).
+    muzzle.applyQuaternion(HIP_QUAT);
     // Screen fraction -> camera-space target at the spec distance.
     const tan = Math.tan((VM_FOV * Math.PI) / 360);
-    const tx = spec.ndcX * -spec.z * tan * VM_ASPECT;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const tx = spec.ndcX * -spec.z * tan * aspect;
     const ty = spec.ndcY * -spec.z * tan;
     return out.set(tx - muzzle.x, ty - muzzle.y, spec.z - muzzle.z);
   }
@@ -888,11 +894,18 @@ export class Character {
       const sz = 0.74 + 0.14 * ads;
       const sg = 1 - 0.8 * ads;
       if (vm) {
-        this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * dt - vm.dYaw * 6 * sg;
-        this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * dt + vm.dPitch * 5 * sg;
+        this.swayVX += -vm.dYaw * 6 * sg;
+        this.swayVY += vm.dPitch * 5 * sg;
       }
-      this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * dt));
-      this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * dt));
+      // Fixed substeps keep the spring stable and frame-rate independent.
+      const sub = Math.min(8, Math.max(1, Math.ceil(dt / (1 / 240))));
+      const h = dt / sub;
+      for (let i = 0; i < sub; i++) {
+        this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * h;
+        this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * h;
+        this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * h));
+        this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * h));
+      }
       const spd = vm?.speed ?? (moving ? 4 : 0);
       this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
       const bw = Math.min(1.45, spd / 4.4) * (1 - 0.8 * ads);
@@ -906,7 +919,11 @@ export class Character {
       this.q1.slerpQuaternions(HIP_QUAT, ADS_QUAT, ads);
       this.q2.setFromAxisAngle(X_AXIS, recoil * 0.1);
       this.q1.multiply(this.q2);
-      this.q2.setFromEuler(new THREE.Euler(this.swayY * 0.25, this.swayX * 0.25, this.swayX * 0.4));
+      const bobRx = 0.004 * bw * Math.cos(this.bobPhase * 2);
+      const bobRz = 0.01 * bw * Math.sin(this.bobPhase);
+      this.q2.setFromEuler(new THREE.Euler(
+        this.swayY * 0.25 + bobRx, this.swayX * 0.25, this.swayX * 0.3 + bobRz,
+      ));
       this.armsRoot.quaternion.copy(this.q1).multiply(this.q2);
       if (w) {
         w.sway(this.v2);
@@ -996,10 +1013,9 @@ export class Character {
       }
     }
 
-    // ---- walk bob + idle breathing ---------------------------------------
+    // ---- idle breathing (walk bob is stride-locked on the viewmodel) -----
     if (moving) this.bobT += dt * 7;
-    const bob = moving ? Math.sin(this.bobT) * 0.012 : 0;
-    this.group.position.y = bob;
+    this.group.position.y = 0;
     // Subtle idle sway on the left arm (breathing).
     this.leftArm.rotation.x = Math.sin(this.bobT * 0.5) * 0.008;
   }
