@@ -1,0 +1,147 @@
+import { Inventory } from '../game/Inventory';
+import { ITEMS, item } from '../game/items';
+import { RECIPES, Recipe } from '../game/recipes';
+
+/**
+ * The two pause menus: Q = crafting (tiered, workbench/furnace aware),
+ * Tab = inventory (24 slots, click-to-swap).
+ */
+export class Menus {
+  open: 'craft' | 'inv' | null = null;
+
+  private craftEl: HTMLElement;
+  private invEl: HTMLElement;
+  private invSel = -1;
+
+  constructor(
+    private inventory: Inventory,
+    private opts: {
+      craftLevel: () => number;
+      nearFurnace: () => boolean;
+      onCraft: (r: Recipe) => void;
+    },
+  ) {
+    this.craftEl = document.getElementById('menu-craft')!;
+    this.invEl = document.getElementById('menu-inv')!;
+    this.craftEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest('button[data-recipe]');
+      if (!btn) return;
+      const r = RECIPES.find((x) => x.id === (btn as HTMLButtonElement).dataset.recipe);
+      if (r) this.opts.onCraft(r);
+    });
+    this.invEl.addEventListener('click', (e) => {
+      const el = (e.target as HTMLElement).closest('.inv-slot');
+      if (!el) return;
+      const i = parseInt((el as HTMLElement).dataset.slot ?? '', 10);
+      if (Number.isNaN(i)) return;
+      if (this.invSel < 0) this.invSel = i;
+      else {
+        this.inventory.swap(this.invSel, i);
+        this.invSel = -1;
+      }
+      this.renderInv();
+    });
+  }
+
+  toggle(which: 'craft' | 'inv'): void {
+    if (this.open === which) this.close();
+    else {
+      this.open = which;
+      this.refresh();
+    }
+  }
+
+  close(): void {
+    this.open = null;
+    this.craftEl.classList.add('hidden');
+    this.invEl.classList.add('hidden');
+  }
+
+  /** Show/hide + re-render the open menu. */
+  refresh(): void {
+    this.craftEl.classList.toggle('hidden', this.open !== 'craft');
+    this.invEl.classList.toggle('hidden', this.open !== 'inv');
+    if (this.open === 'craft') this.renderCraft();
+    if (this.open === 'inv') this.renderInv();
+  }
+
+  // ------------------------------------------------------------ crafting
+
+  private renderCraft(): void {
+    const level = this.opts.craftLevel();
+    const furnace = this.opts.nearFurnace();
+    const inv = this.inventory;
+
+    const canAfford = (r: Recipe): boolean =>
+      Object.entries(r.cost).every(([id, n]) => inv.has(id, n));
+
+    const costHtml = (r: Recipe): string =>
+      Object.entries(r.cost)
+        .map(([id, n]) => {
+          const ok = inv.has(id, n);
+          return `<span class="cost ${ok ? '' : 'lack'}">${item(id).icon} ${n}</span>`;
+        })
+        .join(' ');
+
+    const row = (r: Recipe, tag: string): string => {
+      const def = item(r.id);
+      const unlocked = level >= r.level && (!r.smelt || furnace);
+      const afford = canAfford(r);
+      const cls = unlocked && afford ? '' : 'dim';
+      return (
+        `<div class="recipe ${cls}">` +
+        `<span class="r-icon">${def.icon}</span>` +
+        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}</span>` +
+        `<span class="r-cost">${costHtml(r)}</span>` +
+        `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
+        `</div>`
+      );
+    };
+
+    const tiers: [string, Recipe[]][] = [
+      ['Hands', RECIPES.filter((r) => r.level === 0 && !r.smelt)],
+      ['Workbench 1', RECIPES.filter((r) => r.level === 1)],
+      ['Workbench 2', RECIPES.filter((r) => r.level === 2)],
+      ['Workbench 3', RECIPES.filter((r) => r.level === 3)],
+    ];
+
+    let html = `<div class="menu-head">
+      <h2>Crafting</h2>
+      <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''} — Q to close</div>
+    </div>`;
+    for (const [name, list] of tiers) {
+      if (list.length === 0) continue;
+      html += `<div class="tier">${name}</div>` + list.map((r) => row(r, '')).join('');
+    }
+    const smelts = RECIPES.filter((r) => r.smelt);
+    html += `<div class="tier">Furnace ${furnace ? '' : '(stand next to one)'}</div>` +
+      smelts.map((r) => row(r, 'smelt')).join('');
+
+    this.craftEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------ inventory
+
+  private renderInv(): void {
+    const inv = this.inventory;
+    let html = `<div class="menu-head">
+      <h2>Inventory</h2>
+      <div class="menu-sub">Click two slots to swap — Tab to close</div>
+    </div><div class="inv-grid">`;
+    for (let i = 0; i < inv.size; i++) {
+      const id = inv.slots[i];
+      const cls = [
+        'inv-slot',
+        i < inv.hotbar ? 'hot' : '',
+        i === this.invSel ? 'sel' : '',
+        i === inv.selected ? 'cur' : '',
+      ].join(' ');
+      html +=
+        `<div class="${cls}" data-slot="${i}">` +
+        (id ? `<span class="icon">${ITEMS[id].icon}</span><span class="count">${inv.counts[i]}</span>` : '') +
+        `</div>`;
+    }
+    html += '</div>';
+    this.invEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+}

@@ -1,193 +1,913 @@
-import { Block } from '../game/blocks';
+import * as THREE from 'three';
+import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad } from './terrain';
 import { hash2 } from './noise';
-import { Chunk } from './Chunk';
-import { CHUNK, WATER_LEVEL, WORLD_HEIGHT, terrainHeight } from './terrain';
+import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
+import { buildTreeInstances } from './vegetation';
+import { Assets, ModelName } from './assets';
 
-const key = (cx: number, cz: number): string => cx + ',' + cz;
+/**
+ * Chunked heightfield world.
+ *
+ * Everything generated is a pure function of (coords, seed):
+ *  - terrain heights (terrain.ts)
+ *  - vegetation/loot objects per chunk (hash rolls on a 4 m grid)
+ *  - instanced grass on a 2 m grid
+ * Placed buildings and grown saplings are dynamic state, saved to
+ * localStorage.
+ */
 
-export interface RayHit {
+export type ObjType =
+  | 'tree_oak' | 'tree_pine' | 'stump'
+  | 'stone' | 'metal' | 'sulfur' | 'boulder'
+  | 'hemp' | 'bush'
+  | 'barrel' | 'crate' | 'milcrate' | 'ammo';
+
+export interface WorldObject {
+  id: string;
+  type: ObjType;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  scale: number;
+  rot: number;
+  /** Instance index in the chunk's instanced mesh (-1 if standalone). */
+  inst: number;
+  /** Instanced meshes that must be zeroed to hide this object. */
+  hide?: THREE.InstancedMesh[];
+}
+
+export interface Placed {
+  id: string;
+  type: string;
+  x: number; // grid cell (integers)
+  y: number; // terrain height at the cell
+  z: number;
+  extra?: { lit?: number; grow?: number };
+}
+
+export interface Hit {
+  kind: 'terrain' | 'object' | 'placed';
   x: number;
   y: number;
   z: number;
   nx: number;
   ny: number;
   nz: number;
+  dist: number;
+  obj?: WorldObject;
+  placed?: Placed;
 }
 
-/**
- * The infinite voxel world, stored as generated chunks.
- * All generation is a pure function of (world coords, seed), so any chunk
- * can be generated on demand and neighbouring chunks always agree.
- */
+interface Chunk {
+  cx: number;
+  cz: number;
+  mesh: THREE.Mesh | null;
+  group: THREE.Group;
+  objects: Map<string, WorldObject>;
+  dirty: boolean;
+}
+
+const OBJ_HP: Record<ObjType, number> = {
+  tree_oak: 3, tree_pine: 3, stump: 2,
+  stone: 3, metal: 4, sulfur: 3, boulder: 5,
+  hemp: 2, bush: 1,
+  barrel: 1, crate: 1, milcrate: 1, ammo: 1,
+};
+
+const OBJ_RADIUS: Record<ObjType, number> = {
+  tree_oak: 1.3, tree_pine: 1.3, stump: 0.65,
+  stone: 0.75, metal: 0.75, sulfur: 0.65, boulder: 1.15,
+  hemp: 0.5, bush: 0.75,
+  barrel: 0.55, crate: 0.65, milcrate: 0.65, ammo: 0.5,
+};
+
+const PROP_MODEL: Partial<Record<ObjType, ModelName>> = {
+  stone: 'rock_09',
+  metal: 'stone_01',
+  sulfur: 'stone_01',
+  boulder: 'boulder_01',
+  stump: 'tree_stump_01',
+  hemp: 'nettle_plant',
+  bush: 'shrub_02',
+  barrel: 'Barrel_01',
+  crate: 'wooden_crate_01',
+  milcrate: 'old_military_crate',
+  ammo: 'ammo_box',
+};
+
+function firstMesh(o: THREE.Object3D): THREE.Mesh | null {
+  let found: THREE.Mesh | null = null;
+  o.traverse((c) => {
+    if (!found && c instanceof THREE.Mesh) found = c as THREE.Mesh;
+  });
+  return found;
+}
+
 export class World {
   readonly seed: number;
-  private chunks = new Map<string, Chunk>();
+  readonly terrainMat: THREE.MeshStandardMaterial;
 
-  constructor(seed: number) {
-    this.seed = seed | 0;
+  private chunks = new Map<string, Chunk>();
+  private placed = new Map<string, Placed>();
+  private placedGroup = new THREE.Group();
+  private extraObjects: WorldObject[] = [];
+  private extraGroup = new THREE.Group();
+
+  /** Depleted/damaged object hp overrides (from save). */
+  objHp: Record<string, number> = {};
+
+  // shared materials
+  private barkMat: THREE.MeshStandardMaterial;
+  private leafMat: THREE.MeshStandardMaterial;
+  private pineLeafMat: THREE.MeshStandardMaterial;
+  private propMats = new Map<string, THREE.Material>();
+  private propGeos = new Map<string, THREE.BufferGeometry>();
+
+  constructor(seed: number, assets: Assets, scene: THREE.Scene) {
+    this.seed = seed;
+    this.terrainAssets = assets;
+    this.terrainMat = makeTerrainMaterial(assets);
+
+    const bark = new THREE.TextureLoader().load('assets/textures/bark_diffuse.jpg');
+    bark.colorSpace = THREE.SRGBColorSpace;
+    bark.wrapS = bark.wrapT = THREE.RepeatWrapping;
+    bark.repeat.set(2, 1.5);
+    this.barkMat = new THREE.MeshStandardMaterial({ map: bark, roughness: 0.9 });
+
+    const leaf = new THREE.TextureLoader().load('assets/textures/leaves_diffuse.jpg');
+    leaf.colorSpace = THREE.SRGBColorSpace;
+    leaf.wrapS = leaf.wrapT = THREE.RepeatWrapping;
+    leaf.repeat.set(3, 3);
+    this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0x8cb85a, roughness: 0.95 });
+    this.pineLeafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0x4a7a4a, roughness: 0.95 });
+
+    // Prop geometry/materials (single-mesh Poly Haven models).
+    for (const name of new Set(Object.values(PROP_MODEL))) {
+      const group = assets.model(name);
+      const mesh = firstMesh(group);
+      if (!mesh) continue;
+      this.propGeos.set(name, mesh.geometry);
+      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      this.propMats.set(name, mat);
+    }
+
+    scene.add(this.placedGroup);
+    scene.add(this.extraGroup);
+  }
+
+  // ---------------------------------------------------------------- terrain
+
+  heightAt(x: number, z: number): number {
+    return terrainHeight(x, z, this.seed);
+  }
+
+  slopeAt(x: number, z: number): number {
+    return terrainSlope(x, z, this.seed);
+  }
+
+  normalAt(x: number, z: number, out: { x: number; y: number; z: number }): void {
+    terrainNormal(x, z, this.seed, out);
+  }
+
+  // ---------------------------------------------------------------- chunks
+
+  private key(cx: number, cz: number): string {
+    return `${cx}:${cz}`;
   }
 
   getChunk(cx: number, cz: number): Chunk | undefined {
-    return this.chunks.get(key(cx, cz));
+    return this.chunks.get(this.key(cx, cz));
   }
 
-  ensureChunk(cx: number, cz: number): Chunk {
-    let c = this.chunks.get(key(cx, cz));
-    if (!c) {
-      c = new Chunk(cx, cz);
-      this.chunks.set(key(cx, cz), c);
-      this.generate(c);
+  entries(): IterableIterator<Chunk> {
+    return this.chunks.values();
+  }
+
+  /** Generate + build a chunk (terrain mesh, objects, instances). */
+  ensureChunk(cx: number, cz: number, scene: THREE.Scene): Chunk {
+    const k = this.key(cx, cz);
+    let c = this.chunks.get(k);
+    if (c) return c;
+
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), dirty: false };
+
+    const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
+    c.mesh = new THREE.Mesh(geo, this.terrainMat);
+    scene.add(c.mesh);
+
+    const objects = this.generateObjects(cx, cz);
+    for (const o of objects) c.objects.set(o.id, o);
+
+    // Trees: instanced trunk + canopies (shared index space).
+    const treeObjs = objects.filter((o) => o.type === 'tree_oak' || o.type === 'tree_pine');
+    const trees = treeObjs.map((o) => ({
+      x: o.x, y: o.y, z: o.z,
+      type: (o.type === 'tree_pine' ? 'pine' : 'oak') as 'oak' | 'pine',
+      scale: o.scale, rot: o.rot,
+    }));
+    const treeData = buildTreeInstances(trees, this.barkMat, this.leafMat, this.pineLeafMat);
+    for (const m of treeData.meshes) c.group.add(m);
+    treeObjs.forEach((o, i) => {
+      o.hide = treeData.hide(i);
+    });
+
+    // Props: one InstancedMesh per type present.
+    const byType = new Map<ObjType, WorldObject[]>();
+    for (const o of objects) {
+      if (o.type === 'tree_oak' || o.type === 'tree_pine') continue;
+      const arr = byType.get(o.type) ?? [];
+      arr.push(o);
+      byType.set(o.type, arr);
     }
+    for (const [type, list] of byType) {
+      const model = PROP_MODEL[type];
+      if (!model) continue;
+      const geo = this.propGeos.get(model);
+      const mat = this.propMats.get(model);
+      if (!geo || !mat) continue;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      const m4 = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      list.forEach((o, i) => {
+        q.setFromAxisAngle(up, o.rot);
+        m4.compose(
+          new THREE.Vector3(o.x, o.y, o.z),
+          q,
+          new THREE.Vector3(o.scale, o.scale, o.scale),
+        );
+        im.setMatrixAt(i, m4);
+        o.inst = i;
+        o.hide = [im];
+        if (type === 'metal') im.setColorAt(i, new THREE.Color(0x7d8aa0));
+        if (type === 'sulfur') im.setColorAt(i, new THREE.Color(0xc9b25a));
+      });
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      c.group.add(im);
+    }
+
+    // Grass + ferns: dense 2 m grid, instanced.
+    const grass = this.generateGrass(cx, cz);
+    for (const [model, list] of grass) {
+      const geo = this.propGeos.get(model);
+      const mat = this.propMats.get(model);
+      if (!geo || !mat) continue;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      const m4 = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      list.forEach((g, i) => {
+        q.setFromAxisAngle(up, g.rot);
+        m4.compose(
+          new THREE.Vector3(g.x, g.y, g.z),
+          q,
+          new THREE.Vector3(g.scale, g.scale, g.scale),
+        );
+        im.setMatrixAt(i, m4);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      c.group.add(im);
+    }
+
+    scene.add(c.group);
+    this.chunks.set(k, c);
     return c;
   }
 
-  removeChunk(cx: number, cz: number): void {
-    this.chunks.delete(key(cx, cz));
-  }
-
-  /** Iterate loaded chunks (safe to delete the current one while iterating). */
-  *entries(): IterableIterator<Chunk> {
-    yield* this.chunks.values();
-  }
-
-  getVoxel(x: number, y: number, z: number): number {
-    if (y < 0 || y >= WORLD_HEIGHT) return Block.Air;
-    const c = this.chunks.get(key(x >> 4, z >> 4));
-    return c ? c.get(x & 15, y, z & 15) : Block.Air;
-  }
-
-  isSolid(x: number, y: number, z: number): boolean {
-    return this.getVoxel(x, y, z) !== Block.Air;
-  }
-
-  setVoxel(x: number, y: number, z: number, b: number): void {
-    if (y < 0 || y >= WORLD_HEIGHT) return;
-    const cx = x >> 4;
-    const cz = z >> 4;
-    const c = this.ensureChunk(cx, cz);
-    c.set(x & 15, y, z & 15, b);
-    c.dirty = true;
-    // Faces on chunk borders belong to the neighbour too.
-    if ((x & 15) === 0) this.markDirty(cx - 1, cz);
-    if ((x & 15) === 15) this.markDirty(cx + 1, cz);
-    if ((z & 15) === 0) this.markDirty(cx, cz - 1);
-    if ((z & 15) === 15) this.markDirty(cx, cz + 1);
-  }
-
-  private markDirty(cx: number, cz: number): void {
-    const c = this.chunks.get(key(cx, cz));
-    if (c) c.dirty = true;
-  }
-
-  /** Surface height of a column (air above), used for spawning. */
-  surfaceHeight(x: number, z: number): number {
-    for (let y = WORLD_HEIGHT - 1; y >= 0; y--) {
-      if (this.isSolid(x, y, z)) return y;
+  /** Remove a chunk and dispose its GPU resources. */
+  removeChunk(cx: number, cz: number, scene: THREE.Scene): void {
+    const c = this.chunks.get(this.key(cx, cz));
+    if (!c) return;
+    if (c.mesh) {
+      scene.remove(c.mesh);
+      c.mesh.geometry.dispose();
     }
-    return 0;
+    scene.remove(c.group);
+    c.group.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh) o.dispose();
+    });
+    this.chunks.delete(this.key(cx, cz));
   }
 
-  private generate(c: Chunk): void {
-    const x0 = c.cx * CHUNK;
-    const z0 = c.cz * CHUNK;
-
-    for (let x = 0; x < CHUNK; x++) {
-      for (let z = 0; z < CHUNK; z++) {
-        const h = terrainHeight(x0 + x, z0 + z, this.seed);
-        const beach = h <= WATER_LEVEL + 1;
-        for (let y = 0; y <= h; y++) {
-          let b: number;
-          if (y === h) b = beach ? Block.Sand : Block.Grass;
-          else if (y >= h - 3) b = beach ? Block.Sand : Block.Dirt;
-          else b = Block.Stone;
-          c.set(x, y, z, b);
-        }
-      }
-    }
-
-    // Trees are decided from world column coords, so every chunk agrees.
-    // We scan a 3-block margin so trees straddling the border are written
-    // into whichever chunk owns their voxels.
-    for (let tx = x0 - 3; tx < x0 + CHUNK + 3; tx++) {
-      for (let tz = z0 - 3; tz < z0 + CHUNK + 3; tz++) {
-        this.maybePlantTree(c, tx, tz);
-      }
+  /** Hide a depleted instanced object (zero-scale its instances). */
+  hideObject(o: WorldObject): void {
+    if (!o.hide || o.inst < 0) return;
+    const m = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const im of o.hide) {
+      if (o.inst >= im.count) continue;
+      im.setMatrixAt(o.inst, m);
+      im.instanceMatrix.needsUpdate = true;
     }
   }
 
-  private maybePlantTree(c: Chunk, wx: number, wz: number): void {
-    if (hash2(wx, wz, (this.seed ^ 0x51ab) | 0) > 0.006) return;
-    const h = terrainHeight(wx, wz, this.seed);
-    if (h <= WATER_LEVEL + 1 || h >= WORLD_HEIGHT - 8) return;
+  /** Remove a standalone object (grown sapling) from the world. */
+  removeObject(id: string): void {
+    const i = this.extraObjects.findIndex((o) => o.id === id);
+    if (i < 0) return;
+    this.extraObjects.splice(i, 1);
+    for (const child of [...this.extraGroup.children]) {
+      if (child.userData.objId !== id) continue;
+      this.extraGroup.remove(child);
+      child.traverse((o) => {
+        if (o instanceof THREE.InstancedMesh) o.dispose();
+        else if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
+    }
+  }
 
-    const trunkH = 4 + (hash2(wx, wz, (this.seed ^ 0x77) | 0) > 0.5 ? 1 : 0);
+  /** Mark an object depleted: hide its instances, or remove it if standalone. */
+  deplete(o: WorldObject): void {
+    if (o.inst >= 0) this.hideObject(o);
+    else this.removeObject(o.id);
+  }
 
-    const setIf = (x: number, y: number, z: number, b: number, onlyAir: boolean): void => {
-      const lx = x - c.cx * CHUNK;
-      const lz = z - c.cz * CHUNK;
-      if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || y < 0 || y >= WORLD_HEIGHT) return;
-      if (onlyAir && c.get(lx, y, lz) !== Block.Air) return;
-      c.set(lx, y, lz, b);
+  // ---------------------------------------------------------------- objects
+
+  private generateObjects(cx: number, cz: number): WorldObject[] {
+    const objs: WorldObject[] = [];
+    const seed = this.seed;
+
+    const push = (type: ObjType, x: number, y: number, z: number, scale: number, rot: number): void => {
+      const id = `${cx}:${cz}:${type}:${Math.round(x)}:${Math.round(z)}`;
+      const hp = this.objHp[id];
+      if (hp !== undefined && hp <= 0) return; // depleted (saved)
+      objs.push({
+        id, type, x, y, z,
+        radius: OBJ_RADIUS[type],
+        hp: hp !== undefined ? hp : OBJ_HP[type],
+        maxHp: OBJ_HP[type],
+        scale, rot, inst: -1,
+      });
     };
 
-    // Leaf canopy: two 5x5 layers (corners trimmed), a 3x3, then a cap.
-    for (let dy = trunkH - 1; dy <= trunkH + 2; dy++) {
-      const radius = dy <= trunkH ? 2 : dy === trunkH + 1 ? 1 : 0;
-      for (let dx = -radius; dx <= radius; dx++) {
-        for (let dz = -radius; dz <= radius; dz++) {
-          if (radius === 2 && Math.abs(dx) === 2 && Math.abs(dz) === 2) continue;
-          setIf(wx + dx, h + 1 + dy, wz + dz, Block.Leaves, true);
+    for (let i = 0; i < 16; i++) {
+      for (let j = 0; j < 16; j++) {
+        const wx = cx * CHUNK + i * 4 + 2;
+        const wz = cz * CHUNK + j * 4 + 2;
+        const h = terrainHeight(wx, wz, seed);
+        if (h < WATER_LEVEL + 0.5) continue;
+        const biome = biomeAt(wx, wz, seed);
+        const slope = terrainSlope(wx, wz, seed);
+
+        // Trees.
+        let treeP = 0.05;
+        if (biome === 'forest') treeP = 0.14;
+        else if (biome === 'snow') treeP = 0.07;
+        else if (biome === 'rock') treeP = 0.01;
+        else if (biome === 'desert') treeP = 0.012;
+        const r = hash2(wx, wz, seed);
+        if (r < treeP && slope < 0.8) {
+          const pineP = biome === 'snow' ? 0.85 : 0.35;
+          const type: ObjType = hash2(wx, wz, seed ^ 0x77) < pineP ? 'tree_pine' : 'tree_oak';
+          push(type, wx, h, wz, 0.85 + 0.4 * hash2(wx, wz, seed ^ 0x31), hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2);
+          continue;
+        }
+
+        // Stone / metal / sulfur nodes.
+        const stoneP = biome === 'rock' ? 0.05 : biome === 'desert' ? 0.012 : 0.02;
+        if (r >= treeP && r < treeP + stoneP) {
+          push('stone', wx, h, wz, 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
+          continue;
+        }
+        if (r >= treeP + stoneP && r < treeP + stoneP + 0.008) {
+          push('metal', wx, h, wz, 0.9 + 0.4 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
+          continue;
+        }
+        if (r >= treeP + stoneP + 0.008 && r < treeP + stoneP + 0.014) {
+          push('sulfur', wx, h, wz, 0.8 + 0.4 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
+          continue;
+        }
+
+        // Boulders.
+        if (hash2(wx, wz, seed ^ 0xb0) < (biome === 'rock' ? 0.03 : 0.004)) {
+          push('boulder', wx, h, wz, 0.9 + 0.6 * hash2(wx, wz, seed ^ 0xb1), hash2(wx, wz, seed ^ 0xb2) * Math.PI * 2);
+          continue;
+        }
+
+        // Stumps.
+        if (hash2(wx, wz, seed ^ 0x57) < 0.008) {
+          push('stump', wx, h, wz, 0.9 + 0.3 * hash2(wx, wz, seed ^ 0x58), hash2(wx, wz, seed ^ 0x59) * Math.PI * 2);
+          continue;
+        }
+
+        // Hemp + bushes (green biomes).
+        if (biome === 'grass' || biome === 'forest') {
+          if (hash2(wx, wz, seed ^ 0x1e) < 0.012) {
+            push('hemp', wx, h, wz, 0.9 + 0.3 * hash2(wx, wz, seed ^ 0x1f), hash2(wx, wz, seed ^ 0x1a) * Math.PI * 2);
+            continue;
+          }
+          if (hash2(wx, wz, seed ^ 0x2b) < 0.015) {
+            push('bush', wx, h, wz, 0.9 + 0.4 * hash2(wx, wz, seed ^ 0x2c), hash2(wx, wz, seed ^ 0x2d) * Math.PI * 2);
+            continue;
+          }
+        }
+
+        // Loot along roads.
+        if (onRoad(wx, wz, seed) && hash2(wx, wz, seed ^ 0xbeef) < 0.09) {
+          const lr = hash2(wx, wz, seed ^ 0xcafe);
+          const type: ObjType = lr < 0.4 ? 'barrel' : lr < 0.7 ? 'crate' : lr < 0.9 ? 'milcrate' : 'ammo';
+          push(type, wx, h, wz, 0.9 + 0.2 * hash2(wx, wz, seed ^ 0xc0), hash2(wx, wz, seed ^ 0xc1) * Math.PI * 2);
         }
       }
     }
-    // Trunk (written last so it overwrites canopy where they overlap).
-    for (let dy = 1; dy <= trunkH; dy++) {
-      setIf(wx, h + dy, wz, Block.Log, false);
+    return objs;
+  }
+
+  private generateGrass(cx: number, cz: number): [ModelName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
+    const seed = this.seed;
+    const out: [ModelName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
+    const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
+    const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
+    const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
+
+    for (let i = 0; i < 32; i++) {
+      for (let j = 0; j < 32; j++) {
+        const wx = cx * CHUNK + i * 2 + 1;
+        const wz = cz * CHUNK + j * 2 + 1;
+        const h = terrainHeight(wx, wz, seed);
+        if (h < WATER_LEVEL + 0.3) continue;
+        const biome = biomeAt(wx, wz, seed);
+        let p = 0.45;
+        if (biome === 'forest') p = 0.3;
+        else if (biome === 'desert') p = 0.06;
+        else if (biome === 'snow') p = 0.12;
+        else if (biome === 'rock') p = 0.05;
+        const r = hash2(wx, wz, seed ^ 0x6a5);
+        if (r < p) {
+          const g = {
+            x: wx, y: h, z: wz,
+            scale: 0.7 + 0.7 * hash2(wx, wz, seed ^ 0x6b5),
+            rot: hash2(wx, wz, seed ^ 0x6c5) * Math.PI * 2,
+          };
+          if (hash2(wx, wz, seed ^ 0x6d5) < 0.5) g1.push(g);
+          else g2.push(g);
+        }
+        if (biome === 'forest' && hash2(wx, wz, seed ^ 0x6e5) < 0.05) {
+          fern.push({
+            x: wx, y: h, z: wz,
+            scale: 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x6f5),
+            rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
+          });
+        }
+      }
+    }
+    if (g1.length) out.push(['grass_medium_01', g1]);
+    if (g2.length) out.push(['grass_bermuda_01', g2]);
+    if (fern.length) out.push(['fern_02', fern]);
+    return out;
+  }
+
+  /** All harvestable objects within radius of (x, z). */
+  objectsNear(x: number, z: number, r: number): WorldObject[] {
+    const out: WorldObject[] = [];
+    const ccx = Math.floor(x / CHUNK);
+    const ccz = Math.floor(z / CHUNK);
+    const span = Math.ceil(r / CHUNK) + 1;
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dz = -span; dz <= span; dz++) {
+        const c = this.chunks.get(this.key(ccx + dx, ccz + dz));
+        if (!c) continue;
+        for (const o of c.objects.values()) {
+          if (Math.hypot(o.x - x, o.z - z) <= r) out.push(o);
+        }
+      }
+    }
+    out.push(...this.extraObjects);
+    return out;
+  }
+
+  objectById(id: string): WorldObject | undefined {
+    const [cx, cz] = id.split(':').map(Number);
+    const c = this.chunks.get(this.key(cx, cz));
+    if (c) {
+      const o = c.objects.get(id);
+      if (o) return o;
+    }
+    return this.extraObjects.find((o) => o.id === id);
+  }
+
+  /** Add a standalone (non-instanced) object, e.g. a grown sapling. */
+  addExtraObject(o: WorldObject, mesh: THREE.Object3D): void {
+    this.extraObjects.push(o);
+    mesh.userData.objId = o.id;
+    this.extraGroup.add(mesh);
+  }
+
+  // ---------------------------------------------------------------- placed
+
+  placedKey(x: number, z: number): string {
+    return `${x}:${z}`;
+  }
+
+  placedList(): Placed[] {
+    return [...this.placed.values()];
+  }
+
+  placedAt(x: number, z: number): Placed | undefined {
+    return this.placed.get(this.placedKey(x, z));
+  }
+
+  setPlaced(p: Placed): void {
+    this.placed.set(p.id, p);
+    const mesh = this.buildPlacedMesh(p);
+    mesh.userData.placedId = p.id;
+    this.placedGroup.add(mesh);
+  }
+
+  removePlaced(id: string): void {
+    const p = this.placed.get(id);
+    if (!p) return;
+    this.placed.delete(id);
+    for (const child of [...this.placedGroup.children]) {
+      if (child.userData.placedId === id) {
+        this.placedGroup.remove(child);
+        child.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+          }
+        });
+      }
     }
   }
 
+  private buildPlacedMesh(p: Placed): THREE.Object3D {
+    const g = new THREE.Group();
+    const planks = this.placedMat('planks');
+    const wood = this.placedMat('raw_wood');
+    const rock = this.placedMat('rock');
+    const x = p.x + 0.5;
+    const z = p.z + 0.5;
+
+    const box = (w: number, h: number, d: number, mat: THREE.Material, y: number): THREE.Mesh => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.y = y;
+      g.add(m);
+      return m;
+    };
+
+    switch (p.type) {
+      case 'foundation':
+        box(1, 0.15, 1, planks, 0.075);
+        break;
+      case 'wall':
+        box(1, 1.8, 0.18, planks, 0.9);
+        break;
+      case 'roof':
+        box(1.04, 0.12, 1.04, planks, 0.06);
+        break;
+      case 'door':
+        box(0.9, 1.8, 0.12, wood, 0.9);
+        break;
+      case 'campfire': {
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2;
+          const s = new THREE.Mesh(new THREE.DodecahedronGeometry(0.09), rock);
+          s.position.set(Math.cos(a) * 0.32, 0.05, Math.sin(a) * 0.32);
+          g.add(s);
+        }
+        const logMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.9 });
+        for (let i = 0; i < 3; i++) {
+          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.5), logMat);
+          log.rotation.z = Math.PI / 2;
+          log.rotation.y = (i / 3) * Math.PI;
+          log.position.y = 0.12;
+          g.add(log);
+        }
+        const flame = new THREE.Mesh(
+          new THREE.ConeGeometry(0.12, 0.3, 6),
+          new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 }),
+        );
+        flame.position.y = 0.3;
+        flame.name = 'flame';
+        flame.visible = (p.extra?.lit ?? 0) > 0;
+        g.add(flame);
+        const light = new THREE.PointLight(0xff9030, (p.extra?.lit ?? 0) > 0 ? 6 : 0, 14, 1.6);
+        light.position.y = 0.5;
+        light.name = 'light';
+        g.add(light);
+        break;
+      }
+      case 'workbench1':
+      case 'workbench2':
+      case 'workbench3': {
+        box(0.9, 0.8, 0.9, planks, 0.4);
+        box(1.0, 0.08, 1.0, wood, 0.84);
+        const lvl = parseInt(p.type.slice(-1), 10);
+        const tag = new THREE.Mesh(
+          new THREE.BoxGeometry(0.3, 0.2, 0.05),
+          new THREE.MeshStandardMaterial({ color: lvl === 1 ? 0x8899aa : lvl === 2 ? 0xaa8844 : 0x994444 }),
+        );
+        tag.position.set(0, 0.55, 0.47);
+        g.add(tag);
+        break;
+      }
+      case 'furnace':
+        box(0.9, 1.0, 0.9, rock, 0.5);
+        box(0.5, 0.3, 0.05, new THREE.MeshStandardMaterial({ color: 0x1a1a1a }), 0.35);
+        break;
+      case 'sapling': {
+        const trunk = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.03, 0.05, 0.5, 5),
+          this.barkMat,
+        );
+        trunk.position.y = 0.25;
+        g.add(trunk);
+        const top = new THREE.Mesh(
+          new THREE.IcosahedronGeometry(0.22, 0),
+          this.leafMat,
+        );
+        top.position.y = 0.55;
+        g.add(top);
+        break;
+      }
+    }
+
+    g.position.set(x, p.y, z);
+    return g;
+  }
+
+  private placedMatCache = new Map<string, THREE.MeshStandardMaterial>();
+  private placedMat(name: string): THREE.MeshStandardMaterial {
+    let m = this.placedMatCache.get(name);
+    if (!m) {
+      const tex = new THREE.TextureLoader().load(`assets/textures/${name}_diffuse.jpg`);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 });
+      this.placedMatCache.set(name, m);
+    }
+    return m;
+  }
+
+  /** Campfire burn-down + sapling growth. */
+  updatePlaced(dt: number): void {
+    for (const p of this.placed.values()) {
+      if (p.type === 'campfire' && p.extra && (p.extra.lit ?? 0) > 0) {
+        const newLit = Math.max(0, (p.extra.lit ?? 0) - dt / 600); // 10 min
+        p.extra.lit = newLit;
+        const mesh = this.placedGroup.children.find((c) => c.userData.placedId === p.id);
+        if (mesh) {
+          const flame = mesh.getObjectByName('flame');
+          const light = mesh.getObjectByName('light') as THREE.PointLight | undefined;
+          if (flame) flame.visible = newLit > 0;
+          if (light) light.intensity = newLit > 0 ? 6 * (0.7 + 0.3 * Math.random()) : 0;
+        }
+      }
+      if (p.type === 'sapling') {
+        p.extra = p.extra ?? {};
+        p.extra.grow = (p.extra.grow ?? 0) + dt / 180; // 3 min
+        if (p.extra.grow >= 1) {
+          this.growSapling(p);
+        }
+      }
+    }
+  }
+
+  private growSapling(p: Placed): void {
+    const x = p.x + 0.5;
+    const z = p.z + 0.5;
+    const y = this.heightAt(x, z);
+    this.removePlaced(p.id);
+    const id = `extra:${p.id}`;
+    const obj: WorldObject = {
+      id, type: 'tree_oak', x, y, z,
+      radius: OBJ_RADIUS.tree_oak,
+      hp: OBJ_HP.tree_oak, maxHp: OBJ_HP.tree_oak,
+      scale: 1, rot: 0, inst: -1,
+    };
+    // Standalone tree mesh.
+    const group = new THREE.Group();
+    const geos = buildTreeInstances(
+      [{ x, y, z, type: 'oak', scale: 1, rot: 0 }],
+      this.barkMat, this.leafMat, this.pineLeafMat,
+    );
+    for (const m of geos.meshes) group.add(m);
+    this.addExtraObject(obj, group);
+  }
+
+  /** True when a lit campfire is within reach of (x, z). */
+  nearLitFire(x: number, z: number, r = 5): boolean {
+    for (const p of this.placed.values()) {
+      if (p.type === 'campfire' && (p.extra?.lit ?? 0) > 0 && Math.hypot(p.x - x, p.z - z) <= r) return true;
+    }
+    return false;
+  }
+
+  /** Relight a campfire (consumes wood at the call site). */
+  relightCampfire(id: string): void {
+    const p = this.placed.get(id);
+    if (p && p.type === 'campfire') p.extra = { ...p.extra, lit: 1 };
+  }
+
+  // ---------------------------------------------------------------- raycast
+
   /**
-   * Voxel raycast (Amanatides & Woo DDA) from an origin along a direction.
-   * Returns the first solid voxel and the face normal that was hit.
+   * Raycast against terrain (marched heightfield), objects (spheres)
+   * and placed buildings (AABBs). Returns the nearest hit within maxDist.
    */
   raycast(
     ox: number, oy: number, oz: number,
     dx: number, dy: number, dz: number,
     maxDist: number,
-  ): RayHit | null {
-    let x = Math.floor(ox);
-    let y = Math.floor(oy);
-    let z = Math.floor(oz);
+  ): Hit | null {
+    let best: Hit | null = null;
 
-    const stepX = dx > 0 ? 1 : -1;
-    const stepY = dy > 0 ? 1 : -1;
-    const stepZ = dz > 0 ? 1 : -1;
-
-    const tdx = dx !== 0 ? Math.abs(1 / dx) : Infinity;
-    const tdy = dy !== 0 ? Math.abs(1 / dy) : Infinity;
-    const tdz = dz !== 0 ? Math.abs(1 / dz) : Infinity;
-
-    let tmx = dx !== 0 ? (dx > 0 ? x + 1 - ox : ox - x) * tdx : Infinity;
-    let tmy = dy !== 0 ? (dy > 0 ? y + 1 - oy : oy - y) * tdy : Infinity;
-    let tmz = dz !== 0 ? (dz > 0 ? z + 1 - oz : oz - z) * tdz : Infinity;
-
-    let nx = 0, ny = 0, nz = 0;
-    let t = 0;
-
-    for (let i = 0; i < 512; i++) {
-      if (tmx < tmy && tmx < tmz) {
-        x += stepX; t = tmx; tmx += tdx;
-        nx = -stepX; ny = 0; nz = 0;
-      } else if (tmy < tmz) {
-        y += stepY; t = tmy; tmy += tdy;
-        nx = 0; ny = -stepY; nz = 0;
-      } else {
-        z += stepZ; t = tmz; tmz += tdz;
-        nx = 0; ny = 0; nz = -stepZ;
+    // Terrain: march, then bisect.
+    const step = 0.3;
+    let prevD = 0.2;
+    let prevBelow = oy - 0.01 < this.heightAt(ox, oz);
+    for (let d = 0.5; d <= maxDist; d += step) {
+      const x = ox + dx * d;
+      const y = oy + dy * d;
+      const z = oz + dz * d;
+      const below = y < this.heightAt(x, z);
+      if (below && !prevBelow) {
+        let lo = prevD;
+        let hi = d;
+        for (let i = 0; i < 6; i++) {
+          const mid = (lo + hi) / 2;
+          const my = oy + dy * mid;
+          if (my < this.heightAt(ox + dx * mid, oz + dz * mid)) hi = mid;
+          else lo = mid;
+        }
+        const hd = (lo + hi) / 2;
+        const hx = ox + dx * hd;
+        const hz = oz + dz * hd;
+        const nrm = { x: 0, y: 1, z: 0 };
+        this.normalAt(hx, hz, nrm);
+        best = {
+          kind: 'terrain',
+          x: hx, y: this.heightAt(hx, hz), z: hz,
+          nx: nrm.x, ny: nrm.y, nz: nrm.z,
+          dist: hd,
+        };
+        break;
       }
-      if (t > maxDist) return null;
-      if (this.isSolid(x, y, z)) return { x, y, z, nx, ny, nz };
+      prevBelow = below;
+      prevD = d;
     }
-    return null;
+
+    // Objects: ray vs sphere.
+    for (const o of this.objectsNear(ox, oz, maxDist + 4)) {
+      const cx = o.x;
+      const cy = o.y + o.radius * 0.8;
+      const cz = o.z;
+      const r = o.radius;
+      const fx = ox - cx;
+      const fy = oy - cy;
+      const fz = oz - cz;
+      const b = fx * dx + fy * dy + fz * dz;
+      const c = fx * fx + fy * fy + fz * fz - r * r;
+      const disc = b * b - c;
+      if (disc < 0) continue;
+      const t = -b - Math.sqrt(disc);
+      if (t < 0.3 || t > maxDist) continue;
+      if (best && t > best.dist) continue;
+      const px = ox + dx * t;
+      const py = oy + dy * t;
+      const pz = oz + dz * t;
+      const nl = Math.hypot(px - cx, py - cy, pz - cz) || 1;
+      best = {
+        kind: 'object',
+        x: px, y: py, z: pz,
+        nx: (px - cx) / nl, ny: (py - cy) / nl, nz: (pz - cz) / nl,
+        dist: t, obj: o,
+      };
+    }
+
+    // Placed: ray vs AABB.
+    for (const p of this.placed.values()) {
+      const h = this.placedHeight(p.type);
+      const minx = p.x, maxx = p.x + 1;
+      const miny = p.y, maxy = p.y + h;
+      const minz = p.z, maxz = p.z + 1;
+      let tmin = 0.3;
+      let tmax = maxDist;
+      let hitAxis = -1;
+      const o = [ox, oy, oz];
+      const d = [dx, dy, dz];
+      const mn = [minx, miny, minz];
+      const mx = [maxx, maxy, maxz];
+      for (let i = 0; i < 3; i++) {
+        if (Math.abs(d[i]) < 1e-8) {
+          if (o[i] < mn[i] || o[i] > mx[i]) { tmin = Infinity; break; }
+        } else {
+          let t1 = (mn[i] - o[i]) / d[i];
+          let t2 = (mx[i] - o[i]) / d[i];
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          tmin = Math.max(tmin, t1);
+          tmax = Math.min(tmax, t2);
+          if (tmin > tmax) { tmin = Infinity; break; }
+          hitAxis = i;
+        }
+      }
+      if (tmin === Infinity || tmin > maxDist) continue;
+      if (best && tmin > best.dist) continue;
+      const px = ox + dx * tmin;
+      const py = oy + dy * tmin;
+      const pz = oz + dz * tmin;
+      const n = [0, 0, 0];
+      n[hitAxis] = d[hitAxis] > 0 ? -1 : 1;
+      best = {
+        kind: 'placed',
+        x: px, y: py, z: pz,
+        nx: n[0], ny: n[1], nz: n[2],
+        dist: tmin, placed: p,
+      };
+    }
+
+    return best;
+  }
+
+  placedHeight(type: string): number {
+    switch (type) {
+      case 'wall':
+      case 'door':
+        return 1.8;
+      case 'foundation':
+        return 0.15;
+      case 'roof':
+        return 0.12;
+      case 'campfire':
+        return 0.5;
+      case 'workbench1':
+      case 'workbench2':
+      case 'workbench3':
+      case 'furnace':
+        return 1.0;
+      case 'sapling':
+        return 0.7;
+      default:
+        return 1;
+    }
+  }
+
+  // ---------------------------------------------------------------- save
+
+  savePlaced(): Placed[] {
+    return [...this.placed.values()];
+  }
+
+  loadPlaced(list: Placed[]): void {
+    for (const p of list) this.setPlaced(p);
+  }
+
+  saveExtra(): { x: number; y: number; z: number; scale: number; rot: number }[] {
+    return this.extraObjects.map((o) => ({ x: o.x, y: o.y, z: o.z, scale: o.scale, rot: o.rot }));
+  }
+
+  loadExtra(
+    list: { x: number; y: number; z: number; scale: number; rot: number }[],
+  ): void {
+    for (const e of list) {
+      const id = `extra:load:${Math.round(e.x)}:${Math.round(e.z)}`;
+      const obj: WorldObject = {
+        id, type: 'tree_oak', x: e.x, y: e.y, z: e.z,
+        radius: OBJ_RADIUS.tree_oak,
+        hp: OBJ_HP.tree_oak, maxHp: OBJ_HP.tree_oak,
+        scale: e.scale, rot: e.rot, inst: -1,
+      };
+      const group = new THREE.Group();
+      const geos = buildTreeInstances(
+        [{ x: e.x, y: e.y, z: e.z, type: 'oak', scale: e.scale, rot: e.rot }],
+        this.barkMat, this.leafMat, this.pineLeafMat,
+      );
+      for (const m of geos.meshes) group.add(m);
+      this.addExtraObject(obj, group);
+    }
+  }
+
+  // ---------------------------------------------------------------- spawn
+
+  /** Find a spawn point near the origin: dry land, gentle slope, not a desert. */
+  findSpawn(): { x: number; y: number; z: number } {
+    let fallback: { x: number; y: number; z: number } | null = null;
+    for (let r = 0; r < 64; r += 4) {
+      for (let dx = -r; dx <= r; dx += 4) {
+        for (let dz = -r; dz <= r; dz += 4) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+          const x = 8 + dx;
+          const z = 8 + dz;
+          const h = this.heightAt(x, z);
+          if (h < WATER_LEVEL + 1.5 || h > 30) continue;
+          if (this.slopeAt(x, z) > 0.5) continue;
+          const biome = biomeAt(x, z, this.seed);
+          const spot = { x: x + 0.5, y: h + 0.01, z: z + 0.5 };
+          if (biome === 'grass' || biome === 'forest') return spot;
+          if (!fallback) fallback = spot;
+        }
+      }
+    }
+    return fallback ?? { x: 8.5, y: 20, z: 8.5 };
+  }
+
+  // The assets reference is set after construction (avoids circular init).
+  private terrainAssets: Assets | null = null;
+  setAssets(a: Assets): void {
+    this.terrainAssets = a;
   }
 }

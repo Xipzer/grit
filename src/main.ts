@@ -1,21 +1,27 @@
 import { Game } from './game/Game';
+import { loadAssets, Assets } from './world/assets';
 
 const app = document.getElementById('app')!;
 const canvas = document.createElement('canvas');
 app.appendChild(canvas);
 
-// ?seed=123 for a reproducible world; random otherwise.
-// ?menu=0 starts straight into the world (no click-to-play overlay).
 const params = new URLSearchParams(location.search);
+
+// ?fresh=1 wipes the save before the game reads it.
+if (params.get('fresh') === '1') {
+  try {
+    localStorage.removeItem('grit-save-v1');
+  } catch {
+    // ignore
+  }
+}
+
+// ?seed=123 for a reproducible world; random otherwise.
 const seedParam = params.get('seed');
 const seed =
   seedParam !== null && seedParam !== ''
     ? parseInt(seedParam, 10) || 0
     : (Math.random() * 0x7fffffff) | 0;
-
-if (params.get('menu') === '0') {
-  document.getElementById('overlay')?.classList.add('hidden');
-}
 
 // ?time=21 starts at 21:00 (0-24). t=0 is 06:00 sunrise, t=0.25 is noon.
 let startT = 0.2;
@@ -25,4 +31,54 @@ if (timeParam !== null && timeParam !== '') {
   if (!Number.isNaN(hours)) startT = ((hours + 18) % 24) / 24;
 }
 
-new Game(canvas, seed, startT);
+// ?gender=m|f (default male).
+let gender: 'm' | 'f' = params.get('gender') === 'f' ? 'f' : 'm';
+
+const overlay = document.getElementById('overlay')!;
+const loadBar = document.getElementById('load-bar')!;
+const loadText = document.getElementById('load-text')!;
+
+function build(assets: Assets): void {
+  overlay.classList.add('hidden');
+  const game = new Game(canvas, seed, startT, gender, assets);
+  (window as unknown as Record<string, unknown>).__game = game;
+  // After the first play the overlay becomes a plain resume screen.
+  const panel = overlay.querySelector('.panel')!;
+  panel.innerHTML =
+    '<h1>GRIT</h1><div class="menu-sub">Click to resume</div>';
+}
+
+// Assets load immediately (the 51 MB set takes a moment); the character
+// select is shown on top of the progress.
+const assetsPromise = loadAssets((done, total) => {
+  loadBar.style.width = `${Math.round((done / total) * 100)}%`;
+  loadText.textContent = `Loading assets ${done}/${total}`;
+});
+assetsPromise.catch((e: Error) => {
+  loadText.textContent = `Failed to load assets: ${e.message}`;
+});
+
+if (params.get('menu') === '0') {
+  // Headless / direct start: no character select, no overlay.
+  overlay.classList.add('hidden');
+  assetsPromise.then(build);
+} else {
+  const btnM = document.getElementById('gender-m')!;
+  const btnF = document.getElementById('gender-f')!;
+  const playBtn = document.getElementById('play-btn') as HTMLButtonElement;
+  playBtn.disabled = true;
+
+  const setGender = (g: 'm' | 'f'): void => {
+    gender = g;
+    btnM.classList.toggle('selected', g === 'm');
+    btnF.classList.toggle('selected', g === 'f');
+  };
+  setGender(gender);
+  btnM.addEventListener('click', () => setGender('m'));
+  btnF.addEventListener('click', () => setGender('f'));
+
+  assetsPromise.then((assets) => {
+    playBtn.disabled = false;
+    playBtn.addEventListener('click', () => build(assets));
+  });
+}

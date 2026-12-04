@@ -1,0 +1,64 @@
+/**
+ * Crafting recipes. `level` is the crafting level required:
+ * 0 = hands, 1/2/3 = a placed Workbench 1/2/3 within reach.
+ * `smelt` recipes require a placed furnace within reach.
+ */
+export interface Recipe {
+  id: string; // item id produced
+  level: number;
+  cost: Record<string, number>;
+  smelt?: boolean;
+}
+
+export const RECIPES: Recipe[] = [
+  // ---- tier 0 (hands) ----
+  { id: 'stone_hatchet', level: 0, cost: { wood: 200, stone: 100 } },
+  { id: 'stone_pickaxe', level: 0, cost: { wood: 200, stone: 100 } },
+  { id: 'spear', level: 0, cost: { wood: 300 } },
+  { id: 'campfire', level: 0, cost: { wood: 100 } },
+  { id: 'torch', level: 0, cost: { wood: 25, cloth: 5 } },
+  { id: 'sleeping_bag', level: 0, cost: { cloth: 30 } },
+  { id: 'sapling', level: 0, cost: { wood: 10, cloth: 1 } },
+  { id: 'foundation', level: 0, cost: { wood: 100 } },
+  { id: 'wall', level: 0, cost: { wood: 100 } },
+  { id: 'roof', level: 0, cost: { wood: 100 } },
+  { id: 'door', level: 0, cost: { wood: 300 } },
+  { id: 'workbench1', level: 0, cost: { wood: 500, metal_fragment: 100 } },
+  { id: 'furnace', level: 0, cost: { stone: 200, wood: 100 } },
+  // ---- tier 1 (workbench 1) ----
+  { id: 'metal_hatchet', level: 1, cost: { wood: 100, metal_fragment: 40 } },
+  { id: 'metal_pickaxe', level: 1, cost: { wood: 100, metal_fragment: 40 } },
+  { id: 'machete', level: 1, cost: { wood: 100, metal_fragment: 40 } },
+  { id: 'bow', level: 1, cost: { wood: 300, cloth: 300 } },
+  { id: 'pistol', level: 1, cost: { wood: 1000, metal_fragment: 1000, cloth: 400 } },
+  { id: 'workbench2', level: 1, cost: { wood: 1000, metal_fragment: 1000, scrap: 50 } },
+  // ---- tier 2 (workbench 2) ----
+  { id: 'rifle', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 500 } },
+  { id: 'workbench3', level: 2, cost: { wood: 2000, metal_fragment: 2000, scrap: 100 } },
+  // ---- furnace ----
+  { id: 'metal_fragment', level: 0, cost: { metal_ore: 1 }, smelt: true },
+  { id: 'sulfur', level: 0, cost: { sulfur_ore: 1 }, smelt: true },
+];
+
+export const recipeById = (id: string): Recipe | undefined => RECIPES.find((r) => r.id === id);
+
+/** Crafting level available at a position: highest placed workbench within reach. */
+export function workbenchLevelAt(placed: { type: string; x: number; z: number }[], x: number, z: number, reach = 8): number {
+  let level = 0;
+  for (const p of placed) {
+    const d = Math.hypot(p.x - x, p.z - z);
+    if (d > reach) continue;
+    if (p.type === 'workbench1') level = Math.max(level, 1);
+    if (p.type === 'workbench2') level = Math.max(level, 2);
+    if (p.type === 'workbench3') level = Math.max(level, 3);
+  }
+  return level;
+}
+
+/** True when a placed furnace is within reach. */
+export function furnaceAt(placed: { type: string; x: number; z: number }[], x: number, z: number, reach = 8): boolean {
+  for (const p of placed) {
+    if (p.type === 'furnace' && Math.hypot(p.x - x, p.z - z) <= reach) return true;
+  }
+  return false;
+}

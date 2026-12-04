@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { World } from '../world/World';
 import { Input } from './Input';
+import { WATER_LEVEL } from '../world/terrain';
 
-const EYE_HEIGHT = 1.62;
 const PLAYER_HEIGHT = 1.8;
 const HALF_WIDTH = 0.3;
 const GRAVITY = 24;
@@ -11,12 +11,13 @@ const WALK_SPEED = 5.2;
 const SPRINT_SPEED = 8.4;
 const FLY_SPEED = 10;
 const FLY_SPRINT = 18;
-const EPS = 1e-4;
+const STEP_UP = 0.55; // max step height before a slope counts as a wall
+const SLOPE_WALL = 1.3; // |gradient| above this blocks climbing (~53 deg)
 
 /**
- * First-person player: yaw/pitch from the mouse, AABB voxel collision,
- * gravity + jump, and an optional fly mode for building and exploring.
- * `pos` is the feet position.
+ * First-person player on a heightfield: gravity, jump, sprint, swimming,
+ * and an optional fly mode. Steep slopes act as walls; tree trunks and
+ * placed buildings push the player out. `pos` is the feet position.
  */
 export class Player {
   pos = new THREE.Vector3();
@@ -25,6 +26,8 @@ export class Player {
   pitch = 0;
   onGround = false;
   flying = false;
+  inWater = false;
+  eyeHeight = 1.62;
 
   constructor(private world: World) {}
 
@@ -33,22 +36,36 @@ export class Player {
     this.vel.set(0, 0, 0);
     this.yaw = Math.PI * 0.25;
     this.pitch = -0.1;
+    this.flying = false;
   }
 
   /** Write the eye (head) position into `out` to avoid per-frame allocation. */
   eyePosition(out: THREE.Vector3): THREE.Vector3 {
     out.copy(this.pos);
-    out.y += EYE_HEIGHT;
+    out.y += this.eyeHeight;
     return out;
   }
 
-  update(dt: number, input: Input): void {
+  /** True when the player's AABB overlaps the 1x1 cell at (x, y..y+h, z). */
+  overlapsCell(x: number, y: number, z: number, h: number): boolean {
+    return (
+      x + 1 > this.pos.x - HALF_WIDTH &&
+      x < this.pos.x + HALF_WIDTH &&
+      y + h > this.pos.y &&
+      y < this.pos.y + PLAYER_HEIGHT &&
+      z + 1 > this.pos.z - HALF_WIDTH &&
+      z < this.pos.z + HALF_WIDTH
+    );
+  }
+
+  update(dt: number, input: Input, stamina: number): void {
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
     const f = (input.keys.has('KeyW') ? 1 : 0) - (input.keys.has('KeyS') ? 1 : 0);
     const s = (input.keys.has('KeyD') ? 1 : 0) - (input.keys.has('KeyA') ? 1 : 0);
     const sprint = input.keys.has('ShiftLeft') || input.keys.has('ShiftRight');
+    const moving = f !== 0 || s !== 0;
 
     // Forward = (-sin yaw, 0, -cos yaw); right = (cos yaw, 0, -sin yaw).
     let mx = -Math.sin(this.yaw) * f + Math.cos(this.yaw) * s;
@@ -59,14 +76,24 @@ export class Player {
       mz /= len;
     }
 
+    this.inWater = !this.flying && this.pos.y < WATER_LEVEL + 0.4;
+
     if (this.flying) {
       const speed = sprint ? FLY_SPRINT : FLY_SPEED;
       this.vel.x = mx * speed;
       this.vel.z = mz * speed;
       const up = (input.keys.has('Space') ? 1 : 0) - (sprint ? 1 : 0);
       this.vel.y = up * speed * 0.8;
+    } else if (this.inWater) {
+      const speed = (sprint && stamina > 0 ? SPRINT_SPEED : WALK_SPEED) * 0.55;
+      this.vel.x = mx * speed;
+      this.vel.z = mz * speed;
+      this.vel.y -= GRAVITY * 0.25 * dt;
+      if (this.vel.y < -3) this.vel.y = -3;
+      if (input.keys.has('Space')) this.vel.y = 3.2;
     } else {
-      const speed = sprint ? SPRINT_SPEED : WALK_SPEED;
+      const canSprint = sprint && stamina > 0 && moving;
+      const speed = canSprint ? SPRINT_SPEED : WALK_SPEED;
       this.vel.x = mx * speed;
       this.vel.z = mz * speed;
       this.vel.y -= GRAVITY * dt;
@@ -78,53 +105,92 @@ export class Player {
     }
 
     this.onGround = false;
-    this.moveAxis(0, this.vel.x * dt);
-    this.moveAxis(2, this.vel.z * dt);
-    this.moveAxis(1, this.vel.y * dt);
+    this.tryMoveX(this.vel.x * dt);
+    this.tryMoveZ(this.vel.z * dt);
+    this.pos.y += this.vel.y * dt;
 
-    // Void safety: fall below the world and respawn is the caller's job.
+    // Terrain snap.
+    const h = this.world.heightAt(this.pos.x, this.pos.z);
+    if (this.pos.y <= h) {
+      this.pos.y = h;
+      if (this.vel.y <= 0) this.vel.y = 0;
+      this.onGround = true;
+    }
+
+    this.pushOutOfTrunks();
+    this.pushOutOfPlaced();
   }
 
-  /** True when the player AABB overlaps the given voxel cell. */
-  overlapsVoxel(x: number, y: number, z: number): boolean {
-    return (
-      x + 1 > this.pos.x - HALF_WIDTH &&
-      x < this.pos.x + HALF_WIDTH &&
-      y + 1 > this.pos.y &&
-      y < this.pos.y + PLAYER_HEIGHT &&
-      z + 1 > this.pos.z - HALF_WIDTH &&
-      z < this.pos.z + HALF_WIDTH
-    );
+  /** Block horizontal moves into steep or too-high terrain. */
+  private blocked(x: number, z: number): boolean {
+    if (this.flying) return false;
+    const h = this.world.heightAt(x, z);
+    const rise = h - this.pos.y;
+    if (rise > STEP_UP) return true; // step too high: wall
+    if (rise > 0.3 && this.world.slopeAt(x, z) > SLOPE_WALL) return true; // steep climb
+    return false;
   }
 
-  private moveAxis(axis: 0 | 1 | 2, amount: number): void {
+  private tryMoveX(amount: number): void {
     if (amount === 0) return;
-    const p = this.pos;
-    if (axis === 0) p.x += amount;
-    else if (axis === 1) p.y += amount;
-    else p.z += amount;
+    const nx = this.pos.x + amount;
+    if (this.blocked(nx, this.pos.z)) {
+      this.vel.x = 0;
+      return;
+    }
+    this.pos.x = nx;
+  }
 
-    const x0 = Math.floor(p.x - HALF_WIDTH);
-    const x1 = Math.floor(p.x + HALF_WIDTH - EPS);
-    const y0 = Math.floor(p.y);
-    const y1 = Math.floor(p.y + PLAYER_HEIGHT - EPS);
-    const z0 = Math.floor(p.z - HALF_WIDTH);
-    const z1 = Math.floor(p.z + HALF_WIDTH - EPS);
+  private tryMoveZ(amount: number): void {
+    if (amount === 0) return;
+    const nz = this.pos.z + amount;
+    if (this.blocked(this.pos.x, nz)) {
+      this.vel.z = 0;
+      return;
+    }
+    this.pos.z = nz;
+  }
 
-    for (let x = x0; x <= x1; x++) {
-      for (let y = y0; y <= y1; y++) {
-        for (let z = z0; z <= z1; z++) {
-          if (!this.world.isSolid(x, y, z)) continue;
-          if (axis === 0) p.x = amount > 0 ? x - HALF_WIDTH - EPS : x + 1 + HALF_WIDTH + EPS;
-          else if (axis === 1) {
-            p.y = amount > 0 ? y - PLAYER_HEIGHT - EPS : y + 1 + EPS;
-            if (amount < 0) this.onGround = true;
-          } else p.z = amount > 0 ? z - HALF_WIDTH - EPS : z + 1 + HALF_WIDTH + EPS;
-          if (axis === 0) this.vel.x = 0;
-          else if (axis === 1) this.vel.y = 0;
-          else this.vel.z = 0;
-          return;
-        }
+  /** Push out of tree trunks (small cylinders). */
+  private pushOutOfTrunks(): void {
+    for (const o of this.world.objectsNear(this.pos.x, this.pos.z, 3)) {
+      if (o.type !== 'tree_oak' && o.type !== 'tree_pine') continue;
+      if (this.pos.y > o.y + 2.9 * o.scale || this.pos.y < o.y - 0.6) continue;
+      const r = 0.45 * o.scale + HALF_WIDTH;
+      const dx = this.pos.x - o.x;
+      const dz = this.pos.z - o.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r * r || d2 < 1e-8) continue;
+      const d = Math.sqrt(d2);
+      this.pos.x = o.x + (dx / d) * r;
+      this.pos.z = o.z + (dz / d) * r;
+    }
+  }
+
+  /** Push out of placed buildings that block movement. */
+  private pushOutOfPlaced(): void {
+    for (const p of this.world.placedList()) {
+      const h = this.world.placedHeight(p.type);
+      if (h < 0.5) continue; // foundations/roofs: step over
+      if (Math.abs(p.x + 0.5 - this.pos.x) > 2 || Math.abs(p.z + 0.5 - this.pos.z) > 2) continue;
+      if (this.pos.y + PLAYER_HEIGHT <= p.y || this.pos.y >= p.y + h + 0.3) continue;
+      const cx = Math.max(p.x, Math.min(this.pos.x, p.x + 1));
+      const cz = Math.max(p.z, Math.min(this.pos.z, p.z + 1));
+      const dx = this.pos.x - cx;
+      const dz = this.pos.z - cz;
+      const d2 = dx * dx + dz * dz;
+      const r = HALF_WIDTH;
+      if (d2 >= r * r) continue;
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2);
+        this.pos.x = cx + (dx / d) * r;
+        this.pos.z = cz + (dz / d) * r;
+      } else {
+        // Centered inside the cell: push out along the shallower axis.
+        const px = Math.min(this.pos.x - p.x, p.x + 1 - this.pos.x);
+        const pz = Math.min(this.pos.z - p.z, p.z + 1 - this.pos.z);
+        if (px < pz) this.pos.x = this.pos.x < p.x + 0.5 ? p.x - r : p.x + 1 + r;
+        else this.pos.z = this.pos.z < p.z + 0.5 ? p.z - r : p.z + 1 + r;
       }
     }
   }

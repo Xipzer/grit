@@ -1,0 +1,289 @@
+import { World, WorldObject, ObjType } from '../world/World';
+import { Player } from './Player';
+import { Input } from './Input';
+import { Inventory } from './Inventory';
+import { Survival } from './Survival';
+import { ITEMS, item } from './items';
+import { WATER_LEVEL } from '../world/terrain';
+import * as THREE from 'three';
+
+const REACH = 6;
+
+export const OBJ_NAMES: Record<ObjType, string> = {
+  tree_oak: 'Oak Tree', tree_pine: 'Pine Tree', stump: 'Stump',
+  stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
+  hemp: 'Hemp', bush: 'Berry Bush',
+  barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
+};
+
+/** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
+const DROPS: Partial<Record<ObjType, [string, number, number][]>> = {
+  tree_oak: [['wood', 3, 6]],
+  tree_pine: [['wood', 3, 6]],
+  stump: [['wood', 2, 4]],
+  stone: [['stone', 2, 4]],
+  boulder: [['stone', 4, 7]],
+  metal: [['metal_ore', 1, 2]],
+  sulfur: [['sulfur_ore', 1, 2]],
+  hemp: [['cloth', 1, 2]],
+  bush: [['food', 1, 1]],
+};
+
+/** Loot tables: [weight, item, min, max]. */
+const LOOT: Record<string, [number, string, number, number][]> = {
+  barrel: [[40, 'metal_fragment', 1, 3], [30, 'scrap', 1, 1], [20, 'food', 1, 1], [10, 'sulfur', 1, 2]],
+  crate: [[30, 'metal_fragment', 2, 4], [25, 'scrap', 1, 2], [20, 'food', 1, 2], [15, 'ammo_9', 5, 10], [10, 'cloth', 5, 10]],
+  milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3]],
+  ammo: [[60, 'ammo_9', 5, 15], [40, 'ammo_556', 3, 8]],
+};
+
+/** Rare "skip ahead" loot: [chance, item]. */
+const RARE: Record<string, [number, string][]> = {
+  barrel: [[0.03, 'stone_hatchet']],
+  crate: [[0.05, 'machete']],
+  milcrate: [[0.05, 'pistol'], [0.03, 'rifle']],
+};
+
+const rand = (a: number, b: number): number => a + Math.floor(Math.random() * (b - a + 1));
+
+function rollLoot(type: string): [string, number][] {
+  const out: [string, number][] = [];
+  const table = LOOT[type];
+  if (table) {
+    let total = 0;
+    for (const [w] of table) total += w;
+    let r = Math.random() * total;
+    for (const [w, it, a, b] of table) {
+      r -= w;
+      if (r <= 0) {
+        out.push([it, rand(a, b)]);
+        break;
+      }
+    }
+  }
+  for (const [chance, it] of RARE[type] ?? []) {
+    if (Math.random() < chance) out.push([it, 1]);
+  }
+  return out;
+}
+
+export interface TargetInfo {
+  name: string;
+  hp: number;
+  maxHp: number;
+}
+
+/**
+ * Interaction: hold-left harvesting with progress, drops and loot,
+ * right-click placement (buildings, campfire relight), eat/drink.
+ */
+export class Interact {
+  /** Ghost preview for the selected placeable item. */
+  readonly ghost: THREE.Mesh;
+
+  private progress = 0;
+  private targetId: string | null = null;
+  private eye = new THREE.Vector3();
+  private dir = { x: 0, y: 0, z: 0 };
+  private hit: ReturnType<World['raycast']> = null;
+
+  constructor(
+    private world: World,
+    private player: Player,
+    private input: Input,
+    private inventory: Inventory,
+    private survival: Survival,
+    private toast: (text: string) => void,
+  ) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x40ff60, transparent: true, opacity: 0.3, depthWrite: false,
+    });
+    this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+    this.ghost.visible = false;
+  }
+
+  /** The object currently under the crosshair (for the HUD). */
+  get target(): TargetInfo | null {
+    const h = this.hit;
+    if (!h || h.kind !== 'object' || !h.obj) return null;
+    const o = h.obj;
+    return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp };
+  }
+
+  /** Harvest progress 0..1 while chopping the current target. */
+  get harvestProgress(): number {
+    return this.progress;
+  }
+
+  /** True while actively harvesting (drives the arm swing). */
+  get harvesting(): boolean {
+    return this.input.locked && this.input.harvestHeld && this.hit?.kind === 'object';
+  }
+
+  update(dt: number): void {
+    this.player.eyePosition(this.eye);
+    this.input.viewDirection(this.dir);
+    this.hit = this.world.raycast(
+      this.eye.x, this.eye.y, this.eye.z,
+      this.dir.x, this.dir.y, this.dir.z,
+      REACH,
+    );
+
+    this.tickHarvest(dt);
+    this.updateGhost();
+  }
+
+  private tickHarvest(dt: number): void {
+    const h = this.hit;
+    if (!this.input.locked || !this.input.harvestHeld || !h || h.kind !== 'object' || !h.obj) {
+      this.progress = 0;
+      this.targetId = null;
+      return;
+    }
+    const o = h.obj;
+    const heldId = this.inventory.selectedId();
+    const def = heldId ? ITEMS[heldId] : null;
+    const mult = def?.harvest?.[o.type] ?? 0;
+    if (mult <= 0) {
+      this.progress = 0;
+      this.targetId = null;
+      return;
+    }
+
+    if (o.id !== this.targetId) {
+      this.targetId = o.id;
+      this.progress = 0;
+    }
+    this.progress += dt * mult;
+    if (this.progress < 1) return;
+    this.progress = 0;
+
+    o.hp -= 1;
+    this.dropFor(o);
+    if (o.hp <= 0) {
+      this.world.deplete(o);
+      this.world.objHp[o.id] = 0;
+      this.targetId = null;
+    }
+  }
+
+  private dropFor(o: WorldObject): void {
+    const drops = DROPS[o.type];
+    if (drops) {
+      for (const [it, a, b] of drops) {
+        const n = rand(a, b);
+        const left = this.inventory.add(it, n);
+        this.toast(`+${n - left} ${item(it).name}`);
+      }
+      return;
+    }
+    // Loot containers: one roll, then gone.
+    for (const [it, n] of rollLoot(o.type)) {
+      const left = this.inventory.add(it, n);
+      if (n - left > 0) this.toast(`+${n - left} ${item(it).name}`);
+    }
+  }
+
+  // ------------------------------------------------------------ placement
+
+  /** Right-click: relight a campfire or place the selected building. */
+  place(): void {
+    const h = this.hit;
+    if (!h) return;
+
+    // Relight a campfire (5 wood).
+    if (h.kind === 'placed' && h.placed?.type === 'campfire') {
+      if (this.inventory.has('wood', 5)) {
+        this.inventory.remove('wood', 5);
+        this.world.relightCampfire(h.placed.id);
+        this.toast('Campfire relit');
+      } else {
+        this.toast('Need 5 Wood to relight');
+      }
+      return;
+    }
+
+    const sel = this.inventory.selectedId();
+    const def = sel ? ITEMS[sel] : null;
+    if (!sel || !def?.placeable) return;
+
+    const cell = this.placeCell(h);
+    if (!cell) return;
+    if (this.world.placedAt(cell.x, cell.z)) {
+      this.toast('Cell occupied');
+      return;
+    }
+    const ph = this.world.placedHeight(def.placeable);
+    if (ph >= 0.5 && this.player.overlapsCell(cell.x, cell.y, cell.z, ph)) {
+      this.toast('Too close');
+      return;
+    }
+    if (this.inventory.remove(sel, 1) < 1) return;
+
+    this.world.setPlaced({
+      id: this.world.placedKey(cell.x, cell.z),
+      type: def.placeable,
+      x: cell.x,
+      y: cell.y,
+      z: cell.z,
+      extra: def.placeable === 'campfire' ? { lit: 1 } : undefined,
+    });
+    this.toast(`${def.name} placed`);
+  }
+
+  /** Target 1x1 cell for placement, snapped to the terrain. */
+  private placeCell(h: NonNullable<ReturnType<World['raycast']>>): { x: number; y: number; z: number } | null {
+    let x: number, y: number, z: number;
+    if (h.kind === 'terrain') {
+      x = Math.floor(h.x);
+      y = h.y;
+      z = Math.floor(h.z);
+    } else {
+      x = Math.floor(h.x + h.nx * 0.5);
+      z = Math.floor(h.z + h.nz * 0.5);
+      y = h.kind === 'placed' ? h.placed!.y : this.world.heightAt(x, z);
+    }
+    const d = Math.hypot(x + 0.5 - this.player.pos.x, z + 0.5 - this.player.pos.z);
+    if (d > 8) return null;
+    if (y < WATER_LEVEL - 1 || y > 40) return null;
+    return { x, y, z };
+  }
+
+  private updateGhost(): void {
+    const sel = this.inventory.selectedId();
+    const def = sel ? ITEMS[sel] : null;
+    const placeable = def?.placeable;
+    const show = this.input.locked && !!placeable && !!this.hit && this.hit.kind !== 'object';
+    if (!show || !this.hit || !placeable) {
+      this.ghost.visible = false;
+      return;
+    }
+    const cell = this.placeCell(this.hit);
+    if (!cell) {
+      this.ghost.visible = false;
+      return;
+    }
+    const ph = this.world.placedHeight(placeable);
+    this.ghost.visible = true;
+    this.ghost.position.set(cell.x + 0.5, cell.y + ph / 2, cell.z + 0.5);
+    this.ghost.scale.set(1, ph, 1);
+    const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
+    (this.ghost.material as THREE.MeshBasicMaterial).color.setHex(occupied ? 0xff5040 : 0x40ff60);
+  }
+
+  // ------------------------------------------------------------ eat/drink
+
+  eat(): void {
+    const sel = this.inventory.selectedId();
+    if (sel !== 'food') return;
+    if (this.survival.eat()) {
+      this.inventory.remove('food', 1);
+      this.toast('Ate food (+40 hunger)');
+    }
+  }
+
+  drink(): void {
+    if (!this.player.inWater) return;
+    if (this.survival.drink()) this.toast('Drank water (+60 thirst)');
+  }
+}

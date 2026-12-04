@@ -10,6 +10,7 @@
       body { font-family: 'Segoe UI', system-ui, sans-serif; color: #e8e8e8; }
       #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 
+      /* ------------------------------------------------------------ HUD */
       #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
 
       #crosshair {
@@ -25,78 +26,190 @@
         font-variant-numeric: tabular-nums;
       }
 
+      /* Survival bars (bottom-left, Rust-style). */
+      #bars {
+        position: absolute; left: 12px; bottom: 96px;
+        display: flex; flex-direction: column; gap: 5px;
+      }
+      .bar-row { display: flex; align-items: center; gap: 8px; }
+      .bar-label {
+        width: 56px; text-align: right; font-size: 11px; letter-spacing: 0.04em;
+        color: rgba(255, 255, 255, 0.85); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+      }
+      .bar {
+        width: 170px; height: 10px; background: rgba(0, 0, 0, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 2px; overflow: hidden;
+      }
+      .bar-fill { height: 100%; width: 100%; transition: width 0.2s linear; }
+      #bar-health { background: #c0392b; }
+      #bar-hunger { background: #d98e32; }
+      #bar-thirst { background: #3a8fd9; }
+      #bar-temp { background: #e8c53d; }
+      #bar-stamina { background: #7fb069; }
+      .bar-val {
+        font-size: 11px; width: 34px; color: rgba(255, 255, 255, 0.85);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); font-variant-numeric: tabular-nums;
+      }
+
+      /* Hotbar. */
       #hotbar {
         position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-        display: flex; gap: 6px;
+        display: flex; gap: 4px;
       }
       .slot {
-        width: 52px; height: 52px; border-radius: 6px;
-        background: rgba(0, 0, 0, 0.45);
-        border: 2px solid rgba(255, 255, 255, 0.25);
-        display: flex; flex-direction: column; align-items: center; justify-content: center;
-        position: relative;
+        position: relative; width: 56px; height: 56px;
+        background: rgba(0, 0, 0, 0.55); border: 2px solid rgba(255, 255, 255, 0.18);
+        border-radius: 4px; display: flex; align-items: center; justify-content: center;
       }
-      .slot.selected { border-color: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, 0.5); }
-      .slot .swatch { width: 22px; height: 22px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.4); }
-      .slot .key { position: absolute; top: 2px; left: 5px; font-size: 10px; color: rgba(255,255,255,0.6); }
-      .slot .name { font-size: 9px; margin-top: 3px; color: rgba(255,255,255,0.8); }
+      .slot.selected { border-color: #fff; background: rgba(255, 255, 255, 0.14); }
+      .slot .key { position: absolute; top: 2px; left: 5px; font-size: 10px; color: rgba(255, 255, 255, 0.55); }
+      .slot .icon { font-size: 26px; line-height: 1; }
+      .slot .count {
+        position: absolute; bottom: 2px; right: 5px; font-size: 12px; font-weight: 600;
+        text-shadow: 0 1px 2px #000;
+      }
 
-      #overlay {
-        position: fixed; inset: 0; z-index: 20;
-        background: rgba(5, 8, 14, 0.72);
+      /* Harvest progress under the crosshair. */
+      #harvest-wrap {
+        position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%);
+        width: 160px; height: 6px; background: rgba(0, 0, 0, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 3px; overflow: hidden;
+      }
+      #harvest-progress { height: 100%; width: 0%; background: #e8a33d; }
+
+      #target {
+        position: absolute; left: 50%; top: calc(50% + 46px); transform: translateX(-50%);
+        font-size: 12px; color: rgba(255, 255, 255, 0.9);
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); display: none;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Toasts. */
+      #toasts {
+        position: absolute; bottom: 96px; left: 50%; transform: translateX(-50%);
+        display: flex; flex-direction: column; align-items: center; gap: 4px;
+      }
+      .toast {
+        background: rgba(0, 0, 0, 0.6); padding: 4px 14px; border-radius: 4px;
+        font-size: 13px; color: #fff; animation: toast-in 0.15s ease-out;
+        text-shadow: 0 1px 2px #000;
+      }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+      /* ------------------------------------------------------------ menus */
+      .menu {
+        position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.55);
         display: flex; align-items: center; justify-content: center;
-        backdrop-filter: blur(3px);
+      }
+      .menu.hidden { display: none; }
+      .menu-body {
+        width: min(680px, 92vw); max-height: 84vh; overflow-y: auto;
+        background: #16181d; border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 8px; padding: 18px 20px;
+      }
+      .menu-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+      .menu-head h2 { font-size: 20px; font-weight: 600; }
+      .menu-sub { font-size: 12px; color: rgba(255, 255, 255, 0.55); }
+
+      .tier {
+        margin: 14px 0 6px; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.5); border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        padding-bottom: 4px;
+      }
+      .recipe { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 4px; }
+      .recipe:hover { background: rgba(255, 255, 255, 0.05); }
+      .recipe.dim { opacity: 0.45; }
+      .r-icon { font-size: 20px; width: 28px; text-align: center; }
+      .r-name { flex: 1; font-size: 14px; }
+      .r-name em { font-style: normal; font-size: 11px; color: rgba(255, 255, 255, 0.5); }
+      .r-cost { font-size: 12px; display: flex; gap: 10px; white-space: nowrap; }
+      .cost { color: rgba(255, 255, 255, 0.8); }
+      .cost.lack { color: #e06050; }
+      .recipe button {
+        background: #3a6ea5; color: #fff; border: none; border-radius: 4px;
+        padding: 5px 14px; font-size: 12px; cursor: pointer;
+      }
+      .recipe button:disabled { background: #333a45; color: rgba(255, 255, 255, 0.4); cursor: default; }
+
+      .inv-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+      .inv-slot {
+        position: relative; aspect-ratio: 1; background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px;
+        display: flex; align-items: center; justify-content: center; cursor: pointer;
+      }
+      .inv-slot .icon { font-size: 24px; line-height: 1; }
+      .inv-slot .count { position: absolute; bottom: 2px; right: 5px; font-size: 11px; font-weight: 600; }
+      .inv-slot.hot { border-color: rgba(255, 255, 255, 0.3); }
+      .inv-slot.sel { outline: 2px solid #e8a33d; }
+      .inv-slot.cur { outline: 2px solid #4a90d9; }
+
+      /* ------------------------------------------------------------ overlay */
+      #overlay {
+        position: fixed; inset: 0; z-index: 30; background: rgba(5, 8, 12, 0.85);
+        display: flex; align-items: center; justify-content: center;
       }
       #overlay.hidden { display: none; }
-      #overlay .panel {
-        text-align: center; max-width: 460px; padding: 32px;
-        background: rgba(10, 14, 22, 0.85); border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 12px;
+      .panel { text-align: center; padding: 28px 36px; max-width: 600px; }
+      .panel h1 { font-size: 46px; letter-spacing: 0.3em; font-weight: 700; margin-bottom: 4px; }
+      .panel .tagline { font-size: 13px; color: rgba(255, 255, 255, 0.55); margin-bottom: 20px; }
+
+      #gender-select { display: flex; gap: 10px; justify-content: center; margin-bottom: 16px; }
+      .gender-btn {
+        background: rgba(255, 255, 255, 0.08); border: 2px solid rgba(255, 255, 255, 0.2);
+        color: #fff; padding: 10px 30px; font-size: 15px; border-radius: 6px; cursor: pointer;
       }
-      #overlay h1 {
-        font-size: 56px; letter-spacing: 14px; font-weight: 800;
-        color: #fff; margin-bottom: 4px;
+      .gender-btn.selected { border-color: #fff; background: rgba(255, 255, 255, 0.18); }
+
+      #load-wrap { width: 320px; margin: 0 auto 8px; height: 6px; background: rgba(255, 255, 255, 0.12); border-radius: 3px; overflow: hidden; }
+      #load-bar { height: 100%; width: 0%; background: #e8a33d; transition: width 0.2s; }
+      #load-text { font-size: 12px; color: rgba(255, 255, 255, 0.6); margin-bottom: 14px; }
+
+      #play-btn {
+        background: #c0392b; color: #fff; border: none; font-size: 16px; letter-spacing: 0.12em;
+        padding: 10px 48px; border-radius: 6px; cursor: pointer; margin-bottom: 18px;
       }
-      #overlay .tag { color: rgba(255, 255, 255, 0.55); font-size: 13px; margin-bottom: 24px; letter-spacing: 2px; }
-      #overlay .controls {
-        text-align: left; font-size: 13px; line-height: 2;
-        color: rgba(255, 255, 255, 0.8); margin-bottom: 24px;
+      #play-btn:disabled { background: #444; color: rgba(255, 255, 255, 0.4); cursor: default; }
+
+      .controls {
+        font-size: 12px; line-height: 1.9; color: rgba(255, 255, 255, 0.65);
+        text-align: left; display: inline-block;
       }
-      #overlay .controls b {
-        display: inline-block; min-width: 110px; color: #fff; font-weight: 600;
-      }
-      #overlay .play {
-        font-size: 15px; font-weight: 600; letter-spacing: 3px; color: #ffd27a;
-        animation: pulse 1.6s ease-in-out infinite;
-      }
-      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+      .controls b { color: rgba(255, 255, 255, 0.9); }
     </style>
   </head>
   <body>
     <div id="app"></div>
 
     <div id="hud">
-      <div id="crosshair">+</div>
       <div id="stats"></div>
+      <div id="bars"></div>
+      <div id="crosshair">+</div>
+      <div id="harvest-wrap"><div id="harvest-progress"></div></div>
+      <div id="target"></div>
       <div id="hotbar"></div>
+      <div id="toasts"></div>
     </div>
+
+    <div id="menu-craft" class="menu hidden"><div class="menu-body"></div></div>
+    <div id="menu-inv" class="menu hidden"><div class="menu-body"></div></div>
 
     <div id="overlay">
       <div class="panel">
         <h1>GRIT</h1>
-        <div class="tag">SURVIVE THE WILD</div>
-        <div class="controls">
-          <div><b>W A S D</b> move</div>
-          <div><b>Mouse</b> look</div>
-          <div><b>Space</b> jump / fly up</div>
-          <div><b>Shift</b> sprint / fly down</div>
-          <div><b>F</b> toggle fly</div>
-          <div><b>Left click</b> break block</div>
-          <div><b>Right click</b> place block</div>
-          <div><b>1 &ndash; 7</b> select block</div>
-          <div><b>Esc</b> release mouse</div>
+        <div class="tagline">Spawn with nothing. Gather, craft, survive.</div>
+        <div id="gender-select">
+          <button id="gender-m" class="gender-btn selected">Male</button>
+          <button id="gender-f" class="gender-btn">Female</button>
         </div>
-        <div class="play">CLICK TO PLAY</div>
+        <div id="load-wrap"><div id="load-bar"></div></div>
+        <div id="load-text">Loading assets…</div>
+        <button id="play-btn" disabled>Play</button>
+        <div class="controls">
+          <b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Space</b> jump / swim up<br>
+          <b>Left click</b> hold to harvest · <b>Right click</b> place / relight campfire<br>
+          <b>1-8</b> / wheel — hotbar · <b>E</b> eat · <b>R</b> drink (in water)<br>
+          <b>Q</b> crafting · <b>Tab</b> inventory · <b>F</b> fly
+        </div>
       </div>
     </div>
 

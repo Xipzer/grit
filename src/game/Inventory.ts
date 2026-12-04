@@ -1,0 +1,121 @@
+import { ITEMS } from './items';
+
+/**
+ * 24-slot inventory: 8 hotbar + 16 backpack.
+ * Slots hold an item id; counts are parallel.
+ */
+export class Inventory {
+  readonly size = 24;
+  readonly hotbar = 8;
+  slots: (string | null)[] = new Array(this.size).fill(null);
+  counts: number[] = new Array(this.size).fill(0);
+  selected = 0;
+  onChange: (() => void) | null = null;
+
+  private emit(): void {
+    this.onChange?.();
+  }
+
+  count(id: string): number {
+    let n = 0;
+    for (let i = 0; i < this.size; i++) if (this.slots[i] === id) n += this.counts[i];
+    return n;
+  }
+
+  has(id: string, n = 1): boolean {
+    return this.count(id) >= n;
+  }
+
+  /** Add n of an item; returns the number that did not fit. */
+  add(id: string, n: number): number {
+    const def = ITEMS[id];
+    if (!def) return n;
+    let left = n;
+    // stack onto existing first
+    for (let i = 0; i < this.size && left > 0; i++) {
+      if (this.slots[i] !== id) continue;
+      const room = def.max - this.counts[i];
+      const take = Math.min(room, left);
+      this.counts[i] += take;
+      left -= take;
+    }
+    // then free slots
+    for (let i = 0; i < this.size && left > 0; i++) {
+      if (this.slots[i] !== null) continue;
+      const take = Math.min(def.max, left);
+      this.slots[i] = id;
+      this.counts[i] = take;
+      left -= take;
+    }
+    this.emit();
+    return left;
+  }
+
+  /** Remove n of an item; returns the number actually removed. */
+  remove(id: string, n: number): number {
+    let left = n;
+    for (let i = 0; i < this.size && left > 0; i++) {
+      if (this.slots[i] !== id) continue;
+      const take = Math.min(this.counts[i], left);
+      this.counts[i] -= take;
+      left -= take;
+      if (this.counts[i] <= 0) {
+        this.slots[i] = null;
+        this.counts[i] = 0;
+      }
+    }
+    this.emit();
+    return n - left;
+  }
+
+  /** Pay a cost map; true when the whole cost was paid. */
+  pay(cost: Record<string, number>): boolean {
+    for (const [id, n] of Object.entries(cost)) {
+      if (!this.has(id, n)) return false;
+    }
+    for (const [id, n] of Object.entries(cost)) this.remove(id, n);
+    return true;
+  }
+
+  selectedId(): string | null {
+    return this.slots[this.selected];
+  }
+
+  setSelected(i: number): void {
+    if (i < 0 || i >= this.hotbar) return;
+    this.selected = i;
+    this.emit();
+  }
+
+  /** Swap two slots (used by the inventory UI). */
+  swap(a: number, b: number): void {
+    if (a === b || a < 0 || b < 0 || a >= this.size || b >= this.size) return;
+    const s = this.slots[a];
+    const c = this.counts[a];
+    this.slots[a] = this.slots[b];
+    this.counts[a] = this.counts[b];
+    this.slots[b] = s;
+    this.counts[b] = c;
+    this.emit();
+  }
+
+  serialize(): { slots: (string | null)[]; counts: number[]; selected: number } {
+    return { slots: [...this.slots], counts: [...this.counts], selected: this.selected };
+  }
+
+  load(data: { slots: (string | null)[]; counts: number[]; selected: number }): void {
+    if (!Array.isArray(data.slots) || data.slots.length !== this.size) return;
+    for (let i = 0; i < this.size; i++) {
+      const id = data.slots[i];
+      if (id === null || !ITEMS[id]) {
+        this.slots[i] = null;
+        this.counts[i] = 0;
+      } else {
+        this.slots[i] = id;
+        this.counts[i] = Math.max(0, Math.min(ITEMS[id].max, data.counts[i] ?? 0));
+      }
+    }
+    this.selected = Math.max(0, Math.min(this.hotbar - 1, data.selected ?? 0));
+    this.emit();
+  }
+}

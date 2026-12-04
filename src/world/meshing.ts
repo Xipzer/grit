@@ -1,112 +1,168 @@
 import * as THREE from 'three';
-import { Block, blockFaceColor } from '../game/blocks';
-import { Chunk } from './Chunk';
-import { WORLD_HEIGHT } from './terrain';
-import { World } from './World';
+import { CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, biomeAt, forestNoise, Biome } from './terrain';
+import { hash2 } from './noise';
+import { Assets, TerrainTex } from './assets';
 
 /**
- * Face table. Winding is CCW seen from outside (verified against
- * dot(cross(p1-p0, p2-p0), normal) > 0), which is what three.js FrontSide
- * culling expects.
- *
- * Face index: 0:+x 1:-x 2:+y 3:-y 4:+z 5:-z
+ * Builds one chunk's terrain mesh: a (SEG+1)^2 vertex heightfield grid
+ * with per-vertex texture blending. Each vertex carries two atlas UVs
+ * (primary biome texture + secondary override) and a blend weight; the
+ * material mixes the two samples in the fragment shader.
  */
-const FACES: { dir: [number, number, number]; corners: [number, number, number][] }[] = [
-  { dir: [1, 0, 0], corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
-  { dir: [-1, 0, 0], corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
-  { dir: [0, 1, 0], corners: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]] },
-  { dir: [0, -1, 0], corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
-  { dir: [0, 0, 1], corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
-  { dir: [0, 0, -1], corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
-];
 
-/** The two in-plane axes of each face (used for AO sampling). */
-const FACE_AXES: [number, number][] = [
-  [1, 2], // +x: y, z
-  [1, 2], // -x
-  [0, 2], // +y: x, z
-  [0, 2], // -y
-  [0, 1], // +z: x, y
-  [0, 1], // -z
-];
+const BIOME_TEX: Record<Biome, TerrainTex> = {
+  grass: 'grass',
+  forest: 'forest_floor',
+  desert: 'sand',
+  snow: 'snow',
+  rock: 'rock_terrain',
+};
 
-/** Baked directional shade per face (top brightest, bottom darkest). */
-const FACE_SHADE = [0.82, 0.82, 1.0, 0.55, 0.7, 0.7];
+const TILE = 8; // meters per texture repeat
+const INSET = 0.02; // UV inset into the atlas cell (bleed guard)
 
-/** AO brightness levels, indexed by occlusion count 0..3. */
-const AO_LEVELS = [0.45, 0.66, 0.84, 1.0];
-
-type Solid = (x: number, y: number, z: number) => boolean;
-
-function cornerAO(solid: Solid, px: number, py: number, pz: number, face: number, corner: [number, number, number]): number {
-  const [ax, bx] = FACE_AXES[face];
-  const da = corner[ax] === 1 ? 1 : -1;
-  const db = corner[bx] === 1 ? 1 : -1;
-  const offA = [0, 0, 0];
-  const offB = [0, 0, 0];
-  const offC = [0, 0, 0];
-  offA[ax] = da;
-  offB[bx] = db;
-  offC[ax] = da;
-  offC[bx] = db;
-  const s1 = solid(px + offA[0], py + offA[1], pz + offA[2]) ? 1 : 0;
-  const s2 = solid(px + offB[0], py + offB[1], pz + offB[2]) ? 1 : 0;
-  const sc = solid(px + offC[0], py + offC[1], pz + offC[2]) ? 1 : 0;
-  return s1 && s2 ? 0 : 3 - (s1 + s2 + sc);
+function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
 }
 
-/**
- * Build the render geometry for one chunk: one quad per exposed face,
- * with per-vertex color = block tint * face shade * ambient occlusion.
- * Returns null when the chunk has no exposed faces.
- */
-export function buildChunkGeometry(world: World, chunk: Chunk): THREE.BufferGeometry | null {
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  const x0 = chunk.cx * 16;
-  const z0 = chunk.cz * 16;
+export function buildTerrainGeometry(
+  cx: number, cz: number, seed: number, assets: Assets,
+): THREE.BufferGeometry {
+  const n = SEG + 1;
+  const x0 = cx * CHUNK;
+  const z0 = cz * CHUNK;
+  const step = CHUNK / SEG;
 
-  const solid: Solid = (x, y, z) => world.isSolid(x, y, z);
+  const positions = new Float32Array(n * n * 3);
+  const normals = new Float32Array(n * n * 3);
+  const uv = new Float32Array(n * n * 2);
+  const uvB = new Float32Array(n * n * 2);
+  const blend = new Float32Array(n * n);
 
-  for (let y = 0; y < WORLD_HEIGHT; y++) {
-    for (let z = 0; z < 16; z++) {
-      for (let x = 0; x < 16; x++) {
-        const id = chunk.get(x, y, z);
-        if (id === Block.Air) continue;
-        const wx = x0 + x;
-        const wz = z0 + z;
+  const nrm = { x: 0, y: 1, z: 0 };
+  let vi = 0;
 
-        for (let f = 0; f < 6; f++) {
-          const face = FACES[f];
-          const [fx, fy, fz] = face.dir;
-          if (solid(wx + fx, y + fy, wz + fz)) continue;
+  for (let iz = 0; iz < n; iz++) {
+    for (let ix = 0; ix < n; ix++) {
+      const wx = x0 + ix * step;
+      const wz = z0 + iz * step;
+      const h = terrainHeight(wx, wz, seed);
+      positions[vi * 3] = wx;
+      positions[vi * 3 + 1] = h;
+      positions[vi * 3 + 2] = wz;
 
-          const base = positions.length / 3;
-          const [r, g, b] = blockFaceColor(id, f);
-          const shade = FACE_SHADE[f];
-          const px = wx + fx;
-          const py = y + fy;
-          const pz = wz + fz;
+      terrainNormal(wx, wz, seed, nrm);
+      normals[vi * 3] = nrm.x;
+      normals[vi * 3 + 1] = nrm.y;
+      normals[vi * 3 + 2] = nrm.z;
 
-          for (let i = 0; i < 4; i++) {
-            const c = face.corners[i];
-            positions.push(wx + c[0], y + c[1], wz + c[2]);
-            const l = AO_LEVELS[cornerAO(solid, px, py, pz, f, c)] * shade;
-            colors.push(r * l, g * l, b * l);
-          }
-          indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-        }
+      // ---- texture selection ----
+      const biome = biomeAt(wx, wz, seed);
+      const base: TerrainTex = BIOME_TEX[biome];
+
+      const slope = Math.hypot(nrm.x, nrm.z); // 0 flat -> ~1 vertical
+      const rockBlend = smoothstep(0.55, 0.85, slope);
+      const sandBlend = smoothstep(WATER_LEVEL + 1.5, WATER_LEVEL - 0.5, h);
+      const snowBlend = smoothstep(34, 38, h);
+      const dirtNoise = hash2(Math.floor(wx), Math.floor(wz), seed ^ 0xd177);
+      const dirtBlend = dirtNoise > 0.72 ? 0.5 : 0;
+
+      // Soft grass<->forest blend so the biome boundary is a gradient,
+      // not a hard line (the hard line read as a "bowl" around trees).
+      let forestSec: TerrainTex | null = null;
+      let forestW = 0;
+      if (biome === 'grass' || biome === 'forest') {
+        const fw = smoothstep(0.5, 0.62, forestNoise(wx, wz, seed));
+        if (biome === 'grass') { forestSec = 'forest_floor'; forestW = fw; }
+        else { forestSec = 'grass'; forestW = 1 - fw; }
       }
+
+      // Pick the strongest override as the secondary texture.
+      let sec: TerrainTex | null = null;
+      let w = 0;
+      if (forestSec && forestW >= w) { w = forestW; sec = forestSec; }
+      if (rockBlend >= w) { w = rockBlend; sec = 'rock'; }
+      if (sandBlend >= w) { w = sandBlend; sec = 'sand'; }
+      if (snowBlend >= w) { w = snowBlend; sec = 'snow'; }
+      if (dirtBlend >= w && w < 0.5) { w = dirtBlend; sec = 'dirt'; }
+
+      const c1 = assets.cell(base);
+      const c2 = assets.cell(sec ?? base);
+      const fx = (wx / TILE) % 1;
+      const fz = (wz / TILE) % 1;
+      uv[vi * 2] = c1.u + INSET + fx * (c1.w - 2 * INSET);
+      uv[vi * 2 + 1] = c1.v + INSET + fz * (c1.h - 2 * INSET);
+      uvB[vi * 2] = c2.u + INSET + fx * (c2.w - 2 * INSET);
+      uvB[vi * 2 + 1] = c2.v + INSET + fz * (c2.h - 2 * INSET);
+      blend[vi] = w;
+
+      vi++;
     }
   }
 
-  if (indices.length === 0) return null;
+  const indices = new Uint32Array(SEG * SEG * 6);
+  let ii = 0;
+  for (let iz = 0; iz < SEG; iz++) {
+    for (let ix = 0; ix < SEG; ix++) {
+      const a = iz * n + ix;
+      const b = a + 1;
+      const c = a + n;
+      const d = c + 1;
+      // Winding for upward normals (x right, z down in grid space).
+      indices[ii++] = a;
+      indices[ii++] = c;
+      indices[ii++] = b;
+      indices[ii++] = b;
+      indices[ii++] = c;
+      indices[ii++] = d;
+    }
+  }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(indices);
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('uvB', new THREE.BufferAttribute(uvB, 2));
+  geo.setAttribute('blendA', new THREE.BufferAttribute(blend, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
   return geo;
+}
+
+/**
+ * Terrain material: MeshStandardMaterial with a two-sample atlas mix
+ * injected via onBeforeCompile.
+ */
+export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    map: assets.atlas,
+    roughness: 0.95,
+    metalness: 0,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec2 uvB;\nattribute float blendA;\nvarying vec2 vUvB;\nvarying float vBlendA;',
+      )
+      .replace(
+        '#include <uv_vertex>',
+        '#include <uv_vertex>\n  vUvB = uvB;\n  vBlendA = blendA;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec2 vUvB;\nvarying float vBlendA;',
+      )
+      .replace(
+        '#include <map_fragment>',
+        // Mix the second atlas sample into the first.
+        // (three r18x samples the map via vMapUv, not vUv.)
+        'vec4 gritTexel = texture2D(map, vMapUv);\n' +
+        'gritTexel.rgb = mix(gritTexel.rgb, texture2D(map, vUvB).rgb, vBlendA);\n' +
+        'diffuseColor *= gritTexel;',
+      );
+  };
+  return mat;
 }
