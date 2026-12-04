@@ -48,7 +48,7 @@ export class Hud {
     this.ring = document.getElementById('ch-ring')!;
     this.compassTape = document.getElementById('compass-tape')!;
     this.hpVal = document.getElementById('ci-hp-val')!;
-    this.hpEl = document.getElementById('ci-health')!;
+    this.hpEl = document.getElementById('ci-hp')!;
     this.ammoEl = document.getElementById('ammo')!;
     this.ammoName = this.ammoEl.querySelector('.ammo-name')!;
     this.ammoMag = this.ammoEl.querySelector('.ammo-mag')!;
@@ -64,7 +64,7 @@ export class Hud {
       this.slots.push(el);
     }
 
-    for (const id of ['health', 'stamina', 'hunger', 'thirst', 'temp']) {
+    for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
       const row = document.getElementById(`ci-${id}`)!;
       this.bars[id] = row.querySelector('.bar-fill')!;
     }
@@ -242,7 +242,6 @@ export class Hud {
     const set = (id: string, v: number, max: number): void => {
       this.bars[id].style.width = `${Math.max(0, Math.min(100, (v / max) * 100))}%`;
     };
-    set('health', stats.health, 100);
     set('stamina', stats.stamina, 100);
     set('hunger', stats.hunger, 100);
     set('thirst', stats.thirst, 100);
