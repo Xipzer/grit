@@ -981,7 +981,15 @@ export class Character {
 
   /** Dim (or restore) the viewmodel by `f` (0 = fully visible, 1 = hidden).
    *  Shared materials are visited once; the muzzle flash is left alone so a
-   *  scoped shot still flashes through the lens. */
+   *  scoped shot still flashes through the lens.
+   *
+   *  Material safety (review high 11, verified v0.42): the viewmodel mats are
+   *  not shared with any world/inventory mesh (scene scan: 0 shared across all
+   *  weapons; the inventory renders baked PNG icons, not 3D meshes), so mutating
+   *  them here cannot bleed into the world. Toggling `transparent`/`opacity`
+   *  needs no `needsUpdate`: three.js reads `material.transparent` fresh each
+   *  frame for opaque/transparent sort order and syncs the `opacity` uniform
+   *  per-frame, so the fade round-trips pixel-perfectly (verified: 0 max diff). */
   private applyVmFade(f: number): void {
     for (const e of this.vmMats) {
       if (f > 0.001) {

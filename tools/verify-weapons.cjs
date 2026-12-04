@@ -781,6 +781,47 @@ const findFlat = () => {
     return { fov: +g.camera.fov.toFixed(1), ads: +g.weapon.ads.toFixed(2) };
   `);
 
+  // Review high 11: applyVmFade mutates the viewmodel material instances.
+  // Two things to guard: (a) no world/inventory mesh may share those materials
+  // (the inventory renders baked PNG icons, not 3D meshes, so only the scene
+  // scan matters), and (b) the transparent/opacity round-trip must restore
+  // exactly (three.js reads material.transparent fresh each frame for sort
+  // order and syncs opacity per-frame, so no needsUpdate is required).
+  await run('vmfade: no world mesh shares viewmodel materials', `
+    arm('pistol', ['ammo_9', 10]);
+    steps(5);
+    const ch = g.character;
+    const vmSet = new Set();
+    for (const e of ch.vmMats) vmSet.add(e.m);
+    const vmRoots = new Set([ch.armsRoot, ch.held, ch.group]);
+    const isVm = (o) => { let p = o; while (p) { if (vmRoots.has(p)) return true; p = p.parent; } return false; };
+    let shared = 0, meshes = 0;
+    const scan = (o) => {
+      if (o.isMesh || o.isSkinnedMesh || o.isSprite) {
+        meshes++;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) if (m && !isVm(o) && vmSet.has(m)) shared++;
+      }
+      if (o.children) for (const c of o.children) scan(c);
+    };
+    scan(g.scene);
+    return { ok: ch.vmMats.length > 0 && shared === 0, vmMats: ch.vmMats.length, meshes, shared };
+  `);
+
+  await run('vmfade: transparent/opacity round-trips exactly (no needsUpdate)', `
+    arm('pistol', ['ammo_9', 10]);
+    steps(5);
+    const ch = g.character;
+    const before = ch.vmMats.map((e) => [e.m.opacity, e.m.transparent]);
+    ch.applyVmFade(1);
+    const faded = ch.vmMats.map((e) => [e.m.opacity, e.m.transparent]);
+    ch.applyVmFade(0);
+    const after = ch.vmMats.map((e) => [e.m.opacity, e.m.transparent]);
+    const restoredOk = before.every((b, i) => Math.abs(after[i][0] - b[0]) < 1e-4 && after[i][1] === b[1]);
+    const fadedOk = faded.every((f) => f[0] < 0.01 && f[1] === true);
+    return { ok: restoredOk && fadedOk, before, faded, after };
+  `);
+
   // ------------------------------------------------------------------ report
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');
