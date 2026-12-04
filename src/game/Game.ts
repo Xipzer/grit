@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType } from '../world/World';
 import { Assets } from '../world/assets';
-import { WATER_LEVEL, CHUNK } from '../world/terrain';
+import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Character } from './Character';
@@ -10,6 +10,7 @@ import { Interact } from './Interact';
 import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
+import { Audio } from './Audio';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
 import { setGunProtos } from './Tools';
@@ -71,12 +72,15 @@ export class Game {
   readonly hud: Hud;
   readonly menus: Menus;
   readonly particles: Particles;
+  readonly audio = new Audio();
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
   private time: number;
   private timeOfDay: number;
   private saveTimer = 0;
+  private stepAcc = 0;
+  private wasInWater = false;
   private eye = new THREE.Vector3();
   private overlay: HTMLElement;
 
@@ -278,17 +282,35 @@ export class Game {
     // point, a crosshair pickup label for routine drops, dust/sparks on
     // placement and campfire relight.
     this.interact.onHit = (o, x, y, z) => {
-      this.particles.burst(x, y, z, this.harvestKind(o.type));
+      const kind = this.harvestKind(o.type);
+      this.particles.burst(x, y, z, kind);
+      // Particle kinds 'leaf'/'spark' have no sound of their own: leaf reads
+      // as wood, spark as metal.
+      this.audio.harvest(kind === 'leaf' ? 'wood' : kind === 'spark' ? 'metal' : kind);
       if (o.type === 'tree_oak' || o.type === 'tree_pine') {
         this.particles.burst(x, y + 0.5, z, 'leaf');
       }
     };
-    this.interact.onPickup = (id, n) => this.hud.pickup(id, n);
-    this.interact.onPlace = (x, y, z, kind) => this.particles.burst(x, y, z, kind);
+    this.interact.onPickup = (id, n) => {
+      this.hud.pickup(id, n);
+      this.audio.pickup();
+    };
+    this.interact.onPlace = (x, y, z, kind) => {
+      this.particles.burst(x, y, z, kind);
+      this.audio.place(kind === 'spark' ? 'metal' : 'dust');
+    };
 
+    // Browsers block audio before a user gesture: start the engine on the
+    // first click (the "click to resume" overlay) or pointer-lock acquire.
+    const startAudio = (): void => {
+      if (!this.audio.ready) void this.audio.init();
+    };
+    window.addEventListener('pointerdown', startAudio);
     this.input.onLockChange = (locked) => {
-      if (locked) this.overlay.classList.add('hidden');
-      else if (!this.menus.open) this.overlay.classList.remove('hidden');
+      if (locked) {
+        this.overlay.classList.add('hidden');
+        startAudio();
+      } else if (!this.menus.open) this.overlay.classList.remove('hidden');
     };
 
     this.inventory.onChange = () => {
@@ -312,11 +334,13 @@ export class Game {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'KeyQ') {
         this.menus.toggle('craft');
+        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
         this.syncPointer();
         return;
       }
       if (e.code === 'Tab') {
         this.menus.toggle('inv');
+        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
         this.syncPointer();
         return;
       }
@@ -324,6 +348,7 @@ export class Game {
         if (e.code === 'Escape') {
           this.menus.close();
           this.overlay.classList.remove('hidden');
+          this.audio.uiClick();
         }
         return;
       }
@@ -346,6 +371,7 @@ export class Game {
         if (e.target === el) {
           this.menus.close();
           this.overlay.classList.remove('hidden');
+          this.audio.uiClick();
         }
       });
     }
@@ -415,6 +441,24 @@ export class Game {
       }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
       this.character.update(dt, moving, this.interact.harvesting);
+
+      // Footsteps: accumulate ground distance, fire a biome-appropriate
+      // slice every ~2.2 m (louder when sprinting, quiet on snow).
+      const hSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
+      if (this.player.onGround && !this.player.inWater && !this.player.flying && hSpeed > 1) {
+        this.stepAcc += hSpeed * dt;
+        if (this.stepAcc >= 2.2) {
+          this.stepAcc = 0;
+          const biome = biomeAt(this.player.pos.x, this.player.pos.z, this.seed);
+          const surface: 'grass' | 'dirt' | 'stone' =
+            biome === 'forest' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
+          this.audio.footstep(surface, (biome === 'snow' ? 0.45 : 1) * (hSpeed > 7 ? 1.3 : 1));
+        }
+      } else {
+        this.stepAcc = 0;
+      }
+      if (this.player.inWater && !this.wasInWater) this.audio.splash();
+      this.wasInWater = this.player.inWater;
 
       this.survival.update(dt, {
         inWater: this.player.inWater,
@@ -495,6 +539,14 @@ export class Game {
 
     const day = smoothstep(-0.12, 0.2, sunY);
     const night = 1 - day;
+
+    // Audio beds: day/night crossfade, water proximity, campfire crackle
+    // (20 m earshot, vs 5 m for the survival warmth bonus).
+    const px = this.player.pos.x;
+    const pz = this.player.pos.z;
+    this.audio.setFire(this.world.nearLitFire(px, pz, 20));
+    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5);
+
     this.sun.intensity = 1.7 * day;
     const warmth = 1 - Math.max(0, Math.min(1, sunY * 3));
     this.sun.color.setRGB(1, 1 - 0.45 * warmth, 1 - 0.75 * warmth);

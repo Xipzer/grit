@@ -1,0 +1,240 @@
+/**
+ * GRIT audio engine (Web Audio) over CC0 Mixkit samples
+ * (public/assets/audio/, see public/assets/audio/LICENSES.md).
+ *
+ * Design (the standard proven pattern for browser games):
+ *  - one AudioContext, created on the first user gesture (browsers block
+ *    audio before a gesture; headless tests pass
+ *    --autoplay-policy=no-user-gesture-required and call init() directly)
+ *  - every SFX is decoded once into an AudioBuffer and played through a
+ *    fresh BufferSource + gain node (cheap, no node pooling needed)
+ *  - three buses: sfx, ambient, master
+ *  - ambient beds (day birds / night crickets / wind / water / campfire)
+ *    are looping sources whose gains are smoothed toward targets every
+ *    frame, so day<->night and near-water crossfades are seamless
+ *  - footsteps play a random 0.35 s slice of a long footstep loop
+ *    (left/right panned, rate jitter) so a 20 s file gives endless variety
+ */
+
+const SFX_NAMES = [
+  'wood1', 'wood2', 'wood3',
+  'stone1', 'stone2',
+  'metal1', 'metal2',
+  'leaves',
+  'pickup1', 'pickup2',
+  'place_wood', 'place_metal', 'thud',
+  'splash',
+  'ui_click', 'ui_open',
+] as const;
+
+const LOOP_NAMES = [
+  'amb_day', 'amb_night', 'amb_wind', 'amb_water', 'fire',
+  'step_grass', 'step_dirt', 'step_stone',
+] as const;
+
+export type HarvestSound =
+  | 'wood' | 'stone' | 'metal' | 'sulfur' | 'cloth' | 'berry' | 'dust';
+
+interface Loop {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+}
+
+export class Audio {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private ambBus: GainNode | null = null;
+  private buffers: Record<string, AudioBuffer> = {};
+  private loops: Record<string, Loop> = {};
+  private fireOn = false;
+  private stepAlt = 0;
+  ready = false;
+
+  /** Create the context, decode every sample, start the ambient loops. */
+  async init(): Promise<void> {
+    if (this.ctx) return;
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    const ctx = new Ctor();
+    this.ctx = ctx;
+
+    this.master = ctx.createGain();
+    this.master.gain.value = 0.8;
+    this.master.connect(ctx.destination);
+    this.sfxBus = ctx.createGain();
+    this.sfxBus.gain.value = 0.9;
+    this.sfxBus.connect(this.master);
+    this.ambBus = ctx.createGain();
+    this.ambBus.gain.value = 1.0;
+    this.ambBus.connect(this.master);
+
+    await Promise.all(
+      [...SFX_NAMES, ...LOOP_NAMES].map(async (n) => {
+        const res = await fetch(`assets/audio/${n}.ogg`);
+        if (!res.ok) throw new Error(`audio ${n}: HTTP ${res.status}`);
+        const data = await res.arrayBuffer();
+        this.buffers[n] = await ctx.decodeAudioData(data);
+      }),
+    );
+
+    for (const n of LOOP_NAMES) this.startLoop(n);
+    this.ready = true;
+    if (ctx.state === 'suspended') void ctx.resume();
+  }
+
+  private startLoop(name: string): void {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = this.buffers[name];
+    src.loop = true;
+    // Desync loop starts and add a little rate variation so beds never
+    // phase-lock with each other.
+    src.playbackRate.value = 0.92 + Math.random() * 0.16;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(gain);
+    gain.connect(this.ambBus!);
+    src.start(Math.random() * this.buffers[name].duration * 0.5);
+    this.loops[name] = { src, gain };
+  }
+
+  /**
+   * Smooth the ambient beds toward their targets. Called every frame.
+   * night in [0,1] (1 = full night), nearWater enables the water bed.
+   */
+  update(night: number, nearWater: boolean): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const targets: Record<string, number> = {
+      amb_day: 0.5 * (1 - night),
+      amb_night: 0.55 * night,
+      amb_wind: 0.28,
+      amb_water: nearWater ? 0.5 : 0,
+      fire: this.fireOn ? 0.55 : 0,
+      step_grass: 0, step_dirt: 0, step_stone: 0, // slices, not beds
+    };
+    for (const n in targets) {
+      const l = this.loops[n];
+      if (l) l.gain.gain.setTargetAtTime(targets[n], t, 0.9);
+    }
+  }
+
+  /** A lit campfire within earshot? */
+  setFire(on: boolean): void {
+    this.fireOn = on;
+  }
+
+  /** One-shot SFX with optional rate/gain/slice. */
+  play(
+    name: string,
+    opts: { rate?: number; gain?: number; slice?: [number, number] } = {},
+  ): void {
+    const ctx = this.ctx;
+    const buf = ctx && this.buffers[name];
+    if (!ctx || !buf) return;
+    const [off, dur] = opts.slice ?? [0, buf.duration];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = opts.rate ?? 1;
+    const gain = ctx.createGain();
+    gain.gain.value = opts.gain ?? 0.6;
+    src.connect(gain);
+    gain.connect(this.sfxBus!);
+    src.start(ctx.currentTime, off, Math.min(dur, buf.duration - off));
+    src.onended = () => gain.disconnect();
+  }
+
+  private pick(names: string[]): string {
+    return names[Math.floor(Math.random() * names.length)];
+  }
+
+  /** Harvest impact, material-coloured to match the particle burst. */
+  harvest(kind: HarvestSound): void {
+    const j = () => 0.9 + Math.random() * 0.2;
+    switch (kind) {
+      case 'wood':
+        this.play(this.pick(['wood1', 'wood2', 'wood3']), { rate: j(), gain: 0.75 });
+        break;
+      case 'stone':
+        this.play(this.pick(['stone1', 'stone2']), { rate: j(), gain: 0.7 });
+        break;
+      case 'metal':
+        this.play(this.pick(['metal1', 'metal2']), { rate: j(), gain: 0.65 });
+        break;
+      case 'sulfur':
+        // pitched-up stone reads as a brittle mineral crack
+        this.play(this.pick(['stone1', 'stone2']), { rate: 1.3 + Math.random() * 0.15, gain: 0.6 });
+        break;
+      case 'cloth':
+        this.play('leaves', { slice: [Math.random() * 28, 0.45], rate: 1.1, gain: 0.5 });
+        break;
+      case 'berry':
+        this.play('leaves', { slice: [Math.random() * 28, 0.35], rate: 1.25, gain: 0.45 });
+        break;
+      case 'dust':
+        this.play('thud', { rate: 0.85, gain: 0.3 });
+        break;
+    }
+  }
+
+  pickup(): void {
+    this.play(this.pick(['pickup1', 'pickup2']), { rate: 1.05, gain: 0.4 });
+  }
+
+  place(kind: 'wood' | 'metal' | 'dust'): void {
+    if (kind === 'wood') this.play('place_wood', { rate: 0.95, gain: 0.6 });
+    else if (kind === 'metal') this.play('place_metal', { rate: 0.95, gain: 0.55 });
+    else this.play('thud', { rate: 1, gain: 0.4 });
+  }
+
+  splash(): void {
+    this.play('splash', { rate: 0.95, gain: 0.55 });
+  }
+
+  uiOpen(): void {
+    this.play('ui_open', { gain: 0.3 });
+  }
+
+  uiClick(): void {
+    this.play('ui_click', { gain: 0.3 });
+  }
+
+  /**
+   * One footstep: a random 0.35 s slice of the surface's loop, panned
+   * left/right alternately with rate jitter.
+   */
+  footstep(surface: 'grass' | 'dirt' | 'stone', gainScale = 1): void {
+    const ctx = this.ctx;
+    const name =
+      surface === 'grass' ? 'step_grass' : surface === 'dirt' ? 'step_dirt' : 'step_stone';
+    const buf = ctx && this.buffers[name];
+    if (!ctx || !buf) return;
+    const off = Math.random() * (buf.duration - 0.6);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.92 + Math.random() * 0.16;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.5 * gainScale;
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = this.stepAlt === 0 ? -0.3 : 0.3;
+    this.stepAlt = 1 - this.stepAlt;
+    src.connect(gain);
+    gain.connect(pan);
+    pan.connect(this.sfxBus!);
+    src.start(ctx.currentTime, off, 0.35);
+    src.onended = () => gain.disconnect();
+  }
+
+  /** True once the context exists (headless verification hook). */
+  get context(): AudioContext | null {
+    return this.ctx;
+  }
+
+  /** Number of decoded buffers (headless verification hook). */
+  get bufferCount(): number {
+    return Object.keys(this.buffers).length;
+  }
+}
