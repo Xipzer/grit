@@ -77,6 +77,7 @@
       }
       .slot.selected { border-color: rgba(255, 255, 255, 0.85); background: rgba(255, 255, 255, 0.10); }
       .slot .icon { font-size: 24px; line-height: 1; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6)); }
+      .slot .icon img { width: 34px; height: 34px; object-fit: contain; }
       .slot .count {
         position: absolute; bottom: 1px; right: 4px; font-size: 11px; font-weight: 700;
         color: #fff; text-shadow: 0 1px 2px #000;
@@ -163,10 +164,12 @@
       .recipe:hover { background: rgba(255, 255, 255, 0.05); }
       .recipe.dim { opacity: 0.45; }
       .r-icon { font-size: 20px; width: 28px; text-align: center; }
+      .r-icon img { width: 26px; height: 26px; object-fit: contain; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5)); }
       .r-name { flex: 1; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
       .r-name em { font-style: normal; font-size: 11px; font-weight: 500; color: rgba(255, 255, 255, 0.5); }
       .r-cost { font-size: 12px; font-weight: 600; display: flex; gap: 10px; white-space: nowrap; }
       .cost { color: rgba(255, 255, 255, 0.8); }
+      .cost img { width: 14px; height: 14px; object-fit: contain; margin-right: 3px; vertical-align: -2px; }
       .cost.lack { color: #e06050; }
       .recipe button {
         background: #3a6ea5; color: #fff; border: none; border-radius: 2px;
@@ -182,6 +185,7 @@
         display: flex; align-items: center; justify-content: center; cursor: pointer;
       }
       .inv-slot .icon { font-size: 24px; line-height: 1; }
+      .inv-slot .icon img { width: 40px; height: 40px; object-fit: contain; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55)); }
       .inv-slot .count { position: absolute; bottom: 2px; right: 5px; font-size: 11px; font-weight: 700; }
       .inv-slot.hot { border-color: rgba(255, 255, 255, 0.28); }
       .inv-slot.sel { outline: 2px solid #e8a33d; }

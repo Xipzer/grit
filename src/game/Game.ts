@@ -58,6 +58,7 @@ export class Game {
   private torchLight: THREE.PointLight;
 
   readonly world: World;
+  readonly assets: Assets;
   readonly player: Player;
   readonly input: Input;
   readonly inventory = new Inventory();
@@ -83,6 +84,7 @@ export class Game {
     assets: Assets,
   ) {
     this.seed = seed;
+    this.assets = assets;
     this.time = DAY_LENGTH * startT;
     this.timeOfDay = startT;
 

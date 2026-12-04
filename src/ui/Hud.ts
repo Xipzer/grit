@@ -1,5 +1,5 @@
 import { Inventory } from '../game/Inventory';
-import { ITEMS } from '../game/items';
+import { iconHtml } from '../game/icons';
 import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
 
@@ -95,10 +95,14 @@ export class Hud {
       const icon = el.querySelector('.icon')!;
       const count = el.querySelector('.count')!;
       if (id) {
-        icon.textContent = ITEMS[id].icon;
+        // 3D-rendered icon; rebuild only when the slot's item changed (the
+        // emoji onerror fallback removes the img, which also triggers a
+        // rebuild on the next inventory change).
+        const img = icon.querySelector('img');
+        if (!img || img.dataset.item !== id) icon.innerHTML = iconHtml(id);
         count.textContent = inv.counts[i] > 1 ? String(inv.counts[i]) : '';
       } else {
-        icon.textContent = '';
+        icon.innerHTML = '';
         count.textContent = '';
       }
     }

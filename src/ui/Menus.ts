@@ -1,5 +1,6 @@
 import { Inventory } from '../game/Inventory';
-import { ITEMS, item } from '../game/items';
+import { item } from '../game/items';
+import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe } from '../game/recipes';
 
 /**
@@ -79,7 +80,7 @@ export class Menus {
       Object.entries(r.cost)
         .map(([id, n]) => {
           const ok = inv.has(id, n);
-          return `<span class="cost ${ok ? '' : 'lack'}">${item(id).icon} ${n}</span>`;
+          return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
         })
         .join(' ');
 
@@ -90,7 +91,7 @@ export class Menus {
       const cls = unlocked && afford ? '' : 'dim';
       return (
         `<div class="recipe ${cls}">` +
-        `<span class="r-icon">${def.icon}</span>` +
+        `<span class="r-icon">${iconHtml(r.id)}</span>` +
         `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
@@ -138,7 +139,7 @@ export class Menus {
       ].join(' ');
       html +=
         `<div class="${cls}" data-slot="${i}">` +
-        (id ? `<span class="icon">${ITEMS[id].icon}</span><span class="count">${inv.counts[i]}</span>` : '') +
+        (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${inv.counts[i]}</span>` : '') +
         `</div>`;
     }
     html += '</div>';

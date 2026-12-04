@@ -1,0 +1,412 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildItemMesh } from './Tools';
+import { Assets } from '../world/assets';
+import { ITEMS } from './items';
+
+/**
+ * Item icons: every item is rendered from its real 3D model (or a clean
+ * representative prop) at a fixed 3/4 "product" angle with studio lighting,
+ * onto a transparent square. The result is a consistent, premium icon set —
+ * the same approach Rust/ARK use (an isolated render of the item, not an
+ * arbitrary glyph).
+ *
+ * `buildIconMesh` returns a mesh for every item id. `renderItemIcon` renders
+ * it offscreen and returns a PNG data URL. `tools/gen-icons.cjs` drives this
+ * headlessly to write public/assets/icons/<id>.png; the HUD/menus then just
+ * reference those static files (emoji fallback if one is missing).
+ */
+
+/** Static icon path for an item (referenced by the HUD and menus). */
+export const iconUrl = (id: string): string => `assets/icons/${id}.png`;
+
+/**
+ * HTML for an item icon: the 3D-rendered PNG, falling back to the item's
+ * emoji if the file is missing (onerror swaps the img for the glyph).
+ */
+export function iconHtml(id: string): string {
+  return `<img class="item-icon" data-item="${id}" src="${iconUrl(id)}" alt="" draggable="false" onerror="this.outerHTML='${ITEMS[id].icon}'">`;
+}
+
+// ---- studio materials (match the world's look) --------------------------
+const M = {
+  wood: new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.9 }),
+  woodDark: new THREE.MeshStandardMaterial({ color: 0x5d4630, roughness: 0.9 }),
+  planks: new THREE.MeshStandardMaterial({ color: 0x9a7b52, roughness: 0.85 }),
+  rock: new THREE.MeshStandardMaterial({ color: 0x8f8f88, roughness: 0.95 }),
+  rockDark: new THREE.MeshStandardMaterial({ color: 0x5f5e58, roughness: 0.95 }),
+  metal: new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.35, metalness: 0.8 }),
+  iron: new THREE.MeshStandardMaterial({ color: 0x4a4d55, roughness: 0.5, metalness: 0.7 }),
+  brass: new THREE.MeshStandardMaterial({ color: 0xc9a227, roughness: 0.3, metalness: 0.9 }),
+  copper: new THREE.MeshStandardMaterial({ color: 0xb87333, roughness: 0.35, metalness: 0.85 }),
+  cloth: new THREE.MeshStandardMaterial({ color: 0xd8d2c0, roughness: 0.95 }),
+  sulfur: new THREE.MeshStandardMaterial({ color: 0xd8c22a, roughness: 0.7 }),
+  oreMetal: new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.4, metalness: 0.85 }),
+  oreSulfur: new THREE.MeshStandardMaterial({ color: 0xe0c840, roughness: 0.6 }),
+  leaf: new THREE.MeshStandardMaterial({ color: 0x4f9a2e, roughness: 0.9 }),
+  bag: new THREE.MeshStandardMaterial({ color: 0x6b7050, roughness: 0.9 }),
+  label: new THREE.MeshStandardMaterial({ color: 0x7a6a4a, roughness: 0.8 }),
+  dark: new THREE.MeshBasicMaterial({ color: 0x141414 }),
+  glow: new THREE.MeshBasicMaterial({ color: 0xff6a20 }),
+  flame: new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 }),
+};
+
+function box(
+  g: THREE.Group,
+  w: number, h: number, d: number,
+  mat: THREE.Material,
+  x = 0, y = 0, z = 0,
+): THREE.Mesh {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  g.add(m);
+  return m;
+}
+
+/** A cut log lying along x, with lighter "cut face" end caps. */
+function log(g: THREE.Group, r: number, len: number, mat: THREE.Material, x: number, y: number): void {
+  const geo = new THREE.CylinderGeometry(r, r, len, 12);
+  geo.rotateZ(Math.PI / 2);
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, 0);
+  g.add(m);
+  for (const s of [-1, 1]) {
+    const cap = new THREE.Mesh(new THREE.CircleGeometry(r * 0.9, 12), M.planks);
+    cap.rotation.y = (s * Math.PI) / 2;
+    cap.position.set(x + (s * len) / 2, y, 0);
+    g.add(cap);
+  }
+}
+
+/** A bullet (brass casing + copper tip) pointing +x, as a group at origin. */
+function bullet(long: boolean): THREE.Group {
+  const b = new THREE.Group();
+  const casingLen = long ? 0.34 : 0.22;
+  const tipLen = long ? 0.13 : 0.09;
+  const cg = new THREE.CylinderGeometry(0.034, 0.034, casingLen, 10);
+  cg.rotateZ(-Math.PI / 2); // extend along +x
+  const casing = new THREE.Mesh(cg, M.brass);
+  casing.position.x = -tipLen / 2;
+  b.add(casing);
+  const tg = new THREE.ConeGeometry(0.034, tipLen, 10);
+  tg.rotateZ(-Math.PI / 2); // point +x
+  const tip = new THREE.Mesh(tg, M.copper);
+  tip.position.x = casingLen / 2 - tipLen / 2 + tipLen / 2;
+  tip.position.x = casingLen / 2;
+  b.add(tip);
+  return b;
+}
+
+/**
+ * A 3D mesh for every item id. Tools/weapons/food/torch reuse the real
+ * held-item meshes (GLB guns included); resources and buildings get clean
+ * representative props; campfire and workbench reuse their world GLBs.
+ */
+export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null {
+  switch (id) {
+    case 'stone_hatchet': case 'metal_hatchet':
+    case 'stone_pickaxe': case 'metal_pickaxe': case 'machete':
+    case 'spear': case 'bow': case 'pistol': case 'rifle':
+    case 'torch':
+      return buildItemMesh(id);
+  }
+
+  const g = new THREE.Group();
+  switch (id) {
+    case 'rock': {
+      // Fist-sized cobble you swing — darker and squarer than the stone
+      // resource so the two never read as the same item in the hotbar.
+      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.3, 0), M.rockDark);
+      m.scale.set(1, 0.85, 0.9);
+      m.rotation.set(0.5, 0.8, 0.3);
+      g.add(m);
+      break;
+    }
+    case 'food': {
+      const can = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.13, 12), M.metal);
+      can.rotation.x = Math.PI / 2;
+      g.add(can);
+      const label = new THREE.Mesh(new THREE.CylinderGeometry(0.0515, 0.0515, 0.07, 12), M.label);
+      label.rotation.x = Math.PI / 2;
+      g.add(label);
+      break;
+    }
+    case 'wood':
+      log(g, 0.09, 0.62, M.wood, 0, 0);
+      log(g, 0.065, 0.5, M.woodDark, -0.06, 0.12);
+      break;
+    case 'stone': {
+      const a = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), M.rock);
+      a.rotation.set(0.4, 0.7, 0.2);
+      g.add(a);
+      const b = new THREE.Mesh(new THREE.DodecahedronGeometry(0.14, 0), M.rock);
+      b.position.set(0.22, -0.12, 0.1);
+      b.rotation.set(0.9, 0.3, 0.5);
+      g.add(b);
+      break;
+    }
+    case 'metal_ore': {
+      const a = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), M.rock);
+      a.rotation.set(0.4, 0.7, 0.2);
+      g.add(a);
+      for (let i = 0; i < 4; i++) {
+        const t = i * 1.7 + 0.4;
+        const f = box(g, 0.09, 0.09, 0.09, M.oreMetal,
+          Math.cos(t) * 0.2, Math.sin(t * 1.3) * 0.18, Math.sin(t) * 0.2);
+        f.rotation.set(t, t * 0.7, 0);
+      }
+      break;
+    }
+    case 'metal_fragment':
+      box(g, 0.34, 0.1, 0.2, M.metal, 0, 0, 0).rotation.y = 0.4;
+      box(g, 0.3, 0.09, 0.18, M.iron, 0.05, 0.12, 0.05).rotation.y = 0.2;
+      break;
+    case 'scrap': {
+      const bits: [number, number, number, number, number, number][] = [
+        [0.05, 0.02, 0.3, 0.1, 0.2, 0.3],
+        [0.04, 0.02, 0.26, -0.12, -0.05, 1.1],
+        [0.05, 0.02, 0.22, 0.02, 0.12, 2.0],
+        [0.04, 0.03, 0.18, -0.05, -0.14, 0.7],
+        [0.05, 0.02, 0.28, 0.14, -0.1, 2.6],
+      ];
+      bits.forEach(([w, h, d, x, y, ry], i) => {
+        const p = box(g, w, h, d, i % 2 ? M.metal : M.iron, x, y, (i - 2) * 0.05);
+        p.rotation.set(0.2, ry, 0.15);
+      });
+      break;
+    }
+    case 'cloth':
+      box(g, 0.34, 0.06, 0.26, M.cloth, 0, 0, 0);
+      box(g, 0.3, 0.05, 0.24, M.cloth, 0.01, 0.06, 0);
+      box(g, 0.12, 0.02, 0.2, M.cloth, 0.2, -0.02, 0.1).rotation.y = 0.3;
+      break;
+    case 'sulfur_ore': {
+      const a = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), M.rock);
+      a.rotation.set(0.5, 0.4, 0.3);
+      g.add(a);
+      for (let i = 0; i < 4; i++) {
+        const t = i * 1.9 + 0.9;
+        const f = box(g, 0.1, 0.1, 0.1, M.oreSulfur,
+          Math.cos(t) * 0.2, Math.sin(t * 1.2) * 0.18, Math.sin(t) * 0.2);
+        f.rotation.set(t, t * 0.6, 0);
+      }
+      break;
+    }
+    case 'sulfur': {
+      const a = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), M.sulfur);
+      a.rotation.set(0.5, 0.3, 0.2);
+      g.add(a);
+      const b = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), M.sulfur);
+      b.position.set(0.18, -0.1, 0.12);
+      b.rotation.set(0.2, 0.8, 0.4);
+      g.add(b);
+      break;
+    }
+    case 'ammo_9':
+    case 'ammo_556': {
+      const long = id === 'ammo_556';
+      for (let i = 0; i < 3; i++) {
+        const b = bullet(long);
+        b.position.set((i - 1) * 0.09, (i % 2) * 0.05, (i - 1) * 0.03);
+        b.rotation.y = (i - 1) * 0.18;
+        g.add(b);
+      }
+      break;
+    }
+    case 'campfire': {
+      const pit = assets.glb('campfire-pit');
+      g.add(new THREE.Mesh(pit.geo, pit.mat));
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 6), M.flame);
+      flame.position.y = 0.35;
+      g.add(flame);
+      break;
+    }
+    case 'workbench1':
+    case 'workbench2':
+    case 'workbench3': {
+      const wb = assets.glb('workbench');
+      g.add(new THREE.Mesh(wb.geo, wb.mat));
+      const lvl = parseInt(id.slice(-1), 10);
+      box(g, 0.3, 0.2, 0.05,
+        new THREE.MeshStandardMaterial({ color: lvl === 1 ? 0x8899aa : lvl === 2 ? 0xaa8844 : 0x994444 }),
+        0, 1.05, 0.42);
+      break;
+    }
+    case 'furnace':
+      box(g, 0.5, 0.6, 0.5, M.rock, 0, 0.3, 0);
+      box(g, 0.28, 0.2, 0.05, M.dark, 0, 0.26, 0.26);
+      box(g, 0.2, 0.14, 0.02, M.glow, 0, 0.26, 0.28);
+      break;
+    case 'foundation':
+      box(g, 0.5, 0.08, 0.5, M.planks);
+      break;
+    case 'wall':
+      box(g, 0.5, 0.9, 0.09, M.planks);
+      break;
+    case 'roof':
+      box(g, 0.52, 0.06, 0.52, M.planks);
+      break;
+    case 'door':
+      box(g, 0.42, 0.9, 0.06, M.woodDark);
+      box(g, 0.04, 0.04, 0.04, M.metal, 0.14, 0, 0.05);
+      break;
+    case 'sapling': {
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.4, 6), M.woodDark);
+      trunk.position.y = 0.2;
+      g.add(trunk);
+      const top = new THREE.Mesh(new THREE.IcosahedronGeometry(0.2, 0), M.leaf);
+      top.position.y = 0.5;
+      g.add(top);
+      break;
+    }
+    case 'sleeping_bag': {
+      box(g, 0.34, 0.12, 0.22, M.bag);
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.34, 8), M.bag);
+      roll.rotation.z = Math.PI / 2;
+      roll.position.y = 0.1;
+      g.add(roll);
+      break;
+    }
+    default:
+      return null;
+  }
+  return g;
+}
+
+// ---- offscreen studio renderer -----------------------------------------
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Exact world-space bounding box: transform every vertex. Box3.setFromObject
+ * is conservative for rotated meshes — it applies the world matrix to the
+ * local AABB's corners, which lie outside non-boxy geometry (a dodecahedron's
+ * box corners are ~1.6x farther out than its vertices) and inflate the box.
+ */
+function exactBox(obj: THREE.Object3D): THREE.Box3 {
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+  obj.updateWorldMatrix(true, true);
+  obj.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const pos = m.geometry.attributes.position;
+    if (!pos) return;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+      box.expandByPoint(v);
+    }
+  });
+  return box;
+}
+
+let _renderer: THREE.WebGLRenderer | null = null;
+let _scene: THREE.Scene | null = null;
+let _camera: THREE.PerspectiveCamera | null = null;
+
+function ensureRenderer(size: number): void {
+  if (_renderer) return;
+  _renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: true,
+    preserveDrawingBuffer: true,
+    powerPreference: 'high-performance',
+  });
+  _renderer.setSize(size, size);
+  _renderer.setPixelRatio(1);
+  _renderer.setClearColor(0x000000, 0);
+  _scene = new THREE.Scene();
+
+  // Studio environment (three.js RoomEnvironment) so metallic surfaces
+  // reflect something instead of reading black.
+  const pmrem = new THREE.PMREMGenerator(_renderer);
+  _scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+  // Three-point studio lighting + soft ambient. Keener than the in-game sun
+  // but not blown out: RoomEnvironment reflections at reduced intensity keep
+  // metals and light materials from reading pure white.
+  const key = new THREE.DirectionalLight(0xffffff, 1.7);
+  key.position.set(1.6, 2.2, 1.8);
+  const fill = new THREE.DirectionalLight(0xbfd4ff, 0.5);
+  fill.position.set(-2.2, 0.6, 1.4);
+  const rim = new THREE.DirectionalLight(0xffffff, 1.0);
+  rim.position.set(-0.6, 1.6, -2.2);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x3a3a3a, 0.4);
+  _scene.add(key, fill, rim, hemi);
+  _scene.environmentIntensity = 0.5;
+
+  // Short focal length (small fov) = "catalog" look, minimal perspective
+  // distortion. All icons share this exact camera rig.
+  _camera = new THREE.PerspectiveCamera(28, 1, 0.01, 100);
+}
+
+/**
+ * Render an item icon: the item's 3D model, centered and fit-to-frame, at a
+ * fixed 3/4 angle (slightly above, from the right), on a transparent square.
+ * Returns a PNG data URL (or '' if the item has no mesh).
+ */
+export function renderItemIcon(id: string, assets: Assets, size = 512): string {
+  ensureRenderer(size);
+  const mesh = buildIconMesh(id, assets);
+  if (!mesh || !_renderer || !_scene || !_camera) return '';
+
+  // Center the model on the origin.
+  const bb = exactBox(mesh);
+  const center = bb.getCenter(new THREE.Vector3());
+  mesh.position.sub(center);
+  mesh.updateWorldMatrix(true, true);
+
+  // Fixed 3/4 "product" angle (slightly above, from the right).
+  const elev = 0.42;
+  const azim = -0.5;
+  const dir = new THREE.Vector3(
+    Math.cos(elev) * Math.sin(azim),
+    Math.sin(elev),
+    Math.cos(elev) * Math.cos(azim),
+  ); // unit direction from origin to the camera
+  const right = new THREE.Vector3().crossVectors(UP, dir).normalize();
+  const trueUp = new THREE.Vector3().crossVectors(dir, right);
+
+  // Fit the projected silhouette to the frame: exact per-vertex NDC extent at
+  // the camera angle, so every item fills the same ~83% of the frame with no
+  // clipping and no inflation (a bounding-sphere fit leaves chunky items
+  // small and is what setFromObject's conservative box made worse).
+  const f = 1 / Math.tan((_camera.fov * Math.PI) / 360);
+  const verts: THREE.Vector3[] = [];
+  mesh.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const pos = m.geometry.attributes.position;
+    if (!pos) return;
+    for (let i = 0; i < pos.count; i++) {
+      verts.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
+    }
+  });
+  const MARGIN = 1.2;
+  let dist = bb.getSize(new THREE.Vector3()).length() * 1.5 + 0.5;
+  for (let iter = 0; iter < 5; iter++) {
+    let maxNdc = 0;
+    for (const v of verts) {
+      const zc = dist - v.dot(dir); // depth in front of the camera
+      if (zc < 0.05) continue;
+      const nx = (Math.abs(v.dot(right)) * f) / zc;
+      const ny = (Math.abs(v.dot(trueUp)) * f) / zc;
+      if (nx > maxNdc) maxNdc = nx;
+      if (ny > maxNdc) maxNdc = ny;
+    }
+    if (maxNdc < 1e-6) break;
+    dist *= maxNdc * MARGIN;
+  }
+
+  _camera.position.copy(dir).multiplyScalar(dist);
+  _camera.lookAt(0, 0, 0);
+
+  _scene.add(mesh);
+  _renderer.render(_scene, _camera);
+  const url = _renderer.domElement.toDataURL('image/png');
+  _scene.remove(mesh);
+  mesh.traverse((o) => {
+    if (o instanceof THREE.Mesh && !o.geometry.userData.shared) o.geometry.dispose();
+  });
+  return url;
+}

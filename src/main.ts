@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { Game } from './game/Game';
 import { loadAssets, Assets } from './world/assets';
+import { renderItemIcon } from './game/icons';
+import { ITEMS } from './game/items';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -46,6 +48,11 @@ function build(assets: Assets): void {
   overlay.classList.add('hidden');
   const game = new Game(canvas, seed, startT, gender, assets);
   (window as unknown as Record<string, unknown>).__game = game;
+  // Icon tooling: render any item's 3D model to a PNG data URL (used by
+  // tools/gen-icons.cjs to bake public/assets/icons/<id>.png).
+  (window as unknown as Record<string, unknown>).__renderIcon = (id: string, size = 512): string =>
+    renderItemIcon(id, assets, size);
+  (window as unknown as Record<string, unknown>).__iconList = Object.keys(ITEMS);
   // After the first play the overlay becomes a plain resume screen.
   const panel = overlay.querySelector('.panel')!;
   panel.innerHTML =
