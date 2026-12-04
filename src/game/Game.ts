@@ -299,7 +299,7 @@ export class Game {
     }
     setGunProtos(guns);
 
-    this.character = new Character(gender);
+    this.character = new Character(gender, assets.arms);
     this.camera.add(this.character.group);
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
     this.torchLight.position.set(0.3, -0.1, -0.5);
@@ -370,9 +370,13 @@ export class Game {
       for (const s of shots) this.projectiles.fire(s);
       this.audio.gunshot(this.weapon.id);
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
+      this.character.playFire();
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
-    this.weapon.onReloadStart = () => this.audio.reload();
+    this.weapon.onReloadStart = () => {
+      this.audio.reload();
+      this.character.playReload();
+    };
     this.weapon.onBowRelease = () => this.audio.bowRelease();
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
     this.weapon.onSwing = () => this.audio.swingWhoosh();

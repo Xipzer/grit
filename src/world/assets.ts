@@ -137,6 +137,14 @@ export interface Assets {
   glb(name: GlbName): GlbModel;
   /** Wind-sway uniforms shared by all swaying vegetation materials. */
   swayUniforms: SwayUniforms;
+  /**
+   * Animated first-person arms (Godot FPS template, MIT). Loaded separately
+   * from the catalog so the skeleton + animation clips survive (the catalog
+   * path merges geometry and would kill them). `scene` carries the 33-bone
+   * rig with `HolderR`/`HolderL` weapon sockets; `clips` are the 27 weapon
+   * clips (pistol/rifle/sniper/shotgun fire + reload, ...).
+   */
+  arms: { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
 }
 
 const COLS = 4;
@@ -326,6 +334,12 @@ void main() {`,
     }),
   );
 
+  // ---- animated first-person arms (Godot FPS template, MIT) ----
+  // Loaded as its own scene so the 33-bone skeleton and the 27 weapon
+  // clips survive (processGlb would merge them into one static mesh).
+  const armsGltf = await loader.loadAsync('assets/models/arms.glb');
+  const arms = { scene: armsGltf.scene, clips: armsGltf.animations };
+
   return {
     atlas,
     leafTexture,
@@ -334,6 +348,7 @@ void main() {`,
     glbs,
     glb: (name) => glbs[name],
     swayUniforms,
+    arms,
   };
 }
 

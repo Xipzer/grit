@@ -120,6 +120,25 @@ const MUZZLE_LOCAL: Record<string, [number, number, number]> = {
   shotgun: [0, -0.069, -0.4055],
 };
 
+// ---- Animated arms (Godot FPS template, MIT) --------------------------------
+// The arms scene root carries the hip/ADS pose (the template applies it to the
+// scene root, not the skeleton's root bone). The fire/reload clips animate the
+// bones on top of that. Guns are parented into the right hand with a fixed
+// local transform tuned at the ADS pose, so the muzzle sits on the crosshair
+// when aiming and sweeps to the "slightly below-right" hip look automatically.
+const HIP_POS = new THREE.Vector3(0.15, -0.1, -0.25);
+const HIP_QUAT = new THREE.Quaternion(-0.04358, -0.04358, 0.0019, 0.9981);
+const ADS_POS = new THREE.Vector3(0, 0, 0);
+const ADS_QUAT = new THREE.Quaternion(); // identity
+/** Gun local transform in the handR frame (tuned at the ADS pose). */
+const ARM_GUN_LOCAL: Record<string, { pos: [number, number, number]; quat: [number, number, number, number] }> = {
+  pistol: { pos: [-0.0002, 0.01, -0.045], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
+  rifle: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
+  sniper: { pos: [-0.0008, 0.05, -0.105], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
+  shotgun: { pos: [0.0034, 0.0298, -0.095], quat: [0.7059, -0.0405, -0.0405, 0.7059] },
+};
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+
 /** Shoulders sit below the bottom of the frame so only forearms show. */
 const SHOULDER_R = new THREE.Vector3(0.3, -0.52, -0.05);
 const SHOULDER_L = new THREE.Vector3(-0.3, -0.52, -0.05);
@@ -231,8 +250,20 @@ export class Character {
   private thin: number;
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
+  private q1 = new THREE.Quaternion();
+  private q2 = new THREE.Quaternion();
 
-  constructor(gender: 'm' | 'f') {
+  // ---- animated arms (Godot FPS template, MIT) ---------------------------
+  private armsRoot: THREE.Object3D | null = null;
+  private armsMixer: THREE.AnimationMixer | null = null;
+  private armsClips: Map<string, THREE.AnimationClip> = new Map();
+  private fireAction: THREE.AnimationAction | null = null;
+  private reloadAction: THREE.AnimationAction | null = null;
+
+  constructor(
+    gender: 'm' | 'f',
+    arms?: { scene: THREE.Object3D; clips: THREE.AnimationClip[] },
+  ) {
     this.thin = gender === 'f' ? 0.82 : 1;
     this.rightArm = new THREE.Group();
     this.rightArm.position.copy(SHOULDER_R);
@@ -241,7 +272,43 @@ export class Character {
     this.rightArm.add(this.limbsR);
     this.leftArm.add(this.limbsL);
     this.group.add(this.rig, this.rightArm, this.leftArm);
+    if (arms) this.setupArms(arms);
     this.rebuildArms();
+  }
+
+  /**
+   * Clone the arms scene into the character group, rebind the skeleton to the
+   * cloned bones, hide the placeholder weapon + ammo meshes, and set up the
+   * animation mixer. The scene root carries the hip/ADS pose; the clips
+   * animate the bones on top of it.
+   */
+  private setupArms(arms: { scene: THREE.Object3D; clips: THREE.AnimationClip[] }): void {
+    const root = arms.scene.clone(true);
+    // Hide every mesh except the SkinnedMesh body: the placeholder weapon and
+    // ammo meshes are siblings of the hand bones and would otherwise show.
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.name !== 'fps_arms_extended') o.visible = false;
+    });
+    // scene.clone(true) keeps the ORIGINAL skeleton's bones; rebind to the
+    // cloned bones or the skin renders at the rest pose (behind the camera).
+    const sm = root.getObjectByName('fps_arms_extended') as THREE.SkinnedMesh | null;
+    if (sm) {
+      const bones = sm.skeleton.bones.map(
+        (b) => root.getObjectByName(b.name) as THREE.Bone,
+      );
+      sm.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
+      sm.frustumCulled = false;
+    }
+    root.scale.setScalar(this.thin);
+    root.visible = false; // shown when a gun is held
+    this.group.add(root);
+    this.armsRoot = root;
+    this.armsMixer = new THREE.AnimationMixer(root);
+    for (const c of arms.clips) this.armsClips.set(c.name, c);
+    this.armsMixer.addEventListener('finished', (e) => {
+      // Reload clip finished: blend back to the ready (idle) frame.
+      if (e.action === this.reloadAction) this.setArmsIdle();
+    });
   }
 
   /** (Re)build the arm meshes reaching for the current held item.
@@ -350,40 +417,62 @@ export class Character {
     // Reset the rig so a swap never inherits recoil/reload offsets.
     this.rig.position.set(0, 0, 0);
     this.rig.rotation.set(0, 0, 0);
+    const isGun = !!id && GUNS.has(id);
+    const useArms = isGun && this.armsRoot != null;
+    // Animated arms for guns, procedural arms for everything else.
+    if (this.armsRoot) this.armsRoot.visible = useArms;
+    this.rightArm.visible = !useArms;
+    this.leftArm.visible = !useArms;
+    this.rig.visible = isGun && !useArms;
+    let armedGun = false;
     if (id) {
       const m = buildItemMesh(id);
       if (m) {
         this.held = m;
-        if (GUNS.has(id)) {
+        if (isGun) {
           this.heldIsGun = true;
-          const pose = GUN_POSE[id];
-          m.position.set(...pose.pos);
-          m.rotation.set(...pose.rot);
-          m.scale.setScalar(pose.scale);
-          // Hands wrap the grips — children of the gun so they stay put. The
-          // gun is scaled down, so counter-scale the hands back to ~real size
-          // (they sit at the scaled grip but read as full hands).
-          const handScale = 1 / pose.scale;
-          const handR = buildHand(1, 'vertical');
-          handR.position.set(...pose.handR);
-          handR.scale.setScalar(handScale);
-          m.add(handR);
-          if (pose.handL) {
-            const handL = buildHand(-1, pose.leftHorizontal ? 'horizontal' : 'vertical');
-            handL.position.set(...pose.handL);
-            handL.scale.setScalar(handScale);
-            m.add(handL);
+          if (useArms) {
+            // Parent the gun (real size) into the right hand with the
+            // ADS-tuned local transform: muzzle on the crosshair when aiming,
+            // "slightly below-right" hip look otherwise (the hand carries it).
+            const local = ARM_GUN_LOCAL[id];
+            const hand = this.armsRoot!.getObjectByName('handR');
+            if (hand) {
+              m.position.set(local.pos[0], local.pos[1], local.pos[2]);
+              m.quaternion.set(local.quat[0], local.quat[1], local.quat[2], local.quat[3]);
+              m.scale.setScalar(1.0);
+              hand.add(m);
+              armedGun = true;
+            }
+          } else {
+            // Procedural fallback (no animated arms loaded).
+            const pose = GUN_POSE[id];
+            m.position.set(...pose.pos);
+            m.rotation.set(...pose.rot);
+            m.scale.setScalar(pose.scale);
+            // Hands wrap the grips — children of the gun so they stay put.
+            const handScale = 1 / pose.scale;
+            const handR = buildHand(1, 'vertical');
+            handR.position.set(...pose.handR);
+            handR.scale.setScalar(handScale);
+            m.add(handR);
+            if (pose.handL) {
+              const handL = buildHand(-1, pose.leftHorizontal ? 'horizontal' : 'vertical');
+              handL.position.set(...pose.handL);
+              handL.scale.setScalar(handScale);
+              m.add(handL);
+            }
+            this.rig.add(m);
+            // ADS target: the camera-space muzzle position, so the rig shift
+            // (-x, -y) centres the muzzle on the crosshair when ads = 1.
+            const q = new THREE.Quaternion().setFromEuler(
+              new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
+            );
+            const ml = MUZZLE_LOCAL[id] ?? [0, 0, -0.5];
+            this.v1.set(ml[0], ml[1], ml[2]).multiplyScalar(pose.scale).applyQuaternion(q);
+            this.v2.set(pose.pos[0], pose.pos[1], pose.pos[2]).add(this.v1);
+            this.adsShift.set(-this.v2.x, -this.v2.y, 0);
           }
-          this.rig.add(m);
-          // ADS target: the camera-space muzzle position, so the rig shift
-          // (-x, -y) centres the muzzle on the crosshair when ads = 1.
-          const q = new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
-          );
-          const ml = MUZZLE_LOCAL[id] ?? [0, 0, -0.5];
-          this.v1.set(ml[0], ml[1], ml[2]).multiplyScalar(pose.scale).applyQuaternion(q);
-          this.v2.set(pose.pos[0], pose.pos[1], pose.pos[2]).add(this.v1);
-          this.adsShift.set(-this.v2.x, -this.v2.y, 0);
         } else {
           // Tool/rock: held in the right hand, a child of the right arm so
           // the harvest swing carries it. The grip point (gripZ ahead of
@@ -402,7 +491,73 @@ export class Character {
         }
       }
     }
+    if (armedGun) this.setupArmsForGun(id!);
     this.rebuildArms();
+  }
+
+  /**
+   * Prepare the animated arms for a gun: pose the arms at the clip's ready
+   * frame and (re)create the fire/reload actions. The previous gun's actions
+   * are hard-cut (weight 0) so the bones never snap back to the bind pose.
+   */
+  private setupArmsForGun(id: string): void {
+    const mixer = this.armsMixer!;
+    const oldFire = this.fireAction;
+    const oldReload = this.reloadAction;
+    this.fireAction = null;
+    this.reloadAction = null;
+    const fireClip = this.armsClips.get(`${id}_fire`);
+    const reloadClip = this.armsClips.get(`${id}_reload`);
+    if (fireClip) {
+      const fa = mixer.clipAction(fireClip);
+      fa.setLoop(THREE.LoopOnce, 1);
+      fa.clampWhenFinished = true;
+      fa.reset().play();
+      fa.paused = true;
+      fa.time = 0;
+      fa.setEffectiveWeight(1);
+      this.fireAction = fa;
+    }
+    if (reloadClip) {
+      const ra = mixer.clipAction(reloadClip);
+      ra.setLoop(THREE.LoopOnce, 1);
+      ra.clampWhenFinished = true;
+      ra.setEffectiveWeight(0);
+      this.reloadAction = ra;
+    }
+    if (oldFire && oldFire !== this.fireAction) oldFire.setEffectiveWeight(0);
+    if (oldReload && oldReload !== this.reloadAction) oldReload.setEffectiveWeight(0);
+  }
+
+  /** Play the fire clip (wired to Weapon.onShot). Auto weapons outpace the
+   *  clip, so only restart it once it has finished. */
+  playFire(): void {
+    const fa = this.fireAction;
+    if (!fa || !this.armsRoot?.visible) return;
+    if (!fa.isRunning()) {
+      fa.reset().play();
+      fa.setEffectiveWeight(1);
+    }
+  }
+
+  /** Play the reload clip (wired to Weapon.onReloadStart). */
+  playReload(): void {
+    const ra = this.reloadAction;
+    if (!ra || !this.armsRoot?.visible) return;
+    ra.reset().play();
+    ra.setEffectiveWeight(1);
+    if (this.fireAction) this.fireAction.setEffectiveWeight(0);
+  }
+
+  /** Return the arms to the ready (idle) frame. */
+  private setArmsIdle(): void {
+    const fa = this.fireAction;
+    if (!fa) return;
+    fa.reset().play();
+    fa.paused = true;
+    fa.time = 0;
+    fa.setEffectiveWeight(1);
+    if (this.reloadAction) this.reloadAction.setEffectiveWeight(0);
   }
 
   /**
@@ -441,8 +596,31 @@ export class Character {
   update(dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
 
-    // ---- viewmodel rig: recoil + reload dip + ADS + sway ----------------
-    if (this.heldIsGun && w) {
+    // ---- viewmodel: recoil + ADS + sway ----------------------------------
+    if (this.heldIsGun && this.armsRoot && this.armsRoot.visible) {
+      // Animated arms: the scene root carries the hip<->ADS blend (the
+      // template applies it to the root, not the skeleton). Recoil kicks the
+      // root back + up; the fire/reload clips animate the bones on top.
+      const ads = w?.ads ?? 0;
+      const recoil = w?.recoil ?? 0;
+      this.armsMixer!.update(dt);
+      this.v1.lerpVectors(HIP_POS, ADS_POS, ads);
+      this.armsRoot.position.copy(this.v1);
+      this.armsRoot.position.z += recoil * 0.055;
+      this.q1.slerpQuaternions(HIP_QUAT, ADS_QUAT, ads);
+      this.q2.setFromAxisAngle(X_AXIS, recoil * 0.1);
+      this.armsRoot.quaternion.copy(this.q1).multiply(this.q2);
+      if (w) {
+        w.sway(this.v2);
+        this.armsRoot.position.x += this.v2.x;
+        this.armsRoot.position.y += this.v2.y;
+      }
+      // Keep the (hidden) procedural rig at rest.
+      this.rig.position.multiplyScalar(0.8);
+      this.rig.rotation.x *= 0.8;
+      this.rig.rotation.z *= 0.8;
+    } else if (this.heldIsGun && w) {
+      // Procedural gun (no animated arms): the old rig offsets.
       const dip = Math.sin(w.reloadPhase * Math.PI);
       this.rig.position.set(
         w.ads * this.adsShift.x,
