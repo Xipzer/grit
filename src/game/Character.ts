@@ -32,8 +32,10 @@ function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Melee swing keyframe: [swingT, rightArm.rotation.x, rightArm.rotation.z]. */
-type MeleeKey = [number, number, number];
+/** Melee swing keyframe: [swingT, rightArm.rotation.x, rightArm.rotation.z,
+ *  ext?]. `ext` is the forward arm extension in metres (positive = toward the
+ *  target, i.e. camera -z): the thrust/stab channel (review blocker 2). */
+type MeleeKey = [number, number, number, number?];
 /** Per-weapon melee swing arc: keyframes plus the index of the contact
  *  keyframe (the deepest strike). The segment leading INTO the contact uses a
  *  punchy ease-in (the arm accelerates into the strike); every other segment
@@ -43,12 +45,12 @@ interface MeleeArc {
   contact: number;
 }
 /** Interpolate a melee swing arc at swingT t (0..1) into the right-arm
- *  rotation (x, z). */
-function meleeArcRot(arc: MeleeArc, t: number): { x: number; z: number } {
+ *  rotation (x, z) and forward extension (ext). */
+function meleeArcRot(arc: MeleeArc, t: number): { x: number; z: number; ext: number } {
   const k = arc.keys;
-  if (t <= k[0][0]) return { x: k[0][1], z: k[0][2] };
+  if (t <= k[0][0]) return { x: k[0][1], z: k[0][2], ext: k[0][3] ?? 0 };
   const last = k[k.length - 1];
-  if (t >= last[0]) return { x: last[1], z: last[2] };
+  if (t >= last[0]) return { x: last[1], z: last[2], ext: last[3] ?? 0 };
   for (let i = 0; i < k.length - 1; i++) {
     const a = k[i], b = k[i + 1];
     if (t >= a[0] && t <= b[0]) {
@@ -56,10 +58,14 @@ function meleeArcRot(arc: MeleeArc, t: number): { x: number; z: number } {
       const u = span > 0 ? (t - a[0]) / span : 0;
       // Punchy strike into the contact; smoothstep everywhere else.
       const s = i + 1 === arc.contact ? u * u : u * u * (3 - 2 * u);
-      return { x: a[1] + (b[1] - a[1]) * s, z: a[2] + (b[2] - a[2]) * s };
+      return {
+        x: a[1] + (b[1] - a[1]) * s,
+        z: a[2] + (b[2] - a[2]) * s,
+        ext: (a[3] ?? 0) + ((b[3] ?? 0) - (a[3] ?? 0)) * s,
+      };
     }
   }
-  return { x: last[1], z: last[2] };
+  return { x: last[1], z: last[2], ext: last[3] ?? 0 };
 }
 
 /** Return a copy of `arc` whose contact keyframe lands exactly at
@@ -75,7 +81,7 @@ function arcAtContact(arc: MeleeArc, contactTime: number): MeleeArc {
   const t = Math.max(lo, Math.min(hi, contactTime));
   if (Math.abs(t - k[ci][0]) < 1e-6) return arc;
   const keys = k.slice();
-  keys[ci] = [t, k[ci][1], k[ci][2]];
+  keys[ci] = [t, k[ci][1], k[ci][2], k[ci][3]];
   return { keys, contact: ci };
 }
 
@@ -214,14 +220,17 @@ const TOOL_POSE: Record<string, HeldPose> = {
  *     recoils up/right and clears the centre.
  *   - PICKS: the axe rig with reduced pitch; the spike leads a more lateral
  *     arc.
- *   - SLASHES (knife/katana/machete): a low diagonal inward sweep — the blade
+ *   - SLASHES (katana/machete): a low diagonal inward sweep — the blade
  *     crosses the crosshair, no overhead arc, quick recovery.
- *   - THRUST (spear): a forward lunge along the view axis, minimal arc.
+ *   - STAB (knife): a short forward jab along the view axis (ext channel).
+ *   - THRUST (spear): a forward lunge along the view axis — near-level arm,
+ *     the ext channel drives the whole arm + spear into the target.
  *   - SMASHES (rock/sledge): a heavy overhead with a big windup and a slow
  *     return.
- * Keyframes are [swingT, arm.x, arm.z]; arm.x + = head up/right, arm.z + =
- *  head swept left toward centre (probed on-screen). `contact` marks the
- *  strike keyframe so the arm accelerates into it (fast travel, slow return). */
+ * Keyframes are [swingT, arm.x, arm.z, ext?]; arm.x + = head up/right, arm.z + =
+ *  head swept left toward centre (probed on-screen), ext + = forward arm
+ *  extension along the view axis (m). `contact` marks the strike keyframe so
+ *  the arm accelerates into it (fast travel, slow return). */
 const MELEE_ARC: Record<string, MeleeArc> = {
   // Chops: overhead. Head winds up high/right, strikes down with the handle
   // near-vertical at an early contact, then recoils up/right and clears centre.
@@ -234,11 +243,15 @@ const MELEE_ARC: Record<string, MeleeArc> = {
   metal_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.4], [0.72, 0.08, -0.22], [1, 0, 0]] },
   // Slashes: a low diagonal inward sweep — the blade crosses the crosshair,
   // no overhead arc, quick recovery.
-  knife: { contact: 2, keys: [[0, 0, 0], [0.2, 0.2, -0.08], [0.42, -0.3, 0.32], [0.62, 0.06, -0.15], [1, 0, 0]] },
   katana: { contact: 2, keys: [[0, 0, 0], [0.22, 0.26, -0.1], [0.48, -0.35, 0.35], [0.7, 0.08, -0.18], [1, 0, 0]] },
   machete: { contact: 2, keys: [[0, 0, 0], [0.2, 0.22, -0.09], [0.46, -0.32, 0.33], [0.68, 0.07, -0.16], [1, 0, 0]] },
-  // Thrust: a forward lunge along the view axis, minimal arc.
-  spear: { contact: 2, keys: [[0, 0, 0], [0.18, 0.12, -0.03], [0.42, -0.25, 0.15], [0.62, 0.04, 0], [1, 0, 0]] },
+  // Stab: a short forward jab — the blade leads along the view axis (ext
+  // channel), only a slight diagonal, quick retract (review blocker 2).
+  knife: { contact: 2, keys: [[0, 0, 0, 0], [0.2, 0.16, -0.06, 0.02], [0.42, -0.08, 0.06, 0.2], [0.6, 0.03, -0.04, 0.06], [1, 0, 0, 0]] },
+  // Thrust: a forward lunge along the view axis — the arm stays near level
+  // (no chop pitch) and the ext channel drives the whole arm + spear ~0.3 m
+  // into the target at the contact beat (review blocker 2).
+  spear: { contact: 2, keys: [[0, 0, 0, 0], [0.18, 0.1, -0.02, 0.03], [0.42, -0.05, 0.03, 0.3], [0.6, 0.0, 0, 0.1], [1, 0, 0, 0]] },
   // Smashes: a heavy overhead with a big windup and a slow return.
   rock: { contact: 2, keys: [[0, 0, 0], [0.3, 0.42, -0.12], [0.55, -0.52, 0.35], [0.78, 0.16, -0.3], [1, 0, 0]] },
   sledge: { contact: 2, keys: [[0, 0, 0], [0.32, 0.05, -0.05], [0.58, -0.5, 0.35], [0.8, 0.1, -0.1], [1, 0, 0]] },
@@ -1257,10 +1270,23 @@ export class Character {
 
     // Arms follow the rig with a lag so the hands stay near the grips.
     const follow = 0.7;
+    // One-shot melee swing arc (also drives the thrust extension below).
+    // Computed here because the arm position write is absolute every frame.
+    let meleeArc: { x: number; z: number; ext: number } | null = null;
+    if (!(harvesting && !this.heldIsGun) && w && w.swingT > 0 && w.kind === 'melee') {
+      meleeArc = meleeArcRot(
+        arcAtContact(MELEE_ARC[w.id] ?? DEFAULT_MELEE_ARC, w.contactTime),
+        w.swingT,
+      );
+    }
     this.rightArm.position.set(
       SHOULDER_R.x + this.rig.position.x * follow,
       SHOULDER_R.y + this.rig.position.y * follow,
-      SHOULDER_R.z + this.rig.position.z * follow,
+      // Thrust/stab: the ext channel moves the whole arm (and the tool
+      // parented to it) forward along the view axis at the strike — the
+      // spear lunges, the knife jabs (review blocker 2). The motion is along
+      // the crosshair ray, so it never moves the tool off the hit line.
+      SHOULDER_R.z + this.rig.position.z * follow - (meleeArc ? meleeArc.ext : 0),
     );
     this.leftArm.position.set(
       SHOULDER_L.x + this.rig.position.x * follow,
@@ -1275,18 +1301,14 @@ export class Character {
       const s = Math.sin(this.swing * Math.PI);
       this.rightArm.rotation.x = -0.9 * s;
       this.rightArm.rotation.z = 0.25 * s;
-    } else if (w && w.swingT > 0 && w.kind === 'melee') {
+    } else if (meleeArc) {
       // One-shot melee swing (whiff or creature hit): a per-weapon arc
       // (MELEE_ARC) so chops, slashes, thrusts and smashes read as distinct
       // silhouettes — fast travel into an early contact, slow recovery. The
       // contact keyframe is pinned to the weapon's contactTime so the strike
       // lands on the same beat the creature hit registers (Interact.tickMelee).
-      const rot = meleeArcRot(
-        arcAtContact(MELEE_ARC[w.id] ?? DEFAULT_MELEE_ARC, w.contactTime),
-        w.swingT,
-      );
-      this.rightArm.rotation.x = rot.x;
-      this.rightArm.rotation.z = rot.z;
+      this.rightArm.rotation.x = meleeArc.x;
+      this.rightArm.rotation.z = meleeArc.z;
     } else if (w && w.id === 'bow' && w.drawT > 0) {
       // Draw: the arm pulls the string back slightly.
       this.rightArm.rotation.x = -0.12 * w.drawT;
