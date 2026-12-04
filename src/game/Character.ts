@@ -32,6 +32,36 @@ function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** Melee swing keyframe: [swingT, rightArm.rotation.x, rightArm.rotation.z]. */
+type MeleeKey = [number, number, number];
+/** Per-weapon melee swing arc: keyframes plus the index of the contact
+ *  keyframe (the deepest strike). The segment leading INTO the contact uses a
+ *  punchy ease-in (the arm accelerates into the strike); every other segment
+ *  uses smoothstep, so the return is a slower recovery (ref §3.7-3.9). */
+interface MeleeArc {
+  keys: MeleeKey[];
+  contact: number;
+}
+/** Interpolate a melee swing arc at swingT t (0..1) into the right-arm
+ *  rotation (x, z). */
+function meleeArcRot(arc: MeleeArc, t: number): { x: number; z: number } {
+  const k = arc.keys;
+  if (t <= k[0][0]) return { x: k[0][1], z: k[0][2] };
+  const last = k[k.length - 1];
+  if (t >= last[0]) return { x: last[1], z: last[2] };
+  for (let i = 0; i < k.length - 1; i++) {
+    const a = k[i], b = k[i + 1];
+    if (t >= a[0] && t <= b[0]) {
+      const span = b[0] - a[0];
+      const u = span > 0 ? (t - a[0]) / span : 0;
+      // Punchy strike into the contact; smoothstep everywhere else.
+      const s = i + 1 === arc.contact ? u * u : u * u * (3 - 2 * u);
+      return { x: a[1] + (b[1] - a[1]) * s, z: a[2] + (b[2] - a[2]) * s };
+    }
+  }
+  return { x: last[1], z: last[2] };
+}
+
 const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger']);
 
 /** Tier guns borrow the arms template's clips for their weapon class. */
@@ -155,6 +185,46 @@ const TOOL_POSE: Record<string, HeldPose> = {
   sledge: { rot: [0.9, 0.15, -0.2], pos: [0.02, 0.01, -0.18], scale: 0.85 },
   battleaxe: { rot: [0.95, 0.18, -0.1], pos: [0.02, 0.01, -0.16], scale: 0.85 },
 };
+
+/** Per-weapon melee swing arcs (ref §3.7-3.9). Each weapon gets a distinct
+ *  silhouette instead of the old shared pendulum:
+ *   - CHOPS (hatchets/fireaxe/battleaxe): overhead, the head winds up high,
+ *     strikes down with the handle near-vertical at an EARLY contact, then
+ *     recoils up/right and clears the centre.
+ *   - PICKS: the axe rig with reduced pitch; the spike leads a more lateral
+ *     arc.
+ *   - SLASHES (knife/katana/machete): a low diagonal inward sweep — the blade
+ *     crosses the crosshair, no overhead arc, quick recovery.
+ *   - THRUST (spear): a forward lunge along the view axis, minimal arc.
+ *   - SMASHES (rock/sledge): a heavy overhead with a big windup and a slow
+ *     return.
+ * Keyframes are [swingT, arm.x, arm.z]; arm.x + = head up/right, arm.z + =
+ *  head swept left toward centre (probed on-screen). `contact` marks the
+ *  strike keyframe so the arm accelerates into it (fast travel, slow return). */
+const MELEE_ARC: Record<string, MeleeArc> = {
+  // Chops: overhead. Head winds up high/right, strikes down with the handle
+  // near-vertical at an early contact, then recoils up/right and clears centre.
+  stone_hatchet: { contact: 2, keys: [[0, 0, 0], [0.25, 0.3, -0.08], [0.45, -0.4, 0.25], [0.7, 0.1, -0.2], [1, 0, 0]] },
+  metal_hatchet: { contact: 2, keys: [[0, 0, 0], [0.25, 0.3, -0.08], [0.45, -0.4, 0.25], [0.7, 0.1, -0.2], [1, 0, 0]] },
+  fireaxe: { contact: 2, keys: [[0, 0, 0], [0.24, 0.35, -0.1], [0.46, -0.45, 0.3], [0.72, 0.12, -0.25], [1, 0, 0]] },
+  battleaxe: { contact: 2, keys: [[0, 0, 0], [0.26, 0.4, -0.12], [0.5, -0.5, 0.32], [0.75, 0.14, -0.28], [1, 0, 0]] },
+  // Picks: the axe rig with reduced pitch; the spike leads a more lateral arc.
+  stone_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.4], [0.72, 0.08, -0.22], [1, 0, 0]] },
+  metal_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.4], [0.72, 0.08, -0.22], [1, 0, 0]] },
+  // Slashes: a low diagonal inward sweep — the blade crosses the crosshair,
+  // no overhead arc, quick recovery.
+  knife: { contact: 2, keys: [[0, 0, 0], [0.2, 0.2, -0.08], [0.42, -0.3, 0.32], [0.62, 0.06, -0.15], [1, 0, 0]] },
+  katana: { contact: 2, keys: [[0, 0, 0], [0.22, 0.26, -0.1], [0.48, -0.35, 0.35], [0.7, 0.08, -0.18], [1, 0, 0]] },
+  machete: { contact: 2, keys: [[0, 0, 0], [0.2, 0.22, -0.09], [0.46, -0.32, 0.33], [0.68, 0.07, -0.16], [1, 0, 0]] },
+  // Thrust: a forward lunge along the view axis, minimal arc.
+  spear: { contact: 2, keys: [[0, 0, 0], [0.18, 0.12, -0.03], [0.42, -0.25, 0.15], [0.62, 0.04, 0], [1, 0, 0]] },
+  // Smashes: a heavy overhead with a big windup and a slow return.
+  rock: { contact: 2, keys: [[0, 0, 0], [0.3, 0.42, -0.12], [0.55, -0.52, 0.35], [0.78, 0.16, -0.3], [1, 0, 0]] },
+  sledge: { contact: 2, keys: [[0, 0, 0], [0.32, 0.05, -0.05], [0.58, -0.5, 0.35], [0.8, 0.1, -0.1], [1, 0, 0]] },
+};
+/** Fallback arc for a melee weapon without an entry: the old shared swing,
+ *  expressed as keyframes (peak at t=0.5). */
+const DEFAULT_MELEE_ARC: MeleeArc = { contact: 1, keys: [[0, 0, 0], [0.5, -1.15, 0.35], [1, 0, 0]] };
 
 /** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
  *  along -z from the grip origin, so the muzzle is a fixed distance down -z. */
@@ -1050,11 +1120,12 @@ export class Character {
       this.rightArm.rotation.x = -0.9 * s;
       this.rightArm.rotation.z = 0.25 * s;
     } else if (w && w.swingT > 0 && w.kind === 'melee') {
-      // Punchy one-shot melee swing (whiff or creature hit) — spear,
-      // rock, hatchets, pickaxes, machete.
-      const s = Math.sin(w.swingT * Math.PI);
-      this.rightArm.rotation.x = -1.15 * s;
-      this.rightArm.rotation.z = 0.35 * s;
+      // One-shot melee swing (whiff or creature hit): a per-weapon arc
+      // (MELEE_ARC) so chops, slashes, thrusts and smashes read as distinct
+      // silhouettes — fast travel into an early contact, slow recovery.
+      const rot = meleeArcRot(MELEE_ARC[w.id] ?? DEFAULT_MELEE_ARC, w.swingT);
+      this.rightArm.rotation.x = rot.x;
+      this.rightArm.rotation.z = rot.z;
     } else if (w && w.id === 'bow' && w.drawT > 0) {
       // Draw: the arm pulls the string back slightly.
       this.rightArm.rotation.x = -0.12 * w.drawT;
