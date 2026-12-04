@@ -141,7 +141,7 @@ const TOOL_POSE: Record<string, HeldPose> = {
   metal_pickaxe: { rot: [0.95, 0.12, -0.55], pos: [0.02, 0.01, -0.16], scale: 0.85 },
   machete: { rot: [0.75, 0.25, 0.15], pos: [0.01, 0, -0.1], scale: 0.9 },
   spear: { rot: [0.12, 0.08, 0], pos: [0, 0.02, 0] },
-  bow: { rot: [0, 0, -0.15], pos: [0.06, 0.1, -0.02] },
+  bow: { rot: [0.04, -0.45, -0.15], pos: [0.06, 0.1, -0.02] },
   // Melee GLBs: blade forward and up, handle along the forearm.
   knife: { rot: [0.55, 0.25, -0.3], pos: [-0.01, 0.02, -0.04], scale: 1.1 },
   fireaxe: { rot: [0.9, 0.2, -0.1], pos: [0.02, 0.01, -0.14], scale: 0.85 },
