@@ -1,8 +1,11 @@
 # GRIT — Roadmap
 
 North star: **parity with the confluence of Rust / ARK / The Forest**, then
-our own direction heavily inspired by the **latest Rust (2026)**. Single
-server, up to **128 players**, browser-based, no install.
+our own direction heavily inspired by the **latest Rust (2026)** — with the
+creature/ecosystem layer of **No Man's Sky** and **Star Citizen**: every
+biome has its own non-human fauna, creatures are loot, and the world feels
+alive independent of other players. Single server, up to **128 players**,
+browser-based, no install.
 
 Everything below builds on the v0.2 foundation: deterministic
 pure-function-of-(coords, seed) world gen, heightfield terrain, instanced
@@ -66,17 +69,33 @@ workbench levels. Adopt the three-tier blueprint chain:
 - **Airdrops:** periodic supply drops with a beacon; high-risk, high-reward.
 - **Why:** gives the map structure and a reason to travel.
 
-### 1.6 Jungle biome & predators
-- A **jungle biome** (dense vegetation, darker light, humidity) with
-  **predators** (tiger-class big cat, crocodile in water) and new flora.
-- New tools: **boomerang**, **blowpipe** (silent ranged).
+### 1.6 Fauna layer — biome creatures (NMS / Star Citizen)
+GRIT's signature layer, detailed in DESIGN.md §Creatures. Every biome has
+its own species assigned by the biome noise masks; threat tiers match the
+travel curve; creatures drop parts (meat, hide, bone, slime gel, DNA) that
+feed crafting and blueprint research (1.1).
+
+- **Species roster (all CC0, Quaternius animated packs, FBX with
+  animations):** slime, bird, fish, red fox, bat, piranha, eagle, wolf,
+  skeleton, dragon (apex), plus farm animals (cow, sheep, pig, horse,
+  llama, zebra) shared with 1.4.
+- **AI:** per-creature state machine (idle/wander → alert → pursue →
+  attack → flee → rest), sight/hearing senses (gunshots draw predators),
+  pack behavior (wolves), day/night activity curves.
+- **Pipeline:** FBX → GLB conversion via headless Blender (install) or
+  three.js FBXLoader fallback; creatures are chunk-scoped entities
+  simulated only inside `RENDER_DIST` — the same interest management the
+  multiplayer phase uses.
+- **Why:** a living world with non-human enemies is what makes GRIT its
+  own game, and the AI/entity layer is reused by livestock (1.4) and
+  multiplayer (2.x).
+
+### 1.7 Jungle biome
+- A **jungle biome** (dense vegetation, darker light, humidity) with its
+  own flora and fauna (jungle species join the 1.6 roster) and new tools:
+  **boomerang**, **blowpipe** (silent ranged).
 - **Why:** biome diversity + a predator threat is a signature Rust/ARK
   feature and tests the instancing/vegetation pipeline at higher density.
-
-### 1.7 Animals & predators (general)
-- **Deer, chickens, wolves** (passive/aggressive), with simple AI
-  (wander, flee, hunt). Wolves pack and hunt at night.
-- **Why:** a living world, and the AI layer is reused by livestock.
 
 ---
 
@@ -161,10 +180,11 @@ client-side simulation become the foundation, not a rewrite.
 3. **1.2 Upkeep/decay** (base commitment; enables raiding)
 4. **2.1–2.3 Multiplayer core** (server sim + networking + interest mgmt)
 5. **1.3 Power grid** (multiplayer sink)
-6. **1.4 Livestock/farming** (sustainable economy)
-7. **1.6 Jungle + predators**, **1.7 Animals** (world density + threat)
-8. **2.4 PvP/raiding/clans** (on top of the multiplayer core)
-9. **Phase 3** polish + unique direction
+6. **1.6 Fauna layer** (creature AI + entity layer; DNA feeds blueprints)
+7. **1.4 Livestock/farming** (sustainable economy; reuses the 1.6 AI layer)
+8. **1.7 Jungle biome** (world density + threat)
+9. **2.4 PvP/raiding/clans** (on top of the multiplayer core)
+10. **Phase 3** polish + unique direction
 
 Each phase ships playable and is verified with headless screenshots and,
 for multiplayer, a local 2–4 client test harness.

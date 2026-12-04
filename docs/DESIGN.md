@@ -94,6 +94,87 @@ Campfire (100 wood), workbench 1 (500 wood + 100 metal), furnace
 - **Stamina**: sprinting drains it; regenerates when resting.
 - Death: respawn at spawn with your inventory (v0.2 is forgiving).
 
+## Creatures & enemies (non-human)
+
+GRIT's signature layer, inspired by **No Man's Sky** (biome-specific
+fauna, creature parts as crafting resources, a living world) and
+**Star Citizen** (distinct alien-feeling species, regions with their own
+ecosystems). The world has a fauna layer: enemies are creatures, not
+just other players. Rust has no native fauna; this is what makes GRIT
+its own game.
+
+### Principles
+
+- **Every biome has its own species** (NMS's core trick). Species are
+  assigned to biomes by the same noise masks that assign the biomes, so a
+  forest has wolves and bats, the desert has scavengers, the water has
+  fish and piranhas, and monuments have skeleton guards.
+- **Threat tiers match the travel curve.** Early-game creatures are weak
+  so a new player is not crushed; apex predators guard the high-value
+  zones (monuments, distant biomes), creating the risk/reward travel
+  incentive that Rust gets from PvP.
+- **Creatures are loot.** NMS-style creature parts feed crafting and
+  research: meat, hide/fur, bone, and rare DNA/organs.
+- **Deterministic and multiplayer-ready.** Creature spawns are a pure
+  function of (chunk, seed) like everything else; they are simulated
+  only inside the player's render distance (the same interest
+  management multiplayer uses). The server owns them in Phase 2.
+
+### Species roster (all CC0, Quaternius animated packs)
+
+| Species | Biome | Threat | Behavior | Drops |
+|---|---|---|---|---|
+| Slime | grassland/forest | 1 | wanders, slow, weak | slime gel, little meat |
+| Chicken / bird | grassland | 0 | passive, flees | feathers, egg, meat |
+| Fish | water | 0 | passive | fish meat |
+| Red fox | grassland | 2 | opportunistic; steals unattended loot | fur, meat |
+| Bat | forest, night | 2 | swarms after dark, fast weak bites | fur, DNA (rare) |
+| Piranha | water | 2 | attacks swimmers | fish meat |
+| Eagle | rocky/mountain | 2 | scavenger; takes food left on the ground | feathers, meat |
+| Wolf | forest/snow | 3 | packs of 2–5, hunt at night | fur, meat, bone |
+| Skeleton | monuments/ruins | 3 | undead guard; aggressive in range | bone, scrap |
+| Dragon | far biomes (apex) | 5 | territorial; guards the best zones | hide, bone, DNA (rare) |
+| Cow / sheep / pig / horse / llama / zebra | grassland | 0–1 | passive livestock (Phase 1.4) | milk, wool, meat, hide |
+
+Assets: `quaternius-animated-monsters` (bat, dragon, skeleton, slime),
+`quaternius-animated-animals-vol2` (cat, dog, eagle, piranha, wolf),
+`quaternius-5-low-poly-animals` (bird, chick, fish, red fox, whale),
+`quaternius-farm-animals` (cow, horse, llama, pig, pug, sheep, zebra) —
+all CC0, shipped as FBX **with animations** (idle/walk/attack). Pipeline:
+convert to GLB with animations via Blender (headless) for the asset
+pipeline; three.js FBXLoader is the fallback if Blender is not installed.
+
+### AI
+
+- Per-creature state machine: `idle/wander → alert (saw/heard the
+  player) → pursue → attack → flee (low HP) → rest`.
+- **Senses:** sight cone + radius, hearing radius for gunshots and
+  harvesting (a gunshot draws predators — guns are loud, spears are not).
+- **Pack behavior:** wolves spawn and hunt as a pack, coordinating on one
+  target; bats swarm.
+- **Day/night activity:** each species has an activity curve (bats and
+  wolves peak at night, eagles by day).
+- **Damage:** melee and ranged hit creatures; they drop loot on death
+  (ground pickup, same as other drops).
+- **Performance:** creatures are chunk-scoped entities; only creatures in
+  the player's `RENDER_DIST` chunks are simulated. Instanced rendering
+  where possible; animated creatures are individual meshes (small
+  per-chunk counts).
+
+### New resources
+
+| Resource | Source | Use |
+|---|---|---|
+| Meat (raw) | all fauna | cook at campfire/furnace → food |
+| Hide / fur | wolves, foxes, dragon, livestock | armor (WB2+), crafting |
+| Bone | wolves, skeletons, dragon | tier-0 tools (bone spear/knife) |
+| Slime gel | slimes | adhesive in crafting |
+| DNA / organ | bats, dragon (rare) | blueprint research (1.1), high-tier crafting |
+
+DNA ties the creature layer into progression: researching higher
+blueprint tiers consumes fragments **and** DNA, so hunting is a
+progression activity, not just survival.
+
 ## World
 
 - Heightfield terrain: seeded fBm hills + mountain mask + ridged detail,
