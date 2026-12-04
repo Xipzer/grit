@@ -43,6 +43,10 @@ export interface WeaponStats {
   recoil?: number;
   /** ADS zoom factor (FOV / zoom). */
   zoom?: number;
+  /** Headshot damage multiplier (a hit in the creature's head region).
+   *  Per-class: pistol 1.3, SMG 1.4, rifle 1.5, shotgun 1.2, sniper 2.0
+   *  (viewmodel-research S10/S11). Defaults to 1 (no bonus) when unset. */
+  headshot?: number;
   /** Melee: seconds per swing. */
   swingTime?: number;
   /** Melee: reach for creature hits (m). */
@@ -163,22 +167,22 @@ export const ITEMS: Record<string, ItemDef> = {
   pistol: I({
     id: 'pistol', name: 'Pistol', icon: '🔫', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 14, ammo: 'ammo_9',
     desc: 'Workbench 1. 9mm, semi-auto, 8-round mag. R reloads.',
-    weapon: { kind: 'gun', auto: false, fireInterval: 0.18, magSize: 8, reloadTime: 1.6, spread: 0.012, speed: 380, range: 120, recoil: 0.55, zoom: 1.25 },
+    weapon: { kind: 'gun', auto: false, fireInterval: 0.18, magSize: 8, reloadTime: 1.6, spread: 0.012, speed: 380, range: 120, recoil: 0.55, zoom: 1.25, headshot: 1.3 },
   }),
   rifle: I({
     id: 'rifle', name: 'Rifle', icon: '🎯', max: 1, kind: 'weapon', rarity: 'rare', damage: 22, ammo: 'ammo_556',
     desc: 'Workbench 2. 5.56, full auto, 30-round mag. R reloads.',
-    weapon: { kind: 'gun', auto: true, fireInterval: 0.09, magSize: 30, reloadTime: 2.6, spread: 0.016, speed: 850, range: 250, recoil: 0.35, zoom: 1.6 },
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.09, magSize: 30, reloadTime: 2.6, spread: 0.016, speed: 850, range: 250, recoil: 0.35, zoom: 1.6, headshot: 1.5 },
   }),
   sniper: I({
     id: 'sniper', name: 'Sniper Rifle', icon: '🔭', max: 1, kind: 'weapon', rarity: 'epic', damage: 40, ammo: 'ammo_556',
     desc: 'Workbench 3. 5.56, semi-auto, 5-round mag. Long range, big zoom.',
-    weapon: { kind: 'gun', auto: false, fireInterval: 1.1, magSize: 5, reloadTime: 2.8, spread: 0.004, speed: 1400, range: 400, recoil: 1.0, zoom: 3.0 },
+    weapon: { kind: 'gun', auto: false, fireInterval: 1.1, magSize: 5, reloadTime: 2.8, spread: 0.004, speed: 1400, range: 400, recoil: 1.0, zoom: 3.0, headshot: 2.0 },
   }),
   shotgun: I({
     id: 'shotgun', name: 'Shotgun', icon: '💥', max: 1, kind: 'weapon', rarity: 'rare', damage: 28, ammo: 'ammo_12',
     desc: 'Workbench 2. 12 gauge, 2-shell tube, 9 pellets per shell. R reloads.',
-    weapon: { kind: 'gun', auto: false, fireInterval: 0.85, magSize: 2, reloadTime: 1.2, pellets: 9, spread: 0.05, speed: 320, range: 60, recoil: 0.95, zoom: 1.3 },
+    weapon: { kind: 'gun', auto: false, fireInterval: 0.85, magSize: 2, reloadTime: 1.2, pellets: 9, spread: 0.05, speed: 320, range: 60, recoil: 0.95, zoom: 1.3, headshot: 1.2 },
   }),
 
   // ---- melee tiers (CC0 Melee Weapons Pack) ----
@@ -213,17 +217,17 @@ export const ITEMS: Record<string, ItemDef> = {
   ak47: I({
     id: 'ak47', name: 'AK-47', icon: '🔫', max: 1, kind: 'weapon', rarity: 'rare', damage: 26, ammo: 'ammo_762',
     desc: 'Workbench 2. 7.62, full auto, 30-round mag. R reloads.',
-    weapon: { kind: 'gun', auto: true, fireInterval: 0.1, magSize: 30, reloadTime: 2.7, spread: 0.015, speed: 700, range: 220, recoil: 0.5, zoom: 1.5 },
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.1, magSize: 30, reloadTime: 2.7, spread: 0.015, speed: 700, range: 220, recoil: 0.5, zoom: 1.5, headshot: 1.5 },
   }),
   suomi: I({
     id: 'suomi', name: 'Suomi KP', icon: '🔫', max: 1, kind: 'weapon', rarity: 'epic', damage: 12, ammo: 'ammo_9',
     desc: 'Workbench 3. 9mm, 71-round drum, very fast. R reloads.',
-    weapon: { kind: 'gun', auto: true, fireInterval: 0.055, magSize: 71, reloadTime: 3.0, spread: 0.022, speed: 480, range: 80, recoil: 0.18, zoom: 1.2 },
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.055, magSize: 71, reloadTime: 3.0, spread: 0.022, speed: 480, range: 80, recoil: 0.18, zoom: 1.2, headshot: 1.4 },
   }),
   luger: I({
     id: 'luger', name: 'Luger', icon: '🔫', max: 1, kind: 'weapon', rarity: 'rare', damage: 20, ammo: 'ammo_9',
     desc: 'Workbench 3. 9mm, semi-auto, 8-round mag. R reloads.',
-    weapon: { kind: 'gun', auto: false, fireInterval: 0.15, magSize: 8, reloadTime: 1.4, spread: 0.008, speed: 420, range: 140, recoil: 0.45, zoom: 1.35 },
+    weapon: { kind: 'gun', auto: false, fireInterval: 0.15, magSize: 8, reloadTime: 1.4, spread: 0.008, speed: 420, range: 140, recoil: 0.45, zoom: 1.35, headshot: 1.3 },
   }),
 
   // ---- building ----

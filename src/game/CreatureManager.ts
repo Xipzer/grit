@@ -225,6 +225,7 @@ export class CreatureManager {
         y: this.refV.y,
         z: this.refV.z,
         radius: l.c.hitRadius(),
+        height: l.c.species.size,
         hp: l.c.hp,
         maxHp: l.c.hp0,
       });

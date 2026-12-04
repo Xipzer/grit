@@ -59,6 +59,9 @@ export interface CreatureRef {
   y: number; // body center
   z: number;
   radius: number;
+  /** World height in metres (the body centre sits at half this above the
+   *  feet), so the head region is the top fraction of `y .. y + height/2`. */
+  height: number;
   hp: number;
   maxHp: number;
 }

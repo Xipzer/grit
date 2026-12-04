@@ -495,9 +495,11 @@ export class Game {
         const t = Math.min(1, shot.dist / shot.range);
         if (t > 0.4) dmg *= 1.4 - t;
       }
-      // Headshot: a hit above the creature's shoulder line deals 2x.
-      const headshot = !!(hit.creature && hit.y > hit.creature.y + hit.creature.radius * 0.3);
-      if (headshot) dmg *= 2;
+      // Headshot: a hit in the creature's head region (the top 25% of its
+      // height, measured from the body centre) deals the weapon's per-class
+      // multiplier (pistol 1.3, SMG 1.4, rifle 1.5, shotgun 1.2, sniper 2.0).
+      const headshot = !!(hit.creature && hit.y > hit.creature.y + hit.creature.height * 0.25);
+      if (headshot) dmg *= item(shot.gun).weapon?.headshot ?? 1;
       if (hit.creature) {
         if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
