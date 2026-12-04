@@ -587,9 +587,15 @@ export class Character {
   private swayY = 0;
   private swayVX = 0;
   private swayVY = 0;
-  /** Scoped-weapon fade (0..1): the viewmodel opacity drops as the PiP scope
-   *  overlay takes over at full ADS. */
+  /** Scoped-weapon fade (0..1): the PiP scope overlay fades in at full ADS. */
   private scopeFade = 0;
+  /** Viewmodel (gun) fade for the scope transition. Runs on its OWN, earlier
+   *  ramp than the lens (ads 0.25 -> 0.65 vs 0.45 -> 1.0): solveAdsPos is
+   *  only exact at ads 1, so while the lens is still transparent the gun
+   *  sits off-centre — a half-faded gun there reads as a ghost through the
+   *  lens (review blocker 5). The gun therefore finishes fading well before
+   *  the lens is mostly in. */
+  private vmFade = 0;
   /** Viewmodel materials + their resting opacity/transparent flags, so the
    *  scope fade can dim the gun + arms and restore them on release. */
   private vmMats: { m: THREE.Material; op: number; tr: boolean }[] = [];
@@ -782,6 +788,7 @@ export class Character {
     // old held mesh is removed/disposed.
     this.applyVmFade(0);
     this.scopeFade = 0;
+    this.vmFade = 0;
     this.scopeAmount = 0;
     this.heldId = id;
     if (this.held) {
@@ -1259,12 +1266,25 @@ export class Character {
     // ---- PiP scope: at full ADS the viewmodel fades out and the scope
     // overlay (Game's third render pass) fades in. The eyebox offset follows
     // the look sway, so turning the head darkens the lens edge (scope shadow).
+    // The gun and the lens fade on SEPARATE ramps: the gun finishes earlier
+    // (ads 0.25 -> 0.65) than the lens (ads 0.45 -> 1.0), because the ADS
+    // position solve is only exact at ads 1 — while the lens is still
+    // transparent the gun sits off-centre, and a half-faded gun there reads
+    // as a ghost through the lens (review blocker 5). By the time the lens is
+    // half in (ads ~0.72) the gun's fade target is already 1.
     {
-      const target = w && w.scoped ? smooth(0.45, 1.0, w.ads) : 0;
-      this.scopeFade += (target - this.scopeFade) * Math.min(1, dt * 18);
-      if (target === 0 && this.scopeFade < 0.001) this.scopeFade = 0;
+      const scoped = !!(w && w.scoped);
+      const lensTarget = scoped ? smooth(0.45, 1.0, w.ads) : 0;
+      const gunTarget = scoped ? smooth(0.25, 0.65, w.ads) : 0;
+      this.scopeFade += (lensTarget - this.scopeFade) * Math.min(1, dt * 18);
+      if (lensTarget === 0 && this.scopeFade < 0.001) this.scopeFade = 0;
+      // The gun lerp runs a touch faster (dt*24) so it reaches its (earlier)
+      // target without lagging the lens: by the time the lens is half in the
+      // gun's fade is ~0.9+, not a half-ghost.
+      this.vmFade += (gunTarget - this.vmFade) * Math.min(1, dt * 24);
+      if (gunTarget === 0 && this.vmFade < 0.001) this.vmFade = 0;
       this.scopeAmount = this.scopeFade;
-      this.applyVmFade(this.scopeFade);
+      this.applyVmFade(this.vmFade);
       this.scopeEye.set(this.swayX, this.swayY, 0);
     }
 
