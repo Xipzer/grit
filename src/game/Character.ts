@@ -378,6 +378,11 @@ export class Character {
   private hipPos = new THREE.Vector3();
   private swing = 0; // 0..1 harvest swing phase
   private bobT = 0;
+  private bobPhase = 0; // stride-locked bob phase (radians)
+  private swayX = 0;
+  private swayY = 0;
+  private swayVX = 0;
+  private swayVY = 0;
   private thin: number;
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
@@ -848,7 +853,7 @@ export class Character {
    * @param harvesting true while the player is actively chopping/mining.
    * @param weapon the held weapon's state machine (null for tools/food).
    */
-  update(dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null): void {
+  update(dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null, vm?: { speed: number; dYaw: number; dPitch: number }): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
 
     // ---- muzzle flash: short additive burst at the real muzzle -----------
@@ -876,11 +881,32 @@ export class Character {
       const ads = w?.ads ?? 0;
       const recoil = w?.recoil ?? 0;
       this.armsMixer!.update(dt);
+      // Spring sway: look deltas push a damped spring; ADS stiffens it and
+      // scales the response down. Stride-locked bob: phase follows distance
+      // travelled, vertical at twice the horizontal frequency.
+      const sw = 13 + 9 * ads;
+      const sz = 0.74 + 0.14 * ads;
+      const sg = 1 - 0.8 * ads;
+      if (vm) {
+        this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * dt - vm.dYaw * 6 * sg;
+        this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * dt + vm.dPitch * 5 * sg;
+      }
+      this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * dt));
+      this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * dt));
+      const spd = vm?.speed ?? (moving ? 4 : 0);
+      this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
+      const bw = Math.min(1.45, spd / 4.4) * (1 - 0.8 * ads);
+      const bobX = 0.012 * bw * Math.sin(this.bobPhase);
+      const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
       this.v1.lerpVectors(this.hipPos, this.adsPos, ads);
       this.armsRoot.position.copy(this.v1);
       this.armsRoot.position.z += recoil * 0.055;
+      this.armsRoot.position.x += bobX + this.swayX * 0.02;
+      this.armsRoot.position.y += bobY + this.swayY * 0.02;
       this.q1.slerpQuaternions(HIP_QUAT, ADS_QUAT, ads);
       this.q2.setFromAxisAngle(X_AXIS, recoil * 0.1);
+      this.q1.multiply(this.q2);
+      this.q2.setFromEuler(new THREE.Euler(this.swayY * 0.25, this.swayX * 0.25, this.swayX * 0.4));
       this.armsRoot.quaternion.copy(this.q1).multiply(this.q2);
       if (w) {
         w.sway(this.v2);

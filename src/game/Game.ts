@@ -71,6 +71,8 @@ export class Game {
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
   private rainField: THREE.LineSegments;
+  private lastYaw = 0;
+  private lastPitch = 0;
   private tmpColor = new THREE.Color();
 
   readonly world: World;
@@ -639,6 +641,11 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    // Look deltas drive the viewmodel sway spring.
+    const dYaw = this.input.yaw - this.lastYaw;
+    const dPitch = this.input.pitch - this.lastPitch;
+    this.lastYaw = this.input.yaw;
+    this.lastPitch = this.input.pitch;
     this.weather.update(this.time);
     this.updateDayNight();
     this.particles.update(dt);
@@ -688,7 +695,9 @@ export class Game {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
         else this.interact.drink();
       }
-      this.character.update(dt, moving, this.interact.harvesting, this.weapon);
+      this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
+        speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
+      });
       this.projectiles.update(dt);
       // Fauna: stream + simulate around the player (paused while the menu
       // is open, like everything else in the playing gate).
