@@ -26,6 +26,12 @@ import type { Weapon } from './Weapon';
 const SLEEVE = new THREE.MeshStandardMaterial({ color: 0x33372e, roughness: 0.9 });
 const GLOVE = new THREE.MeshStandardMaterial({ color: 0x20232a, roughness: 0.85 });
 
+/** Hermite smoothstep (clamped) — the scope ramp and eyebox easing. */
+function smooth(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
 const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger']);
 
 /** Tier guns borrow the arms template's clips for their weapon class. */
@@ -382,6 +388,17 @@ export class Character {
   private swayY = 0;
   private swayVX = 0;
   private swayVY = 0;
+  /** Scoped-weapon fade (0..1): the viewmodel opacity drops as the PiP scope
+   *  overlay takes over at full ADS. */
+  private scopeFade = 0;
+  /** Viewmodel materials + their resting opacity/transparent flags, so the
+   *  scope fade can dim the gun + arms and restore them on release. */
+  private vmMats: { m: THREE.Material; op: number; tr: boolean }[] = [];
+  /** Scope overlay state read by Game's render pass: `amount` is the 0..1
+   *  fade (0 = hip, 1 = fully scoped) and `eye` is the eyebox offset in
+   *  camera space (drives the directional scope shadow). */
+  scopeAmount = 0;
+  readonly scopeEye = new THREE.Vector3();
   private thin: number;
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
@@ -562,6 +579,11 @@ export class Character {
   /** Show the held item (or hide it). */
   setHeld(id: string | null): void {
     if (id === this.heldId) return;
+    // A swap drops the scope: restore the outgoing rig's materials before the
+    // old held mesh is removed/disposed.
+    this.applyVmFade(0);
+    this.scopeFade = 0;
+    this.scopeAmount = 0;
     this.heldId = id;
     if (this.held) {
       this.held.parent?.remove(this.held);
@@ -703,6 +725,45 @@ export class Character {
     mixer.update(0.0001);
     this.adsPos.copy(this.solveAdsPos(id));
     this.hipPos.copy(this.solveHipPos(id));
+    this.collectVmMats();
+  }
+
+  /** Snapshot every viewmodel material (animated arms + held gun) with its
+   *  resting opacity/transparent flags, so the scope fade can dim the whole
+   *  rig and restore it exactly on release. Re-collected per gun. */
+  private collectVmMats(): void {
+    this.vmMats = [];
+    const seen = new Set<THREE.Material>();
+    const grab = (o: THREE.Object3D | null): void => {
+      if (!o) return;
+      o.traverse((c) => {
+        if (c instanceof THREE.Mesh || c instanceof THREE.SkinnedMesh) {
+          const mats = Array.isArray(c.material) ? c.material : [c.material];
+          for (const m of mats) {
+            if (seen.has(m)) continue;
+            seen.add(m);
+            this.vmMats.push({ m, op: m.opacity, tr: m.transparent });
+          }
+        }
+      });
+    };
+    grab(this.armsRoot);
+    grab(this.held);
+  }
+
+  /** Dim (or restore) the viewmodel by `f` (0 = fully visible, 1 = hidden).
+   *  Shared materials are visited once; the muzzle flash is left alone so a
+   *  scoped shot still flashes through the lens. */
+  private applyVmFade(f: number): void {
+    for (const e of this.vmMats) {
+      if (f > 0.001) {
+        e.m.transparent = true;
+        e.m.opacity = e.op * (1 - f);
+      } else if (e.m.transparent !== e.tr || Math.abs(e.m.opacity - e.op) > 1e-4) {
+        e.m.transparent = e.tr;
+        e.m.opacity = e.op;
+      }
+    }
   }
 
   /**
@@ -954,6 +1015,18 @@ export class Character {
       this.rig.position.multiplyScalar(0.8);
       this.rig.rotation.x *= 0.8;
       this.rig.rotation.z *= 0.8;
+    }
+
+    // ---- PiP scope: at full ADS the viewmodel fades out and the scope
+    // overlay (Game's third render pass) fades in. The eyebox offset follows
+    // the look sway, so turning the head darkens the lens edge (scope shadow).
+    {
+      const target = w && w.scoped ? smooth(0.45, 1.0, w.ads) : 0;
+      this.scopeFade += (target - this.scopeFade) * Math.min(1, dt * 18);
+      if (target === 0 && this.scopeFade < 0.001) this.scopeFade = 0;
+      this.scopeAmount = this.scopeFade;
+      this.applyVmFade(this.scopeFade);
+      this.scopeEye.set(this.swayX, this.swayY, 0);
     }
 
     // Arms follow the rig with a lag so the hands stay near the grips.

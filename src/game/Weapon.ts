@@ -126,6 +126,11 @@ export class Weapon {
   get zoom(): number {
     return this.stats?.kind === 'gun' ? (this.stats.zoom ?? 1) : 1;
   }
+  /** True for optic weapons (zoom >= 2): the viewmodel hides at full ADS and
+   *  a picture-in-picture scope overlay takes over (sniper only today). */
+  get scoped(): boolean {
+    return this.stats?.kind === 'gun' && (this.stats.zoom ?? 1) >= 2;
+  }
 
   /** Magazine capacity (guns only). */
   magSize(): number {

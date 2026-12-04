@@ -40,6 +40,7 @@ export class Hud {
   private ammoReserve: HTMLElement;
   private ammoReload: HTMLElement;
   private dmgFlash: HTMLElement;
+  private crosshair: HTMLElement;
 
   constructor() {
     this.stats = document.getElementById('stats')!;
@@ -56,6 +57,7 @@ export class Hud {
     this.ammoReserve = this.ammoEl.querySelector('.ammo-reserve')!;
     this.ammoReload = this.ammoEl.querySelector('.ammo-reload')!;
     this.dmgFlash = document.getElementById('dmg-flash')!;
+    this.crosshair = document.getElementById('crosshair')!;
 
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < Hud.HOTBAR; i++) {
@@ -231,9 +233,14 @@ export class Hud {
     target: TargetInfo | null,
     harvest: number,
     weather?: string,
+    scoped = 0,
   ): void {
     const inst = 1 / Math.max(dt, 1e-4);
     this.fps = this.fps * 0.95 + inst * 0.05;
+
+    // Scoped weapons draw their own reticle in the lens: crossfade the DOM
+    // crosshair out as the PiP scope fades in (and back on release).
+    this.crosshair.style.opacity = String(Math.max(0, 1 - scoped * 1.5));
 
     const dayFrac = (timeOfDay + 0.25) % 1;
     const hours = Math.floor(dayFrac * 24);

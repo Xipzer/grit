@@ -62,6 +62,11 @@ export class Game {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private vmCamera: THREE.PerspectiveCamera;
+  /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
+   *  top of the world + viewmodel when a scoped weapon is at full ADS. */
+  private scopeScene: THREE.Scene;
+  private scopeMat: THREE.ShaderMaterial;
+  private scopeCam: THREE.Camera;
   private sun: THREE.DirectionalLight;
   private moon: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
@@ -143,6 +148,78 @@ export class Game {
     this.vmCamera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.01, 10);
     this.vmCamera.rotation.order = 'YXZ';
     this.vmCamera.layers.set(1); // viewmodel only
+
+    // PiP scope overlay (sniper): a clip-space fullscreen quad in its own
+    // scene, drawn last. The lens is transparent (the zoomed world shows
+    // through), the housing is opaque black, and a reticle + eyebox shadow
+    // are composited inside the lens.
+    this.scopeScene = new THREE.Scene();
+    this.scopeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uScope: { value: 0 },
+        // Lens radius in screen-height units (p.y spans the full height).
+        // 0.34 -> lens ~68% of height ~ 38% of width (ref: 28-40% of width).
+        uRadius: { value: 0.34 },
+        uEye: { value: new THREE.Vector2() },
+        uShadow: { value: 0.55 },
+        uAspect: { value: 1 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform float uScope;
+        uniform float uRadius;
+        uniform vec2 uEye;
+        uniform float uShadow;
+        uniform float uAspect;
+        varying vec2 vUv;
+        void main() {
+          if (uScope < 0.002) discard;
+          // p in screen-height units (p.y spans the full height); x scaled by
+          // aspect so the lens is a true circle on any window.
+          vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+          float d = length(p);
+          float lens = 1.0 - smoothstep(uRadius - 0.012, uRadius, d);
+          float h = 1.0 - lens; // housing (outside the lens)
+          // Reticle: thin crosshair with a centre gap + centre dot.
+          float lw = 0.0035;
+          float gap = 0.02;
+          float inLens = step(d, uRadius);
+          float rx = smoothstep(lw, lw * 0.4, abs(p.x)) * step(gap, abs(p.y)) * inLens;
+          float ry = smoothstep(lw, lw * 0.4, abs(p.y)) * step(gap, abs(p.x)) * inLens;
+          float dot = smoothstep(0.005, 0.0025, d);
+          float ret = clamp(max(max(rx, ry), dot), 0.0, 1.0);
+          // Scope shadow: darkens toward the lens edge; stronger and shifted
+          // opposite the eye as it leaves the box (turning the head).
+          vec2 e = uEye * 0.6;
+          float eyeMag = clamp(length(uEye) * 2.5, 0.0, 1.0);
+          float sh = uShadow * (0.2 + 0.8 * eyeMag)
+                   * smoothstep(uRadius * 0.45, uRadius * 0.98, length(p + e * 0.4))
+                   * lens;
+          // Composite: opaque black housing outside, shadow + reticle inside.
+          vec3 col = vec3(0.015, 0.015, 0.02);
+          float a = h;
+          col = mix(col, vec3(0.0), sh);
+          a = max(a, sh);
+          col = mix(col, vec3(0.92, 0.94, 0.96), ret);
+          a = max(a, ret);
+          gl_FragColor = vec4(col, a * uScope);
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const scopeQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.scopeMat);
+    scopeQuad.frustumCulled = false;
+    this.scopeScene.add(scopeQuad);
+    this.scopeCam = new THREE.Camera();
 
     // Sky: three.js Sky addon (Preetham atmospheric scattering + procedural
     // clouds), patched with a GRIT night blend (gradient + moon disc) that
@@ -626,16 +703,30 @@ export class Game {
    *  exactly what the player sees. */
   render(): void {
     this.renderer.render(this.scene, this.camera);
-    this.vmCamera.position.copy(this.camera.position);
-    this.vmCamera.quaternion.copy(this.camera.quaternion);
+    const scopeAmt = this.character.scopeAmount;
     this.renderer.autoClear = false;
-    this.renderer.clearDepth();
-    // three force-clears when scene.background is a Color, even with
-    // autoClear off; hide it so the viewmodel pass draws over the world.
-    const bg = this.scene.background;
-    this.scene.background = null;
-    this.renderer.render(this.scene, this.vmCamera);
-    this.scene.background = bg;
+    if (scopeAmt < 0.999) {
+      this.vmCamera.position.copy(this.camera.position);
+      this.vmCamera.quaternion.copy(this.camera.quaternion);
+      this.renderer.clearDepth();
+      // three force-clears when scene.background is a Color, even with
+      // autoClear off; hide it so the viewmodel pass draws over the world.
+      const bg = this.scene.background;
+      this.scene.background = null;
+      this.renderer.render(this.scene, this.vmCamera);
+      this.scene.background = bg;
+    }
+    // PiP scope: drawn last, on top of the world + viewmodel, only while a
+    // scoped weapon is fading in (sniper at full ADS). At full scope the
+    // viewmodel pass is skipped (the rig is fully faded out).
+    if (scopeAmt > 0.001) {
+      const u = this.scopeMat.uniforms;
+      u.uScope.value = scopeAmt;
+      u.uAspect.value = window.innerWidth / Math.max(1, window.innerHeight);
+      const e = this.character.scopeEye;
+      (u.uEye.value as THREE.Vector2).set(e.x, e.y);
+      this.renderer.render(this.scopeScene, this.scopeCam);
+    }
     this.renderer.autoClear = true;
   }
 
@@ -769,6 +860,7 @@ export class Game {
       this.interact.target,
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
+      this.character.scopeAmount,
     );
 
     this.saveTimer += dt;
