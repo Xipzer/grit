@@ -7,7 +7,7 @@ import { TargetInfo } from '../game/Interact';
 /**
  * Rust-style HUD:
  *  - horizontal compass across the top (BR/Skyrim scrolling degree tape)
- *  - 6-slot vertical hotbar along the left edge
+ *  - 6-slot horizontal hotbar along the bottom edge
  *  - character info (HP + vitals) in the bottom-right corner
  *  - toasts originating from the bottom-left, stacked and gracefully dismissed
  *  - crosshair with a harvest progress ring, plus a target readout
@@ -15,6 +15,8 @@ import { TargetInfo } from '../game/Interact';
 export class Hud {
   private static readonly HOTBAR = 6;
   private static readonly PX_PER_DEG = 5;
+  /** Half the compass width (700px in index.html) — where the heading lands. */
+  private static readonly COMPASS_HALF = 350;
   private static readonly MAX_TOASTS = 6;
   private static readonly TOAST_MS = 2600;
 
@@ -60,10 +62,10 @@ export class Hud {
   }
 
   /**
-   * Build the compass tape: minor ticks every 15°, mid every 45°, major
-   * (cardinal) every 90°, with N/NE/E/... labels every 45°. Three full
-   * rotations are laid out so the visible window is always covered while
-   * the tape scrolls.
+   * Build the compass tape: notched ruler at 5° steps — minor tick every
+   * 5°, mid every 15°, major every 45°, cardinal every 90° — with
+   * N/NE/E/... labels every 45°. Three full rotations are laid out so the
+   * visible window is always covered while the tape scrolls.
    */
   private buildCompass(): void {
     const p = Hud.PX_PER_DEG;
@@ -72,11 +74,12 @@ export class Hud {
     const labels = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
     const parts: string[] = [];
     for (let rot = 0; rot < rotations; rot++) {
-      for (let d = 0; d < 360; d += 15) {
+      for (let d = 0; d < 360; d += 5) {
         const x = (d + rot * 360) * p;
         const cardinal = d % 90 === 0;
         const major = d % 45 === 0;
-        const cls = cardinal ? 'c-tick maj' : major ? 'c-tick mid' : 'c-tick';
+        const mid = d % 15 === 0;
+        const cls = cardinal ? 'c-tick card' : major ? 'c-tick maj' : mid ? 'c-tick mid' : 'c-tick';
         parts.push(`<div class="${cls}" style="left:${x}px"></div>`);
         if (major) {
           const label = labels[(d / 45) % 8];
@@ -196,7 +199,7 @@ export class Hud {
     const heading = (((-yaw * 180) / Math.PI) % 360 + 360) % 360;
     const p = Hud.PX_PER_DEG;
     const center = (heading + 360) * p;
-    this.compassTape.style.transform = `translateX(${260 - center}px)`;
+    this.compassTape.style.transform = `translateX(${Hud.COMPASS_HALF - center}px)`;
 
     // Character info (bottom-right).
     this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));

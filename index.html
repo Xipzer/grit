@@ -41,20 +41,27 @@
         font-variant-numeric: tabular-nums;
       }
 
-      /* Compass (top-center, BR/Skyrim style: scrolling degree tape). */
+      /* Compass (top-center, BR/Skyrim style: scrolling degree tape).
+         Notched ruler: 5° minor / 15° mid / 45° major / 90° cardinal. */
       #compass {
-        position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
-        width: 520px; height: 34px; overflow: hidden;
-        background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.38) 10%, rgba(0, 0, 0, 0.38) 90%, transparent);
+        position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+        width: 700px; height: 32px; overflow: hidden;
+        background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.42) 7%, rgba(0, 0, 0, 0.42) 93%, transparent);
       }
       #compass-tape { position: absolute; top: 0; left: 0; height: 100%; will-change: transform; }
-      .c-tick { position: absolute; bottom: 8px; width: 1px; background: rgba(255, 255, 255, 0.35); }
-      .c-tick.mid { height: 10px; background: rgba(255, 255, 255, 0.55); }
-      .c-tick.maj { height: 14px; width: 2px; background: rgba(255, 255, 255, 0.9); }
+      /* Subtle ruler baseline the notches rise from (fades at the edges). */
+      #compass::after {
+        content: ''; position: absolute; left: 0; right: 0; bottom: 5px; height: 1px;
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.16) 7%, rgba(255, 255, 255, 0.16) 93%, transparent);
+      }
+      .c-tick { position: absolute; bottom: 5px; width: 1px; height: 5px; background: rgba(255, 255, 255, 0.28); }
+      .c-tick.mid { height: 8px; background: rgba(255, 255, 255, 0.48); }
+      .c-tick.maj { height: 12px; background: rgba(255, 255, 255, 0.85); }
+      .c-tick.card { height: 15px; width: 2px; background: rgba(255, 255, 255, 0.95); }
       .c-label {
-        position: absolute; top: 2px; transform: translateX(-50%);
-        font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
-        color: rgba(255, 255, 255, 0.65); text-shadow: 0 1px 2px #000;
+        position: absolute; top: 2px; transform: translateX(-50%); line-height: 1;
+        font-size: 10px; font-weight: 700; letter-spacing: 0.06em;
+        color: rgba(255, 255, 255, 0.60); text-shadow: 0 1px 2px #000;
       }
       .c-label.card { color: #fff; font-size: 12px; }
       #compass-needle {
@@ -62,11 +69,15 @@
         width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent;
         border-top: 5px solid #e8a33d;
       }
+      #compass-needle::after {
+        content: ''; position: absolute; top: 5px; left: -0.5px;
+        width: 1px; height: 20px; background: rgba(232, 163, 61, 0.45);
+      }
 
-      /* Hotbar (left edge, vertical, 6 slots). */
+      /* Hotbar (bottom-center, horizontal, 6 slots). */
       #hotbar {
-        position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
-        display: flex; flex-direction: column; gap: 4px;
+        position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+        display: flex; flex-direction: row; gap: 4px;
       }
       .slot {
         position: relative; width: 48px; height: 48px;
@@ -85,7 +96,7 @@
 
       /* Character info (bottom-right, Rust style: HP number + vitals bars). */
       #charinfo {
-        position: absolute; right: 16px; bottom: 14px;
+        position: absolute; right: 16px; bottom: 16px;
         display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
       }
       #ci-hp {
@@ -96,7 +107,8 @@
       #ci-hp .ci-heart { font-size: 15px; color: #c0392b; }
       #ci-hp.low { color: #e06050; }
       .ci-row { display: flex; align-items: center; gap: 6px; }
-      .ci-ico { font-size: 10px; width: 13px; text-align: center; opacity: 0.85; filter: grayscale(0.2); }
+      .ci-ico { width: 13px; display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.82); }
+      .ci-ico svg { display: block; }
       .ci-bar {
         width: 150px; height: 6px;
         background: rgba(0, 0, 0, 0.5);
@@ -315,10 +327,10 @@
       <div id="hotbar"></div>
       <div id="charinfo">
         <div id="ci-hp"><span class="ci-heart">&#9829;</span><span id="ci-hp-val">100</span></div>
-        <div class="ci-row" id="ci-stamina"><span class="ci-ico">&#9889;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
-        <div class="ci-row" id="ci-hunger"><span class="ci-ico">&#127830;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
-        <div class="ci-row" id="ci-thirst"><span class="ci-ico">&#128167;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
-        <div class="ci-row" id="ci-temp"><span class="ci-ico">&#127777;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-stamina"><span class="ci-ico"><svg viewBox="0 0 12 12" width="11" height="11" fill="currentColor"><path d="M6.9 1 3 6.6h2.1L4.6 11 9 5.2H6.7Z"/></svg></span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-hunger"><span class="ci-ico"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 1.6v3.1M6 1.6v3.1M8 1.6v3.1M4 4.7h4M6 4.7v5.7"/></svg></span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-thirst"><span class="ci-ico"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 1.6C6 1.6 2.7 5.4 2.7 7.7a3.3 3.3 0 0 0 6.6 0C9.3 5.4 6 1.6 6 1.6Z"/></svg></span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-temp"><span class="ci-ico"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M5.4 2.3a1.6 1.6 0 0 1 3.2 0v4.8a2.9 2.9 0 1 1-3.2 0Z"/></svg></span><div class="ci-bar"><div class="bar-fill"></div></div></div>
       </div>
       <div id="toasts"></div>
     </div>
