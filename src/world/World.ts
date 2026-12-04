@@ -50,8 +50,21 @@ export interface Placed {
   extra?: { lit?: number; grow?: number; hp?: number };
 }
 
+/** Live creature reference, written by the CreatureManager each frame. */
+export interface CreatureRef {
+  id: string;
+  /** Display name (species name). */
+  name: string;
+  x: number;
+  y: number; // body center
+  z: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+}
+
 export interface Hit {
-  kind: 'terrain' | 'object' | 'placed';
+  kind: 'terrain' | 'object' | 'placed' | 'creature';
   x: number;
   y: number;
   z: number;
@@ -61,6 +74,7 @@ export interface Hit {
   dist: number;
   obj?: WorldObject;
   placed?: Placed;
+  creature?: CreatureRef;
 }
 
 interface Chunk {
@@ -126,6 +140,9 @@ export class World {
   private placedGroup = new THREE.Group();
   private extraObjects: WorldObject[] = [];
   private extraGroup = new THREE.Group();
+
+  /** Live creatures (fauna layer) — filled by the CreatureManager. */
+  creatures = new Map<string, CreatureRef>();
 
   /** Depleted/damaged object hp overrides (from save). */
   objHp: Record<string, number> = {};
@@ -839,7 +856,11 @@ export class World {
     // step left a gap where an arrow could slip underground undetected.
     const step = 0.3;
     let prevD = -0.15;
-    let prevBelow = oy - 0.01 < this.heightAt(ox - dx * 0.15, oz - dz * 0.15);
+    // Sample the ray at its true height behind the origin. A fixed oy - 0.01
+    // bias misread steeply descending rays (arrows) as already below the
+    // terrain, so the crossing was never seen as a transition and the arrow
+    // slipped through.
+    let prevBelow = oy - dy * 0.15 < this.heightAt(ox - dx * 0.15, oz - dz * 0.15);
     for (let d = Math.min(0.15, maxDist); ; d = Math.min(d + step, maxDist)) {
       const x = ox + dx * d;
       const y = oy + dy * d;
@@ -901,6 +922,35 @@ export class World {
         x: px, y: py, z: pz,
         nx: (px - cx) / nl, ny: (py - cy) / nl, nz: (pz - cz) / nl,
         dist: t, obj: o,
+      };
+    }
+
+    // Creatures: ray vs sphere (same scale-aware quadratic as objects).
+    for (const c of this.creatures.values()) {
+      if (c.hp <= 0) continue;
+      const cx = c.x;
+      const cy = c.y;
+      const cz = c.z;
+      const r = c.radius;
+      const fx = ox - cx;
+      const fy = oy - cy;
+      const fz = oz - cz;
+      const b = fx * dx + fy * dy + fz * dz;
+      const cc = fx * fx + fy * fy + fz * fz - r * r;
+      const disc = b * b - cc;
+      if (disc < 0) continue;
+      const t = cc < 0 ? 0.3 : Math.max(0.3, -b - Math.sqrt(disc));
+      if (t > maxDist) continue;
+      if (best && t > best.dist) continue;
+      const px = ox + dx * t;
+      const py = oy + dy * t;
+      const pz = oz + dz * t;
+      const nl = Math.hypot(px - cx, py - cy, pz - cz) || 1;
+      best = {
+        kind: 'creature',
+        x: px, y: py, z: pz,
+        nx: (px - cx) / nl, ny: (py - cy) / nl, nz: (pz - cz) / nl,
+        dist: t, creature: c,
       };
     }
 

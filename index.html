@@ -17,6 +17,12 @@
       /* ------------------------------------------------------------ HUD */
       #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
 
+      /* Damage vignette: flashes red when the player is hit. */
+      #dmg-flash {
+        position: absolute; inset: 0; opacity: 0;
+        background: radial-gradient(ellipse at center, transparent 55%, rgba(180, 20, 20, 0.55) 100%);
+      }
+
       /* Crosshair: thin 4-line Rust/ARK style with a center dot. */
       #crosshair { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
       .ch-line { position: absolute; background: rgba(255, 255, 255, 0.92); box-shadow: 0 0 2px rgba(0, 0, 0, 0.85); }
@@ -357,6 +363,7 @@
     <div id="app"></div>
 
     <div id="hud">
+      <div id="dmg-flash"></div>
       <div id="stats"></div>
       <div id="compass"><div id="compass-tape"></div><div id="compass-needle"></div></div>
       <div id="crosshair">

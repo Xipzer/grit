@@ -49,6 +49,18 @@ const M = {
   dark: new THREE.MeshBasicMaterial({ color: 0x141414 }),
   glow: new THREE.MeshBasicMaterial({ color: 0xff6a20 }),
   flame: new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 }),
+  meatRaw: new THREE.MeshStandardMaterial({ color: 0xd06a60, roughness: 0.55 }),
+  meatCooked: new THREE.MeshStandardMaterial({ color: 0x8a4a28, roughness: 0.65 }),
+  hide: new THREE.MeshStandardMaterial({ color: 0x7a5a38, roughness: 0.95 }),
+  hideDark: new THREE.MeshStandardMaterial({ color: 0x54402a, roughness: 0.95 }),
+  bone: new THREE.MeshStandardMaterial({ color: 0xe8e0cc, roughness: 0.75 }),
+  slime: new THREE.MeshStandardMaterial({ color: 0x58c838, roughness: 0.25, transparent: true, opacity: 0.8 }),
+  slimeShine: new THREE.MeshStandardMaterial({ color: 0xa8e890, roughness: 0.3, transparent: true, opacity: 0.9 }),
+  feather: new THREE.MeshStandardMaterial({ color: 0xbcb49c, roughness: 0.9 }),
+  featherDark: new THREE.MeshStandardMaterial({ color: 0x8a8272, roughness: 0.9 }),
+  egg: new THREE.MeshStandardMaterial({ color: 0xf0e8d0, roughness: 0.45 }),
+  dna: new THREE.MeshStandardMaterial({ color: 0x5a9ae0, roughness: 0.4 }),
+  dna2: new THREE.MeshStandardMaterial({ color: 0x7ad0b0, roughness: 0.4 }),
 };
 
 function box(
@@ -285,6 +297,96 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       roll.rotation.z = Math.PI / 2;
       roll.position.y = 0.1;
       g.add(roll);
+      break;
+    }
+    case 'meat':
+    case 'cooked_meat': {
+      // Chunk of meat with a bone stub — raw reads pink, cooked brown.
+      const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.2, 0),
+        id === 'meat' ? M.meatRaw : M.meatCooked);
+      chunk.scale.set(1.15, 0.8, 0.95);
+      chunk.rotation.set(0.4, 0.6, 0.2);
+      g.add(chunk);
+      const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.16, 8), M.bone);
+      bone.rotation.z = Math.PI / 2 + 0.35;
+      bone.position.set(0.22, -0.02, 0);
+      g.add(bone);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), M.bone);
+      knob.position.set(0.3, -0.08, 0);
+      g.add(knob);
+      break;
+    }
+    case 'hide': {
+      // Flat, squashed pelt with a darker patch.
+      const pelt = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), M.hide);
+      pelt.scale.set(1.3, 0.3, 1.05);
+      pelt.rotation.set(0.15, 0.5, 0);
+      g.add(pelt);
+      const patch = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), M.hideDark);
+      patch.scale.set(1.2, 0.25, 0.9);
+      patch.position.set(0.1, 0.02, 0.05);
+      patch.rotation.set(0.1, 0.9, 0);
+      g.add(patch);
+      break;
+    }
+    case 'bone': {
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.3, 8), M.bone);
+      shaft.rotation.z = Math.PI / 2;
+      g.add(shaft);
+      for (const s of [-1, 1]) {
+        for (const o of [-0.028, 0.028]) {
+          const k = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), M.bone);
+          k.position.set(s * 0.15, 0, o);
+          g.add(k);
+        }
+      }
+      break;
+    }
+    case 'slime_gel': {
+      // Translucent green blob with a lighter shine.
+      const blob = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), M.slime);
+      blob.scale.set(1.15, 0.7, 1.15);
+      g.add(blob);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), M.slimeShine);
+      shine.position.set(-0.06, 0.12, 0.08);
+      g.add(shine);
+      break;
+    }
+    case 'feather': {
+      const vane = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.44, 8), M.feather);
+      vane.scale.set(1, 1, 0.28);
+      vane.position.y = 0.05;
+      g.add(vane);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.004, 0.56, 6), M.featherDark);
+      shaft.position.set(0.02, -0.02, 0);
+      g.add(shaft);
+      break;
+    }
+    case 'egg': {
+      const e = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), M.egg);
+      e.scale.set(0.85, 1.1, 0.85);
+      g.add(e);
+      break;
+    }
+    case 'dna': {
+      // Small double helix: two spiral strands + rungs.
+      const N = 7;
+      for (let i = 0; i < N; i++) {
+        const t = i / (N - 1);
+        const y = (t - 0.5) * 0.44;
+        const x1 = Math.sin(t * Math.PI * 2) * 0.07;
+        const s1 = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), M.dna);
+        s1.position.set(x1, y, 0);
+        g.add(s1);
+        const s2 = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), M.dna2);
+        s2.position.set(-x1, y, 0);
+        g.add(s2);
+        const rung = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.012, 0.012, Math.abs(x1) * 2, 6), M.dna2);
+        rung.rotation.z = Math.PI / 2;
+        rung.position.y = y;
+        g.add(rung);
+      }
       break;
     }
     default:

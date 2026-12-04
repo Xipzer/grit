@@ -39,6 +39,7 @@ export class Hud {
   private ammoMag: HTMLElement;
   private ammoReserve: HTMLElement;
   private ammoReload: HTMLElement;
+  private dmgFlash: HTMLElement;
 
   constructor() {
     this.stats = document.getElementById('stats')!;
@@ -54,6 +55,7 @@ export class Hud {
     this.ammoMag = this.ammoEl.querySelector('.ammo-mag')!;
     this.ammoReserve = this.ammoEl.querySelector('.ammo-reserve')!;
     this.ammoReload = this.ammoEl.querySelector('.ammo-reload')!;
+    this.dmgFlash = document.getElementById('dmg-flash')!;
 
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < Hud.HOTBAR; i++) {
@@ -125,6 +127,19 @@ export class Hud {
       }
     }
     this.setSelected(inv.selected);
+  }
+
+  /**
+   * Red vignette flash when the player takes damage: snap to full
+   * opacity, then fade out over 0.6 s.
+   */
+  damageFlash(): void {
+    const el = this.dmgFlash;
+    el.style.transition = 'none';
+    el.style.opacity = '0.55';
+    void el.offsetWidth; // force reflow so the snap applies
+    el.style.transition = 'opacity 0.6s ease-out';
+    el.style.opacity = '0';
   }
 
   /**

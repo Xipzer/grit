@@ -85,6 +85,7 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
   // ---------------------------------------------------------------- setup
   const setup = await run('setup: lock + build 49 chunks', `
     g.input.locked = true;
+    g.creatures.setEnabled(false); // fauna would intercept raycasts
     let n = 0;
     for (let i = 0; i < 400; i++) {
       g.update(DT);

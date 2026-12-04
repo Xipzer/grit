@@ -1,0 +1,449 @@
+import * as THREE from 'three';
+import { WATER_LEVEL, terrainHeight } from '../world/terrain';
+import { Species } from './creatures';
+
+/**
+ * One live creature: cloned GLB proto + AnimationMixer + a small
+ * state machine (idle/wander -> alert -> pursue/attack or flee -> dead).
+ *
+ * Ground types walk the heightfield; flyers orbit at altitude and dive;
+ * water types swim in a circle at depth. Sight is a cone (distance +
+ * facing dot), hearing is a radius (gunshots, ...).
+ */
+
+export interface CreatureProto {
+  /** Template scene (never added to the world; cloned per creature). */
+  group: THREE.Group;
+  clips: Record<string, THREE.AnimationClip>;
+  /** World scale normalizing the GLB to the species' target size. */
+  scale: number;
+  /** Group-origin -> feet distance, in world meters. */
+  feetOff: number;
+  /** Group-origin -> bbox-center distance, in world meters. */
+  centerOff: number;
+}
+
+export interface PlayerInfo {
+  pos: THREE.Vector3;
+  sprinting: boolean;
+  inWater: boolean;
+}
+
+export interface NoiseEvent {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+}
+
+export type CreatureState =
+  | 'idle' | 'wander' | 'alert' | 'pursue' | 'attack' | 'flee' | 'dead';
+
+const V = new THREE.Vector3();
+
+export class Creature {
+  readonly id: string;
+  readonly species: Species;
+  readonly group: THREE.Group;
+  readonly hp0: number;
+  hp: number;
+  state: CreatureState = 'idle';
+
+  private mixer: THREE.AnimationMixer | null = null;
+  private actions: Record<string, THREE.AnimationAction> = {};
+  private current: string | null = null;
+  private proto: CreatureProto;
+  private seed: number;
+  private t = 0; // time in current state
+  private moveDir = new THREE.Vector3(0, 0, 1);
+  private orbitA: number;
+  private orbitR: number;
+  private y: number; // feet y (ground) or body y (flyers/water)
+  private attackT = 0;
+  private hitDealt = false;
+  private deadT = 0;
+  private onHit: (dmg: number, x: number, y: number, z: number) => void;
+
+  constructor(
+    id: string,
+    species: Species,
+    proto: CreatureProto,
+    x: number,
+    z: number,
+    seed: number,
+    onHit: (dmg: number, x: number, y: number, z: number) => void,
+  ) {
+    this.id = id;
+    this.species = species;
+    this.seed = seed;
+    this.proto = proto;
+    this.onHit = onHit;
+    this.hp0 = species.hp;
+    this.hp = species.hp;
+
+    const g = proto.group.clone(true);
+    g.scale.setScalar(proto.scale);
+    // Rebind skinned meshes to the CLONED bones (clone keeps the original
+    // skeleton's bone references otherwise — same fix as the FP arms).
+    g.traverse((o) => {
+      if (o instanceof THREE.SkinnedMesh) {
+        const bones: THREE.Bone[] = [];
+        g.traverse((c) => {
+          if ((c as THREE.Bone).isBone) bones.push(c as THREE.Bone);
+        });
+        o.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
+        o.frustumCulled = false;
+      }
+    });
+    g.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.castShadow = true;
+    });
+    this.group = g;
+
+    this.orbitA = (x * 0.37 + z * 0.71) % (Math.PI * 2);
+    this.orbitR = 6 + Math.abs((x * 13 + z * 7) % 10);
+
+    if (species.fly) {
+      const [lo, hi] = species.altitude ?? [15, 25];
+      this.y = lo + ((x * 31 + z * 17) % 100) / 100 * (hi - lo);
+      g.position.set(x, this.y - proto.centerOff, z);
+    } else if (species.water) {
+      const [lo, hi] = species.altitude ?? [0.4, 0.8];
+      this.y = WATER_LEVEL - lo - ((x * 13 + z * 7) % 100) / 100 * (hi - lo);
+      g.position.set(x, this.y - proto.centerOff, z);
+    } else {
+      this.y = terrainHeight(x, z, seed);
+      g.position.set(x, this.y - proto.feetOff, z);
+    }
+    g.rotation.y = this.orbitA;
+
+    this.mixer = new THREE.AnimationMixer(g);
+    for (const [name, clip] of Object.entries(proto.clips)) {
+      this.actions[name] = this.mixer.clipAction(clip);
+    }
+    this.playStateClip('idle');
+    this.mixer.addEventListener('finished', () => {
+      // One-shot attack clips (bat/dragon): settle back to the idle frame.
+      if (this.state === 'attack' && this.species.attackOnce) this.playStateClip('idle');
+    });
+  }
+
+  /** Body center for the raycast ref. */
+  bodyCenter(out: THREE.Vector3): THREE.Vector3 {
+    return out.set(
+      this.group.position.x,
+      this.group.position.y + this.proto.centerOff,
+      this.group.position.z,
+    );
+  }
+
+  /** Hit radius for the raycast ref — scales with the species' world size
+   *  (height for ground, wingspan for flyers), not the GLB normalization
+   *  factor, so a 1.3 m sheep is ~0.45 m wide to hit. */
+  hitRadius(): number {
+    const s = this.species;
+    if (s.fly) return s.size * 0.45;
+    if (s.water) return s.size * 0.4;
+    return Math.max(0.25, s.size * 0.35);
+  }
+
+  // ------------------------------------------------------------ animation
+
+  private clipFor(state: string): string | null {
+    const c = this.species.clips;
+    switch (state) {
+      case 'idle': return c.idle ?? c.move ?? c.swim ?? c.fly ?? null;
+      case 'wander':
+      case 'pursue':
+        if (this.species.fly) return c.fly ?? c.idle ?? null;
+        if (this.species.water) return c.swim ?? c.idle ?? null;
+        return c.move ?? c.idle ?? null;
+      case 'attack':
+        return c.attack ?? (this.species.fly ? c.fly : c.move) ?? c.idle ?? null;
+      case 'flee':
+        if (this.species.fly) return c.fly ?? c.idle ?? null;
+        if (this.species.water) return c.swim ?? c.idle ?? null;
+        return c.move ?? c.idle ?? null;
+      case 'dead':
+        return c.death ?? c.idle ?? null;
+      default: return c.idle ?? null;
+    }
+  }
+
+  private timeScaleFor(state: string): number {
+    const s = this.species;
+    if (s.mod) {
+      // Single-clip species: pace the one clip per state.
+      switch (state) {
+        case 'idle': return 0.25;
+        case 'wander': return 0.5;
+        case 'pursue': case 'flee': return 1.0;
+        case 'attack': return 1.3;
+        case 'dead': return 0.8;
+        default: return 0.3;
+      }
+    }
+    switch (state) {
+      case 'idle': return 1;
+      case 'wander': return 0.7;
+      case 'pursue': case 'flee': return 1.15;
+      case 'attack': return 1.2;
+      case 'dead': return 1;
+      default: return 1;
+    }
+  }
+
+  private playStateClip(state: string): void {
+    const name = this.clipFor(state);
+    if (!name || !this.actions[name]) return;
+    const a = this.actions[name];
+    const prev = this.current ? this.actions[this.current] : null;
+
+    // Attack-only species (bat/dragon) hold the first frame when idle.
+    if (this.species.attackOnce && state === 'idle') {
+      a.reset().play();
+      a.paused = true;
+      a.time = 0;
+      a.setEffectiveWeight(1);
+      if (prev) prev.stop();
+      this.current = name;
+      return;
+    }
+
+    if (name === this.current) {
+      a.setEffectiveTimeScale(this.timeScaleFor(state));
+      return;
+    }
+    a.reset();
+    a.setEffectiveTimeScale(this.timeScaleFor(state));
+    const once = (this.species.attackOnce && state === 'attack') || state === 'dead';
+    if (once) {
+      a.setLoop(THREE.LoopOnce, 1);
+      a.clampWhenFinished = true;
+    } else {
+      a.setLoop(THREE.LoopRepeat, Infinity);
+      a.clampWhenFinished = false;
+    }
+    a.play();
+    if (prev) {
+      if (once) prev.stop();
+      else prev.crossFadeTo(a, 0.25, false);
+    }
+    this.current = name;
+  }
+
+  // ----------------------------------------------------------------- AI
+
+  /** Sight radius: nocturnal species hunt at night, sleep by day. */
+  private sightRadius(night: boolean): number {
+    const s = this.species;
+    if (s.passive && s.aggro <= 0) return 0;
+    if (night) return s.aggro * (s.nocturnal ? 1.5 : 0.45);
+    return s.aggro * (s.nocturnal ? 0.4 : 1);
+  }
+
+  private canSee(p: PlayerInfo, night: boolean): boolean {
+    const r = this.sightRadius(night);
+    if (r <= 0) return false;
+    const dx = p.pos.x - this.group.position.x;
+    const dy = p.pos.y - this.group.position.y;
+    const dz = p.pos.z - this.group.position.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > r) return false;
+    if (this.species.fly) return true; // flyers see all around
+    // Facing cone: within ~108 deg of the direction the body faces.
+    const fx = Math.sin(this.group.rotation.y);
+    const fz = Math.cos(this.group.rotation.y);
+    const inv = 1 / (dist || 1);
+    return dx * fx * inv + dz * fz * inv > -0.3;
+  }
+
+  private heard(noise: NoiseEvent | null): boolean {
+    if (!noise) return false;
+    const dx = noise.x - this.group.position.x;
+    const dz = noise.z - this.group.position.z;
+    return Math.hypot(dx, dz) < noise.r;
+  }
+
+  private setState(state: CreatureState): void {
+    if (state === this.state) return;
+    this.state = state;
+    this.t = 0;
+    this.attackT = 0;
+    this.hitDealt = false;
+    if (state === 'wander' || state === 'flee') {
+      const a = Math.random() * Math.PI * 2;
+      this.moveDir.set(Math.sin(a), 0, Math.cos(a));
+    }
+    this.playStateClip(state);
+  }
+
+  update(dt: number, player: PlayerInfo, night: boolean, noise: NoiseEvent | null): void {
+    if (this.state === 'dead') {
+      this.deadT += dt;
+      this.mixer?.update(dt);
+      return;
+    }
+    this.t += dt;
+    const s = this.species;
+    const gp = this.group.position;
+
+    // ---- perception ------------------------------------------------------
+    const sees = this.canSee(player, night);
+    const hears = this.heard(noise);
+    const dx = player.pos.x - gp.x;
+    const dz = player.pos.z - gp.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (this.state === 'idle' || this.state === 'wander') {
+      if (sees || hears) {
+        this.setState(s.passive ? 'flee' : 'alert');
+      } else if (this.state === 'idle' && this.t > 2 + Math.random() * 4) {
+        this.setState('wander');
+      } else if (this.state === 'wander' && this.t > 3 + Math.random() * 5) {
+        this.setState('idle');
+      }
+    } else if (this.state === 'alert') {
+      // Face the player, then commit.
+      this.group.rotation.y = Math.atan2(dx, dz);
+      if (this.t > 0.35) this.setState(s.passive ? 'flee' : 'pursue');
+      if (!sees && !hears && this.t > 2) this.setState('idle');
+    } else if (this.state === 'pursue') {
+      if (!sees && this.t > 3) {
+        this.setState('idle');
+      } else if (dist < s.attackRange) {
+        this.setState('attack');
+      } else if (dist > s.aggro * 2.5) {
+        this.setState('idle');
+      }
+    } else if (this.state === 'attack') {
+      this.attackT += dt;
+      // The hit lands at the midpoint of the attack interval.
+      if (!this.hitDealt && this.attackT >= s.attackInterval * 0.5) {
+        this.hitDealt = true;
+        if (dist < s.attackRange * 1.4) {
+          this.onHit(s.damage, gp.x, gp.y + 1, gp.z);
+        }
+      }
+      if (this.attackT >= s.attackInterval) {
+        this.setState(dist < s.aggro ? 'pursue' : 'idle');
+      }
+    } else if (this.state === 'flee') {
+      if (this.t > 4 + Math.random() * 3) this.setState('idle');
+      if (dist < 1.2) this.setState('idle'); // cornered
+    }
+
+    // ---- movement ---------------------------------------------------------
+    this.move(dt, player, dist);
+    this.mixer?.update(dt);
+  }
+
+  private move(dt: number, player: PlayerInfo, dist: number): void {
+    const s = this.species;
+    const gp = this.group.position;
+
+    if (this.state === 'idle' || this.state === 'dead') {
+      if (this.state === 'idle' && !s.fly && !s.water) {
+        // Idle animals slowly turn toward the player when it is close.
+        if (dist < 6) {
+          const want = Math.atan2(player.pos.x - gp.x, player.pos.z - gp.z);
+          let dRot = want - this.group.rotation.y;
+          while (dRot > Math.PI) dRot -= Math.PI * 2;
+          while (dRot < -Math.PI) dRot += Math.PI * 2;
+          this.group.rotation.y += dRot * Math.min(1, dt * 2);
+        }
+      }
+      return;
+    }
+
+    let speed = 0;
+    if (this.state === 'wander') speed = s.speed * 0.4;
+    else if (this.state === 'pursue' || this.state === 'flee') speed = s.speed * (this.state === 'flee' ? 1.15 : 1);
+    else if (this.state === 'alert') speed = 0;
+    else if (this.state === 'attack') speed = s.speed * 0.3; // lunge in place
+
+    if (s.fly) {
+      // Orbit the player's area at altitude; pursue = dive; flee = climb.
+      const [lo, hi] = s.altitude ?? [15, 25];
+      if (this.state === 'pursue' || this.state === 'attack') {
+        const d = Math.hypot(player.pos.x - gp.x, player.pos.y - gp.y, player.pos.z - gp.z) || 1;
+        const sp = s.speed * (this.state === 'attack' ? 1.6 : 2);
+        gp.x += ((player.pos.x - gp.x) / d) * sp * dt;
+        gp.y += ((player.pos.y - gp.y) / d) * sp * dt;
+        gp.z += ((player.pos.z - gp.z) / d) * sp * dt;
+        this.group.rotation.y = Math.atan2(player.pos.x - gp.x, player.pos.z - gp.z);
+        return;
+      }
+      if (this.state === 'flee') {
+        this.orbitA += dt * 1.2;
+        gp.x = player.pos.x + Math.sin(this.orbitA) * (this.orbitR + 10);
+        gp.z = player.pos.z + Math.cos(this.orbitA) * (this.orbitR + 10);
+        gp.y = Math.min(hi + 6, gp.y + s.speed * 0.5 * dt);
+        this.group.rotation.y = Math.atan2(Math.cos(this.orbitA), -Math.sin(this.orbitA));
+        return;
+      }
+      // idle/wander: lazy circle.
+      this.orbitA += dt * (this.state === 'wander' ? 0.5 : 0.25);
+      const r = this.state === 'wander' ? this.orbitR : this.orbitR * 0.5;
+      gp.x = player.pos.x + Math.sin(this.orbitA) * r;
+      gp.z = player.pos.z + Math.cos(this.orbitA) * r;
+      gp.y += (lo + (hi - lo) * 0.5 - gp.y) * Math.min(1, dt * 0.4);
+      this.group.rotation.y = Math.atan2(Math.cos(this.orbitA), -Math.sin(this.orbitA));
+      return;
+    }
+
+    if (s.water) {
+      // Swim a circle at fixed depth; pursue closes in on the player.
+      if (this.state === 'pursue' || this.state === 'attack') {
+        const d = dist || 1;
+        gp.x += ((player.pos.x - gp.x) / d) * speed * dt;
+        gp.z += ((player.pos.z - gp.z) / d) * speed * dt;
+        this.group.rotation.y = Math.atan2(player.pos.x - gp.x, player.pos.z - gp.z);
+      } else {
+        this.orbitA += dt * 0.4;
+        gp.x += Math.cos(this.orbitA) * speed * dt;
+        gp.z += -Math.sin(this.orbitA) * speed * dt;
+        this.group.rotation.y = Math.atan2(Math.cos(this.orbitA), -Math.sin(this.orbitA));
+      }
+      // Stay above the lake bed.
+      const bed = terrainHeight(gp.x, gp.z, this.seed) + 0.3;
+      gp.y = Math.max(this.y, bed);
+      return;
+    }
+
+    // Ground: walk the heightfield.
+    let dir = this.moveDir;
+    if (this.state === 'pursue' || this.state === 'attack') {
+      const d = dist || 1;
+      V.set((player.pos.x - gp.x) / d, 0, (player.pos.z - gp.z) / d);
+      dir = V;
+    } else if (this.state === 'flee') {
+      const d = dist || 1;
+      V.set(-(player.pos.x - gp.x) / d, 0, -(player.pos.z - gp.z) / d);
+      dir = V;
+    }
+    if (speed > 0) {
+      gp.x += dir.x * speed * dt;
+      gp.z += dir.z * speed * dt;
+      const targetRot = Math.atan2(dir.x, dir.z);
+      let dRot = targetRot - this.group.rotation.y;
+      while (dRot > Math.PI) dRot -= Math.PI * 2;
+      while (dRot < -Math.PI) dRot += Math.PI * 2;
+      this.group.rotation.y += dRot * Math.min(1, dt * 8);
+    }
+    const ty = terrainHeight(gp.x, gp.z, this.seed);
+    this.y += (ty - this.y) * Math.min(1, dt * 10);
+    gp.y = this.y - this.proto.feetOff;
+  }
+
+  /** True once the death animation has finished (manager despawns). */
+  get deadDone(): boolean {
+    return this.deadT > 2;
+  }
+
+  kill(): void {
+    if (this.state === 'dead') return;
+    this.hp = 0;
+    this.setState('dead');
+  }
+}

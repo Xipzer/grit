@@ -4,6 +4,7 @@ import { Input } from './Input';
 import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { ITEMS, item, ToastOpts } from './items';
+import { Weapon } from './Weapon';
 import { WATER_LEVEL } from '../world/terrain';
 import * as THREE from 'three';
 
@@ -107,9 +108,15 @@ export class Interact {
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** Melee swing landed on a creature: Game routes it to the creature manager. */
+  onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
+
+  /** The player's weapon (assigned by Game after construction). */
+  weapon: Weapon | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
+  private prevSwing = 0;
   private eye = new THREE.Vector3();
   private dir = { x: 0, y: 0, z: 0 };
   private hit: ReturnType<World['raycast']> = null;
@@ -133,6 +140,11 @@ export class Interact {
   get target(): TargetInfo | null {
     const h = this.hit;
     if (!h) return null;
+    if (h.kind === 'creature' && h.creature) {
+      const c = h.creature;
+      if (c.hp <= 0) return null;
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp };
+    }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
       if (o.hp <= 0) return null;
@@ -183,8 +195,36 @@ export class Interact {
       REACH,
     );
 
+    this.tickMelee();
     this.tickHarvest(dt);
     this.updateGhost();
+  }
+
+  /**
+   * Melee weapons and tools swing at creatures: the hit registers at the
+   * swing midpoint (swingT crossing 0.5) if the crosshair is on a creature
+   * within reach. Guns/bows go through the projectile system instead.
+   */
+  private tickMelee(): void {
+    const w = this.weapon;
+    if (w && w.kind === 'melee') {
+      const s = w.swingT;
+      if (this.prevSwing < 0.5 && s >= 0.5) {
+        const h = this.hit;
+        if (h?.kind === 'creature' && h.creature) {
+          const c = h.creature;
+          const dx = c.x - this.player.pos.x;
+          const dy = c.y - (this.player.pos.y + 1);
+          const dz = c.z - this.player.pos.z;
+          if (Math.hypot(dx, dy, dz) <= w.reach + 0.3) {
+            this.onCreatureHit?.(c.id, w.damage, h.x, h.y, h.z);
+          }
+        }
+      }
+      this.prevSwing = s;
+    } else {
+      this.prevSwing = 0;
+    }
   }
 
   private tickHarvest(dt: number): void {
@@ -373,7 +413,8 @@ export class Interact {
 
   /**
    * E key: open loot containers (barrel/crate/milcrate/ammo) and craft
-   * stations (workbenches, furnace); otherwise eat the selected food.
+   * stations (workbenches, furnace); cook raw meat at a lit campfire;
+   * otherwise eat the selected food.
    * Containers can still be destroyed with melee — both paths roll once.
    */
   interact(): void {
@@ -384,6 +425,17 @@ export class Interact {
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    // Cook raw meat at a lit campfire (3 m).
+    const sel = this.inventory.selectedId();
+    if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
+      if (this.inventory.add('cooked_meat', 1) === 0) {
+        this.inventory.remove('meat', 1);
+        this.toast('Cooked meat', { item: 'cooked_meat' });
+      } else {
+        this.toast('Inventory full');
+      }
       return;
     }
     this.eat();
@@ -412,10 +464,21 @@ export class Interact {
 
   eat(): void {
     const sel = this.inventory.selectedId();
-    if (sel !== 'food') return;
-    if (this.survival.eat()) {
-      this.inventory.remove('food', 1);
-      this.toast('Ate food (+40 hunger)', { item: 'food' });
+    if (sel === 'food') {
+      if (this.survival.eat(40, 5)) {
+        this.inventory.remove('food', 1);
+        this.toast('Ate food (+40 hunger)', { item: 'food' });
+      }
+    } else if (sel === 'meat') {
+      if (this.survival.eat(15, 0)) {
+        this.inventory.remove('meat', 1);
+        this.toast('Ate raw meat (+15 hunger)', { item: 'meat' });
+      }
+    } else if (sel === 'cooked_meat') {
+      if (this.survival.eat(60, 10)) {
+        this.inventory.remove('cooked_meat', 1);
+        this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+      }
     }
   }
 

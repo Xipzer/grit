@@ -62,13 +62,18 @@ export class Survival {
     return this.stats.health <= 0;
   }
 
-  /** Eat selected food: +40 hunger. */
-  eat(): boolean {
+  /** Eat: restores per item (canned food 40/5, meat 15/0, cooked 60/10). */
+  eat(hunger = 40, health = 5): boolean {
     const s = this.stats;
     if (s.hunger >= 99) return false;
-    s.hunger = clamp(s.hunger + 40, 0, 100);
-    s.health = clamp(s.health + 5, 0, 100);
+    s.hunger = clamp(s.hunger + hunger, 0, 100);
+    s.health = clamp(s.health + health, 0, 100);
     return true;
+  }
+
+  /** Take damage (creature attacks). Death is checked by the game loop. */
+  damage(n: number): void {
+    this.stats.health = clamp(this.stats.health - n, 0, 100);
   }
 
   /** Drink (in water): +60 thirst. */

@@ -99,6 +99,14 @@ export class Weapon {
   get kind(): 'melee' | 'bow' | 'gun' | null {
     return this.stats?.kind ?? null;
   }
+  /** Damage per hit (melee tools/weapons). */
+  get damage(): number {
+    return this.def?.damage ?? 0;
+  }
+  /** Melee reach in meters (0 for non-melee). */
+  get reach(): number {
+    return this.stats?.kind === 'melee' ? (this.stats.reach ?? 2) : 0;
+  }
   /** ADS zoom factor (1 for non-guns). */
   get zoom(): number {
     return this.stats?.kind === 'gun' ? (this.stats.zoom ?? 1) : 1;

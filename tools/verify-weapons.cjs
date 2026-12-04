@@ -151,6 +151,7 @@ const findFlat = () => {
   // ---------------------------------------------------------------- setup
   const setup = await run('setup: lock + build 49 chunks', `
     g.input.locked = true;
+    g.creatures.setEnabled(false); // fauna would intercept weapon raycasts
     let n = 0;
     for (let i = 0; i < 400; i++) {
       g.update(DT);
@@ -327,6 +328,9 @@ const findFlat = () => {
     const flat = findFlat();
     if (!flat) return { ok: false, detail: 'no flat spot' };
     teleport(flat.x, flat.z);
+    // Clear arrows stuck by earlier tests: this test detects the landing by
+    // position key, and an earlier arrow can land at the same rounded (x,z).
+    g.projectiles.arrows.forEach((a) => { if (!a.active) a.mesh.visible = false; });
     const tx = flat.x + 10, tz = flat.z;
     aimAt(tx, ground(tx, tz) + 0.2, tz);
     steps(2);

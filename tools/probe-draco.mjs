@@ -1,0 +1,16 @@
+import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+globalThis.self = globalThis;
+const buf = readFileSync(process.argv[2]);
+const draco = new DRACOLoader().setDecoderPath('node_modules/three/examples/jsm/libs/draco/');
+const loader = new GLTFLoader().setDRACOLoader(draco);
+const gltf = await loader.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+gltf.scene.updateMatrixWorld(true);
+const bones = []; gltf.scene.traverse(o => { if (o.isBone) bones.push(o.name); });
+const box = new THREE.Box3(); let tris = 0;
+gltf.scene.traverse(o => { if (o.isMesh) { o.geometry.computeBoundingBox(); box.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld)); tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; } });
+let withMap = 0, total = 0;
+gltf.scene.traverse(o => { if (o.isMesh && o.material) { total++; if (o.material.map) withMap++; } });
+console.log(JSON.stringify({ size: [box.max.x-box.min.x, box.max.y-box.min.y, box.max.z-box.min.z].map(x=>+x.toFixed(3)), baseY: +box.min.y.toFixed(3), tris: Math.round(tris), bones: bones.length, boneSample: bones.slice(0,8), mats: total, matsWithMap: withMap, clips: gltf.animations.map(c=>c.name+':'+c.duration.toFixed(2)).join(',') }));

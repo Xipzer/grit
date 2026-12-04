@@ -10,13 +10,14 @@ import { Interact } from './Interact';
 import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
-import { Audio } from './Audio';
+import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
 import { setGunProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
+import { CreatureManager } from './CreatureManager';
 import { buildSandboxDisplay } from './Sandbox';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
@@ -83,6 +84,8 @@ export class Game {
   readonly interact: Interact;
   readonly weapon: Weapon;
   readonly projectiles: Projectiles;
+  /** Fauna layer (roadmap 1.6): streamed, chunk-scoped creatures. */
+  readonly creatures: CreatureManager;
   readonly hud: Hud;
   readonly menus: Menus;
   readonly particles: Particles;
@@ -320,7 +323,7 @@ export class Game {
       this.particles.burst(x, y, z, kind);
       // Particle kinds 'leaf'/'spark' have no sound of their own: leaf reads
       // as wood, spark as metal.
-      this.audio.harvest(kind === 'leaf' ? 'wood' : kind === 'spark' ? 'metal' : kind);
+      this.audio.harvest(kind === 'leaf' ? 'wood' : kind === 'spark' ? 'metal' : kind as HarvestSound);
       if (o.type === 'tree_oak' || o.type === 'tree_pine') {
         this.particles.burst(x, y + 0.5, z, 'leaf');
       }
@@ -371,6 +374,8 @@ export class Game {
       this.audio.gunshot(this.weapon.id);
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
+      // Gunshots are loud: creatures within 40 m hear it.
+      this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
     this.weapon.onReloadStart = () => {
@@ -381,6 +386,12 @@ export class Game {
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
     this.weapon.onSwing = () => this.audio.swingWhoosh();
     this.projectiles.onImpact = (hit, shot) => {
+      if (hit.creature) {
+        if (this.creatures.damage(hit.creature.id, shot.damage, hit.x, hit.y, hit.z)) {
+          this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
+        }
+        return;
+      }
       if (hit.obj) {
         this.interact.damageObject(hit.obj, shot.damage, hit.x, hit.y, hit.z);
       } else if (hit.placed) {
@@ -390,6 +401,36 @@ export class Game {
       }
     };
     this.weapon.set(this.inventory.selectedId());
+
+    // Fauna layer: streamed creatures around the player (protos load
+    // asynchronously; they appear as each GLB finishes).
+    this.creatures = new CreatureManager(this.scene, this.world, this.seed);
+    this.interact.weapon = this.weapon;
+    this.interact.onCreatureHit = (id, dmg, x, y, z) => {
+      if (this.creatures.damage(id, dmg, x, y, z)) {
+        this.particles.burst(x, y, z, 'blood');
+      }
+    };
+    this.creatures.onCreatureHit = (x, y, z) => {
+      this.particles.burst(x, y, z, 'blood');
+    };
+    this.creatures.onDrops = (items, x, y, z) => {
+      for (const [it, n] of items) {
+        const left = this.inventory.add(it, n);
+        const got = n - left;
+        if (got <= 0) continue;
+        this.hud.pickup(it, got);
+        this.audio.pickup();
+      }
+      this.particles.burst(x, y, z, 'dust');
+    };
+    this.creatures.onPlayerHit = (dmg, x, y, z) => {
+      if (this.sandbox) return;
+      this.survival.damage(dmg);
+      this.hud.damageFlash();
+      this.particles.burst(x, y, z, 'blood');
+      this.hud.toast(`-${dmg} HP`, { kind: 'damage' });
+    };
 
     // Browsers block audio before a user gesture: start the engine on the
     // first click (the "click to resume" overlay) or pointer-lock acquire.
@@ -605,6 +646,15 @@ export class Game {
       }
       this.character.update(dt, moving, this.interact.harvesting, this.weapon);
       this.projectiles.update(dt);
+      // Fauna: stream + simulate around the player (paused while the menu
+      // is open, like everything else in the playing gate).
+      this.creatures.update(
+        dt,
+        this.player.pos.x, this.player.pos.y, this.player.pos.z,
+        this.timeOfDay > 0.5,
+        sprinting,
+        this.player.inWater,
+      );
 
       // Footsteps: accumulate ground distance, fire a biome-appropriate
       // slice every ~2.2 m (louder when sprinting, quiet on snow).

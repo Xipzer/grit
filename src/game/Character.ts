@@ -661,8 +661,9 @@ export class Character {
       const s = Math.sin(this.swing * Math.PI);
       this.rightArm.rotation.x = -0.9 * s;
       this.rightArm.rotation.z = 0.25 * s;
-    } else if (w && w.swingT > 0 && w.id === 'spear') {
-      // Punchy one-shot melee swing (whiff or creature hit).
+    } else if (w && w.swingT > 0 && w.kind === 'melee') {
+      // Punchy one-shot melee swing (whiff or creature hit) — spear,
+      // rock, hatchets, pickaxes, machete.
       const s = Math.sin(w.swingT * Math.PI);
       this.rightArm.rotation.x = -1.15 * s;
       this.rightArm.rotation.z = 0.35 * s;

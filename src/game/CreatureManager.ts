@@ -1,0 +1,271 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { World } from '../world/World';
+import { CHUNK } from '../world/terrain';
+import { SPECIES, SPECIES_BY_ID, Spawn, spawnForChunk } from './creatures';
+import { Creature, CreatureProto, NoiseEvent } from './Creature';
+
+/**
+ * Fauna layer manager (roadmap 1.6).
+ *
+ * Loads the 21 creature GLB protos asynchronously (creatures appear as
+ * their proto finishes), streams chunk-scoped spawns around the player
+ * (same radius as terrain streaming, minus one), and keeps a live set of
+ * at most MAX_ACTIVE creatures. Spawns are a pure function of
+ * (chunk, seed) — a future server can run the same table.
+ *
+ * The manager writes `world.creatures` refs every frame so the world
+ * raycast can hit them; damage flows back through `damage()`.
+ */
+
+const STREAM_R = 3; // chunks around the player (RENDER_DIST - 1)
+const MAX_ACTIVE = 48;
+const SPAWN_PER_FRAME = 2;
+const NOISE_TTL = 0.6; // s a gunshot stays audible
+
+interface Live {
+  c: Creature;
+  chunk: string;
+}
+
+interface Pending {
+  s: Spawn;
+  chunk: string;
+}
+
+export class CreatureManager {
+  private scene: THREE.Scene;
+  private world: World;
+  private seed: number;
+  private loader = new GLTFLoader();
+
+  private protos = new Map<string, CreatureProto>();
+  private live = new Map<string, Live>();
+  private chunkSpawns = new Map<string, Spawn[]>();
+  private pending: Pending[] = [];
+  private nextId = 1;
+
+  private noiseEv: NoiseEvent | null = null;
+  private noiseT = 0;
+  private player = { pos: new THREE.Vector3(), sprinting: false, inWater: false };
+  private refV = new THREE.Vector3();
+
+  /** Master switch (test hook / future setting): off = no spawns, no
+   *  simulation, no raycast refs, and any live creatures are despawned. */
+  enabled = true;
+
+  setEnabled(on: boolean): void {
+    if (this.enabled === on) return;
+    this.enabled = on;
+    if (!on) {
+      for (const id of [...this.live.keys()]) this.despawn(id);
+      this.pending.length = 0;
+      this.world.creatures.clear();
+    }
+  }
+
+  /** Drops on kill: [[itemId, count], ...] at the kill point. */
+  onDrops: (items: [string, number][], x: number, y: number, z: number) => void = () => {};
+  /** A creature's attack landed on the player. */
+  onPlayerHit: (dmg: number, x: number, y: number, z: number) => void = () => {};
+  /** A projectile hit a creature (for the blood burst). */
+  onCreatureHit: (x: number, y: number, z: number) => void = () => {};
+
+  constructor(scene: THREE.Scene, world: World, seed: number) {
+    this.scene = scene;
+    this.world = world;
+    this.seed = seed;
+    this.loadProtos();
+  }
+
+  // ------------------------------------------------------------ protos
+
+  /**
+   * Load every species proto. GLB sizes are wildly inconsistent (wolf
+   * 14.5 m, pug 0.58 m), so each proto is normalized to the species'
+   * target size: ground by height, flyers by wingspan, water by length.
+   */
+  private loadProtos(): void {
+    for (const s of SPECIES) {
+      void this.loader
+        .loadAsync(`assets/models/creatures/${s.id}.glb`)
+        .then((gltf) => {
+          const g = gltf.scene;
+          g.updateMatrixWorld(true);
+          const bb = new THREE.Box3().setFromObject(g);
+          const sz = bb.getSize(new THREE.Vector3());
+          const dim = s.fly || s.water ? Math.max(sz.x, sz.z) : sz.y;
+          const scale = s.size / dim;
+          const clips: Record<string, THREE.AnimationClip> = {};
+          for (const c of gltf.animations) clips[c.name] = c;
+          this.protos.set(s.id, {
+            group: g,
+            clips,
+            scale,
+            feetOff: -bb.min.y * scale,
+            centerOff: (bb.min.y + sz.y / 2) * scale,
+          });
+        })
+        .catch((e) => console.warn(`creature proto failed: ${s.id}`, e));
+    }
+  }
+
+  /** Protos loaded so far (test hook). */
+  protoCount(): number {
+    return this.protos.size;
+  }
+
+  /** A noise event (gunshot): creatures within r hear it. */
+  noise(x: number, y: number, z: number, r: number): void {
+    this.noiseEv = { x, y, z, r };
+    this.noiseT = NOISE_TTL;
+  }
+
+  // ------------------------------------------------------------ streaming
+
+  private streamChunks(px: number, pz: number): void {
+    const pcx = Math.floor(px / CHUNK);
+    const pcz = Math.floor(pz / CHUNK);
+    const needed = new Set<string>();
+    for (let dx = -STREAM_R; dx <= STREAM_R; dx++) {
+      for (let dz = -STREAM_R; dz <= STREAM_R; dz++) {
+        const key = `${pcx + dx},${pcz + dz}`;
+        needed.add(key);
+        if (!this.chunkSpawns.has(key)) {
+          const spawns = spawnForChunk(pcx + dx, pcz + dz, this.seed);
+          if (spawns.length) {
+            this.chunkSpawns.set(key, spawns);
+            for (const s of spawns) this.pending.push({ s, chunk: key });
+          }
+        }
+      }
+    }
+    for (const [id, l] of this.live) {
+      if (!needed.has(l.chunk)) this.despawn(id);
+    }
+    for (const key of this.chunkSpawns.keys()) {
+      if (!needed.has(key)) this.chunkSpawns.delete(key);
+    }
+  }
+
+  private spawnPending(): void {
+    if (this.live.size >= MAX_ACTIVE) return;
+    let n = SPAWN_PER_FRAME;
+    const rest: Pending[] = [];
+    while (this.pending.length > 0) {
+      const e = this.pending.shift()!;
+      if (!this.chunkSpawns.has(e.chunk)) continue; // chunk scrolled out
+      const proto = this.protos.get(e.s.species);
+      if (!proto || n <= 0) {
+        rest.push(e);
+        continue;
+      }
+      n--;
+      // Don't pop a creature in on top of the player.
+      const p = this.player.pos;
+      const ddx = e.s.x - p.x, ddz = e.s.z - p.z;
+      if (ddx * ddx + ddz * ddz < 100) continue;
+      const sp = SPECIES_BY_ID[e.s.species];
+      const id = `c${this.nextId++}`;
+      const c = new Creature(
+        id, sp, proto, e.s.x, e.s.z, this.seed,
+        (dmg, x, y, z) => this.onPlayerHit(dmg, x, y, z),
+      );
+      this.scene.add(c.group);
+      this.live.set(id, { c, chunk: e.chunk });
+    }
+    this.pending.push(...rest);
+  }
+
+  private despawn(id: string): void {
+    const l = this.live.get(id);
+    if (!l) return;
+    this.scene.remove(l.c.group);
+    this.live.delete(id);
+    // Geometry is shared with the proto — no dispose.
+  }
+
+  // ------------------------------------------------------------ update
+
+  update(
+    dt: number,
+    px: number, py: number, pz: number,
+    night: boolean,
+    sprinting: boolean,
+    inWater: boolean,
+  ): void {
+    this.player.pos.set(px, py, pz);
+    this.player.sprinting = sprinting;
+    this.player.inWater = inWater;
+
+    if (!this.enabled) return;
+
+    if (this.noiseEv) {
+      this.noiseT -= dt;
+      if (this.noiseT <= 0) this.noiseEv = null;
+    }
+
+    this.streamChunks(px, pz);
+    this.spawnPending();
+
+    for (const l of this.live.values()) {
+      l.c.update(dt, this.player, night, this.noiseEv);
+      if (l.c.deadDone) this.despawn(l.c.id);
+    }
+
+    // Raycast refs for the world.
+    this.world.creatures.clear();
+    for (const l of this.live.values()) {
+      if (l.c.state === 'dead') continue;
+      l.c.bodyCenter(this.refV);
+      this.world.creatures.set(l.c.id, {
+        id: l.c.id,
+        name: l.c.species.name,
+        x: this.refV.x,
+        y: this.refV.y,
+        z: this.refV.z,
+        radius: l.c.hitRadius(),
+        hp: l.c.hp,
+        maxHp: l.c.hp0,
+      });
+    }
+  }
+
+  // ------------------------------------------------------------ combat
+
+  /**
+   * Damage a creature. Returns true if it was alive and took the hit.
+   * On the killing blow the drop table rolls and `onDrops` fires.
+   */
+  damage(id: string, dmg: number, x: number, y: number, z: number): boolean {
+    const l = this.live.get(id);
+    if (!l || l.c.state === 'dead') return false;
+    l.c.hp -= dmg;
+    if (l.c.hp > 0) return true;
+    l.c.kill();
+    const sp = l.c.species;
+    const items: [string, number][] = [];
+    for (const d of sp.drops) {
+      const n = d.min + Math.floor(Math.random() * (d.max - d.min + 1));
+      if (n > 0) items.push([d.id, n]);
+    }
+    if (Math.random() < sp.dnaChance) items.push(['dna', 1]);
+    if (items.length) this.onDrops(items, x, y, z);
+    return true;
+  }
+
+  /** Live creature summary (test hook). */
+  list(): { id: string; species: string; state: string; hp: number; maxHp: number }[] {
+    const out: { id: string; species: string; state: string; hp: number; maxHp: number }[] = [];
+    for (const l of this.live.values()) {
+      out.push({
+        id: l.c.id,
+        species: l.c.species.id,
+        state: l.c.state,
+        hp: Math.round(l.c.hp),
+        maxHp: l.c.hp0,
+      });
+    }
+    return out;
+  }
+}

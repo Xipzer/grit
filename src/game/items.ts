@@ -95,35 +95,51 @@ export const ITEMS: Record<string, ItemDef> = {
   ammo_12: I({ id: 'ammo_12', name: '12 Gauge Shells', icon: '🟥', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Shotgun shells.' }),
   arrow: I({ id: 'arrow', name: 'Arrow', icon: '➤', max: 100, kind: 'resource', rarity: 'common', desc: '2 wood + 1 stone. Bow ammo.' }),
 
-  // ---- tools ----
+  // ---- creature resources (fauna layer) ----
+  meat: I({ id: 'meat', name: 'Raw Meat', icon: '🍖', max: 50, kind: 'consumable', rarity: 'common', desc: 'From creatures. Cook at a lit campfire (E) or eat raw: +15 hunger.' }),
+  cooked_meat: I({ id: 'cooked_meat', name: 'Cooked Meat', icon: '🥩', max: 50, kind: 'consumable', rarity: 'common', desc: 'Cooked at a campfire. Eat (E): +60 hunger, +10 health.' }),
+  hide: I({ id: 'hide', name: 'Hide', icon: '🟤', max: 50, kind: 'resource', rarity: 'common', desc: 'From creatures. Leather and clothing.' }),
+  bone: I({ id: 'bone', name: 'Bone', icon: '🦴', max: 50, kind: 'resource', rarity: 'common', desc: 'From creatures. Tools and spears.' }),
+  slime_gel: I({ id: 'slime_gel', name: 'Slime Gel', icon: '🟢', max: 50, kind: 'resource', rarity: 'uncommon', desc: 'From slimes. Sticky and strange.' }),
+  feather: I({ id: 'feather', name: 'Feather', icon: '🪶', max: 50, kind: 'resource', rarity: 'common', desc: 'From birds and chicks.' }),
+  egg: I({ id: 'egg', name: 'Egg', icon: '🥚', max: 20, kind: 'resource', rarity: 'uncommon', desc: 'From chicks and birds.' }),
+  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare. The key to the fauna layer.' }),
+
+  // ---- tools (every tool also swings at creatures) ----
   rock: I({
-    id: 'rock', name: 'Rock', icon: '👊', max: 1, kind: 'tool', rarity: 'common',
+    id: 'rock', name: 'Rock', icon: '👊', max: 1, kind: 'tool', rarity: 'common', damage: 3,
     desc: 'Your spawn kit. Slow at everything, but it is there.',
+    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.8 },
     harvest: { tree_oak: 1, tree_pine: 1, stump: 1, stone: 0.8, metal: 0.5, sulfur: 0.5, boulder: 0.6, hemp: 1, bush: 1, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   stone_hatchet: I({
-    id: 'stone_hatchet', name: 'Stone Hatchet', icon: '🪓', max: 1, kind: 'tool', rarity: 'common',
+    id: 'stone_hatchet', name: 'Stone Hatchet', icon: '🪓', max: 1, kind: 'tool', rarity: 'common', damage: 8,
     desc: 'Fast on wood. 200 wood + 100 stone.',
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.0 },
     harvest: { tree_oak: 3, tree_pine: 3, stump: 3, stone: 1, hemp: 2, bush: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   metal_hatchet: I({
-    id: 'metal_hatchet', name: 'Metal Hatchet', icon: '🪓', max: 1, kind: 'tool', rarity: 'uncommon',
+    id: 'metal_hatchet', name: 'Metal Hatchet', icon: '🪓', max: 1, kind: 'tool', rarity: 'uncommon', damage: 12,
     desc: 'The best wood tool. Workbench 1.',
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.0 },
     harvest: { tree_oak: 5, tree_pine: 5, stump: 5, stone: 1, hemp: 2, bush: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   stone_pickaxe: I({
-    id: 'stone_pickaxe', name: 'Stone Pickaxe', icon: '⛏️', max: 1, kind: 'tool', rarity: 'common',
+    id: 'stone_pickaxe', name: 'Stone Pickaxe', icon: '⛏️', max: 1, kind: 'tool', rarity: 'common', damage: 6,
     desc: 'Fast on stone and ore. 200 wood + 100 stone.',
+    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.9 },
     harvest: { stone: 3, metal: 2, sulfur: 2, boulder: 2, tree_oak: 0.5, tree_pine: 0.5, stump: 0.5, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   metal_pickaxe: I({
-    id: 'metal_pickaxe', name: 'Metal Pickaxe', icon: '⛏️', max: 1, kind: 'tool', rarity: 'uncommon',
+    id: 'metal_pickaxe', name: 'Metal Pickaxe', icon: '⛏️', max: 1, kind: 'tool', rarity: 'uncommon', damage: 10,
     desc: 'The best mining tool. Workbench 1.',
+    weapon: { kind: 'melee', swingTime: 0.6, reach: 1.9 },
     harvest: { stone: 5, metal: 4, sulfur: 4, boulder: 4, tree_oak: 0.5, tree_pine: 0.5, stump: 0.5, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
   machete: I({
-    id: 'machete', name: 'Machete', icon: '🔪', max: 1, kind: 'tool', rarity: 'uncommon',
+    id: 'machete', name: 'Machete', icon: '🔪', max: 1, kind: 'tool', rarity: 'uncommon', damage: 9,
     desc: 'Fast on plants. Workbench 1.',
+    weapon: { kind: 'melee', swingTime: 0.45, reach: 2.0 },
     harvest: { hemp: 4, bush: 4, tree_oak: 2, tree_pine: 2, stump: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
 
