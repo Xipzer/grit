@@ -61,15 +61,17 @@ export class Character {
     if (this.held) {
       this.rightArm.remove(this.held);
       this.held.traverse((o) => {
-        if (o instanceof THREE.Mesh) o.geometry.dispose();
+        if (o instanceof THREE.Mesh && !o.geometry.userData.shared) o.geometry.dispose();
       });
       this.held = null;
     }
     if (id) {
       const m = buildItemMesh(id);
       if (m) {
-        m.position.set(0.34, -0.2, -0.34);
-        m.rotation.x = -0.25;
+        const isGun = id === 'pistol' || id === 'rifle' || id === 'sniper' || id === 'shotgun';
+        // Guns have their origin at the grip base and extend +y/-z.
+        m.position.set(0.34, isGun ? -0.17 : -0.2, isGun ? -0.32 : -0.34);
+        m.rotation.x = isGun ? -0.18 : -0.25;
         this.rightArm.add(m);
         this.held = m;
       }

@@ -3,7 +3,7 @@ import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
-import { Assets, ModelName } from './assets';
+import { Assets, GlbName } from './assets';
 
 /**
  * Chunked heightfield world.
@@ -33,6 +33,8 @@ export interface WorldObject {
   maxHp: number;
   scale: number;
   rot: number;
+  /** Tree variant (catalog name), trees only. */
+  variant?: string;
   /** Instance index in the chunk's instanced mesh (-1 if standalone). */
   inst: number;
   /** Instanced meshes that must be zeroed to hide this object. */
@@ -84,27 +86,19 @@ const OBJ_RADIUS: Record<ObjType, number> = {
   barrel: 0.55, crate: 0.65, milcrate: 0.65, ammo: 0.5,
 };
 
-const PROP_MODEL: Partial<Record<ObjType, ModelName>> = {
-  stone: 'rock_09',
-  metal: 'stone_01',
-  sulfur: 'stone_01',
-  boulder: 'boulder_01',
-  stump: 'tree_stump_01',
-  hemp: 'nettle_plant',
-  bush: 'shrub_02',
-  barrel: 'Barrel_01',
-  crate: 'wooden_crate_01',
-  milcrate: 'old_military_crate',
-  ammo: 'ammo_box',
+const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
+  stone: 'rock_1',
+  metal: 'rock_2',
+  sulfur: 'rock_3',
+  boulder: 'rock_6',
+  stump: 'treestump',
+  hemp: 'plant_2',
+  bush: 'bushberries_1',
+  barrel: 'barrel',
+  crate: 'box',
+  milcrate: 'box-large',
+  ammo: 'ammo_box_sk',
 };
-
-function firstMesh(o: THREE.Object3D): THREE.Mesh | null {
-  let found: THREE.Mesh | null = null;
-  o.traverse((c) => {
-    if (!found && c instanceof THREE.Mesh) found = c as THREE.Mesh;
-  });
-  return found;
-}
 
 export class World {
   readonly seed: number;
@@ -122,7 +116,6 @@ export class World {
   // shared materials
   private barkMat: THREE.MeshStandardMaterial;
   private leafMat: THREE.MeshStandardMaterial;
-  private pineLeafMat: THREE.MeshStandardMaterial;
   private propMats = new Map<string, THREE.Material>();
   private propGeos = new Map<string, THREE.BufferGeometry>();
 
@@ -141,16 +134,12 @@ export class World {
     // leafy green; the raw source reads as brown moss).
     const leaf = assets.leafTexture;
     this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0xd8e8a8, roughness: 0.95, emissive: 0x2a4418, emissiveIntensity: 0.4 });
-    this.pineLeafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0x8fb56e, roughness: 0.95, emissive: 0x182a12, emissiveIntensity: 0.4 });
 
-    // Prop geometry/materials (single-mesh Poly Haven models).
+    // Prop geometry/materials from the GLB catalog.
     for (const name of new Set(Object.values(PROP_MODEL))) {
-      const group = assets.model(name);
-      const mesh = firstMesh(group);
-      if (!mesh) continue;
-      this.propGeos.set(name, mesh.geometry);
-      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-      this.propMats.set(name, mat);
+      const gm = assets.glb(name);
+      this.propGeos.set(name, gm.geo);
+      this.propMats.set(name, gm.mat);
     }
 
     scene.add(this.placedGroup);
@@ -201,14 +190,14 @@ export class World {
     const objects = this.generateObjects(cx, cz);
     for (const o of objects) c.objects.set(o.id, o);
 
-    // Trees: instanced trunk + canopies (shared index space).
+    // Trees: instanced GLB variants (one InstancedMesh per variant).
     const treeObjs = objects.filter((o) => o.type === 'tree_oak' || o.type === 'tree_pine');
     const trees = treeObjs.map((o) => ({
       x: o.x, y: o.y, z: o.z,
-      type: (o.type === 'tree_pine' ? 'pine' : 'oak') as 'oak' | 'pine',
+      variant: o.variant ?? 'commontree_1',
       scale: o.scale, rot: o.rot,
     }));
-    const treeData = buildTreeInstances(trees, this.barkMat, this.leafMat, this.pineLeafMat);
+    const treeData = buildTreeInstances(trees, this.terrainAssets!.glbs);
     for (const m of treeData.meshes) c.group.add(m);
     treeObjs.forEach((o, i) => {
       o.hide = treeData.hide(i);
@@ -334,7 +323,7 @@ export class World {
     const objs: WorldObject[] = [];
     const seed = this.seed;
 
-    const push = (type: ObjType, x: number, y: number, z: number, scale: number, rot: number): void => {
+    const push = (type: ObjType, x: number, y: number, z: number, scale: number, rot: number, variant?: string): void => {
       const id = `${cx}:${cz}:${type}:${Math.round(x)}:${Math.round(z)}`;
       const hp = this.objHp[id];
       if (hp !== undefined && hp <= 0) return; // depleted (saved)
@@ -344,6 +333,7 @@ export class World {
         hp: hp !== undefined ? hp : OBJ_HP[type],
         maxHp: OBJ_HP[type],
         scale, rot, inst: -1,
+        variant,
       });
     };
 
@@ -366,7 +356,12 @@ export class World {
         if (r < treeP && slope < 0.8) {
           const pineP = biome === 'snow' ? 0.85 : 0.35;
           const type: ObjType = hash2(wx, wz, seed ^ 0x77) < pineP ? 'tree_pine' : 'tree_oak';
-          push(type, wx, h, wz, 0.85 + 0.4 * hash2(wx, wz, seed ^ 0x31), hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2);
+          const vr = hash2(wx, wz, seed ^ 0x44);
+          let variant: string;
+          if (type === 'tree_pine') variant = `pinetree_${1 + Math.floor(vr * 5)}`;
+          else if ((biome === 'grass' || biome === 'forest') && vr > 0.8) variant = `birchtree_${1 + Math.floor(hash2(wx, wz, seed ^ 0x45) * 5)}`;
+          else variant = `commontree_${1 + Math.floor(vr * 5)}`;
+          push(type, wx, h, wz, 0.85 + 0.4 * hash2(wx, wz, seed ^ 0x31), hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2, variant);
           continue;
         }
 
@@ -420,9 +415,9 @@ export class World {
     return objs;
   }
 
-  private generateGrass(cx: number, cz: number): [ModelName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
+  private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
     const seed = this.seed;
-    const out: [ModelName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
+    const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
     const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
@@ -458,9 +453,9 @@ export class World {
         }
       }
     }
-    if (g1.length) out.push(['grass_medium_01', g1]);
-    if (g2.length) out.push(['grass_bermuda_01', g2]);
-    if (fern.length) out.push(['fern_02', fern]);
+    if (g1.length) out.push(['grass', g1]);
+    if (g2.length) out.push(['grass_2', g2]);
+    if (fern.length) out.push(['plant_1', fern]);
     return out;
   }
 
@@ -529,7 +524,7 @@ export class World {
       if (child.userData.placedId === id) {
         this.placedGroup.remove(child);
         child.traverse((o) => {
-          if (o instanceof THREE.Mesh) {
+          if (o instanceof THREE.Mesh && !o.geometry.userData.shared) {
             o.geometry.dispose();
           }
         });
@@ -566,30 +561,18 @@ export class World {
         box(0.9, 1.8, 0.12, wood, 0.9);
         break;
       case 'campfire': {
-        for (let i = 0; i < 6; i++) {
-          const a = (i / 6) * Math.PI * 2;
-          const s = new THREE.Mesh(new THREE.DodecahedronGeometry(0.09), rock);
-          s.position.set(Math.cos(a) * 0.32, 0.05, Math.sin(a) * 0.32);
-          g.add(s);
-        }
-        const logMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.9 });
-        for (let i = 0; i < 3; i++) {
-          const log = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.5), logMat);
-          log.rotation.z = Math.PI / 2;
-          log.rotation.y = (i / 3) * Math.PI;
-          log.position.y = 0.12;
-          g.add(log);
-        }
+        const pit = this.terrainAssets!.glb('campfire-pit');
+        g.add(new THREE.Mesh(pit.geo, pit.mat));
         const flame = new THREE.Mesh(
           new THREE.ConeGeometry(0.12, 0.3, 6),
           new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 }),
         );
-        flame.position.y = 0.3;
+        flame.position.y = 0.35;
         flame.name = 'flame';
         flame.visible = (p.extra?.lit ?? 0) > 0;
         g.add(flame);
         const light = new THREE.PointLight(0xff9030, (p.extra?.lit ?? 0) > 0 ? 6 : 0, 14, 1.6);
-        light.position.y = 0.5;
+        light.position.y = 0.55;
         light.name = 'light';
         g.add(light);
         break;
@@ -597,14 +580,14 @@ export class World {
       case 'workbench1':
       case 'workbench2':
       case 'workbench3': {
-        box(0.9, 0.8, 0.9, planks, 0.4);
-        box(1.0, 0.08, 1.0, wood, 0.84);
+        const wb = this.terrainAssets!.glb('workbench');
+        g.add(new THREE.Mesh(wb.geo, wb.mat));
         const lvl = parseInt(p.type.slice(-1), 10);
         const tag = new THREE.Mesh(
           new THREE.BoxGeometry(0.3, 0.2, 0.05),
           new THREE.MeshStandardMaterial({ color: lvl === 1 ? 0x8899aa : lvl === 2 ? 0xaa8844 : 0x994444 }),
         );
-        tag.position.set(0, 0.55, 0.47);
+        tag.position.set(0, 1.05, 0.42);
         g.add(tag);
         break;
       }
@@ -688,11 +671,11 @@ export class World {
       hp: OBJ_HP.tree_oak, maxHp: OBJ_HP.tree_oak,
       scale: 1, rot: 0, inst: -1,
     };
-    // Standalone tree mesh.
+    // Standalone tree mesh (GLB variant, instanced for the hide contract).
     const group = new THREE.Group();
     const geos = buildTreeInstances(
-      [{ x, y, z, type: 'oak', scale: 1, rot: 0 }],
-      this.barkMat, this.leafMat, this.pineLeafMat,
+      [{ x, y, z, variant: 'commontree_1', scale: 1, rot: 0 }],
+      this.terrainAssets!.glbs,
     );
     for (const m of geos.meshes) group.add(m);
     this.addExtraObject(obj, group);
@@ -882,8 +865,8 @@ export class World {
       };
       const group = new THREE.Group();
       const geos = buildTreeInstances(
-        [{ x: e.x, y: e.y, z: e.z, type: 'oak', scale: e.scale, rot: e.rot }],
-        this.barkMat, this.leafMat, this.pineLeafMat,
+        [{ x: e.x, y: e.y, z: e.z, variant: 'commontree_1', scale: e.scale, rot: e.rot }],
+        this.terrainAssets!.glbs,
       );
       for (const m of geos.meshes) group.add(m);
       this.addExtraObject(obj, group);

@@ -4,16 +4,28 @@ import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
 
 /**
- * Rust-style HUD: survival bars, hotbar, crosshair with harvest
- * progress, toasts and a target readout.
+ * Rust-style HUD:
+ *  - horizontal compass across the top (BR/Skyrim scrolling degree tape)
+ *  - 6-slot vertical hotbar along the left edge
+ *  - character info (HP + vitals) in the bottom-right corner
+ *  - toasts originating from the bottom-left, stacked and gracefully dismissed
+ *  - crosshair with a harvest progress ring, plus a target readout
  */
 export class Hud {
-  private bars: Record<string, HTMLElement> = {};
+  private static readonly HOTBAR = 6;
+  private static readonly PX_PER_DEG = 5;
+  private static readonly MAX_TOASTS = 6;
+  private static readonly TOAST_MS = 2600;
+
   private slots: HTMLElement[] = [];
   private stats: HTMLElement;
   private toasts: HTMLElement;
   private target: HTMLElement;
   private ring: HTMLElement;
+  private compassTape: HTMLElement;
+  private hpVal: HTMLElement;
+  private hpEl: HTMLElement;
+  private bars: Record<string, HTMLElement> = {};
   private fps = 60;
   private toastTimers: number[] = [];
 
@@ -22,22 +34,54 @@ export class Hud {
     this.toasts = document.getElementById('toasts')!;
     this.target = document.getElementById('target')!;
     this.ring = document.getElementById('ch-ring')!;
+    this.compassTape = document.getElementById('compass-tape')!;
+    this.hpVal = document.getElementById('ci-hp-val')!;
+    this.hpEl = document.getElementById('ci-hp')!;
+
     const hotbar = document.getElementById('hotbar')!;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < Hud.HOTBAR; i++) {
       const el = document.createElement('div');
       el.className = 'slot';
       el.innerHTML = `<span class="icon"></span><span class="count"></span>`;
       hotbar.appendChild(el);
       this.slots.push(el);
     }
-    for (const id of ['health', 'hunger', 'thirst', 'temp', 'stamina']) {
-      const row = document.createElement('div');
-      row.className = 'bar';
-      row.title = id;
-      row.innerHTML = `<div class="bar-fill" id="bar-${id}"></div>`;
-      document.getElementById('bars')!.appendChild(row);
-      this.bars[id] = document.getElementById(`bar-${id}`)!;
+
+    for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
+      const row = document.getElementById(`ci-${id}`)!;
+      this.bars[id] = row.querySelector('.bar-fill')!;
     }
+
+    this.buildCompass();
+  }
+
+  /**
+   * Build the compass tape: minor ticks every 15°, mid every 45°, major
+   * (cardinal) every 90°, with N/NE/E/... labels every 45°. Three full
+   * rotations are laid out so the visible window is always covered while
+   * the tape scrolls.
+   */
+  private buildCompass(): void {
+    const p = Hud.PX_PER_DEG;
+    const rotations = 3;
+    this.compassTape.style.width = `${rotations * 360 * p}px`;
+    const labels = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const parts: string[] = [];
+    for (let rot = 0; rot < rotations; rot++) {
+      for (let d = 0; d < 360; d += 15) {
+        const x = (d + rot * 360) * p;
+        const cardinal = d % 90 === 0;
+        const major = d % 45 === 0;
+        const cls = cardinal ? 'c-tick maj' : major ? 'c-tick mid' : 'c-tick';
+        parts.push(`<div class="${cls}" style="left:${x}px"></div>`);
+        if (major) {
+          const label = labels[(d / 45) % 8];
+          const lcls = cardinal ? 'c-label card' : 'c-label';
+          parts.push(`<div class="${lcls}" style="left:${x}px">${label}</div>`);
+        }
+      }
+    }
+    this.compassTape.innerHTML = parts.join('');
   }
 
   setSelected(i: number): void {
@@ -45,7 +89,7 @@ export class Hud {
   }
 
   renderHotbar(inv: Inventory): void {
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < Hud.HOTBAR; i++) {
       const id = inv.slots[i];
       const el = this.slots[i];
       const icon = el.querySelector('.icon')!;
@@ -61,20 +105,38 @@ export class Hud {
     this.setSelected(inv.selected);
   }
 
-  toast(text: string): void {
+  toast(text: string, kind?: 'damage' | 'item' | 'good'): void {
     const el = document.createElement('div');
-    el.className = 'toast';
+    el.className = `toast in${kind ? ' ' + kind : ''}`;
     el.textContent = text;
     this.toasts.appendChild(el);
-    while (this.toasts.children.length > 5) this.toasts.firstChild?.remove();
-    const t = window.setTimeout(() => el.remove(), 2600);
+
+    // Cap the stack: gracefully dismiss the oldest (topmost) live toasts.
+    const live = this.liveToasts();
+    for (let i = 0; i + Hud.MAX_TOASTS < live.length; i++) this.dismiss(live[i]);
+
+    const t = window.setTimeout(() => this.dismiss(el), Hud.TOAST_MS);
     this.toastTimers.push(t);
-    if (this.toastTimers.length > 12) this.toastTimers.shift();
+    if (this.toastTimers.length > 24) this.toastTimers.shift();
+  }
+
+  private liveToasts(): HTMLElement[] {
+    return Array.from(this.toasts.children).filter(
+      (c) => !c.classList.contains('out'),
+    ) as HTMLElement[];
+  }
+
+  private dismiss(el: HTMLElement): void {
+    if (!el.parentNode || el.classList.contains('out')) return;
+    el.classList.remove('in');
+    el.classList.add('out');
+    window.setTimeout(() => el.remove(), 400);
   }
 
   update(
     dt: number,
     pos: { x: number; z: number },
+    yaw: number,
     timeOfDay: number,
     seed: number,
     stats: Stats,
@@ -93,14 +155,23 @@ export class Hud {
       `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}   ` +
       `seed ${seed}`;
 
+    // Compass: heading in degrees, clockwise from north. yaw=0 faces -Z (north);
+    // turning right decreases yaw, so heading = -yaw (normalized).
+    const heading = (((-yaw * 180) / Math.PI) % 360 + 360) % 360;
+    const p = Hud.PX_PER_DEG;
+    const center = (heading + 360) * p;
+    this.compassTape.style.transform = `translateX(${260 - center}px)`;
+
+    // Character info (bottom-right).
+    this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));
+    this.hpEl.classList.toggle('low', stats.health < 30);
     const set = (id: string, v: number, max: number): void => {
       this.bars[id].style.width = `${Math.max(0, Math.min(100, (v / max) * 100))}%`;
     };
-    set('health', stats.health, 100);
+    set('stamina', stats.stamina, 100);
     set('hunger', stats.hunger, 100);
     set('thirst', stats.thirst, 100);
     set('temp', stats.temp, 50);
-    set('stamina', stats.stamina, 100);
     // Temperature bar shifts blue (cold) -> white (comfortable) -> red (hot).
     this.bars.temp.style.background = tempColor(stats.temp);
 

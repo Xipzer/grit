@@ -41,28 +41,32 @@
         font-variant-numeric: tabular-nums;
       }
 
-      /* Survival bars (bottom-left, minimal Rust style: thin bars, no labels). */
-      #bars {
-        position: absolute; left: 14px; bottom: 88px;
-        display: flex; flex-direction: column; gap: 4px;
+      /* Compass (top-center, BR/Skyrim style: scrolling degree tape). */
+      #compass {
+        position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+        width: 520px; height: 34px; overflow: hidden;
+        background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.38) 10%, rgba(0, 0, 0, 0.38) 90%, transparent);
       }
-      .bar {
-        width: 150px; height: 8px;
-        background: rgba(0, 0, 0, 0.45);
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-        overflow: hidden;
+      #compass-tape { position: absolute; top: 0; left: 0; height: 100%; will-change: transform; }
+      .c-tick { position: absolute; bottom: 8px; width: 1px; background: rgba(255, 255, 255, 0.35); }
+      .c-tick.mid { height: 10px; background: rgba(255, 255, 255, 0.55); }
+      .c-tick.maj { height: 14px; width: 2px; background: rgba(255, 255, 255, 0.9); }
+      .c-label {
+        position: absolute; top: 2px; transform: translateX(-50%);
+        font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+        color: rgba(255, 255, 255, 0.65); text-shadow: 0 1px 2px #000;
       }
-      .bar-fill { height: 100%; width: 100%; transition: width 0.25s linear; }
-      #bar-health { background: #b8382c; }
-      #bar-hunger { background: #c98a3d; }
-      #bar-thirst { background: #3d7fb8; }
-      #bar-stamina { background: #6f9e58; }
-      /* #bar-temp color is set in JS (blue cold -> white -> red hot). */
+      .c-label.card { color: #fff; font-size: 12px; }
+      #compass-needle {
+        position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+        width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent;
+        border-top: 5px solid #e8a33d;
+      }
 
-      /* Hotbar (bottom-center, Rust quickbar: no key numbers). */
+      /* Hotbar (left edge, vertical, 6 slots). */
       #hotbar {
-        position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-        display: flex; gap: 3px;
+        position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+        display: flex; flex-direction: column; gap: 4px;
       }
       .slot {
         position: relative; width: 48px; height: 48px;
@@ -78,6 +82,32 @@
         color: #fff; text-shadow: 0 1px 2px #000;
       }
 
+      /* Character info (bottom-right, Rust style: HP number + vitals bars). */
+      #charinfo {
+        position: absolute; right: 16px; bottom: 14px;
+        display: flex; flex-direction: column; align-items: flex-end; gap: 5px;
+      }
+      #ci-hp {
+        display: flex; align-items: baseline; gap: 7px;
+        font-size: 24px; font-weight: 700; line-height: 1;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); font-variant-numeric: tabular-nums;
+      }
+      #ci-hp .ci-heart { font-size: 15px; color: #c0392b; }
+      #ci-hp.low { color: #e06050; }
+      .ci-row { display: flex; align-items: center; gap: 6px; }
+      .ci-ico { font-size: 10px; width: 13px; text-align: center; opacity: 0.85; filter: grayscale(0.2); }
+      .ci-bar {
+        width: 150px; height: 6px;
+        background: rgba(0, 0, 0, 0.5);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+        overflow: hidden;
+      }
+      .bar-fill { height: 100%; width: 100%; transition: width 0.25s linear; }
+      #ci-stamina .bar-fill { background: #6f9e58; }
+      #ci-hunger .bar-fill { background: #c98a3d; }
+      #ci-thirst .bar-fill { background: #3d7fb8; }
+      /* #ci-temp fill color is set in JS (blue cold -> white -> red hot). */
+
       /* Target readout under the crosshair. */
       #target {
         position: absolute; left: 50%; top: calc(50% + 44px); transform: translateX(-50%);
@@ -88,18 +118,25 @@
         font-variant-numeric: tabular-nums;
       }
 
-      /* Toasts (above the hotbar, dark pills). */
+      /* Toasts (bottom-left, stack upward, capped, graceful dismissal). */
       #toasts {
-        position: absolute; bottom: 76px; left: 50%; transform: translateX(-50%);
-        display: flex; flex-direction: column; align-items: center; gap: 4px;
+        position: absolute; left: 16px; bottom: 16px;
+        display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+        max-width: 340px;
       }
       .toast {
-        background: rgba(0, 0, 0, 0.55); padding: 3px 14px; border-radius: 2px;
+        background: rgba(0, 0, 0, 0.58); border-left: 2px solid rgba(255, 255, 255, 0.5);
+        padding: 4px 14px; border-radius: 2px;
         font-size: 13px; font-weight: 600; letter-spacing: 0.03em; color: #fff;
-        animation: toast-in 0.15s ease-out;
         text-shadow: 0 1px 2px #000;
+        transition: opacity 0.35s ease, transform 0.35s ease;
       }
-      @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+      .toast.in { animation: toast-in 0.15s ease-out; }
+      .toast.out { opacity: 0; transform: translateX(-14px); }
+      .toast.damage { border-left-color: #e06050; color: #ffb0a8; }
+      .toast.item { border-left-color: #e8a33d; color: #ffd9a0; }
+      .toast.good { border-left-color: #6f9e58; }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
       /* ------------------------------------------------------------ menus */
       .menu {
@@ -192,7 +229,7 @@
 
     <div id="hud">
       <div id="stats"></div>
-      <div id="bars"></div>
+      <div id="compass"><div id="compass-tape"></div><div id="compass-needle"></div></div>
       <div id="crosshair">
         <div id="ch-ring"></div>
         <div class="ch-line ch-t"></div>
@@ -203,6 +240,13 @@
       </div>
       <div id="target"></div>
       <div id="hotbar"></div>
+      <div id="charinfo">
+        <div id="ci-hp"><span class="ci-heart">&#9829;</span><span id="ci-hp-val">100</span></div>
+        <div class="ci-row" id="ci-stamina"><span class="ci-ico">&#9889;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-hunger"><span class="ci-ico">&#127830;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-thirst"><span class="ci-ico">&#128167;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+        <div class="ci-row" id="ci-temp"><span class="ci-ico">&#127777;</span><div class="ci-bar"><div class="bar-fill"></div></div></div>
+      </div>
       <div id="toasts"></div>
     </div>
 
@@ -223,7 +267,7 @@
         <div class="controls">
           <b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Space</b> jump / swim up<br>
           <b>Left click</b> hold to harvest · <b>Right click</b> place / relight campfire<br>
-          <b>1-8</b> / wheel — hotbar · <b>E</b> eat · <b>R</b> drink (in water)<br>
+          <b>1-6</b> / wheel — hotbar · <b>E</b> eat · <b>R</b> drink (in water)<br>
           <b>Q</b> crafting · <b>Tab</b> inventory · <b>F</b> fly
         </div>
       </div>

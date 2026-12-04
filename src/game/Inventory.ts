@@ -1,12 +1,12 @@
 import { ITEMS } from './items';
 
 /**
- * 24-slot inventory: 8 hotbar + 16 backpack.
+ * 24-slot inventory: 6 hotbar + 18 backpack.
  * Slots hold an item id; counts are parallel.
  */
 export class Inventory {
   readonly size = 24;
-  readonly hotbar = 8;
+  readonly hotbar = 6;
   slots: (string | null)[] = new Array(this.size).fill(null);
   counts: number[] = new Array(this.size).fill(0);
   selected = 0;

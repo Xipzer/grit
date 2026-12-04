@@ -10,6 +10,7 @@ import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
+import { setGunProtos } from './Tools';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
@@ -190,6 +191,16 @@ export class Game {
       onCraft: (r) => this.craft(r),
     });
 
+    // First-person gun prototypes (realistic GLBs from the catalog).
+    const guns: Record<string, THREE.Object3D> = {};
+    for (const n of ['pistol', 'rifle', 'sniper', 'shotgun'] as const) {
+      const gm = assets.glb(n);
+      const m = new THREE.Mesh(gm.geo, gm.mat);
+      m.castShadow = true;
+      guns[n] = m;
+    }
+    setGunProtos(guns);
+
     this.character = new Character(gender);
     this.camera.add(this.character.group);
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
@@ -248,7 +259,7 @@ export class Game {
       if (e.code === 'KeyF') this.player.flying = !this.player.flying;
       if (e.code === 'KeyE') this.interact.eat();
       if (e.code === 'KeyR') this.interact.drink();
-      const m = /^Digit([1-8])$/.exec(e.code);
+      const m = /^Digit([1-6])$/.exec(e.code);
       if (m) {
         this.inventory.setSelected(parseInt(m[1], 10) - 1);
         this.hud.renderHotbar(this.inventory);
@@ -324,6 +335,11 @@ export class Game {
       this.player.update(dt, this.input, this.survival.stats.stamina);
       this.interact.update(dt);
       if (this.input.consumePlace()) this.interact.place();
+      const wheel = this.input.consumeWheel();
+      if (wheel !== 0) {
+        const n = this.inventory.hotbar;
+        this.inventory.setSelected((((this.inventory.selected + wheel) % n) + n) % n);
+      }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
       this.character.update(dt, moving, this.interact.harvesting);
 
@@ -362,6 +378,7 @@ export class Game {
     this.hud.update(
       dt,
       this.player.pos,
+      this.player.yaw,
       this.timeOfDay,
       this.seed,
       this.survival.stats,

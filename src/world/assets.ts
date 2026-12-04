@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
  * Loads the CC0 asset set from public/assets:
  *  - 11 terrain texture pairs (diffuse) packed into one runtime atlas,
  *    with per-cell average tints (used to hide atlas seams);
- *  - 13 glTF prop models, normalized so their base sits at y=0.
+ *  - a curated GLB model catalog (Quaternius nature, Kenney Survival Kit
+ *    originals, skywolf props, realistic firearms), each merged into a
+ *    single normalized geometry ready for InstancedMesh or direct use.
  */
 
 export type TerrainTex =
@@ -18,12 +21,84 @@ export const TERRAIN_TEX: TerrainTex[] = [
   'leaves', 'planks', 'raw_wood',
 ];
 
-export const MODEL_NAMES = [
-  'rock_09', 'stone_01', 'boulder_01', 'Barrel_01', 'wooden_crate_01',
-  'old_military_crate', 'ammo_box', 'grass_medium_01', 'grass_bermuda_01',
-  'shrub_02', 'nettle_plant', 'fern_02', 'tree_stump_01',
+/**
+ * Curated GLB catalog (all CC0). Names are the file names under
+ * public/assets/models/ unless mapped to a subfolder below.
+ */
+export const GLB_NAMES = [
+  // Quaternius Ultimate Nature — real-world scale, flat-color PBR.
+  'commontree_1', 'commontree_2', 'commontree_3', 'commontree_4', 'commontree_5',
+  'pinetree_1', 'pinetree_2', 'pinetree_3', 'pinetree_4', 'pinetree_5',
+  'birchtree_1', 'birchtree_2', 'birchtree_3', 'birchtree_4', 'birchtree_5',
+  'willow_1', 'willow_2', 'willow_3', 'willow_4', 'willow_5',
+  'rock_1', 'rock_2', 'rock_3', 'rock_4', 'rock_5', 'rock_6', 'rock_7',
+  'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
+  'bushberries_1', 'bushberries_2',
+  'grass', 'grass_2', 'grass_short',
+  'treestump', 'treestump_moss',
+  'plant_1', 'plant_2', 'plant_3', 'flowers',
+  // Kenney Survival Kit originals — small units, shared colormap atlas.
+  'barrel', 'box', 'box-large', 'tent', 'fence', 'campfire-pit', 'workbench',
+  'tool-axe', 'tool-axe-upgraded', 'tool-pickaxe', 'tool-pickaxe-upgraded',
+  'tool-hammer', 'tool-hammer-upgraded', 'tool-shovel', 'tool-shovel-upgraded',
+  // skywolf CC0 props — wildly inconsistent source scale.
+  'ammo_box_sk', 'combat_knife',
+  // Realistic firearms (CC0 Guns & Explosives pack), real-world scale.
+  'pistol', 'rifle', 'sniper', 'shotgun',
 ] as const;
-export type ModelName = (typeof MODEL_NAMES)[number];
+export type GlbName = (typeof GLB_NAMES)[number];
+
+/** File path relative to assets/models/. Kenney originals live in a
+ *  subfolder so their `Textures/colormap.png` reference resolves. */
+const GLB_PATH: Partial<Record<GlbName, string>> = {
+  barrel: 'kenney/barrel.glb',
+  box: 'kenney/box.glb',
+  'box-large': 'kenney/box-large.glb',
+  tent: 'kenney/tent.glb',
+  fence: 'kenney/fence.glb',
+  'campfire-pit': 'kenney/campfire-pit.glb',
+  workbench: 'kenney/workbench.glb',
+  'tool-axe': 'kenney/tool-axe.glb',
+  'tool-axe-upgraded': 'kenney/tool-axe-upgraded.glb',
+  'tool-pickaxe': 'kenney/tool-pickaxe.glb',
+  'tool-pickaxe-upgraded': 'kenney/tool-pickaxe-upgraded.glb',
+  'tool-hammer': 'kenney/tool-hammer.glb',
+  'tool-hammer-upgraded': 'kenney/tool-hammer-upgraded.glb',
+  'tool-shovel': 'kenney/tool-shovel.glb',
+  'tool-shovel-upgraded': 'kenney/tool-shovel-upgraded.glb',
+};
+
+/** World scale baked into each model's geometry (source units vary). */
+const GLB_SCALE: Partial<Record<GlbName, number>> = {
+  barrel: 2.6, box: 2.0, 'box-large': 2.0, tent: 3.9, fence: 3.5,
+  'campfire-pit': 2.5, workbench: 3.1,
+  'tool-axe': 2.2, 'tool-axe-upgraded': 2.2,
+  'tool-pickaxe': 2.2, 'tool-pickaxe-upgraded': 2.2,
+  'tool-hammer': 2.2, 'tool-hammer-upgraded': 2.2,
+  'tool-shovel': 2.2, 'tool-shovel-upgraded': 2.2,
+  ammo_box_sk: 2.0,
+  combat_knife: 0.0214,
+  grass: 0.5, grass_2: 0.5, grass_short: 1.0,
+  bushberries_1: 0.75, bushberries_2: 0.75,
+  treestump: 0.8, treestump_moss: 0.8,
+};
+
+const GUNS: ReadonlySet<string> = new Set(['pistol', 'rifle', 'sniper', 'shotgun']);
+const KENNEY: ReadonlySet<string> = new Set(Object.keys(GLB_PATH));
+const isTree = (n: string): boolean =>
+  /^(commontree|pinetree|birchtree|willow)_/.test(n);
+
+export interface GlbModel {
+  /** Merged, normalized geometry: base at y=0, centered on x/z.
+   *  Guns are the exception — origin at the rear-bottom of the grip,
+   *  barrel pointing -z. */
+  geo: THREE.BufferGeometry;
+  mat: THREE.Material;
+  /** True when the material carries a texture (material color is ignored). */
+  textured: boolean;
+  /** World size after normalization. */
+  size: { x: number; y: number; z: number };
+}
 
 export interface Assets {
   atlas: THREE.CanvasTexture;
@@ -37,8 +112,9 @@ export interface Assets {
   cell(t: TerrainTex): { u: number; v: number; w: number; h: number };
   /** Average color of a texture cell (for vertex tinting). */
   tint(t: TerrainTex): number;
-  /** A loaded prop model (a fresh clone-safe prototype Group). */
-  model(name: ModelName): THREE.Group;
+  /** The loaded GLB catalog. */
+  glbs: Record<GlbName, GlbModel>;
+  glb(name: GlbName): GlbModel;
 }
 
 const COLS = 4;
@@ -72,7 +148,7 @@ function averageColor(img: HTMLImageElement): number {
 }
 
 export async function loadAssets(onProgress: (done: number, total: number) => void): Promise<Assets> {
-  const total = TERRAIN_TEX.length + MODEL_NAMES.length;
+  const total = TERRAIN_TEX.length + GLB_NAMES.length;
   let done = 0;
   const tick = () => onProgress(++done, total);
 
@@ -179,23 +255,21 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
     };
   };
 
-  // ---- prop models ----
+  // ---- GLB model catalog ----
   const loader = new GLTFLoader();
-  const models: Partial<Record<ModelName, THREE.Group>> = {};
+  const flatMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.95, metalness: 0,
+  });
+  const kenneyTex = new THREE.TextureLoader().load('assets/models/kenney/Textures/colormap.png');
+  kenneyTex.colorSpace = THREE.SRGBColorSpace;
+  const kenneyMat = new THREE.MeshStandardMaterial({ map: kenneyTex, roughness: 0.9 });
+
+  const glbs = {} as Record<GlbName, GlbModel>;
   await Promise.all(
-    MODEL_NAMES.map(async (name) => {
-      const gltf = await new Promise<THREE.Group>((resolve, reject) => {
-        loader.load(`assets/models/${name}/${name}_1k.gltf`, (g) => resolve(g.scene), undefined, (e) => reject(e as Error));
-      });
-      // Normalize: base of the model at y=0, centered on x/z.
-      const box = new THREE.Box3().setFromObject(gltf);
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      gltf.position.set(-center.x, -box.min.y, -center.z);
-      const group = new THREE.Group();
-      group.add(gltf);
-      group.userData.size = { x: size.x, y: size.y, z: size.z };
-      models[name] = group;
+    GLB_NAMES.map(async (name) => {
+      const path = GLB_PATH[name] ?? `${name}.glb`;
+      const scene = (await loader.loadAsync(`assets/models/${path}`)).scene;
+      glbs[name] = processGlb(name, scene, flatMat, kenneyMat);
       tick();
     }),
   );
@@ -205,6 +279,98 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
     leafTexture,
     cell,
     tint: (t) => tints[t] ?? 0xffffff,
-    model: (name) => models[name]!,
+    glbs,
+    glb: (name) => glbs[name],
+  };
+}
+
+/**
+ * Merge a loaded GLB scene into one normalized, instancing-ready model.
+ * Untextured sources get their material colors baked into vertex colors
+ * (one shared material for the whole catalog); textured sources keep
+ * their UVs and a texture material.
+ */
+function processGlb(
+  name: GlbName,
+  scene: THREE.Group,
+  flatMat: THREE.Material,
+  kenneyMat: THREE.Material,
+): GlbModel {
+  scene.updateMatrixWorld(true);
+  const meshes: THREE.Mesh[] = [];
+  scene.traverse((o) => {
+    if (o instanceof THREE.Mesh) meshes.push(o);
+  });
+
+  const matOf = (m: THREE.Mesh): THREE.MeshStandardMaterial =>
+    (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+  const textured = meshes.some((m) => matOf(m).map != null);
+
+  const parts: THREE.BufferGeometry[] = [];
+  for (const m of meshes) {
+    const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    geo.applyMatrix4(m.matrixWorld);
+    const count = geo.getAttribute('position').count;
+    if (!geo.hasAttribute('uv')) {
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    if (!geo.hasAttribute('color')) {
+      const c = new THREE.Color();
+      if (!textured) c.copy(matOf(m).color);
+      const arr = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        arr[i * 3] = c.r;
+        arr[i * 3 + 1] = c.g;
+        arr[i * 3 + 2] = c.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    }
+    parts.push(geo);
+  }
+
+  const merged = mergeGeometries(parts)!;
+  for (const p of parts) p.dispose();
+
+  const s = GLB_SCALE[name] ?? 1;
+  if (s !== 1) merged.scale(s, s, s);
+  merged.computeBoundingBox();
+  const bb = merged.boundingBox!;
+  if (GUNS.has(name)) {
+    // Rear-bottom of the grip at the origin, barrel along -z.
+    merged.translate(0, -bb.min.y, -bb.max.z);
+  } else {
+    merged.translate(
+      -(bb.min.x + bb.max.x) / 2,
+      -bb.min.y,
+      -(bb.min.z + bb.max.z) / 2,
+    );
+  }
+
+  // Tree canopies: lift the muted baked leaf colors toward the world's
+  // leaf green so crowns read bright and cohesive.
+  if (isTree(name)) {
+    const p = merged.getAttribute('color') as THREE.BufferAttribute;
+    const target = new THREE.Color(0x4f9a2e);
+    const c = new THREE.Color();
+    for (let i = 0; i < p.count; i++) {
+      c.setRGB(p.getX(i), p.getY(i), p.getZ(i));
+      if (c.g > c.r * 0.85 && c.g > c.b * 1.05) {
+        c.lerp(target, 0.55).multiplyScalar(1.15);
+        p.setXYZ(i, c.r, c.g, c.b);
+      }
+    }
+  }
+
+  let mat: THREE.Material;
+  if (textured) mat = KENNEY.has(name) ? kenneyMat : matOf(meshes[0]);
+  else mat = flatMat;
+
+  const size = bb.getSize(new THREE.Vector3());
+  merged.userData.shared = true;
+  return {
+    geo: merged,
+    mat,
+    textured,
+    size: { x: size.x, y: size.y, z: size.z },
   };
 }
