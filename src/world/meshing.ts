@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, biomeAt, forestNoise, Biome } from './terrain';
+import { CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse, biomeAt, forestNoise, Biome } from './terrain';
 import { hash2 } from './noise';
 import { Assets, TerrainTex } from './assets';
 
@@ -18,8 +18,9 @@ const BIOME_TEX: Record<Biome, TerrainTex> = {
   rock: 'rock_terrain',
 };
 
-const TILE = 8; // meters per texture repeat
-const INSET = 0.02; // UV inset into the atlas cell (bleed guard)
+const TILE = 24; // meters per texture repeat (wider = less visible tiling)
+const INSET = 0.004; // UV inset into the atlas cell (bleed guard; keep tiny
+// or the per-tile shrinkage reads as grid lines)
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -61,8 +62,11 @@ export function buildTerrainGeometry(
       const biome = biomeAt(wx, wz, seed);
       const base: TerrainTex = BIOME_TEX[biome];
 
-      const slope = Math.hypot(nrm.x, nrm.z); // 0 flat -> ~1 vertical
-      const rockBlend = smoothstep(0.55, 0.85, slope);
+      // Rock override from the COARSE slope: fine ripples must not
+      // mottle the hillside with grey. The mesh normal (nrm) still uses
+      // the fine slope for correct lighting.
+      const coarseSlope = terrainSlopeCoarse(wx, wz, seed);
+      const rockBlend = smoothstep(0.8, 1.05, coarseSlope);
       const sandBlend = smoothstep(WATER_LEVEL + 1.5, WATER_LEVEL - 0.5, h);
       const snowBlend = smoothstep(34, 38, h);
       const dirtNoise = hash2(Math.floor(wx), Math.floor(wz), seed ^ 0xd177);
@@ -89,8 +93,8 @@ export function buildTerrainGeometry(
 
       const c1 = assets.cell(base);
       const c2 = assets.cell(sec ?? base);
-      const fx = (wx / TILE) % 1;
-      const fz = (wz / TILE) % 1;
+      const fx = ((wx / TILE) % 1 + 1) % 1;
+      const fz = ((wz / TILE) % 1 + 1) % 1;
       uv[vi * 2] = c1.u + INSET + fx * (c1.w - 2 * INSET);
       uv[vi * 2 + 1] = c1.v + INSET + fz * (c1.h - 2 * INSET);
       uvB[vi * 2] = c2.u + INSET + fx * (c2.w - 2 * INSET);

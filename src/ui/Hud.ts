@@ -9,13 +9,11 @@ import { TargetInfo } from '../game/Interact';
  */
 export class Hud {
   private bars: Record<string, HTMLElement> = {};
-  private barVals: Record<string, HTMLElement> = {};
   private slots: HTMLElement[] = [];
   private stats: HTMLElement;
   private toasts: HTMLElement;
   private target: HTMLElement;
-  private progress: HTMLElement;
-  private wrap: HTMLElement;
+  private ring: HTMLElement;
   private fps = 60;
   private toastTimers: number[] = [];
 
@@ -23,26 +21,22 @@ export class Hud {
     this.stats = document.getElementById('stats')!;
     this.toasts = document.getElementById('toasts')!;
     this.target = document.getElementById('target')!;
-    this.progress = document.getElementById('harvest-progress')!;
-    this.wrap = document.getElementById('harvest-wrap')!;
+    this.ring = document.getElementById('ch-ring')!;
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < 8; i++) {
       const el = document.createElement('div');
       el.className = 'slot';
-      el.innerHTML = `<span class="key">${i + 1}</span><span class="icon"></span><span class="count"></span>`;
+      el.innerHTML = `<span class="icon"></span><span class="count"></span>`;
       hotbar.appendChild(el);
       this.slots.push(el);
     }
-    for (const [id, label] of [
-      ['health', 'Health'], ['hunger', 'Hunger'], ['thirst', 'Thirst'],
-      ['temp', 'Temp'], ['stamina', 'Stamina'],
-    ] as [string, string][]) {
+    for (const id of ['health', 'hunger', 'thirst', 'temp', 'stamina']) {
       const row = document.createElement('div');
-      row.className = 'bar-row';
-      row.innerHTML = `<span class="bar-label">${label}</span><div class="bar"><div class="bar-fill" id="bar-${id}"></div></div><span class="bar-val" id="barval-${id}"></span>`;
+      row.className = 'bar';
+      row.title = id;
+      row.innerHTML = `<div class="bar-fill" id="bar-${id}"></div>`;
       document.getElementById('bars')!.appendChild(row);
       this.bars[id] = document.getElementById(`bar-${id}`)!;
-      this.barVals[id] = document.getElementById(`barval-${id}`)!;
     }
   }
 
@@ -99,16 +93,16 @@ export class Hud {
       `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}   ` +
       `seed ${seed}`;
 
-    const set = (id: string, v: number, max: number, text: string): void => {
+    const set = (id: string, v: number, max: number): void => {
       this.bars[id].style.width = `${Math.max(0, Math.min(100, (v / max) * 100))}%`;
-      this.barVals[id].textContent = text;
     };
-    set('health', stats.health, 100, `${Math.round(stats.health)}`);
-    set('hunger', stats.hunger, 100, `${Math.round(stats.hunger)}`);
-    set('thirst', stats.thirst, 100, `${Math.round(stats.thirst)}`);
-    set('temp', stats.temp, 50, `${Math.round(stats.temp)}°`);
-    set('stamina', stats.stamina, 100, `${Math.round(stats.stamina)}`);
-    this.bars.temp.style.opacity = String(stats.temp < 20 ? 1 : 0.55);
+    set('health', stats.health, 100);
+    set('hunger', stats.hunger, 100);
+    set('thirst', stats.thirst, 100);
+    set('temp', stats.temp, 50);
+    set('stamina', stats.stamina, 100);
+    // Temperature bar shifts blue (cold) -> white (comfortable) -> red (hot).
+    this.bars.temp.style.background = tempColor(stats.temp);
 
     if (target) {
       this.target.textContent = `${target.name}  ${target.hp}/${target.maxHp}`;
@@ -117,7 +111,28 @@ export class Hud {
       this.target.style.display = 'none';
     }
 
-    this.wrap.style.display = harvest > 0 ? 'block' : 'none';
-    this.progress.style.width = harvest > 0 ? `${Math.min(100, harvest * 100)}%` : '0%';
+    // Harvest progress: Rust-style ring around the crosshair.
+    if (harvest > 0) {
+      const deg = Math.min(1, harvest) * 360;
+      this.ring.style.display = 'block';
+      this.ring.style.background = `conic-gradient(rgba(255,255,255,0.95) ${deg}deg, transparent ${deg}deg)`;
+    } else {
+      this.ring.style.display = 'none';
+    }
   }
+}
+
+/** Map body temperature (0-50) to a bar color: cold blue -> neutral white -> hot red. */
+function tempColor(temp: number): string {
+  const t = Math.max(0, Math.min(1, (temp - 8) / 34));
+  const lerp = (a: number, b: number, u: number): number => Math.round(a + (b - a) * u);
+  let r: number, g: number, b: number;
+  if (t < 0.5) {
+    const u = t / 0.5;
+    r = lerp(74, 235, u); g = lerp(163, 235, u); b = lerp(255, 235, u);
+  } else {
+    const u = (t - 0.5) / 0.5;
+    r = lerp(235, 255, u); g = lerp(235, 80, u); b = lerp(235, 64, u);
+  }
+  return `rgb(${r},${g},${b})`;
 }

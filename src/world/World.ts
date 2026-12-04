@@ -137,12 +137,11 @@ export class World {
     bark.repeat.set(2, 1.5);
     this.barkMat = new THREE.MeshStandardMaterial({ map: bark, roughness: 0.9 });
 
-    const leaf = new THREE.TextureLoader().load('assets/textures/leaves_diffuse.jpg');
-    leaf.colorSpace = THREE.SRGBColorSpace;
-    leaf.wrapS = leaf.wrapT = THREE.RepeatWrapping;
-    leaf.repeat.set(3, 3);
-    this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0x8cb85a, roughness: 0.95 });
-    this.pineLeafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0x4a7a4a, roughness: 0.95 });
+    // Canopies use the processed leaf texture (brightened + hue-shifted to
+    // leafy green; the raw source reads as brown moss).
+    const leaf = assets.leafTexture;
+    this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0xd8e8a8, roughness: 0.95, emissive: 0x2a4418, emissiveIntensity: 0.4 });
+    this.pineLeafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0x8fb56e, roughness: 0.95, emissive: 0x182a12, emissiveIntensity: 0.4 });
 
     // Prop geometry/materials (single-mesh Poly Haven models).
     for (const name of new Set(Object.values(PROP_MODEL))) {
@@ -196,6 +195,7 @@ export class World {
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
+    c.mesh.receiveShadow = true;
     scene.add(c.mesh);
 
     const objects = this.generateObjects(cx, cz);
@@ -229,6 +229,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.castShadow = true;
+      im.receiveShadow = true;
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
@@ -257,6 +259,7 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.receiveShadow = true; // grass receives tree shadows but doesn't cast (perf)
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
@@ -627,6 +630,12 @@ export class World {
     }
 
     g.position.set(x, p.y, z);
+    g.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.name !== 'flame') {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
     return g;
   }
 

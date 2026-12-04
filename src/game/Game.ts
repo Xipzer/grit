@@ -18,8 +18,11 @@ const DAY_LENGTH = 600; // seconds per full day/night cycle
 const GEN_PER_FRAME = 2;
 const SAVE_KEY = 'grit-save-v1';
 
-const DAY_SKY = new THREE.Color(0.53, 0.78, 0.92);
-const NIGHT_SKY = new THREE.Color(0.03, 0.05, 0.12);
+// Sky gradient stops (night -> day).
+const DAY_ZEN = new THREE.Color(0.16, 0.42, 0.75);
+const NIGHT_ZEN = new THREE.Color(0.010, 0.020, 0.055);
+const DAY_HOR = new THREE.Color(0.62, 0.80, 0.92);
+const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -46,7 +49,10 @@ export class Game {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private sun: THREE.DirectionalLight;
-  private ambient: THREE.AmbientLight;
+  private moon: THREE.DirectionalLight;
+  private hemi: THREE.HemisphereLight;
+  private sky: THREE.Mesh;
+  private skyMat: THREE.ShaderMaterial;
   private water: THREE.Mesh;
   private torchLight: THREE.PointLight;
 
@@ -86,32 +92,87 @@ export class Game {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 600);
+    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 900);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    const skyColor = new THREE.Color();
-    this.scene.background = skyColor;
+    // Sky dome: gradient zenith->horizon with a sun and moon disc.
+    // Follows the camera each frame; not affected by fog.
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uZenith: { value: new THREE.Color() },
+        uHorizon: { value: new THREE.Color() },
+        uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+        uSunColor: { value: new THREE.Color(1, 0.96, 0.82) },
+        uSunI: { value: 1 },
+        uMoonDir: { value: new THREE.Vector3(0, -1, 0) },
+        uMoonColor: { value: new THREE.Color(0.72, 0.8, 1) },
+        uMoonI: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform vec3 uZenith; uniform vec3 uHorizon;
+        uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uSunI;
+        uniform vec3 uMoonDir; uniform vec3 uMoonColor; uniform float uMoonI;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
+          float sd = max(dot(d, normalize(uSunDir)), 0.0);
+          col += uSunColor * (pow(sd, 900.0) * 1.6 + pow(sd, 20.0) * 0.20) * uSunI;
+          float md = max(dot(d, normalize(uMoonDir)), 0.0);
+          col += uMoonColor * (pow(md, 1400.0) * 0.9 + pow(md, 40.0) * 0.05) * uMoonI;
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    });
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(700, 32, 16), this.skyMat);
+    this.sky.renderOrder = -1;
+    this.scene.add(this.sky);
+
+    this.scene.background = new THREE.Color();
     // Fog fully closes at the render boundary so chunk edges never show.
     this.scene.fog = new THREE.Fog(0x87c7eb, 100, RENDER_DIST * CHUNK - 8);
 
-    this.ambient = new THREE.AmbientLight(0xffffff, 0.5);
-    this.scene.add(this.ambient);
-    this.sun = new THREE.DirectionalLight(0xffffff, 1.5);
+    // Hemisphere light (sky/ground bounce) reads more natural than a flat ambient.
+    this.hemi = new THREE.HemisphereLight(0x87c7eb, 0x5a4a3a, 0.5);
+    this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = -80; sc.right = 80; sc.top = 80; sc.bottom = -80;
+    sc.near = 10; sc.far = 500;
+    this.sun.shadow.bias = -0.0004;
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
+    this.moon = new THREE.DirectionalLight(0x8899cc, 0);
+    this.scene.add(this.moon);
+    this.scene.add(this.moon.target);
 
     const waterGeo = new THREE.PlaneGeometry(600, 600);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x2a6db5,
+      color: 0x1d5f8a,
       transparent: true,
-      opacity: 0.55,
-      roughness: 0.3,
+      opacity: 0.82,
+      roughness: 0.15,
+      metalness: 0.1,
     });
     this.water = new THREE.Mesh(waterGeo, waterMat);
     this.water.position.y = WATER_LEVEL + 0.35;
+    this.water.receiveShadow = true;
     this.scene.add(this.water);
 
     this.world = new World(seed, assets, this.scene);
@@ -324,15 +385,33 @@ export class Game {
 
     this.sun.position.copy(this.player.pos).addScaledVector(dir, 150);
     this.sun.target.position.copy(this.player.pos);
+    // Moon sits opposite the sun, so it is up whenever the sun is down.
+    this.moon.position.copy(this.player.pos).addScaledVector(dir, -150);
+    this.moon.target.position.copy(this.player.pos);
 
     const day = smoothstep(-0.12, 0.2, sunY);
-    this.sun.intensity = 1.6 * day;
+    const night = 1 - day;
+    this.sun.intensity = 1.7 * day;
     const warmth = 1 - Math.max(0, Math.min(1, sunY * 3));
     this.sun.color.setRGB(1, 1 - 0.45 * warmth, 1 - 0.75 * warmth);
-    this.ambient.intensity = 0.16 + 0.5 * day;
+    this.moon.intensity = 0.4 * night;
+    this.hemi.intensity = 0.16 + 0.5 * day;
 
-    (this.scene.background as THREE.Color).copy(NIGHT_SKY).lerp(DAY_SKY, day);
-    (this.scene.fog as THREE.Fog).color.copy(this.scene.background as THREE.Color);
+    // Sky gradient (night -> day).
+    const zen = NIGHT_ZEN.lerp(DAY_ZEN, day);
+    const hor = NIGHT_HOR.lerp(DAY_HOR, day);
+    this.skyMat.uniforms.uZenith.value.copy(zen);
+    this.skyMat.uniforms.uHorizon.value.copy(hor);
+    this.skyMat.uniforms.uSunDir.value.copy(dir);
+    this.skyMat.uniforms.uSunI.value = day;
+    this.skyMat.uniforms.uMoonDir.value.copy(dir).negate();
+    this.skyMat.uniforms.uMoonI.value = night;
+
+    (this.scene.background as THREE.Color).copy(hor);
+    (this.scene.fog as THREE.Fog).color.copy(hor);
+
+    // Sky dome follows the camera so it always surrounds the view.
+    this.sky.position.copy(this.camera.position);
   }
 
   /** Stream chunks around the player; unload far ones. */

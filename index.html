@@ -4,142 +4,149 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GRIT</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
-      body { font-family: 'Segoe UI', system-ui, sans-serif; color: #e8e8e8; }
+      body { font-family: 'Rajdhani', 'Segoe UI', system-ui, sans-serif; color: #e8e8e8; }
       #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 
       /* ------------------------------------------------------------ HUD */
       #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
 
-      #crosshair {
-        position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-        font-size: 22px; font-weight: 300; color: rgba(255, 255, 255, 0.85);
-        text-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+      /* Crosshair: thin 4-line Rust/ARK style with a center dot. */
+      #crosshair { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+      .ch-line { position: absolute; background: rgba(255, 255, 255, 0.92); box-shadow: 0 0 2px rgba(0, 0, 0, 0.85); }
+      .ch-t { width: 2px; height: 7px; left: -1px; bottom: 5px; }
+      .ch-b { width: 2px; height: 7px; left: -1px; top: 5px; }
+      .ch-l { height: 2px; width: 7px; top: -1px; right: 5px; }
+      .ch-r { height: 2px; width: 7px; top: -1px; left: 5px; }
+      .ch-dot { position: absolute; width: 2px; height: 2px; left: -1px; top: -1px; background: rgba(255, 255, 255, 0.92); }
+      /* Harvest progress ring around the crosshair (Rust-style). */
+      #ch-ring {
+        position: absolute; left: -27px; top: -27px; width: 54px; height: 54px;
+        border-radius: 50%; display: none;
+        background: conic-gradient(rgba(255, 255, 255, 0.95) 0deg, transparent 0deg);
+        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+        mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
       }
 
+      /* Dev readout (top-left, subtle). */
       #stats {
-        position: absolute; top: 10px; left: 10px;
-        font-size: 12px; line-height: 1.6; color: rgba(255, 255, 255, 0.75);
-        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+        position: absolute; top: 10px; left: 12px;
+        font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+        color: rgba(255, 255, 255, 0.5); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
         font-variant-numeric: tabular-nums;
       }
 
-      /* Survival bars (bottom-left, Rust-style). */
+      /* Survival bars (bottom-left, minimal Rust style: thin bars, no labels). */
       #bars {
-        position: absolute; left: 12px; bottom: 96px;
-        display: flex; flex-direction: column; gap: 5px;
-      }
-      .bar-row { display: flex; align-items: center; gap: 8px; }
-      .bar-label {
-        width: 56px; text-align: right; font-size: 11px; letter-spacing: 0.04em;
-        color: rgba(255, 255, 255, 0.85); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        position: absolute; left: 14px; bottom: 88px;
+        display: flex; flex-direction: column; gap: 4px;
       }
       .bar {
-        width: 170px; height: 10px; background: rgba(0, 0, 0, 0.55);
-        border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 2px; overflow: hidden;
+        width: 150px; height: 8px;
+        background: rgba(0, 0, 0, 0.45);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+        overflow: hidden;
       }
-      .bar-fill { height: 100%; width: 100%; transition: width 0.2s linear; }
-      #bar-health { background: #c0392b; }
-      #bar-hunger { background: #d98e32; }
-      #bar-thirst { background: #3a8fd9; }
-      #bar-temp { background: #e8c53d; }
-      #bar-stamina { background: #7fb069; }
-      .bar-val {
-        font-size: 11px; width: 34px; color: rgba(255, 255, 255, 0.85);
-        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); font-variant-numeric: tabular-nums;
-      }
+      .bar-fill { height: 100%; width: 100%; transition: width 0.25s linear; }
+      #bar-health { background: #b8382c; }
+      #bar-hunger { background: #c98a3d; }
+      #bar-thirst { background: #3d7fb8; }
+      #bar-stamina { background: #6f9e58; }
+      /* #bar-temp color is set in JS (blue cold -> white -> red hot). */
 
-      /* Hotbar. */
+      /* Hotbar (bottom-center, Rust quickbar: no key numbers). */
       #hotbar {
-        position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-        display: flex; gap: 4px;
+        position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+        display: flex; gap: 3px;
       }
       .slot {
-        position: relative; width: 56px; height: 56px;
-        background: rgba(0, 0, 0, 0.55); border: 2px solid rgba(255, 255, 255, 0.18);
-        border-radius: 4px; display: flex; align-items: center; justify-content: center;
+        position: relative; width: 48px; height: 48px;
+        background: rgba(0, 0, 0, 0.42);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 2px;
+        display: flex; align-items: center; justify-content: center;
       }
-      .slot.selected { border-color: #fff; background: rgba(255, 255, 255, 0.14); }
-      .slot .key { position: absolute; top: 2px; left: 5px; font-size: 10px; color: rgba(255, 255, 255, 0.55); }
-      .slot .icon { font-size: 26px; line-height: 1; }
+      .slot.selected { border-color: rgba(255, 255, 255, 0.85); background: rgba(255, 255, 255, 0.10); }
+      .slot .icon { font-size: 24px; line-height: 1; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6)); }
       .slot .count {
-        position: absolute; bottom: 2px; right: 5px; font-size: 12px; font-weight: 600;
-        text-shadow: 0 1px 2px #000;
+        position: absolute; bottom: 1px; right: 4px; font-size: 11px; font-weight: 700;
+        color: #fff; text-shadow: 0 1px 2px #000;
       }
 
-      /* Harvest progress under the crosshair. */
-      #harvest-wrap {
-        position: absolute; left: 50%; top: calc(50% + 30px); transform: translateX(-50%);
-        width: 160px; height: 6px; background: rgba(0, 0, 0, 0.55);
-        border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 3px; overflow: hidden;
-      }
-      #harvest-progress { height: 100%; width: 0%; background: #e8a33d; }
-
+      /* Target readout under the crosshair. */
       #target {
-        position: absolute; left: 50%; top: calc(50% + 46px); transform: translateX(-50%);
-        font-size: 12px; color: rgba(255, 255, 255, 0.9);
-        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); display: none;
+        position: absolute; left: 50%; top: calc(50% + 44px); transform: translateX(-50%);
+        font-size: 12px; font-weight: 600; letter-spacing: 0.04em;
+        color: rgba(255, 255, 255, 0.92);
+        background: rgba(0, 0, 0, 0.4); padding: 2px 10px; border-radius: 2px;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); display: none;
         font-variant-numeric: tabular-nums;
       }
 
-      /* Toasts. */
+      /* Toasts (above the hotbar, dark pills). */
       #toasts {
-        position: absolute; bottom: 96px; left: 50%; transform: translateX(-50%);
+        position: absolute; bottom: 76px; left: 50%; transform: translateX(-50%);
         display: flex; flex-direction: column; align-items: center; gap: 4px;
       }
       .toast {
-        background: rgba(0, 0, 0, 0.6); padding: 4px 14px; border-radius: 4px;
-        font-size: 13px; color: #fff; animation: toast-in 0.15s ease-out;
+        background: rgba(0, 0, 0, 0.55); padding: 3px 14px; border-radius: 2px;
+        font-size: 13px; font-weight: 600; letter-spacing: 0.03em; color: #fff;
+        animation: toast-in 0.15s ease-out;
         text-shadow: 0 1px 2px #000;
       }
       @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
       /* ------------------------------------------------------------ menus */
       .menu {
-        position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.55);
+        position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.45);
         display: flex; align-items: center; justify-content: center;
       }
       .menu.hidden { display: none; }
       .menu-body {
         width: min(680px, 92vw); max-height: 84vh; overflow-y: auto;
-        background: #16181d; border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 8px; padding: 18px 20px;
+        background: rgba(14, 16, 20, 0.94); border: 1px solid rgba(255, 255, 255, 0.10);
+        border-radius: 3px; padding: 18px 20px;
+        backdrop-filter: blur(6px);
       }
       .menu-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
-      .menu-head h2 { font-size: 20px; font-weight: 600; }
-      .menu-sub { font-size: 12px; color: rgba(255, 255, 255, 0.55); }
+      .menu-head h2 { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+      .menu-sub { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.5); }
 
       .tier {
         margin: 14px 0 6px; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
         color: rgba(255, 255, 255, 0.5); border-bottom: 1px solid rgba(255, 255, 255, 0.1);
         padding-bottom: 4px;
       }
-      .recipe { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 4px; }
+      .recipe { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 3px; }
       .recipe:hover { background: rgba(255, 255, 255, 0.05); }
       .recipe.dim { opacity: 0.45; }
       .r-icon { font-size: 20px; width: 28px; text-align: center; }
-      .r-name { flex: 1; font-size: 14px; }
-      .r-name em { font-style: normal; font-size: 11px; color: rgba(255, 255, 255, 0.5); }
-      .r-cost { font-size: 12px; display: flex; gap: 10px; white-space: nowrap; }
+      .r-name { flex: 1; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
+      .r-name em { font-style: normal; font-size: 11px; font-weight: 500; color: rgba(255, 255, 255, 0.5); }
+      .r-cost { font-size: 12px; font-weight: 600; display: flex; gap: 10px; white-space: nowrap; }
       .cost { color: rgba(255, 255, 255, 0.8); }
       .cost.lack { color: #e06050; }
       .recipe button {
-        background: #3a6ea5; color: #fff; border: none; border-radius: 4px;
-        padding: 5px 14px; font-size: 12px; cursor: pointer;
+        background: #3a6ea5; color: #fff; border: none; border-radius: 2px;
+        padding: 5px 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em;
+        text-transform: uppercase; cursor: pointer;
       }
-      .recipe button:disabled { background: #333a45; color: rgba(255, 255, 255, 0.4); cursor: default; }
+      .recipe button:disabled { background: #2a3038; color: rgba(255, 255, 255, 0.35); cursor: default; }
 
-      .inv-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+      .inv-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
       .inv-slot {
-        position: relative; aspect-ratio: 1; background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px;
+        position: relative; aspect-ratio: 1; background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 2px;
         display: flex; align-items: center; justify-content: center; cursor: pointer;
       }
       .inv-slot .icon { font-size: 24px; line-height: 1; }
-      .inv-slot .count { position: absolute; bottom: 2px; right: 5px; font-size: 11px; font-weight: 600; }
-      .inv-slot.hot { border-color: rgba(255, 255, 255, 0.3); }
+      .inv-slot .count { position: absolute; bottom: 2px; right: 5px; font-size: 11px; font-weight: 700; }
+      .inv-slot.hot { border-color: rgba(255, 255, 255, 0.28); }
       .inv-slot.sel { outline: 2px solid #e8a33d; }
       .inv-slot.cur { outline: 2px solid #4a90d9; }
 
@@ -150,31 +157,34 @@
       }
       #overlay.hidden { display: none; }
       .panel { text-align: center; padding: 28px 36px; max-width: 600px; }
-      .panel h1 { font-size: 46px; letter-spacing: 0.3em; font-weight: 700; margin-bottom: 4px; }
-      .panel .tagline { font-size: 13px; color: rgba(255, 255, 255, 0.55); margin-bottom: 20px; }
+      .panel h1 { font-size: 52px; letter-spacing: 0.34em; font-weight: 700; margin-bottom: 4px; text-indent: 0.34em; }
+      .panel .tagline { font-size: 13px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(255, 255, 255, 0.5); margin-bottom: 22px; }
 
-      #gender-select { display: flex; gap: 10px; justify-content: center; margin-bottom: 16px; }
+      #gender-select { display: flex; gap: 10px; justify-content: center; margin-bottom: 18px; }
       .gender-btn {
-        background: rgba(255, 255, 255, 0.08); border: 2px solid rgba(255, 255, 255, 0.2);
-        color: #fff; padding: 10px 30px; font-size: 15px; border-radius: 6px; cursor: pointer;
+        background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.2);
+        color: #fff; padding: 9px 34px; font-size: 15px; font-weight: 600; letter-spacing: 0.1em;
+        text-transform: uppercase; border-radius: 2px; cursor: pointer;
       }
-      .gender-btn.selected { border-color: #fff; background: rgba(255, 255, 255, 0.18); }
+      .gender-btn.selected { border-color: #fff; background: rgba(255, 255, 255, 0.16); }
 
-      #load-wrap { width: 320px; margin: 0 auto 8px; height: 6px; background: rgba(255, 255, 255, 0.12); border-radius: 3px; overflow: hidden; }
+      #load-wrap { width: 320px; margin: 0 auto 8px; height: 4px; background: rgba(255, 255, 255, 0.12); border-radius: 2px; overflow: hidden; }
       #load-bar { height: 100%; width: 0%; background: #e8a33d; transition: width 0.2s; }
-      #load-text { font-size: 12px; color: rgba(255, 255, 255, 0.6); margin-bottom: 14px; }
+      #load-text { font-size: 12px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); margin-bottom: 16px; }
 
       #play-btn {
-        background: #c0392b; color: #fff; border: none; font-size: 16px; letter-spacing: 0.12em;
-        padding: 10px 48px; border-radius: 6px; cursor: pointer; margin-bottom: 18px;
+        background: #c0392b; color: #fff; border: none; font-size: 16px; font-weight: 700;
+        letter-spacing: 0.18em; text-transform: uppercase;
+        padding: 10px 52px; border-radius: 2px; cursor: pointer; margin-bottom: 20px;
       }
-      #play-btn:disabled { background: #444; color: rgba(255, 255, 255, 0.4); cursor: default; }
+      #play-btn:disabled { background: #3a3f46; color: rgba(255, 255, 255, 0.35); cursor: default; }
 
       .controls {
-        font-size: 12px; line-height: 1.9; color: rgba(255, 255, 255, 0.65);
+        font-size: 12px; font-weight: 500; letter-spacing: 0.04em; line-height: 1.9;
+        color: rgba(255, 255, 255, 0.6);
         text-align: left; display: inline-block;
       }
-      .controls b { color: rgba(255, 255, 255, 0.9); }
+      .controls b { color: rgba(255, 255, 255, 0.9); font-weight: 700; }
     </style>
   </head>
   <body>
@@ -183,8 +193,14 @@
     <div id="hud">
       <div id="stats"></div>
       <div id="bars"></div>
-      <div id="crosshair">+</div>
-      <div id="harvest-wrap"><div id="harvest-progress"></div></div>
+      <div id="crosshair">
+        <div id="ch-ring"></div>
+        <div class="ch-line ch-t"></div>
+        <div class="ch-line ch-b"></div>
+        <div class="ch-line ch-l"></div>
+        <div class="ch-line ch-r"></div>
+        <div class="ch-dot"></div>
+      </div>
       <div id="target"></div>
       <div id="hotbar"></div>
       <div id="toasts"></div>

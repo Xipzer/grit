@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { hash2 } from './noise';
+import { fbm2 } from './noise';
 
 /**
  * Procedural low-poly trees. Poly Haven's tree models are 60-900 MB,
- * so trees are generated: a bark-textured cylinder trunk plus a leaf
- * canopy (oak = jittered icosahedron blob, pine = cone). Rendered as
- * per-chunk InstancedMeshes.
+ * so trees are generated: a bark-textured trunk (slightly bent, with
+ * branch stubs) plus a leaf canopy (oak = merged fbm-displaced blobs,
+ * pine = stacked jittered cones). Rendered as per-chunk InstancedMeshes.
  *
  * All three meshes (trunk / oak / pine) share one index space = the
  * order of the input list; non-matching canopy slots get a zero matrix.
@@ -24,32 +24,83 @@ let cache: TreeGeos | null = null;
 export function treeGeometries(): TreeGeos {
   if (cache) return cache;
 
-  const trunk = new THREE.CylinderGeometry(0.16, 0.34, 2.9, 7, 1);
-  trunk.translate(0, 1.45, 0);
+  // Trunk: tapered, gently bent, with three upward branch stubs.
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.34, 3.0, 8, 4);
+  {
+    const p = trunkGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      const h = (y + 1.5) / 3.0; // 0 at base, 1 at top
+      p.setXYZ(i, x + h * h * 0.3, y, z + h * h * 0.12);
+    }
+    trunkGeo.computeVertexNormals();
+  }
+  trunkGeo.translate(0, 1.5, 0);
+  const branches: THREE.BufferGeometry[] = [];
+  for (let b = 0; b < 3; b++) {
+    const br = new THREE.CylinderGeometry(0.035, 0.07, 0.95, 5);
+    br.translate(0, 0.475, 0);
+    const ang = (b / 3) * Math.PI * 2 + 0.7;
+    br.rotateZ(-0.95); // tilt outward from vertical
+    br.rotateY(ang);
+    br.translate(Math.cos(ang) * 0.16, 1.9 + b * 0.4, Math.sin(ang) * 0.16);
+    branches.push(br);
+  }
+  const trunk = mergeGeometries([trunkGeo, ...branches])!;
 
-  // Oak canopy: two jittered icosahedron blobs merged for a lumpy,
-  // organic silhouette (detail 2 keeps it round, not rock-like).
-  const blob = (r: number, seed: number): THREE.BufferGeometry => {
+  // Oak canopy: four fbm-displaced blobs merged into one broad, lumpy
+  // crown. Displacement is a pure function of the original vertex
+  // position, so duplicated (non-indexed) vertices never crack.
+  const blob = (r: number, seed: number, squash: number): THREE.BufferGeometry => {
     const g = new THREE.IcosahedronGeometry(r, 2);
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const y = pos.getY(i);
-      const z = pos.getZ(i);
-      const j = 0.82 + 0.36 * hash2(Math.round(x * 31.7), Math.round(y * 17.3 + z * 23.9), seed);
-      pos.setXYZ(i, x * j, y * j * 0.85, z * j);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      const n = fbm2(x * 0.7 + seed * 13.7, y * 0.7 + z * 0.5 + seed * 7.3, 911, 3);
+      const j = 0.86 + 0.3 * n;
+      p.setXYZ(i, x * j, y * j * squash, z * j);
     }
     g.computeVertexNormals();
     return g;
   };
-  const main = blob(1.8, 4242);
-  const side = blob(1.1, 777);
-  side.translate(0.75, 0.55, 0.45);
-  const oak = mergeGeometries([main, side])!;
-  oak.translate(0, 3.7, 0);
+  const main = blob(1.9, 1, 0.82);
+  const s1 = blob(1.25, 2, 0.8);
+  s1.translate(1.15, 0.3, 0.55);
+  const s2 = blob(1.05, 3, 0.85);
+  s2.translate(-1.0, 0.5, -0.65);
+  const s3 = blob(1.0, 4, 0.8);
+  s3.translate(0.25, 1.25, -0.2);
+  const oak = mergeGeometries([main, s1, s2, s3])!;
+  oak.translate(0, 3.35, 0);
 
-  const pine = new THREE.ConeGeometry(1.55, 4.4, 9, 2);
-  pine.translate(0, 3.9, 0);
+  // Pine: three stacked cones with fbm-jittered radii (fir silhouette).
+  const tiers: { r: number; h: number; y: number }[] = [
+    { r: 1.5, h: 2.5, y: 2.55 },
+    { r: 1.15, h: 2.1, y: 3.85 },
+    { r: 0.72, h: 1.8, y: 4.95 },
+  ];
+  const cones: THREE.BufferGeometry[] = [];
+  for (const t of tiers) {
+    const c = new THREE.ConeGeometry(t.r, t.h, 10, 2);
+    const p = c.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      const ang = Math.atan2(z, x);
+      const n = fbm2(ang * 1.4 + 3.1, y * 0.9 + t.y, 555, 3);
+      const s = 0.88 + 0.24 * n;
+      p.setXYZ(i, x * s, y, z * s);
+    }
+    c.computeVertexNormals();
+    c.translate(0, t.y, 0);
+    cones.push(c);
+  }
+  const pine = mergeGeometries(cones)!;
 
   cache = { trunk, oak, pine };
   return cache;
@@ -79,6 +130,14 @@ export function buildTreeInstances(
   const trunk = new THREE.InstancedMesh(geos.trunk, barkMat, n);
   const oak = new THREE.InstancedMesh(geos.oak, leafMat, n);
   const pine = new THREE.InstancedMesh(geos.pine, pineLeafMat, n);
+  for (const m of [trunk, oak, pine]) {
+    m.castShadow = true;
+    m.receiveShadow = true;
+  }
+  // Canopies don't receive their own shadow: self-shadowing made the
+  // crowns read as near-black blobs.
+  oak.receiveShadow = false;
+  pine.receiveShadow = false;
 
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();

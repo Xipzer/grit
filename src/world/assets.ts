@@ -27,6 +27,12 @@ export type ModelName = (typeof MODEL_NAMES)[number];
 
 export interface Assets {
   atlas: THREE.CanvasTexture;
+  /**
+   * Processed leaf texture for tree canopies: the mossy source is
+   * brightened and hue-shifted to a leafy green (the raw texture reads
+   * as brown moss on a canopy).
+   */
+  leafTexture: THREE.CanvasTexture;
   /** Atlas cell rect for a terrain texture (in UV space). */
   cell(t: TerrainTex): { u: number; v: number; w: number; h: number };
   /** Average color of a texture cell (for vertex tinting). */
@@ -84,10 +90,53 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   canvas.height = ROWS * CELL;
   const ctx = canvas.getContext('2d')!;
   const tints: Partial<Record<TerrainTex, number>> = {};
+  // Some Poly Haven cells read as bright patches when blended onto the
+  // terrain; pull them down with a multiply fill so they sit in the
+  // scene instead of glowing.
+  const CELL_DARKEN: Partial<Record<TerrainTex, number>> = {
+    rock_terrain: 0.5,
+    rock: 0.5,
+  };
+  // The leaf texture is a mossy forest floor (brown leaves on moss), not
+  // a leafy canopy. Lift its luminance (screen fill) then shift its
+  // hue/saturation to a leafy green while preserving that luminance
+  // via the 'color' composite.
+  const CELL_BRIGHTEN: Partial<Record<TerrainTex, number>> = {
+    leaves: 0.5,
+  };
+  const CELL_TINT: Partial<Record<TerrainTex, string>> = {
+    leaves: '#4f9a2e',
+  };
   TERRAIN_TEX.forEach((t, i) => {
     const col = i % COLS;
     const row = Math.floor(i / COLS);
     ctx.drawImage(imgs[i], col * CELL, row * CELL, CELL, CELL);
+    const d = CELL_DARKEN[t];
+    if (d) {
+      const v = Math.round(255 * (1 - d));
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(col * CELL, row * CELL, CELL, CELL);
+      ctx.restore();
+    }
+    const b = CELL_BRIGHTEN[t];
+    if (b) {
+      const v = Math.round(255 * b);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(col * CELL, row * CELL, CELL, CELL);
+      ctx.restore();
+    }
+    const tint = CELL_TINT[t];
+    if (tint) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'color';
+      ctx.fillStyle = tint;
+      ctx.fillRect(col * CELL, row * CELL, CELL, CELL);
+      ctx.restore();
+    }
     tints[t] = averageColor(imgs[i]);
   });
   const atlas = new THREE.CanvasTexture(canvas);
@@ -95,6 +144,28 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   atlas.anisotropy = 4;
   atlas.wrapS = THREE.ClampToEdgeWrapping;
   atlas.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Dedicated processed leaf texture for canopies (same processing as the
+  // atlas cell, but standalone so it can repeat freely on tree geometry).
+  const leafCanvas = document.createElement('canvas');
+  leafCanvas.width = CELL;
+  leafCanvas.height = CELL;
+  const lctx = leafCanvas.getContext('2d')!;
+  const leafImg = imgs[TERRAIN_TEX.indexOf('leaves')];
+  lctx.drawImage(leafImg, 0, 0, CELL, CELL);
+  const lv = Math.round(255 * 0.5);
+  lctx.globalCompositeOperation = 'screen';
+  lctx.fillStyle = `rgb(${lv},${lv},${lv})`;
+  lctx.fillRect(0, 0, CELL, CELL);
+  lctx.globalCompositeOperation = 'color';
+  lctx.fillStyle = '#4f9a2e';
+  lctx.fillRect(0, 0, CELL, CELL);
+  lctx.globalCompositeOperation = 'source-over';
+  const leafTexture = new THREE.CanvasTexture(leafCanvas);
+  leafTexture.colorSpace = THREE.SRGBColorSpace;
+  leafTexture.wrapS = leafTexture.wrapT = THREE.RepeatWrapping;
+  leafTexture.repeat.set(3, 3);
+  leafTexture.anisotropy = 4;
 
   const cell = (t: TerrainTex): { u: number; v: number; w: number; h: number } => {
     const i = TERRAIN_TEX.indexOf(t);
@@ -131,6 +202,7 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
 
   return {
     atlas,
+    leafTexture,
     cell,
     tint: (t) => tints[t] ?? 0xffffff,
     model: (name) => models[name]!,

@@ -25,6 +25,9 @@ export class Character {
     this.leftArm = this.buildArm(-1, thin);
     this.group.add(this.rightArm, this.leftArm);
     this.group.position.set(0, -0.34, -0.42);
+    this.group.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.castShadow = true;
+    });
   }
 
   private buildArm(side: 1 | -1, thin: number): THREE.Group {

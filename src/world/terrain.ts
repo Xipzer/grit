@@ -21,12 +21,29 @@ export function terrainHeight(x: number, z: number, seed: number): number {
   // Small ridged detail so slopes are not perfectly smooth.
   h += ridged2(x * 0.011, z * 0.011, (seed ^ 0x51ab) | 0, 3) * 4;
 
+  // Fine rolling detail (breaks up the "smooth plastic" look).
+  h += (fbm2(x * 0.04, z * 0.04, (seed ^ 0x77aa) | 0, 2) - 0.5) * 1.3;
+  h += (fbm2(x * 0.11, z * 0.11, (seed ^ 0x77bb) | 0, 2) - 0.5) * 0.4;
+
   return Math.max(2, Math.min(MAX_HEIGHT, h));
 }
 
 /** Approximate |dh/dx| magnitude (slope) at (x, z). */
 export function terrainSlope(x: number, z: number, seed: number): number {
   const e = 1;
+  const dx = terrainHeight(x + e, z, seed) - terrainHeight(x - e, z, seed);
+  const dz = terrainHeight(x, z + e, seed) - terrainHeight(x, z - e, seed);
+  return Math.hypot(dx, dz) / (2 * e);
+}
+
+/**
+ * Coarse slope: samples the heightfield over ±5 m so high-frequency
+ * detail (the fine rolling octaves) does not trip the rock threshold.
+ * Used for texture blending and biome selection, where we care about
+ * the macro shape of the hill, not the ripples on it.
+ */
+export function terrainSlopeCoarse(x: number, z: number, seed: number): number {
+  const e = 5;
   const dx = terrainHeight(x + e, z, seed) - terrainHeight(x - e, z, seed);
   const dz = terrainHeight(x, z + e, seed) - terrainHeight(x, z - e, seed);
   return Math.hypot(dx, dz) / (2 * e);
@@ -55,8 +72,9 @@ export function forestNoise(x: number, z: number, seed: number): number {
 export function biomeAt(x: number, z: number, seed: number): Biome {
   const h = terrainHeight(x, z, seed);
   if (h > 38) return 'snow';
-  const slope = terrainSlope(x, z, seed);
-  if (slope > 0.9 || h > 44) return 'rock';
+  // Coarse slope: fine ripples must not flip a hillside to rock.
+  const slope = terrainSlopeCoarse(x, z, seed);
+  if (slope > 0.95 || h > 44) return 'rock';
   const desert = fbm2(x * 0.002 + 511.3, z * 0.002 + 271.9, (seed ^ 0x51ed) | 0, 2);
   if (desert > 0.62 && h < 28) return 'desert';
   if (forestNoise(x, z, seed) > 0.56) return 'forest';
