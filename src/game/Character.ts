@@ -247,6 +247,101 @@ const MELEE_ARC: Record<string, MeleeArc> = {
  *  expressed as keyframes (peak at t=0.5). */
 const DEFAULT_MELEE_ARC: MeleeArc = { contact: 1, keys: [[0, 0, 0], [0.5, -1.15, 0.35], [1, 0, 0]] };
 
+/** Hand-authored reload pose keyframe: a camera-space offset on the
+ *  viewmodel root. Optional fields default to 0. */
+interface ReloadKey {
+  t: number;
+  px?: number; py?: number; pz?: number; // position (m, camera space)
+  rx?: number; ry?: number; rz?: number; // rotation (rad, camera frame)
+}
+type ReloadPose = { px: number; py: number; pz: number; rx: number; ry: number; rz: number };
+const RELOAD_REST: ReloadPose = { px: 0, py: 0, pz: 0, rx: 0, ry: 0, rz: 0 };
+
+/** Per-class reload poses (ref §3.2-3.5). The baked template clips are
+ *  near-static for pistol/rifle/smg, so without these the reload reads as
+ *  nothing. Each keyframe drives a camera-space offset on the viewmodel root:
+ *  drop toward centre + muzzle-down tilt + roll, with a mag-swap beat (mag
+ *  out → mag in) that lands on the gameplay ammo transfer (phase 0.72).
+ *  Distinct silhouettes per class:
+ *   - RIFLE: the baseline — a deep drop + big roll to expose the mag.
+ *   - PISTOL: quick and subtle (fast mag swap, small amplitude).
+ *   - SMG: the rifle pose, lighter and less rolled (shorter, lighter object).
+ *   - SHOTGUN: a lower, stiffer drop for the pump; less roll.
+ *   - SNIPER: a slow, deliberate drop + bolt-sweep roll (longest reload). */
+const RELOAD_ARC: Record<string, ReloadKey[]> = {
+  rifle: [
+    { t: 0.0 },
+    { t: 0.18, px: -0.03, py: -0.05, rx: -0.1, rz: 0.22 },
+    { t: 0.42, px: -0.05, py: -0.1, rx: -0.18, rz: 0.42 }, // mag out (lowest)
+    { t: 0.62, px: -0.04, py: -0.06, rx: -0.1, rz: 0.26 }, // mag in
+    { t: 0.85, px: -0.01, py: -0.01, rx: -0.02, rz: 0.04 },
+    { t: 1.0 },
+  ],
+  pistol: [
+    { t: 0.0 },
+    { t: 0.2, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 },
+    { t: 0.45, px: -0.025, py: -0.07, rx: -0.12, rz: 0.28 }, // mag out
+    { t: 0.65, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 }, // mag in
+    { t: 1.0 },
+  ],
+  smg: [
+    { t: 0.0 },
+    { t: 0.22, px: -0.02, py: -0.04, rx: -0.08, rz: 0.16 },
+    { t: 0.48, px: -0.03, py: -0.07, rx: -0.14, rz: 0.3 }, // mag out
+    { t: 0.68, px: -0.02, py: -0.035, rx: -0.07, rz: 0.14 }, // mag in
+    { t: 1.0 },
+  ],
+  shotgun: [
+    { t: 0.0 },
+    { t: 0.25, px: -0.02, py: -0.045, rx: -0.08, rz: 0.18 },
+    { t: 0.5, px: -0.035, py: -0.08, rx: -0.15, rz: 0.34 }, // pump back
+    { t: 0.75, px: -0.015, py: -0.03, rx: -0.05, rz: 0.1 },
+    { t: 1.0 },
+  ],
+  sniper: [
+    { t: 0.0 },
+    { t: 0.2, px: -0.05, py: -0.03, rx: -0.08, rz: 0.28 },
+    { t: 0.45, px: -0.07, py: -0.05, rx: -0.14, rz: 0.38 }, // bolt back
+    { t: 0.65, px: -0.05, py: -0.025, rx: -0.08, rz: 0.22 }, // bolt forward
+    { t: 0.88, px: -0.01, py: -0.005, rx: -0.01, rz: 0.03 },
+    { t: 1.0 },
+  ],
+};
+
+/** The shotgun and sniper template clips carry a big, odd root swing (the
+ *  gun jumps up / sweeps right). Damp the baked clip for those two so the
+ *  hand-authored pose leads and the hands still move subtly on top. */
+const RELOAD_CLIP_WEIGHT: Record<string, number> = {
+  pistol: 1, rifle: 1, smg: 1, shotgun: 0.35, sniper: 0.15,
+};
+
+/** Interpolate a reload pose at phase t (0..1). Smoothstep between keys;
+ *  clamped to the first/last key outside the range. */
+function reloadPose(keys: ReloadKey[], t: number): ReloadPose {
+  const F = ['px', 'py', 'pz', 'rx', 'ry', 'rz'] as const;
+  const val = (k: ReloadKey, f: (typeof F)[number]) => k[f] ?? 0;
+  const at = (k: ReloadKey): ReloadPose => {
+    const p = {} as ReloadPose;
+    for (const f of F) p[f] = val(k, f);
+    return p;
+  };
+  const first = keys[0], last = keys[keys.length - 1];
+  if (t <= first.t) return at(first);
+  if (t >= last.t) return at(last);
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i], b = keys[i + 1];
+    if (t >= a.t && t <= b.t) {
+      const span = b.t - a.t;
+      const u = span > 0 ? (t - a.t) / span : 0;
+      const s = u * u * (3 - 2 * u);
+      const p = {} as ReloadPose;
+      for (const f of F) p[f] = val(a, f) + (val(b, f) - val(a, f)) * s;
+      return p;
+    }
+  }
+  return at(last);
+}
+
 /** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
  *  along -z from the grip origin, so the muzzle is a fixed distance down -z. */
 const MUZZLE_LOCAL: Record<string, [number, number, number]> = {  // Muzzle face in gun-local (unscaled) space, from the GLB geometry probe
@@ -950,10 +1045,23 @@ export class Character {
     const ra = this.reloadAction;
     if (!ra || !this.armsRoot?.visible) return;
     ra.reset().play();
-    ra.setEffectiveWeight(1);
+    // Damp the baked clip for classes whose template reload swings the gun
+    // oddly (shotgun/sniper) so the hand-authored pose leads. Counterbalance
+    // with the idle (fire frame 0) action so the blend stays idle<->reload and
+    // never drifts toward the far bind pose.
+    const cls = CLIP_ALIAS[this.heldId ?? ''] ?? this.heldId ?? '';
+    const w = RELOAD_CLIP_WEIGHT[cls] ?? 1;
+    ra.setEffectiveWeight(w);
     const clipDur = ra.getClip().duration;
     ra.timeScale = duration && clipDur > 0 ? clipDur / duration : 1;
-    if (this.fireAction) this.fireAction.setEffectiveWeight(0);
+    if (this.fireAction) {
+      // Pin the idle carrier to frame 0 so it counterbalances the damped
+      // reload clip (the blend stays idle<->reload, never the bind pose).
+      if (!this.fireAction.isRunning()) this.fireAction.play();
+      this.fireAction.paused = true;
+      this.fireAction.time = 0;
+      this.fireAction.setEffectiveWeight(1 - w);
+    }
   }
 
   /** Fire the muzzle flash (wired to Weapon.onShot for guns). */
@@ -1086,22 +1194,39 @@ export class Character {
         this.armsRoot.position.x += this.v2.x;
         this.armsRoot.position.y += this.v2.y;
       }
+      // Hand-authored reload pose: a per-class camera-space offset on the
+      // viewmodel root (drop toward centre + muzzle-down tilt + roll). The
+      // baked clips are near-static for pistol/rifle/smg, so without this the
+      // reload reads as nothing. Composes on top of the hip/ADS blend +
+      // recoil + sway; the mag-swap beat lands on the ammo transfer (0.72).
+      if (w && w.reloading) {
+        const pose = reloadPose(RELOAD_ARC[CLIP_ALIAS[w.id] ?? w.id] ?? RELOAD_ARC.rifle, w.reloadPhase);
+        this.armsRoot.position.x += pose.px;
+        this.armsRoot.position.y += pose.py;
+        this.armsRoot.position.z += pose.pz;
+        if (pose.rx || pose.ry || pose.rz) {
+          this.q2.setFromEuler(new THREE.Euler(pose.rx, pose.ry, pose.rz));
+          this.armsRoot.quaternion.premultiply(this.q2);
+        }
+      }
       // Keep the (hidden) procedural rig at rest.
       this.rig.position.multiplyScalar(0.8);
       this.rig.rotation.x *= 0.8;
       this.rig.rotation.z *= 0.8;
     } else if (this.heldIsGun && w) {
-      // Procedural gun (no animated arms): the old rig offsets.
-      const dip = Math.sin(w.reloadPhase * Math.PI);
+      // Procedural gun (no animated arms): the per-class reload pose.
+      const pose = w.reloading
+        ? reloadPose(RELOAD_ARC[CLIP_ALIAS[w.id] ?? w.id] ?? RELOAD_ARC.rifle, w.reloadPhase)
+        : RELOAD_REST;
       this.rig.position.set(
-        w.ads * this.adsShift.x,
-        w.ads * this.adsShift.y - dip * 0.14,
-        w.recoil * 0.055,
+        w.ads * this.adsShift.x + pose.px,
+        w.ads * this.adsShift.y + pose.py,
+        w.recoil * 0.055 + pose.pz,
       );
       this.rig.rotation.set(
-        w.recoil * 0.1 + dip * 0.18,
-        0,
-        dip * 0.3,
+        w.recoil * 0.1 + pose.rx,
+        pose.ry,
+        pose.rz,
       );
       w.sway(this.v1);
       this.rig.position.x += this.v1.x;
