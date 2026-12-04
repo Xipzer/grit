@@ -1,57 +1,288 @@
 import * as THREE from 'three';
 import { buildItemMesh } from './Tools';
 
-const SKIN = new THREE.MeshStandardMaterial({ color: 0xe8e2d8, roughness: 0.85 });
-const SLEEVE = new THREE.MeshStandardMaterial({ color: 0xcfc8bc, roughness: 0.9 });
+/**
+ * First-person character: tactical arms + held item, positioned CoD/Battlefield
+ * style — weapon close to the camera in the lower-right, hands wrapped on the
+ * grips, forearms entering from the bottom of the screen (shoulders and
+ * elbows sit below the frame).
+ *
+ * Layout (camera space, metres, eye at origin, looking down -z):
+ *   - arm groups pivot at the shoulder (off-screen, below the frame) so the
+ *     harvest swing arcs correctly; only the forearms are visible.
+ *   - guns: grip ~0.45-0.5 m ahead, muzzle ~0.7-1.2 m ahead, lower-right.
+ *     The gun + both hands are children of the character group (static
+ *     two-handed pose); the arms are built to reach the wrists.
+ *   - tools: held in the right hand, a child of the right arm so the harvest
+ *     swing carries them.
+ *
+ * `gender` scales the arms (female = thinner).
+ */
+
+const SLEEVE = new THREE.MeshStandardMaterial({ color: 0x33372e, roughness: 0.9 });
+const GLOVE = new THREE.MeshStandardMaterial({ color: 0x20232a, roughness: 0.85 });
+
+const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun']);
+
+/** Camera-space pose per gun: origin (grip rear-bottom) position + Euler
+ *  rotation, and the local offsets of the right/left hand grips.
+ *  Gun local frame: origin at grip rear-bottom, barrel along -z.
+ *  handL may be null → the left arm stays relaxed (one-handed hold). */
+interface GunPose {
+  pos: [number, number, number];
+  rot: [number, number, number];
+  /** right hand, gun-local (wraps the trigger grip) */
+  handR: [number, number, number];
+  /** left hand, gun-local (foregrip / support), or null for one-handed */
+  handL: [number, number, number] | null;
+  /** left hand grips a horizontal rail (foregrip) vs a vertical grip */
+  leftHorizontal: boolean;
+}
+
+const GUN_POSE: Record<string, GunPose> = {
+  // Makarov: 25 cm. Grip centre at local (0.004, 0.035, -0.045). One-handed.
+  pistol: {
+    pos: [0.22, -0.25, -0.4],
+    rot: [-0.06, 0.1, 0.04],
+    handR: [0.004, 0.035, -0.045],
+    handL: null,
+    leftHorizontal: false,
+  },
+  // M4A1: 86 cm. Pistol grip (0, 0.10, -0.30), handguard (0, 0.165, -0.56).
+  rifle: {
+    pos: [0.3, -0.3, -0.3],
+    rot: [-0.1, 0.14, 0.03],
+    handR: [0.0, 0.1, -0.3],
+    handL: [0.0, 0.165, -0.56],
+    leftHorizontal: true,
+  },
+  // Sniper: long barrel, left hand cradles under the barrel.
+  sniper: {
+    pos: [0.3, -0.3, -0.34],
+    rot: [-0.12, 0.16, 0.03],
+    handR: [0.0, 0.08, -0.32],
+    handL: [0.0, 0.15, -0.72],
+    leftHorizontal: true,
+  },
+  // Shotgun: pump fore-end.
+  shotgun: {
+    pos: [0.28, -0.29, -0.34],
+    rot: [-0.08, 0.12, 0.04],
+    handR: [0.0, 0.07, -0.28],
+    handL: [0.0, 0.14, -0.5],
+    leftHorizontal: true,
+  },
+};
+
+/** Tool grip offsets (item-local, origin at handle butt, handle along -z). */
+const TOOL_GRIP: Record<string, number> = {
+  stone_hatchet: 0.1,
+  metal_hatchet: 0.1,
+  stone_pickaxe: 0.12,
+  metal_pickaxe: 0.12,
+  machete: 0.11,
+  spear: 0.3,
+  rock: 0.05,
+};
+
+/** Shoulders sit below the bottom of the frame so only forearms show. */
+const SHOULDER_R = new THREE.Vector3(0.3, -0.52, -0.05);
+const SHOULDER_L = new THREE.Vector3(-0.3, -0.52, -0.05);
+/** Wrist targets (camera space) for tools and the relaxed pose. */
+const WRIST_TOOL = new THREE.Vector3(0.26, -0.32, -0.42);
+const RELAXED_R = new THREE.Vector3(0.24, -0.36, -0.36);
+const RELAXED_L = new THREE.Vector3(-0.22, -0.38, -0.32);
+
+function shadowed<T extends THREE.Object3D>(o: T): T {
+  o.traverse((c) => {
+    if (c instanceof THREE.Mesh) c.castShadow = true;
+  });
+  return o;
+}
+
+/** Tapered limb segment between two points (cylinder + joint spheres). */
+function limb(
+  from: THREE.Vector3,
+  to: THREE.Vector3,
+  r1: number,
+  r2: number,
+  mat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  const dir = to.clone().sub(from);
+  const len = Math.max(0.001, dir.length());
+  const mid = from.clone().add(to).multiplyScalar(0.5);
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, len, 10), mat);
+  cyl.position.copy(mid);
+  cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  g.add(cyl);
+  const j1 = new THREE.Mesh(new THREE.SphereGeometry(r1, 10, 8), mat);
+  j1.position.copy(from);
+  const j2 = new THREE.Mesh(new THREE.SphereGeometry(r2, 10, 8), mat);
+  j2.position.copy(to);
+  g.add(j1, j2);
+  return shadowed(g);
+}
 
 /**
- * First-person character: two visible arms and the held item.
- * The group is attached to the camera. `gender` scales the arms
- * (female = thinner, slightly lower).
+ * Procedural hand: palm + four wrapping fingers + thumb, all in a dark
+ * tactical glove so it reads as a clean silhouette. The origin sits ON the
+ * grip centre; the palm encloses the near side and the fingers curl around
+ * the far side so they show past the grip's outline.
+ *
+ * `axis`: 'vertical' wraps an upright grip (palm on the +z / camera side,
+ * fingers stacked along y curling to -z); 'horizontal' wraps a rail along z
+ * (palm on top, fingers side-by-side curling under the front).
  */
+function buildHand(side: 1 | -1, axis: 'vertical' | 'horizontal'): THREE.Group {
+  const g = new THREE.Group();
+  if (axis === 'vertical') {
+    // Palm on the near (+z) side of the grip.
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.075, 0.024), GLOVE);
+    palm.position.set(0, 0.004, 0.015);
+    g.add(palm);
+    // Four fingers stacked along y, each curling from the palm around the
+    // far (-z) side of the grip.
+    for (let i = 0; i < 4; i++) {
+      const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.0105, 0.032, 4, 8), GLOVE);
+      f.position.set(0, 0.026 - i * 0.017, -0.008);
+      f.rotation.x = 1.85;
+      g.add(f);
+    }
+    // Thumb up the near-left side (right hand) / near-right (left hand).
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.038, 4, 8), GLOVE);
+    thumb.position.set(-side * 0.03, 0.02, 0.012);
+    thumb.rotation.z = -side * 0.18;
+    g.add(thumb);
+  } else {
+    // Palm on top of the rail.
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.024, 0.07), GLOVE);
+    palm.position.set(0, 0.013, 0);
+    g.add(palm);
+    // Four fingers side-by-side along x, curling under the front of the rail.
+    for (let i = 0; i < 4; i++) {
+      const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.0105, 0.03, 4, 8), GLOVE);
+      f.position.set((i - 1.5) * 0.013, -0.012, -0.018);
+      f.rotation.x = 1.5;
+      g.add(f);
+    }
+    // Thumb along the side, pointing forward.
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.036, 4, 8), GLOVE);
+    thumb.position.set(-side * 0.03, 0.006, -0.02);
+    thumb.rotation.x = 1.57;
+    g.add(thumb);
+  }
+  return shadowed(g);
+}
+
 export class Character {
   readonly group = new THREE.Group();
 
   private rightArm: THREE.Group;
   private leftArm: THREE.Group;
+  private limbsR = new THREE.Group();
+  private limbsL = new THREE.Group();
   private held: THREE.Object3D | null = null;
   private heldId: string | null = null;
+  private heldIsGun = false;
   private swing = 0; // 0..1 harvest swing phase
   private bobT = 0;
+  private thin: number;
 
   constructor(gender: 'm' | 'f') {
-    const thin = gender === 'f' ? 0.82 : 1;
-    this.rightArm = this.buildArm(1, thin);
-    this.leftArm = this.buildArm(-1, thin);
+    this.thin = gender === 'f' ? 0.82 : 1;
+    this.rightArm = new THREE.Group();
+    this.rightArm.position.copy(SHOULDER_R);
+    this.leftArm = new THREE.Group();
+    this.leftArm.position.copy(SHOULDER_L);
+    this.rightArm.add(this.limbsR);
+    this.leftArm.add(this.limbsL);
     this.group.add(this.rightArm, this.leftArm);
-    this.group.position.set(0, -0.34, -0.42);
-    this.group.traverse((o) => {
-      if (o instanceof THREE.Mesh) o.castShadow = true;
-    });
+    this.rebuildArms();
   }
 
-  private buildArm(side: 1 | -1, thin: number): THREE.Group {
+  /** (Re)build the arm meshes reaching for the current held item.
+   *  Arm meshes live in arm-local space (shoulder at origin). Only the
+   *  limb groups are cleared — held tools/hands survive. */
+  private rebuildArms(): void {
+    this.limbsR.clear();
+    this.limbsL.clear();
+
+    const t = this.thin;
+    // Wrist targets in camera space.
+    let wristR = RELAXED_R.clone();
+    let wristL = RELAXED_L.clone();
+    if (this.heldIsGun && this.held) {
+      const pose = GUN_POSE[this.heldId!];
+      const q = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
+      );
+      const p = new THREE.Vector3(...pose.pos);
+      wristR = p.clone().add(new THREE.Vector3(...pose.handR).applyQuaternion(q));
+      wristL = pose.handL
+        ? p.clone().add(new THREE.Vector3(...pose.handL).applyQuaternion(q))
+        : RELAXED_L.clone();
+    } else if (this.held) {
+      wristR = WRIST_TOOL.clone();
+    }
+
+    // Elbows: midpoint pushed down/back (elbows point down, off-screen).
+    const elbowR = wristR
+      .clone()
+      .add(SHOULDER_R)
+      .multiplyScalar(0.5)
+      .add(new THREE.Vector3(0.06 * t, -0.12 * t, 0.05));
+    const elbowL = wristL
+      .clone()
+      .add(SHOULDER_L)
+      .multiplyScalar(0.5)
+      .add(new THREE.Vector3(-0.06 * t, -0.12 * t, 0.05));
+
+    const r1 = 0.04 * t; // upper-arm radius (sleeve, mostly off-screen)
+    const r2 = 0.026 * t; // elbow
+    const r3 = 0.019 * t; // wrist
+    this.limbsR.add(
+      limb(new THREE.Vector3(0, 0, 0), elbowR.clone().sub(SHOULDER_R), r1, r2, SLEEVE),
+      limb(elbowR.clone().sub(SHOULDER_R), wristR.clone().sub(SHOULDER_R), r2, r3, SLEEVE),
+    );
+    this.limbsL.add(
+      limb(new THREE.Vector3(0, 0, 0), elbowL.clone().sub(SHOULDER_L), r1, r2, SLEEVE),
+      limb(elbowL.clone().sub(SHOULDER_L), wristL.clone().sub(SHOULDER_L), r2, r3, SLEEVE),
+    );
+    // Wrist cuffs: short cylinders along the forearm, just before the wrist,
+    // so they read as a sleeve opening rather than a ball on the hand.
+    this.limbsR.add(this.cuff(elbowR, wristR, SHOULDER_R, r3));
+    this.limbsL.add(this.cuff(elbowL, wristL, SHOULDER_L, r3));
+
+    // Relaxed hands when nothing is held.
+    if (!this.held) {
+      const handR = buildHand(1, 'vertical');
+      handR.position.copy(wristR.clone().sub(SHOULDER_R));
+      handR.rotation.x = 0.5;
+      const handL = buildHand(-1, 'vertical');
+      handL.position.copy(wristL.clone().sub(SHOULDER_L));
+      handL.rotation.x = 0.5;
+      this.limbsR.add(handR);
+      this.limbsL.add(handL);
+    }
+  }
+
+  /** Sleeve cuff: a cylinder oriented along the forearm near the wrist. */
+  private cuff(
+    elbow: THREE.Vector3,
+    wrist: THREE.Vector3,
+    shoulder: THREE.Vector3,
+    r3: number,
+  ): THREE.Group {
     const g = new THREE.Group();
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.03 * thin, 0.13, 4, 10), SKIN);
-    upper.position.set(side * 0.24, -0.09, -0.1);
-    upper.rotation.x = 0.5;
-    upper.rotation.z = -side * 0.22;
-    g.add(upper);
-    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.026 * thin, 0.13, 4, 10), SKIN);
-    fore.position.set(side * 0.33, -0.2, -0.24);
-    fore.rotation.x = 0.9;
-    fore.rotation.z = -side * 0.1;
-    g.add(fore);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.03 * thin, 10, 8), SKIN);
-    hand.position.set(side * 0.36, -0.25, -0.31);
-    g.add(hand);
-    // Sleeve hint at the shoulder.
-    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.034 * thin, 0.05, 4, 10), SLEEVE);
-    sleeve.position.set(side * 0.21, -0.06, -0.04);
-    sleeve.rotation.x = 0.5;
-    sleeve.rotation.z = -side * 0.22;
-    g.add(sleeve);
-    return g;
+    const dir = wrist.clone().sub(elbow);
+    // Place the cuff 85% of the way from elbow to wrist.
+    const pos = elbow.clone().add(dir.multiplyScalar(0.85));
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r3 * 1.25, r3 * 1.35, 0.045, 10), SLEEVE);
+    cyl.position.copy(pos.sub(shoulder));
+    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    g.add(cyl);
+    return shadowed(g);
   }
 
   /** Show the held item (or hide it). */
@@ -59,23 +290,51 @@ export class Character {
     if (id === this.heldId) return;
     this.heldId = id;
     if (this.held) {
-      this.rightArm.remove(this.held);
+      this.held.parent?.remove(this.held);
       this.held.traverse((o) => {
         if (o instanceof THREE.Mesh && !o.geometry.userData.shared) o.geometry.dispose();
       });
       this.held = null;
     }
+    this.heldIsGun = false;
     if (id) {
       const m = buildItemMesh(id);
       if (m) {
-        const isGun = id === 'pistol' || id === 'rifle' || id === 'sniper' || id === 'shotgun';
-        // Guns have their origin at the grip base and extend +y/-z.
-        m.position.set(0.34, isGun ? -0.17 : -0.2, isGun ? -0.32 : -0.34);
-        m.rotation.x = isGun ? -0.18 : -0.25;
-        this.rightArm.add(m);
         this.held = m;
+        if (GUNS.has(id)) {
+          this.heldIsGun = true;
+          const pose = GUN_POSE[id];
+          m.position.set(...pose.pos);
+          m.rotation.set(...pose.rot);
+          // Hands wrap the grips — children of the gun so they stay put.
+          const handR = buildHand(1, 'vertical');
+          handR.position.set(...pose.handR);
+          m.add(handR);
+          if (pose.handL) {
+            const handL = buildHand(-1, pose.leftHorizontal ? 'horizontal' : 'vertical');
+            handL.position.set(...pose.handL);
+            m.add(handL);
+          }
+          this.group.add(m);
+        } else {
+          // Tool/rock: held in the right hand, a child of the right arm so
+          // the harvest swing carries it. The grip point (gripZ ahead of
+          // the handle butt) lands on the wrist.
+          const gripZ = TOOL_GRIP[id] ?? 0.12;
+          const wristLocal = WRIST_TOOL.clone().sub(SHOULDER_R);
+          m.position.copy(wristLocal);
+          m.position.z += gripZ;
+          m.rotation.x = -0.15;
+          // Hand is a child of the tool so it is removed with it; its local
+          // offset (-gripZ) lands it back on the wrist.
+          const handR = buildHand(1, 'vertical');
+          handR.position.set(0, 0, -gripZ);
+          m.add(handR);
+          this.rightArm.add(m);
+        }
       }
     }
+    this.rebuildArms();
   }
 
   /**
@@ -83,7 +342,7 @@ export class Character {
    * @param harvesting true while the player is actively chopping/mining.
    */
   update(dt: number, moving: boolean, harvesting: boolean): void {
-    if (harvesting) {
+    if (harvesting && !this.heldIsGun) {
       this.swing += dt * 2.2;
       const s = Math.sin(this.swing * Math.PI);
       this.rightArm.rotation.x = -0.9 * s;
@@ -95,7 +354,8 @@ export class Character {
 
     if (moving) this.bobT += dt * 7;
     const bob = moving ? Math.sin(this.bobT) * 0.012 : 0;
-    this.group.position.y = -0.34 + bob;
-    this.leftArm.rotation.x = bob * 2;
+    this.group.position.y = bob;
+    // Subtle idle sway on the left arm (breathing).
+    this.leftArm.rotation.x = Math.sin(this.bobT * 0.5) * 0.008;
   }
 }

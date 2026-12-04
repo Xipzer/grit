@@ -83,6 +83,15 @@ const GLB_SCALE: Partial<Record<GlbName, number>> = {
   treestump: 0.8, treestump_moss: 0.8,
 };
 
+/** Per-model part fixes: source GLBs with parts misplaced. The offset is
+ *  applied in world space after the node matrix is baked (all part nodes
+ *  in these packs are identity, so local == world). */
+const GLB_PART_FIX: Partial<Record<GlbName, Record<string, [number, number, number]>>> = {
+  // The Makarov GLB parks the magazine 8.5 cm behind the grip instead of
+  // slotted into the magazine well.
+  pistol: { Magazine: [0, 0, -0.085] },
+};
+
 const GUNS: ReadonlySet<string> = new Set(['pistol', 'rifle', 'sniper', 'shotgun']);
 const KENNEY: ReadonlySet<string> = new Set(Object.keys(GLB_PATH));
 const isTree = (n: string): boolean =>
@@ -310,6 +319,8 @@ function processGlb(
   for (const m of meshes) {
     const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
     geo.applyMatrix4(m.matrixWorld);
+    const fix = GLB_PART_FIX[name]?.[m.name];
+    if (fix) geo.translate(fix[0], fix[1], fix[2]);
     const count = geo.getAttribute('position').count;
     if (!geo.hasAttribute('uv')) {
       geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
