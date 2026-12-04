@@ -188,10 +188,14 @@ const TOOL_POSE: Record<string, HeldPose> = {
   // Tools: handle along the forearm (up-forward), head high and forward, so
   // the working plane is the sagittal plane (body-parallel), not across the
   // chest. Values in radians.
-  stone_hatchet: { rot: [1.0, 0.18, 0], pos: [0.02, 0.01, -0.14], scale: 0.85 },
-  metal_hatchet: { rot: [1.0, 0.18, 0], pos: [0.02, 0.01, -0.14], scale: 0.85 },
-  stone_pickaxe: { rot: [0.95, 0.12, -0.55], pos: [0.02, 0.01, -0.16], scale: 0.85 },
-  metal_pickaxe: { rot: [0.95, 0.12, -0.55], pos: [0.02, 0.01, -0.16], scale: 0.85 },
+  // Hatchet + pickaxe share a roll of -1.57 (head/spike rolled so the
+  // striking face points forward at the target, not across the body). The
+  // hatchet's cutting edge and the pickaxe's spike both lead the swing; the
+  // pickaxe keeps a slightly lower pitch so the spike reads as a line.
+  stone_hatchet: { rot: [1.0, 0.18, -1.57], pos: [0.02, 0.01, -0.14], scale: 0.85 },
+  metal_hatchet: { rot: [1.0, 0.18, -1.57], pos: [0.02, 0.01, -0.14], scale: 0.85 },
+  stone_pickaxe: { rot: [0.95, 0.12, -1.57], pos: [0.02, 0.01, -0.16], scale: 0.85 },
+  metal_pickaxe: { rot: [0.95, 0.12, -1.57], pos: [0.02, 0.01, -0.16], scale: 0.85 },
   machete: { rot: [0.75, 0.25, 0.15], pos: [0.01, 0, -0.1], scale: 0.9 },
   spear: { rot: [0.12, 0.08, 0], pos: [0, 0.02, 0] },
   bow: { rot: [0.04, -0.45, -0.15], pos: [0.06, 0.1, -0.02] },
