@@ -10,9 +10,12 @@ import { buildItemMesh } from './Tools';
  * Layout (camera space, metres, eye at origin, looking down -z):
  *   - arm groups pivot at the shoulder (off-screen, below the frame) so the
  *     harvest swing arcs correctly; only the forearms are visible.
- *   - guns: grip ~0.45-0.5 m ahead, muzzle ~0.7-1.2 m ahead, lower-right.
- *     The gun + both hands are children of the character group (static
- *     two-handed pose); the arms are built to reach the wrists.
+ *   - guns: held small + close (viewmodel scale 0.34-0.89), muzzle ~0.3-0.8 m
+ *     ahead just right+below the crosshair, pitched so the stock butt exits the
+ *     bottom of the frame — modern FPS framing where the rear face of the stock
+ *     is never on screen. The gun + both hands are children of the character
+ *     group (static two-handed pose); the arms are built to reach the wrists.
+ *     Hands are counter-scaled back to ~real size.
  *   - tools: held in the right hand, a child of the right arm so the harvest
  *     swing carries them.
  *
@@ -31,45 +34,59 @@ const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun']);
 interface GunPose {
   pos: [number, number, number];
   rot: [number, number, number];
-  /** right hand, gun-local (wraps the trigger grip) */
+  /** viewmodel scale: long guns are held small + close (CoD/BF6 style) so the
+   *  stock butt exits the frame while the hands stay in it. Hands are
+   *  counter-scaled back to ~real size. */
+  scale: number;
+  /** right hand, gun-local UNSCALED (wraps the trigger grip) */
   handR: [number, number, number];
-  /** left hand, gun-local (foregrip / support), or null for one-handed */
+  /** left hand, gun-local UNSCALED (foregrip / support), or null for one-handed */
   handL: [number, number, number] | null;
   /** left hand grips a horizontal rail (foregrip) vs a vertical grip */
   leftHorizontal: boolean;
 }
 
+// Poses solved against the real GLB geometry (origin at grip rear-bottom,
+// barrel along -z): the muzzle is pinned just right+below the crosshair and the
+// gun is pitched so the stock butt drops out of the bottom of the frame (or
+// clips the near plane) while both hands stay in view. `pos` is the camera-space
+// origin; `rot` = (pitch, yaw, 0) XYZ; `scale` shrinks the viewmodel.
 const GUN_POSE: Record<string, GunPose> = {
-  // Makarov: 25 cm. Grip centre at local (0.004, 0.035, -0.045). One-handed.
+  // Makarov: 17 cm. Short gun — the whole pistol stays in frame (butt visible
+  // low-right is correct). One-handed.
   pistol: {
-    pos: [0.22, -0.25, -0.4],
-    rot: [-0.06, 0.1, 0.04],
-    handR: [0.004, 0.035, -0.045],
+    pos: [0.1476, -0.2431, -0.2897],
+    rot: [0.15, 0.25, 0],
+    scale: 0.89,
+    handR: [0.0, 0.03, -0.06],
     handL: null,
     leftHorizontal: false,
   },
-  // M4A1: 86 cm. Pistol grip (0, 0.10, -0.30), handguard (0, 0.165, -0.56).
+  // M4A1: 86 cm. Held small + close; stock butt exits the bottom of the frame.
   rifle: {
-    pos: [0.3, -0.3, -0.3],
-    rot: [-0.1, 0.14, 0.03],
-    handR: [0.0, 0.1, -0.3],
-    handL: [0.0, 0.165, -0.56],
+    pos: [0.2192, -0.4629, -0.5647],
+    rot: [0.95, 0.25, 0],
+    scale: 0.42,
+    handR: [0.0, 0.1, -0.09],
+    handL: [0.0, 0.15, -0.5],
     leftHorizontal: true,
   },
-  // Sniper: long barrel, left hand cradles under the barrel.
+  // Sniper: 112 cm. Steepest pitch; left hand cradles the fore-end.
   sniper: {
-    pos: [0.3, -0.3, -0.34],
-    rot: [-0.12, 0.16, 0.03],
-    handR: [0.0, 0.08, -0.32],
-    handL: [0.0, 0.15, -0.72],
+    pos: [0.2347, -0.6558, -0.779],
+    rot: [1.2, 0.25, 0],
+    scale: 0.45,
+    handR: [0.0, 0.07, -0.13],
+    handL: [0.0, 0.13, -0.66],
     leftHorizontal: true,
   },
-  // Shotgun: pump fore-end.
+  // Shotgun: 122 cm (longest). Smallest scale so the rear grip stays in frame.
   shotgun: {
-    pos: [0.28, -0.29, -0.34],
-    rot: [-0.08, 0.12, 0.04],
-    handR: [0.0, 0.07, -0.28],
-    handL: [0.0, 0.14, -0.5],
+    pos: [0.2326, -0.4908, -0.6086],
+    rot: [0.9, 0.25, 0],
+    scale: 0.34,
+    handR: [0.0, 0.1, -0.06],
+    handL: [0.0, 0.12, -0.55],
     leftHorizontal: true,
   },
 };
@@ -218,9 +235,15 @@ export class Character {
         new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
       );
       const p = new THREE.Vector3(...pose.pos);
-      wristR = p.clone().add(new THREE.Vector3(...pose.handR).applyQuaternion(q));
+      // Hands are children of the (scaled) gun, so their camera-space position
+      // is the scaled local offset rotated by the gun quaternion.
+      wristR = p
+        .clone()
+        .add(new THREE.Vector3(...pose.handR).multiplyScalar(pose.scale).applyQuaternion(q));
       wristL = pose.handL
-        ? p.clone().add(new THREE.Vector3(...pose.handL).applyQuaternion(q))
+        ? p
+            .clone()
+            .add(new THREE.Vector3(...pose.handL).multiplyScalar(pose.scale).applyQuaternion(q))
         : RELAXED_L.clone();
     } else if (this.held) {
       wristR = WRIST_TOOL.clone();
@@ -306,13 +329,19 @@ export class Character {
           const pose = GUN_POSE[id];
           m.position.set(...pose.pos);
           m.rotation.set(...pose.rot);
-          // Hands wrap the grips — children of the gun so they stay put.
+          m.scale.setScalar(pose.scale);
+          // Hands wrap the grips — children of the gun so they stay put. The
+          // gun is scaled down, so counter-scale the hands back to ~real size
+          // (they sit at the scaled grip but read as full hands).
+          const handScale = 1 / pose.scale;
           const handR = buildHand(1, 'vertical');
           handR.position.set(...pose.handR);
+          handR.scale.setScalar(handScale);
           m.add(handR);
           if (pose.handL) {
             const handL = buildHand(-1, pose.leftHorizontal ? 'horizontal' : 'vertical');
             handL.position.set(...pose.handL);
+            handL.scale.setScalar(handScale);
             m.add(handL);
           }
           this.group.add(m);
