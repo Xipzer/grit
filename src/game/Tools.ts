@@ -122,6 +122,36 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       g.add(stock);
       return g;
     }
+    case 'sniper': {
+      const proto = gunProtos.sniper;
+      if (proto) return proto.clone();
+      const g = new THREE.Group();
+      g.add(box(0.05, 0.07, 0.9, IRON, 0, 0, -0.45));
+      const barrel = cyl(0.012, 0.5, IRON);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.z = -1.2;
+      g.add(barrel);
+      const scope = cyl(0.025, 0.28, IRON);
+      scope.rotation.x = Math.PI / 2;
+      scope.position.set(0, 0.07, -0.5);
+      g.add(scope);
+      const stock = box(0.05, 0.09, 0.26, WOOD_DARK, 0, -0.02, -0.08);
+      g.add(stock);
+      return g;
+    }
+    case 'shotgun': {
+      const proto = gunProtos.shotgun;
+      if (proto) return proto.clone();
+      const g = new THREE.Group();
+      g.add(box(0.06, 0.07, 0.75, IRON, 0, 0, -0.38));
+      const barrel = cyl(0.018, 0.4, IRON);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.03, -0.85);
+      g.add(barrel);
+      const stock = box(0.055, 0.09, 0.26, WOOD_DARK, 0, -0.02, -0.06);
+      g.add(stock);
+      return g;
+    }
     case 'torch': {
       const g = new THREE.Group();
       const stick = cyl(0.02, 0.4, WOOD);

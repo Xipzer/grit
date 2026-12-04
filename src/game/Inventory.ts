@@ -1,16 +1,22 @@
 import { ITEMS } from './items';
 
 /**
- * 24-slot inventory: 6 hotbar + 18 backpack.
- * Slots hold an item id; counts are parallel.
+ * Slot inventory: 6 hotbar + the rest backpack (24 slots in survival,
+ * 48 in sandbox). Slots hold an item id; counts are parallel.
  */
 export class Inventory {
-  readonly size = 24;
+  readonly size: number;
   readonly hotbar = 6;
-  slots: (string | null)[] = new Array(this.size).fill(null);
-  counts: number[] = new Array(this.size).fill(0);
+  slots: (string | null)[];
+  counts: number[];
   selected = 0;
   onChange: (() => void) | null = null;
+
+  constructor(size = 24) {
+    this.size = size;
+    this.slots = new Array(size).fill(null);
+    this.counts = new Array(size).fill(0);
+  }
 
   private emit(): void {
     this.onChange?.();

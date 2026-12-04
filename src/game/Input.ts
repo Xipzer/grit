@@ -22,11 +22,26 @@ export class Input {
   private canvas: HTMLElement;
   private sensitivity = 0.0022;
 
+  /**
+   * Request pointer lock. Resolves false when the browser rejects it
+   * (Chrome refuses for ~1.25 s after an Escape release) — the caller
+   * keeps the overlay up and the next click retries.
+   */
+  lock(): Promise<boolean> {
+    try {
+      const p = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (p && typeof p.catch === 'function') return p.then(() => true).catch(() => false);
+      return Promise.resolve(true);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
   constructor(canvas: HTMLElement) {
     this.canvas = canvas;
 
     this.canvas.addEventListener('click', () => {
-      if (!this.locked) this.canvas.requestPointerLock();
+      if (!this.locked) void this.lock();
     });
 
     document.addEventListener('pointerlockchange', () => {

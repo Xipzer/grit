@@ -107,6 +107,7 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
     case 'stone_hatchet': case 'metal_hatchet':
     case 'stone_pickaxe': case 'metal_pickaxe': case 'machete':
     case 'spear': case 'bow': case 'pistol': case 'rifle':
+    case 'sniper': case 'shotgun':
     case 'torch':
       return buildItemMesh(id);
   }
@@ -203,12 +204,14 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       break;
     }
     case 'ammo_9':
-    case 'ammo_556': {
+    case 'ammo_556':
+    case 'ammo_12': {
       const long = id === 'ammo_556';
-      for (let i = 0; i < 3; i++) {
+      const shells = id === 'ammo_12' ? 2 : 3;
+      for (let i = 0; i < shells; i++) {
         const b = bullet(long);
-        b.position.set((i - 1) * 0.09, (i % 2) * 0.05, (i - 1) * 0.03);
-        b.rotation.y = (i - 1) * 0.18;
+        b.position.set((i - (shells - 1) / 2) * 0.09, (i % 2) * 0.05, (i - (shells - 1) / 2) * 0.03);
+        b.rotation.y = (i - (shells - 1) / 2) * 0.18;
         g.add(b);
       }
       break;
@@ -283,7 +286,7 @@ const UP = new THREE.Vector3(0, 1, 0);
  * local AABB's corners, which lie outside non-boxy geometry (a dodecahedron's
  * box corners are ~1.6x farther out than its vertices) and inflate the box.
  */
-function exactBox(obj: THREE.Object3D): THREE.Box3 {
+export function exactBox(obj: THREE.Object3D): THREE.Box3 {
   const box = new THREE.Box3();
   const v = new THREE.Vector3();
   obj.updateWorldMatrix(true, true);

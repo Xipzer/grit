@@ -210,39 +210,80 @@
 
       /* ------------------------------------------------------------ overlay */
       #overlay {
-        position: fixed; inset: 0; z-index: 30; background: rgba(5, 8, 12, 0.85);
+        position: fixed; inset: 0; z-index: 30;
+        background:
+          radial-gradient(900px 520px at 12% 6%, rgba(232, 163, 61, 0.10), transparent 60%),
+          radial-gradient(1000px 620px at 88% 94%, rgba(74, 144, 217, 0.10), transparent 60%),
+          linear-gradient(160deg, #0a0d12 0%, #0d1118 55%, #0a0c10 100%);
         display: flex; align-items: center; justify-content: center;
       }
       #overlay.hidden { display: none; }
-      .panel { text-align: center; padding: 28px 36px; max-width: 600px; }
-      .panel h1 { font-size: 52px; letter-spacing: 0.34em; font-weight: 700; margin-bottom: 4px; text-indent: 0.34em; }
-      .panel .tagline { font-size: 13px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(255, 255, 255, 0.5); margin-bottom: 22px; }
 
-      #gender-select { display: flex; gap: 10px; justify-content: center; margin-bottom: 18px; }
-      .gender-btn {
-        background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.2);
-        color: #fff; padding: 9px 34px; font-size: 15px; font-weight: 600; letter-spacing: 0.1em;
-        text-transform: uppercase; border-radius: 2px; cursor: pointer;
+      .menu-shell {
+        width: min(880px, 94vw); max-height: 92vh; overflow-y: auto;
+        background: rgba(13, 16, 21, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 6px;
+        padding: 34px 40px 26px;
+        backdrop-filter: blur(10px);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
       }
-      .gender-btn.selected { border-color: #fff; background: rgba(255, 255, 255, 0.16); }
+      .menu-shell .brand h1 {
+        font-size: 60px; letter-spacing: 0.30em; font-weight: 800; margin: 0 0 2px;
+        background: linear-gradient(180deg, #ffffff 20%, #b9c2cc 70%, #8b95a1 100%);
+        -webkit-background-clip: text; background-clip: text; color: transparent;
+      }
+      .menu-shell .tagline {
+        font-size: 13px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.5); margin-bottom: 26px;
+      }
+      .menu-sec { margin-bottom: 20px; }
+      .menu-sec h3 {
+        font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.45); margin: 0 0 8px;
+      }
+      .mode-row { display: flex; gap: 10px; }
+      .mode-btn {
+        flex: 1; text-align: left; background: rgba(255, 255, 255, 0.045);
+        border: 1px solid rgba(255, 255, 255, 0.14); color: #fff;
+        padding: 12px 14px; border-radius: 4px; cursor: pointer;
+      }
+      .mode-btn b { display: block; font-size: 15px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 3px; }
+      .mode-btn span { font-size: 12px; color: rgba(255, 255, 255, 0.5); line-height: 1.45; }
+      .mode-btn.selected { border-color: #e8a33d; background: rgba(232, 163, 61, 0.10); }
+      .mode-btn.selected b { color: #e8a33d; }
 
-      #load-wrap { width: 320px; margin: 0 auto 8px; height: 4px; background: rgba(255, 255, 255, 0.12); border-radius: 2px; overflow: hidden; }
+      .gender-row { display: flex; gap: 10px; }
+      .gender-btn {
+        flex: 1; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #fff; padding: 10px; font-size: 14px; font-weight: 600; letter-spacing: 0.1em;
+        text-transform: uppercase; border-radius: 4px; cursor: pointer;
+      }
+      .gender-btn.selected { border-color: #fff; background: rgba(255, 255, 255, 0.14); }
+
+      #load-wrap { width: 100%; height: 4px; background: rgba(255, 255, 255, 0.12); border-radius: 2px; overflow: hidden; margin-bottom: 6px; }
       #load-bar { height: 100%; width: 0%; background: #e8a33d; transition: width 0.2s; }
-      #load-text { font-size: 12px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); margin-bottom: 16px; }
+      #load-text { font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(255, 255, 255, 0.5); margin-bottom: 14px; }
 
       #play-btn {
-        background: #c0392b; color: #fff; border: none; font-size: 16px; font-weight: 700;
-        letter-spacing: 0.18em; text-transform: uppercase;
-        padding: 10px 52px; border-radius: 2px; cursor: pointer; margin-bottom: 20px;
+        width: 100%; background: #c0392b; color: #fff; border: none; font-size: 16px; font-weight: 800;
+        letter-spacing: 0.22em; text-transform: uppercase;
+        padding: 13px; border-radius: 4px; cursor: pointer; margin-bottom: 22px;
       }
+      #play-btn:hover:not(:disabled) { background: #d64535; }
       #play-btn:disabled { background: #3a3f46; color: rgba(255, 255, 255, 0.35); cursor: default; }
 
-      .controls {
-        font-size: 12px; font-weight: 500; letter-spacing: 0.04em; line-height: 1.9;
-        color: rgba(255, 255, 255, 0.6);
-        text-align: left; display: inline-block;
+      .controls-grid {
+        display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px 14px;
+        font-size: 11px; font-weight: 500; line-height: 1.55; color: rgba(255, 255, 255, 0.55);
+        border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 14px;
       }
-      .controls b { color: rgba(255, 255, 255, 0.9); font-weight: 700; }
+      .controls-grid b { color: rgba(255, 255, 255, 0.9); font-weight: 700; }
+
+      .resume-hint {
+        font-size: 15px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+        color: rgba(255, 255, 255, 0.85); margin: 10px 0 18px;
+      }
     </style>
   </head>
   <body>
@@ -276,21 +317,40 @@
     <div id="menu-inv" class="menu hidden"><div class="menu-body"></div></div>
 
     <div id="overlay">
-      <div class="panel">
-        <h1>GRIT</h1>
-        <div class="tagline">Spawn with nothing. Gather, craft, survive.</div>
-        <div id="gender-select">
-          <button id="gender-m" class="gender-btn selected">Male</button>
-          <button id="gender-f" class="gender-btn">Female</button>
+      <div class="menu-shell">
+        <div class="brand">
+          <h1>GRIT</h1>
+          <div class="tagline">Spawn with nothing. Gather, craft, survive.</div>
+        </div>
+        <div class="menu-sec">
+          <h3>Mode</h3>
+          <div class="mode-row">
+            <button id="mode-survival" class="mode-btn selected">
+              <b>Survival</b>
+              <span>Stats decay, you can die, loot is scarce. The real thing.</span>
+            </button>
+            <button id="mode-sandbox" class="mode-btn">
+              <b>Sandbox</b>
+              <span>Full kit, stats frozen, every item on display around spawn for inspection.</span>
+            </button>
+          </div>
+        </div>
+        <div class="menu-sec">
+          <h3>Character</h3>
+          <div class="gender-row">
+            <button id="gender-m" class="gender-btn selected">Male</button>
+            <button id="gender-f" class="gender-btn">Female</button>
+          </div>
         </div>
         <div id="load-wrap"><div id="load-bar"></div></div>
         <div id="load-text">Loading assets…</div>
         <button id="play-btn" disabled>Play</button>
-        <div class="controls">
-          <b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Space</b> jump / swim up<br>
-          <b>Left click</b> hold to harvest · <b>Right click</b> place / relight campfire<br>
-          <b>1-6</b> / wheel — hotbar · <b>E</b> eat · <b>R</b> drink (in water)<br>
-          <b>Q</b> crafting · <b>Tab</b> inventory · <b>F</b> fly
+        <div class="controls-grid">
+          <div><b>WASD</b> move<br><b>Mouse</b> look</div>
+          <div><b>Shift</b> sprint<br><b>Space</b> jump / swim</div>
+          <div><b>Left click</b> hold harvest<br><b>Right click</b> place</div>
+          <div><b>1-6</b> / wheel hotbar<br><b>E</b> eat · <b>R</b> drink</div>
+          <div><b>Q</b> craft · <b>Tab</b> inventory<br><b>F</b> fly</div>
         </div>
       </div>
     </div>

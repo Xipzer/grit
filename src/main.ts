@@ -13,10 +13,11 @@ app.appendChild(canvas);
 
 const params = new URLSearchParams(location.search);
 
-// ?fresh=1 wipes the save before the game reads it.
+// ?fresh=1 wipes the saves before the game reads them.
 if (params.get('fresh') === '1') {
   try {
     localStorage.removeItem('grit-save-v1');
+    localStorage.removeItem('grit-save-v1-sandbox');
   } catch {
     // ignore
   }
@@ -29,8 +30,12 @@ const seed =
     ? parseInt(seedParam, 10) || 0
     : (Math.random() * 0x7fffffff) | 0;
 
+// ?sandbox=1 starts in sandbox mode (full kit, item display at spawn).
+let mode: 'survival' | 'sandbox' = params.get('sandbox') === '1' ? 'sandbox' : 'survival';
+
 // ?time=21 starts at 21:00 (0-24). t=0 is 06:00 sunrise, t=0.25 is noon.
-let startT = 0.2;
+// Sandbox defaults to noon for best inspection light.
+let startT = mode === 'sandbox' ? 0.25 : 0.2;
 const timeParam = params.get('time');
 if (timeParam !== null && timeParam !== '') {
   const hours = parseFloat(timeParam);
@@ -46,17 +51,26 @@ const loadText = document.getElementById('load-text')!;
 
 function build(assets: Assets): void {
   overlay.classList.add('hidden');
-  const game = new Game(canvas, seed, startT, gender, assets);
+  const game = new Game(canvas, seed, startT, gender, assets, { sandbox: mode === 'sandbox' });
   (window as unknown as Record<string, unknown>).__game = game;
   // Icon tooling: render any item's 3D model to a PNG data URL (used by
   // tools/gen-icons.cjs to bake public/assets/icons/<id>.png).
   (window as unknown as Record<string, unknown>).__renderIcon = (id: string, size = 512): string =>
     renderItemIcon(id, assets, size);
   (window as unknown as Record<string, unknown>).__iconList = Object.keys(ITEMS);
-  // After the first play the overlay becomes a plain resume screen.
-  const panel = overlay.querySelector('.panel')!;
-  panel.innerHTML =
-    '<h1>GRIT</h1><div class="menu-sub">Click to resume</div>';
+  // After the first play the overlay becomes a plain resume screen: the
+  // overlay's own click handler re-locks the pointer (Game wires it).
+  const grid = overlay.querySelector('.controls-grid');
+  const gridHtml = grid ? grid.outerHTML : '';
+  const shell = overlay.querySelector('.menu-shell')!;
+  shell.innerHTML = `
+    <div class="brand">
+      <h1>GRIT</h1>
+      <div class="tagline">Paused</div>
+    </div>
+    <div class="resume-hint">Click anywhere to resume</div>
+    ${gridHtml}
+  `;
 }
 
 // Assets load immediately (the 51 MB set takes a moment); the character
@@ -76,6 +90,8 @@ if (params.get('menu') === '0') {
 } else {
   const btnM = document.getElementById('gender-m')!;
   const btnF = document.getElementById('gender-f')!;
+  const modeS = document.getElementById('mode-survival')!;
+  const modeX = document.getElementById('mode-sandbox')!;
   const playBtn = document.getElementById('play-btn') as HTMLButtonElement;
   playBtn.disabled = true;
 
@@ -87,6 +103,15 @@ if (params.get('menu') === '0') {
   setGender(gender);
   btnM.addEventListener('click', () => setGender('m'));
   btnF.addEventListener('click', () => setGender('f'));
+
+  const setMode = (m: 'survival' | 'sandbox'): void => {
+    mode = m;
+    modeS.classList.toggle('selected', m === 'survival');
+    modeX.classList.toggle('selected', m === 'sandbox');
+  };
+  setMode(mode);
+  modeS.addEventListener('click', () => setMode('survival'));
+  modeX.addEventListener('click', () => setMode('sandbox'));
 
   assetsPromise.then((assets) => {
     playBtn.disabled = false;

@@ -14,6 +14,7 @@ import { Audio } from './Audio';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
 import { setGunProtos } from './Tools';
+import { buildSandboxDisplay } from './Sandbox';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
@@ -65,8 +66,10 @@ export class Game {
   readonly assets: Assets;
   readonly player: Player;
   readonly input: Input;
-  readonly inventory = new Inventory();
+  readonly inventory: Inventory;
   readonly survival = new Survival();
+  /** Sandbox mode: full kit, frozen stats, item display around spawn. */
+  readonly sandbox: boolean;
   readonly character: Character;
   readonly interact: Interact;
   readonly hud: Hud;
@@ -78,6 +81,7 @@ export class Game {
   private spawnPoint: { x: number; y: number; z: number };
   private time: number;
   private timeOfDay: number;
+  private saveKey: string;
   private saveTimer = 0;
   private stepAcc = 0;
   private wasInWater = false;
@@ -90,9 +94,13 @@ export class Game {
     startT: number,
     gender: 'm' | 'f',
     assets: Assets,
+    opts: { sandbox?: boolean } = {},
   ) {
     this.seed = seed;
     this.assets = assets;
+    this.sandbox = !!opts.sandbox;
+    this.saveKey = this.sandbox ? 'grit-save-v1-sandbox' : SAVE_KEY;
+    this.inventory = new Inventory(this.sandbox ? 64 : 24);
     this.time = DAY_LENGTH * startT;
     this.timeOfDay = startT;
 
@@ -321,9 +329,19 @@ export class Game {
     };
 
     this.load();
-    if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
+    if (this.sandbox) this.setupSandbox();
+    else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
     this.hud.renderHotbar(this.inventory);
     this.character.setHeld(this.inventory.selectedId());
+
+    // Resume: the overlay used to swallow the click (only the canvas
+    // re-requested pointer lock), so Escape stranded the game paused.
+    // Now the overlay itself asks for the lock; onLockChange hides it.
+    this.overlay.addEventListener('click', () => {
+      if (this.menus.open) return; // menu backdrops handle themselves
+      startAudio();
+      void this.input.lock();
+    });
 
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
@@ -335,12 +353,15 @@ export class Game {
       if (e.code === 'KeyQ') {
         this.menus.toggle('craft');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+        // A menu opened above the resume overlay must not be hidden behind it.
+        this.overlay.classList.toggle('hidden', !!this.menus.open);
         this.syncPointer();
         return;
       }
       if (e.code === 'Tab') {
         this.menus.toggle('inv');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+        this.overlay.classList.toggle('hidden', !!this.menus.open);
         this.syncPointer();
         return;
       }
@@ -410,6 +431,32 @@ export class Game {
     this.hud.toast(`Crafted ${item(r.id).name}`);
   }
 
+  /** Sandbox: grant the full kit (first entry only) and build the
+   *  item display ring + building cluster around spawn. */
+  private setupSandbox(): void {
+    if (this.inventory.count('pistol') > 0) return; // kit already granted
+    const kit: [string, number][] = [
+      // hotbar 0-5: weapons, first-person inspectable
+      ['pistol', 1], ['rifle', 1], ['sniper', 1], ['shotgun', 1], ['spear', 1], ['bow', 1],
+      // tools
+      ['rock', 1], ['stone_hatchet', 1], ['metal_hatchet', 1],
+      ['stone_pickaxe', 1], ['metal_pickaxe', 1], ['machete', 1], ['torch', 10],
+      // resources
+      ['wood', 500], ['stone', 500], ['metal_ore', 200], ['metal_fragment', 200],
+      ['scrap', 100], ['cloth', 200], ['sulfur_ore', 100], ['sulfur', 100],
+      ['ammo_9', 500], ['ammo_556', 500], ['ammo_12', 500],
+      // buildings
+      ['campfire', 5], ['workbench1', 3], ['workbench2', 3], ['workbench3', 3],
+      ['furnace', 5], ['foundation', 50], ['wall', 50], ['roof', 50],
+      ['door', 10], ['sapling', 20], ['sleeping_bag', 1],
+      // consumable
+      ['food', 10],
+    ];
+    for (const [id, n] of kit) this.inventory.add(id, n);
+    buildSandboxDisplay(this.world, this.assets, this.scene, this.spawnPoint);
+    this.hud.toast('Sandbox: full kit granted, all items on display around spawn.');
+  }
+
   private start(): void {
     const clock = new THREE.Clock();
     const frame = (): void => {
@@ -460,18 +507,21 @@ export class Game {
       if (this.player.inWater && !this.wasInWater) this.audio.splash();
       this.wasInWater = this.player.inWater;
 
-      this.survival.update(dt, {
-        inWater: this.player.inWater,
-        nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
-        sprinting,
-        moving,
-        timeOfDay: this.timeOfDay,
-      });
+      // Sandbox: stats are frozen at 100, no death.
+      if (!this.sandbox) {
+        this.survival.update(dt, {
+          inWater: this.player.inWater,
+          nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
+          sprinting,
+          moving,
+          timeOfDay: this.timeOfDay,
+        });
 
-      if (this.survival.dead) {
-        this.survival.respawn();
-        this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
-        this.hud.toast('You died. Respawning at spawn.');
+        if (this.survival.dead) {
+          this.survival.respawn();
+          this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
+          this.hud.toast('You died. Respawning at spawn.');
+        }
       }
     }
 
@@ -620,7 +670,7 @@ export class Game {
       extra: this.world.saveExtra(),
     };
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+      localStorage.setItem(this.saveKey, JSON.stringify(data));
     } catch {
       // storage full/unavailable: play on without saving
     }
@@ -629,7 +679,7 @@ export class Game {
   private load(): void {
     let raw: string | null = null;
     try {
-      raw = localStorage.getItem(SAVE_KEY);
+      raw = localStorage.getItem(this.saveKey);
     } catch {
       return;
     }

@@ -39,6 +39,7 @@ export const ITEMS: Record<string, ItemDef> = {
   food: I({ id: 'food', name: 'Canned Food', icon: '🥫', max: 10, kind: 'consumable', desc: 'Eat (E): +40 hunger.' }),
   ammo_9: I({ id: 'ammo_9', name: '9mm Ammo', icon: '🟤', max: 100, kind: 'resource', desc: 'Pistol rounds.' }),
   ammo_556: I({ id: 'ammo_556', name: '5.56 Ammo', icon: '🟣', max: 100, kind: 'resource', desc: 'Rifle rounds.' }),
+  ammo_12: I({ id: 'ammo_12', name: '12 Gauge Shells', icon: '🟥', max: 100, kind: 'resource', desc: 'Shotgun shells.' }),
 
   // ---- tools ----
   rock: I({
@@ -77,6 +78,8 @@ export const ITEMS: Record<string, ItemDef> = {
   bow: I({ id: 'bow', name: 'Bow', icon: '🏹', max: 1, kind: 'weapon', damage: 15, desc: 'Workbench 1. Ranged.' }),
   pistol: I({ id: 'pistol', name: 'Pistol', icon: '🔫', max: 1, kind: 'weapon', damage: 14, ammo: 'ammo_9', desc: 'Workbench 1. 9mm.' }),
   rifle: I({ id: 'rifle', name: 'Rifle', icon: '🎯', max: 1, kind: 'weapon', damage: 22, ammo: 'ammo_556', desc: 'Workbench 2. 5.56.' }),
+  sniper: I({ id: 'sniper', name: 'Sniper Rifle', icon: '🔭', max: 1, kind: 'weapon', damage: 40, ammo: 'ammo_556', desc: 'Workbench 3. Long range.' }),
+  shotgun: I({ id: 'shotgun', name: 'Shotgun', icon: '💥', max: 1, kind: 'weapon', damage: 28, ammo: 'ammo_12', desc: 'Workbench 2. Close range.' }),
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),
