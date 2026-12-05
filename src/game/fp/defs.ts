@@ -18,7 +18,9 @@ export interface GunDef {
   cls: GunClass;
   /** Hip pose of the grip origin: camera-space position + Euler XYZ (pitch, yaw, roll). */
   hip: { pos: V3; rot: V3 };
-  /** ADS: distance from the eye to the rear sight / optic (m). */
+  /** ADS: distance from the eye to the rear sight / optic (m). The AK's
+   *  rear sight sits ~19 cm ahead of the grip, so its relief is longer to
+   *  keep the grip (and the right hand) ~22 cm from the eye like the AR. */
   relief: number;
   /** Support hand: on the `grip_l` socket, on the pump part, or cupping the firing hand. */
   lh: 'grip_l' | 'pump' | 'cup';
@@ -101,7 +103,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   ak47: {
     model: 'ak47', cls: 'rifle',
     hip: { pos: [0.13, -0.137, -0.33], rot: [0.02, 0.05, 0.04] },
-    relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
+    relief: 0.42, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [0.035, 0.08, -0.13],
     kick: { back: 0.8, up: 3.4, roll: 1.8, side: 0.1 }, spring: { k: 195, c: 18 },
     punch: 0.18, sprintOut: 0.21, flash: 0.22, pattern: { v: 0.0078, h: 0.0045, seed: 1.7, recover: 0.45 },
