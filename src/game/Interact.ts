@@ -153,6 +153,8 @@ export interface TargetInfo {
   name: string;
   hp: number;
   maxHp: number;
+  /** What is under the crosshair, for HUD state styling. */
+  kind: 'creature' | 'object' | 'station';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
 }
@@ -220,18 +222,18 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp };
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
       if (o.hp <= 0) return null;
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
-      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint };
+      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
     if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       return {
         name: item(h.placed.type).name,
-        hp: 0, maxHp: 0,
+        hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
     }
@@ -240,14 +242,14 @@ export class Interact {
       if (p.type === 'crop_plot') {
         const grow = p.extra?.grow ?? 0;
         return {
-          name: item(p.type).name, hp: 0, maxHp: 0,
+          name: item(p.type).name, hp: 0, maxHp: 0, kind: 'station',
           hint: !p.extra?.seed ? 'Press E to plant' : grow >= 1 ? 'Press E to harvest' : `Growing ${Math.floor(grow * 100)}%`,
         };
       }
       if (p.type === 'cow_pen' || p.type === 'sheep_pen') {
         const stored = Math.floor(p.extra?.produce ?? 0);
         return {
-          name: item(p.type).name, hp: 0, maxHp: 0,
+          name: item(p.type).name, hp: 0, maxHp: 0, kind: 'station',
           hint: stored > 0 ? 'Press E to collect' : `Press E to feed (${Math.ceil(p.extra?.fed ?? 0)}s)`,
         };
       }
@@ -273,7 +275,7 @@ export class Interact {
             parts.push('Unpowered');
           }
         }
-        if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, hint: parts.join(' · ') };
+        if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, kind: 'object', hint: parts.join(' · ') };
       }
     }
     return null;

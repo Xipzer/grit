@@ -29,8 +29,11 @@ import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
 const RENDER_DIST = 4; // chunks (64 m each)
+/** Chunks around the player that render cheap detail (grass, decoration). */
+const DETAIL_DIST = 2;
+/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
+const GEN_BUDGET_MS = 6;
 const DAY_LENGTH = 600; // seconds per full day/night cycle
-const GEN_PER_FRAME = 2;
 const SAVE_KEY = 'grit-save-v1';
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
@@ -1260,7 +1263,11 @@ export class Game {
       }
     }
     genQueue.sort((a, b) => a.d - b.d);
-    for (let i = 0; i < Math.min(GEN_PER_FRAME, genQueue.length); i++) {
+    // Time-budget the build: one chunk is ~8 ms, so a fixed count of 2 can
+    // blow a whole frame. Always build at least one, then stop at the budget.
+    const budgetStart = performance.now();
+    for (let i = 0; i < genQueue.length; i++) {
+      if (i > 0 && performance.now() - budgetStart > GEN_BUDGET_MS) break;
       this.world.ensureChunk(genQueue[i].cx, genQueue[i].cz, this.scene);
     }
 
@@ -1270,6 +1277,8 @@ export class Game {
       const dz = c.cz - pcz;
       if (dx * dx + dz * dz > maxD) this.world.removeChunk(c.cx, c.cz, this.scene);
     }
+    // Cheap detail (grass, decoration) only renders near the camera.
+    this.world.updateDetailLOD(pcx, pcz, DETAIL_DIST);
   }
 
   // ------------------------------------------------------------ save

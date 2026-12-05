@@ -119,6 +119,8 @@ interface Chunk {
   mesh: THREE.Mesh | null;
   group: THREE.Group;
   objects: Map<string, WorldObject>;
+  /** Cheap detail meshes (grass, decoration) hidden beyond the detail radius. */
+  detail: THREE.InstancedMesh[];
   dirty: boolean;
 }
 
@@ -254,6 +256,19 @@ export class World {
     return this.chunks.get(this.key(cx, cz));
   }
 
+  /**
+   * Toggle cheap detail (grass, biome decoration) by chunk distance from the
+   * player. These layers are sub-pixel past a couple of chunks but dominate
+   * the triangle count, so they only render near the camera.
+   */
+  updateDetailLOD(pcx: number, pcz: number, radius: number): void {
+    const r2 = radius * radius;
+    for (const c of this.chunks.values()) {
+      const on = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz) <= r2;
+      for (const m of c.detail) m.visible = on;
+    }
+  }
+
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
   }
@@ -264,7 +279,7 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], dirty: false };
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
@@ -302,6 +317,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.userData.kind = 'prop';
+      im.userData.model = model;
       im.castShadow = true;
       im.receiveShadow = true;
       const m4 = new THREE.Matrix4();
@@ -332,6 +349,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.userData.kind = 'grass';
+      im.userData.model = model;
       im.receiveShadow = true; // grass receives tree shadows but doesn't cast (perf)
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
@@ -347,6 +366,7 @@ export class World {
       });
       im.instanceMatrix.needsUpdate = true;
       c.group.add(im);
+      c.detail.push(im);
     }
 
     // Biome decoration: flowers, shrubs, mossy rock, water's-edge willows.
@@ -356,6 +376,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.userData.kind = 'decor';
+      im.userData.model = model;
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
@@ -370,6 +392,7 @@ export class World {
       });
       im.instanceMatrix.needsUpdate = true;
       c.group.add(im);
+      c.detail.push(im);
     }
 
     scene.add(c.group);
