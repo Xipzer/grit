@@ -630,14 +630,15 @@ const despawnTestTargets = () => {
     const heldMag = g.weapon.mag;
     steps(2);
     const stillHeld = g.weapon.mag;
-    // The stagger ends ~0.12 s after sprint start: the held shot fires.
+    // The stagger holds while the sprint continues (the gun is down);
+    // stopping the sprint lets it decay, then the held shot fires.
+    clearKeys();
     let firedFrame = -1;
     for (let f = 0; f < 12; f++) {
       steps(1);
       if (g.weapon.mag < stillHeld) { firedFrame = f + 1; break; }
     }
     const firedMag = g.weapon.mag;
-    clearKeys();
     return {
       ok: baseline === mag0 - 1 && heldMag === mag0 - 1 && stillHeld === mag0 - 1 &&
           firedMag === mag0 - 2 && firedFrame >= 3 && firedFrame <= 9,
@@ -645,8 +646,8 @@ const despawnTestTargets = () => {
     };
   `);
 
-  // -------------------------------------------------------- sprint spread
-  await run('sprint spread: shots while sprinting carry 1.5x the cone', `
+  // -------------------------------------------------------- moving spread
+  await run('moving spread: shots while walking carry 1.35x the cone', `
     arm('rifle', ['ammo_556', 60]);
     const flat = findFlats(1)[0];
     if (!flat) return { ok: false, detail: 'no flat spot' };
@@ -665,26 +666,29 @@ const despawnTestTargets = () => {
     };
     // Pin Math.random so both bursts draw the identical random sequence
     // (spread angle, radial draw, kick drift): the ratio then isolates the
-    // 1.5x sprint multiplier exactly instead of averaging cone noise.
+    // 1.35x moving multiplier exactly instead of averaging cone noise.
+    // (The 1.5x sprint multiplier is unreachable for guns: the sprint
+    // stagger holds the trigger while the sprint is on, and the trigger
+    // itself cancels the sprint - only the bow still fires while sprinting.)
     const origRandom = Math.random;
     Math.random = () => 0.5;
     // Fire 15 shots (mag 30, so no mid-burst auto-reload); record the angle
     // between each shot's dir and the post-kick view dir (the kick is applied
     // to the input before the shot dir is read, so the current viewDirection
-    // IS the shot's base dir) — that angle is the spread. The player is
-    // pinned while sprinting so the aim line stays put; vel still reads
-    // sprint speed, so moving stays true.
-    const burst = (sprint) => {
+    // IS the shot's base dir) — that angle is the spread. The walking burst
+    // pins the player so the aim line stays put; vel still reads walk
+    // speed, so moving stays true.
+    const burst = (walk) => {
       const n0 = dirs.length;
       const out = [];
       clearKeys();
       g.weapon.bloom = 0; // normalize bloom so both bursts share a trajectory
-      if (sprint) {
-        key('KeyW', true); key('ShiftLeft', true);
-        steps(10); // let the 0.12 s sprint stagger run out BEFORE the burst
+      const px = g.player.pos.x, pz = g.player.pos.z;
+      if (walk) {
+        key('KeyW', true);
+        for (let i = 0; i < 10; i++) { steps(1); g.player.pos.set(px, ground(px, pz), pz); }
       }
       mdown(0);
-      const px = g.player.pos.x, pz = g.player.pos.z;
       while (dirs.length - n0 < 15) {
         const before = dirs.length;
         steps(1);
@@ -693,24 +697,24 @@ const despawnTestTargets = () => {
           g.input.viewDirection(d);
           out.push(dirs[dirs.length - 1].angleTo(d));
         }
-        if (sprint) g.player.pos.set(px, ground(px, pz), pz); // pin the player
+        if (walk) g.player.pos.set(px, ground(px, pz), pz); // pin the player
       }
       mup(0);
-      if (sprint) { key('KeyW', false); key('ShiftLeft', false); }
+      if (walk) key('KeyW', false);
       return out;
     };
     const stand = burst(false);
     steps(70); // let the bloom decay between bursts
-    const sprint = burst(true);
+    const walk = burst(true);
     Math.random = origRandom;
     g.weapon.onShot = origShot;
     clearKeys();
     const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
-    const mStand = mean(stand), mSprint = mean(sprint);
-    const ratio = mStand > 0 ? mSprint / mStand : 0;
+    const mStand = mean(stand), mWalk = mean(walk);
+    const ratio = mStand > 0 ? mWalk / mStand : 0;
     return {
-      ok: ratio > 1.4 && ratio < 1.6,
-      n: 15, stand: +mStand.toFixed(5), sprint: +mSprint.toFixed(5), ratio: +ratio.toFixed(3),
+      ok: ratio > 1.25 && ratio < 1.45,
+      n: 15, stand: +mStand.toFixed(5), walk: +mWalk.toFixed(5), ratio: +ratio.toFixed(3),
     };
   `);
 

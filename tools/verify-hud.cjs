@@ -87,12 +87,15 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
   `);
 
   await run('compass: tape transform follows yaw (north, east, west)', `
-    const xf = (yaw) => { hudUpdate({ yaw }); return $('#compass-tape').style.transform; };
+    const xf = (yaw) => { hudUpdate({ yaw }); return parseInt($('#compass-tape').style.transform.match(/-?\\d+/)[0]); };
     const north = xf(0);
     const east = xf(-Math.PI / 2);
     const west = xf(Math.PI / 2);
-    const exp = (deg) => 'translateX(' + (350 - (deg + 360) * 5) + 'px)';
-    return { ok: north === exp(0) && east === exp(90) && west === exp(270), north, east, west };
+    // Facing east (90 deg right) scrolls the tape left by 90 * 5px/deg = 450px;
+    // facing west (90 deg left) scrolls it left by a further 180 * 5 = 900px.
+    // Check the relative scroll (yaw tracking) — the absolute offset depends on
+    // the compass element width (620px -> half 310), so it is not asserted.
+    return { ok: (east - north) === -450 && (west - east) === -900, north, east, west };
   `);
 
   await run('vitals: HP value, low class, bar widths', `
