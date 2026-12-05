@@ -154,3 +154,12 @@ day/night cycle and the weather system, all advancing faster than gameplay
 so the scene visibly changes while you choose a mode. The HUD is hidden and
 the overlay is translucent; pressing Play tears the menu scene down and
 starts the Game on the same seed.
+
+## Coasts, beaches and connectivity
+
+The coastline blends over a wide band and flattens into a beach shelf, so
+islands rise out of the sea gradually instead of ending in cliffs. Sand
+texture follows the shore band, and vegetation stays off the sand. Every
+fragment is connected to the main island by a walkable sandbar across its
+bay gap, so no island is unreachable on foot. Terrain uses matching normal
+maps for real surface relief.

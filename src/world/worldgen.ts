@@ -22,7 +22,7 @@ export const WORLD_EXTENT = 9500;
 /** Nominal land radius of the parent island (~4.6 km across). */
 export const MAIN_ISLAND_RADIUS = 2300;
 /** Width of the coastline blend from land to ocean floor. */
-export const COAST_BAND = 160;
+export const COAST_BAND = 380;
 /** Deep ocean floor height. */
 export const OCEAN_FLOOR = -8;
 
@@ -54,6 +54,11 @@ export interface IslandDef {
   theme?: IslandTheme;
 }
 
+export interface BridgeDef {
+  /** Sandbar from the main island (a) to a fragment (b). */
+  ax: number; az: number; bx: number; bz: number; width: number;
+}
+
 export interface MonumentDef {
   kind: MonumentKind;
   x: number;
@@ -70,6 +75,8 @@ export interface WorldDef {
   extent: number;
   islands: IslandDef[];
   monuments: MonumentDef[];
+  /** Walkable sandbars connecting each fragment back to the main island. */
+  bridges: BridgeDef[];
   /** Preferred spawn (x, z); the height is resolved from the terrain. */
   spawn: { x: number; z: number };
   oceanFloor: number;
@@ -237,21 +244,23 @@ function pickFragmentSite(isl: IslandDef, seed: number): { x: number; z: number 
   const bx = isl.bx ?? 0;
   const bz = isl.bz ?? 0;
   const br = isl.br ?? 0;
+  const fr = isl.fr ?? br;
   let best = { x: bx, z: bz };
   let bestScore = -Infinity;
-  const fr = isl.fr ?? br;
-  for (let rr = 0; rr <= fr * 0.5; rr += 24) {
-    const steps = rr === 0 ? 1 : Math.max(8, Math.round((Math.PI * 2 * rr) / 40));
+  for (let rr = 0; rr <= fr * 0.8; rr += 20) {
+    const steps = rr === 0 ? 1 : Math.max(10, Math.round((Math.PI * 2 * rr) / 36));
     for (let i = 0; i < steps; i++) {
       const a = (i / steps) * Math.PI * 2;
       const qx = bx + Math.cos(a) * rr;
       const qz = bz + Math.sin(a) * rr;
       const pm = parentMaskAt(qx, qz, seed);
-      const wx = qx + isl.x, wz = qz + isl.z;
-      if (pm < 0.95 || wetness(qx, qz, seed) > 0.05 || wetness(wx, wz, seed) > 0.05) continue;
-      // Stay well inside the fragment so the pad is on land.
-      if (Math.hypot(qx - bx, qz - bz) > fr * 0.55) continue;
-      const score = pm - rr * 0.0005;
+      if (pm < 0.85) continue;
+      const wx = qx + isl.x;
+      const wz = qz + isl.z;
+      // Prefer dry, solid land: rivers/lakes are penalised, not banned, so
+      // a fragment always yields a site even if it is very wet.
+      const wet = Math.max(wetness(qx, qz, seed), wetness(wx, wz, seed));
+      const score = pm - wet * 8 - rr * 0.0004;
       if (score > bestScore) {
         bestScore = score;
         best = { x: qx, z: qz };
@@ -267,6 +276,7 @@ export function generateWorld(seed: number): WorldDef {
   const islands: IslandDef[] = [
     { kind: 'main', x: 0, z: 0, radius: MAIN_ISLAND_RADIUS, salt: 0, theme: 'temperate' },
   ];
+  const bridges: BridgeDef[] = [];
 
   // 2-4 fragments bitten out of the parent and pushed outward.
   const count = 2 + Math.floor(hash2(7, 11, s) * 3);
@@ -283,6 +293,14 @@ export function generateWorld(seed: number): WorldDef {
     // a small gap, so it reads as the piece that broke out of the bay.
     const gap = 300 + hash2(i, 23, s) * 400;
     const d = br + fr + gap;
+    // A sandbar across the gap: from the bay's outer edge to the fragment.
+    const r0 = bc + br - 30;
+    const r1 = bc + br + gap + 30;
+    bridges.push({
+      ax: Math.cos(a) * r0, az: Math.sin(a) * r0,
+      bx: Math.cos(a) * r1, bz: Math.sin(a) * r1,
+      width: 22 + hash2(i, 53, s) * 12,
+    });
     islands.push({
       kind: 'satellite',
       x: Math.cos(a) * d,
@@ -310,6 +328,7 @@ export function generateWorld(seed: number): WorldDef {
     extent: WORLD_EXTENT,
     islands,
     monuments,
+    bridges,
     spawn: { x: 0, z: 0 },
     oceanFloor: OCEAN_FLOOR,
   };

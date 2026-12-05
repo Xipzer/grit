@@ -150,6 +150,8 @@ export interface GlbModel {
 
 export interface Assets {
   atlas: THREE.CanvasTexture;
+  /** Matching normal-map atlas for the terrain material. */
+  normalAtlas: THREE.CanvasTexture;
   /**
    * Processed leaf texture for tree canopies: the mossy source is
    * brightened and hue-shifted to a leafy green (the raw texture reads
@@ -206,7 +208,7 @@ function averageColor(img: HTMLImageElement): number {
 }
 
 export async function loadAssets(onProgress: (done: number, total: number) => void): Promise<Assets> {
-  const total = TERRAIN_TEX.length + GLB_NAMES.length;
+  const total = TERRAIN_TEX.length * 2 + GLB_NAMES.length;
   let done = 0;
   const tick = () => onProgress(++done, total);
 
@@ -214,6 +216,15 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   const imgs = await Promise.all(
     TERRAIN_TEX.map(async (t) => {
       const img = await loadImage(`assets/textures/${t}_diffuse.jpg`);
+      tick();
+      return img;
+    }),
+  );
+
+  // Matching normal maps (same atlas layout) for real surface relief.
+  const normalImgs = await Promise.all(
+    TERRAIN_TEX.map(async (t) => {
+      const img = await loadImage(`assets/textures/${t}_normal.jpg`);
       tick();
       return img;
     }),
@@ -240,6 +251,9 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   };
   const CELL_TINT: Partial<Record<TerrainTex, string>> = {
     leaves: '#4f9a2e',
+    grass: '#5f9a3a',
+    sand: '#e2c68c',
+    forest_floor: '#4a3a24',
   };
   TERRAIN_TEX.forEach((t, i) => {
     const col = i % COLS;
@@ -278,6 +292,20 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   atlas.anisotropy = 4;
   atlas.wrapS = THREE.ClampToEdgeWrapping;
   atlas.wrapT = THREE.ClampToEdgeWrapping;
+
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = COLS * CELL;
+  normalCanvas.height = ROWS * CELL;
+  const nctx = normalCanvas.getContext('2d')!;
+  TERRAIN_TEX.forEach((_, i) => {
+    const col = i % COLS;
+    const row = Math.floor(i / COLS);
+    nctx.drawImage(normalImgs[i], col * CELL, row * CELL, CELL, CELL);
+  });
+  const normalAtlas = new THREE.CanvasTexture(normalCanvas);
+  normalAtlas.wrapS = THREE.ClampToEdgeWrapping;
+  normalAtlas.wrapT = THREE.ClampToEdgeWrapping;
+  normalAtlas.anisotropy = 4;
 
   // Dedicated processed leaf texture for canopies (same processing as the
   // atlas cell, but standalone so it can repeat freely on tree geometry).
@@ -405,6 +433,7 @@ void main() {`,
 
   return {
     atlas,
+    normalAtlas,
     leafTexture,
     cell,
     tint: (t) => tints[t] ?? 0xffffff,

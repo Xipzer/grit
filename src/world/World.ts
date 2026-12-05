@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {
   CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
-  monumentSites, monumentSiteAt,
+  monumentSites, monumentSiteAt, shoreSandAt,
 } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
@@ -458,6 +458,7 @@ export class World {
         if (site && Math.hypot(wx - site.x, wz - site.z) <= site.radius + 2) continue;
         const h = terrainHeight(wx, wz, seed);
         if (h < WATER_LEVEL + 0.5) continue;
+        if (shoreSandAt(wx, wz, seed) > 0.5) continue; // keep the beach sand clear
         const biome = biomeAt(wx, wz, seed);
         const slope = terrainSlope(wx, wz, seed);
 
@@ -575,6 +576,7 @@ export class World {
         const wz = cz * CHUNK + j * 2 + 1;
         const h = terrainHeight(wx, wz, seed);
         if (h < WATER_LEVEL + 0.3) continue;
+        if (shoreSandAt(wx, wz, seed) > 0.5) continue;
         const biome = biomeAt(wx, wz, seed);
         let p = 0.45;
         if (biome === 'forest') p = 0.3;
@@ -629,6 +631,7 @@ export class World {
         if (h < WATER_LEVEL + 0.3) continue;
         const biome = biomeAt(wx, wz, seed);
         const nearWater = Math.abs(h - WATER_LEVEL) < 2.5;
+        const beach = shoreSandAt(wx, wz, seed) > 0.5;
         const s = 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x7b5);
         const rot = hash2(wx, wz, seed ^ 0x7c5) * Math.PI * 2;
         const r = hash2(wx, wz, seed ^ 0x7a5);
@@ -636,7 +639,9 @@ export class World {
         const pick = (prefix: string, n: number, salt: number): GlbName =>
           `${prefix}${1 + Math.floor(hash2(wx, wz, seed ^ salt) * n)}` as GlbName;
 
-        if (biome === 'grass') {
+        if (beach) {
+          // Bare sand: only shore driftwood below.
+        } else if (biome === 'grass') {
           if (r < 0.05) push('flowers', wx, h, wz, s, rot);
           else if (r < 0.08) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
           else if (r < 0.1) push('plant_3', wx, h, wz, s, rot);

@@ -45,17 +45,17 @@ void main() {
   vec3 V = normalize(uCamPos - vWorld);
   vec3 N = normalize(vNormal);
   float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-  vec3 col = mix(uDeep, uShallow, 0.35);
+  vec3 col = mix(uDeep, uShallow, 0.5);
   col = mix(col, uSky, clamp(fres * 0.85, 0.0, 0.9));
 
   // Sun glint.
   vec3 R = reflect(-uSunDir, N);
-  float spec = pow(max(dot(R, V), 0.0), 140.0);
-  col += vec3(1.0, 0.9, 0.7) * spec * uDay * 2.2;
+  float spec = pow(max(dot(R, V), 0.0), 420.0);
+  col += vec3(1.0, 0.9, 0.7) * spec * uDay * 1.1;
 
   // Sparse foam sparkle from the swell crests.
   float crest = sin(vWorld.x * 0.9 + uTime * 1.3) * sin(vWorld.z * 0.8 - uTime);
-  float foam = smoothstep(0.72, 0.98, crest) * 0.08;
+  float foam = smoothstep(0.82, 0.99, crest) * 0.05;
   col += vec3(0.85, 0.92, 0.96) * foam;
 
   gl_FragColor = vec4(col, 0.88);

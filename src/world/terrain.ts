@@ -5,7 +5,7 @@ import {
 import { wetness } from './hydro';
 
 export const CHUNK = 64; // meters per chunk
-export const SEG = 40; // segments per chunk (1.6 m quads)
+export const SEG = 64; // segments per chunk (1 m quads)
 export const WATER_LEVEL = 12;
 export const MAX_HEIGHT = 56;
 
@@ -53,7 +53,7 @@ function baseHeight(x: number, z: number, seed: number): number {
   // plane fills them. `land` keeps the carve on the islands.
   const wet = wetness(x, z, seed) * Math.min(1, land * 1.4);
   if (wet > 0.001) {
-    const bed = WATER_LEVEL - 1.4 - wet * 2.2;
+    const bed = WATER_LEVEL - 0.6 - wet * 1.4;
     h = h * (1 - wet) + Math.min(h, bed) * wet;
   }
 
@@ -64,7 +64,32 @@ function baseHeight(x: number, z: number, seed: number): number {
   // Bias toward land inside the mask so the beach crosses WATER_LEVEL
   // close to the coastline rather than halfway out to sea.
   const t = land * land * (3 - 2 * land);
-  return ocean + (h - ocean) * t;
+  let out = ocean + (h - ocean) * t;
+
+  // Beach plateau: a broad, gentle sand shelf where the coast would
+  // otherwise drop straight into the sea. It stops short of fully inland
+  // so rivers and lakes are untouched.
+  const shoreW = smoothstep(0.6, 0.78, land) * (1 - smoothstep(0.965, 0.995, land));
+  if (shoreW > 0) {
+    // Blend toward a flat beach shelf: this both fills the shallow water
+    // edge and lowers the first rise inland, so the coast is a beach.
+    out += (WATER_LEVEL + 0.8 - out) * shoreW;
+  }
+
+  // Sandbars: a walkable strip across the gap between every fragment and
+  // the main island, so the pieces are always reachable on foot.
+  for (const b of def.bridges) {
+    const vx = b.bx - b.ax;
+    const vz = b.bz - b.az;
+    const len2 = vx * vx + vz * vz || 1;
+    const wx = x - b.ax;
+    const wz = z - b.az;
+    const s = Math.max(0, Math.min(1, (wx * vx + wz * vz) / len2));
+    const d = Math.hypot(x - (b.ax + vx * s), z - (b.az + vz * s));
+    const w = 1 - smoothstep(b.width * 0.5, b.width * 0.5 + 28, d);
+    if (w > 0) out += (Math.max(out, WATER_LEVEL + 0.9) - out) * w;
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ monuments
@@ -198,6 +223,12 @@ export function terrainNormal(
   out.x = -dx * inv;
   out.y = 2 * e * inv;
   out.z = -dz * inv;
+}
+
+/** 1 on the coastal beach shelf, 0 inland or offshore: drives sand texture. */
+export function shoreSandAt(x: number, z: number, seed: number): number {
+  const land = landMaskAt(x, z, worldFor(seed));
+  return smoothstep(0.55, 0.72, land) * (1 - smoothstep(0.88, 0.98, land));
 }
 
 /** Forest density noise in [0, 1) — shared by biomeAt and terrain blending. */

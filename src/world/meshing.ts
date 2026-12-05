@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse, biomeAt, forestNoise, Biome } from './terrain';
+import { CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse, biomeAt, forestNoise, shoreSandAt, Biome } from './terrain';
 import { hash2 } from './noise';
 import { Assets, TerrainTex } from './assets';
 
@@ -67,7 +67,10 @@ export function buildTerrainGeometry(
       // the fine slope for correct lighting.
       const coarseSlope = terrainSlopeCoarse(wx, wz, seed);
       const rockBlend = smoothstep(0.8, 1.05, coarseSlope);
-      const sandBlend = smoothstep(WATER_LEVEL + 1.5, WATER_LEVEL - 0.5, h);
+      const sandBlend = Math.max(
+        smoothstep(WATER_LEVEL + 1.5, WATER_LEVEL - 0.5, h),
+        shoreSandAt(wx, wz, seed),
+      );
       const snowBlend = smoothstep(34, 38, h);
       const dirtNoise = hash2(Math.floor(wx), Math.floor(wz), seed ^ 0xd177);
       const dirtBlend = dirtNoise > 0.72 ? 0.5 : 0;
@@ -141,6 +144,8 @@ export function buildTerrainGeometry(
 export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     map: assets.atlas,
+    normalMap: assets.normalAtlas,
+    normalScale: new THREE.Vector2(0.9, 0.9),
     roughness: 0.95,
     metalness: 0,
   });
