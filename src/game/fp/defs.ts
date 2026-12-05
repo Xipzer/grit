@@ -50,7 +50,7 @@ export interface GunDef {
 export const GUN_DEFS: Record<string, GunDef> = {
   pistol: {
     model: 'pistol', cls: 'pistol',
-    hip: { pos: [0.12, -0.14, -0.38], rot: [0.03, 0.06, 0.02] },
+    hip: { pos: [0.12, -0.09, -0.38], rot: [0.03, 0.06, 0.02] },
     relief: 0.34, lh: 'cup', reload: 'pistol', cycle: 'slide',
     charge: [0, 0.07, 0.01],
     procMag: { pos: [0.0, -0.01, 0.006], size: [0.02, 0.08, 0.028] },
@@ -59,7 +59,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   luger: {
     model: 'luger', cls: 'pistol',
-    hip: { pos: [0.12, -0.145, -0.38], rot: [0.03, 0.06, 0.02] },
+    hip: { pos: [0.12, -0.095, -0.38], rot: [0.03, 0.06, 0.02] },
     relief: 0.34, lh: 'cup', reload: 'pistol', cycle: 'slide',
     charge: [0, 0.075, 0.012],
     procMag: { pos: [0.0, -0.015, 0.004], size: [0.02, 0.085, 0.03] },
@@ -68,7 +68,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   uzi: {
     model: 'uzi', cls: 'smg',
-    hip: { pos: [0.13, -0.16, -0.36], rot: [0.02, 0.06, 0.03] },
+    hip: { pos: [0.13, -0.105, -0.36], rot: [0.02, 0.06, 0.03] },
     relief: 0.3, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.03, 0.07, -0.06],
     kick: { back: 0.35, up: 1.8, roll: 1.4, side: 0.08 }, spring: { k: 280, c: 22 },
@@ -76,7 +76,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   suomi: {
     model: 'suomi', cls: 'smg',
-    hip: { pos: [0.14, -0.19, -0.4], rot: [0.02, 0.055, 0.035] },
+    hip: { pos: [0.14, -0.16, -0.4], rot: [0.02, 0.055, 0.035] },
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.03, 0.08, -0.06],
     kick: { back: 0.4, up: 1.9, roll: 1.2, side: 0.07 }, spring: { k: 270, c: 22 },
@@ -84,7 +84,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   rifle: {
     model: 'rifle', cls: 'rifle',
-    hip: { pos: [0.13, -0.175, -0.33], rot: [0.02, 0.05, 0.04] },
+    hip: { pos: [0.13, -0.14, -0.33], rot: [0.02, 0.05, 0.04] },
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.028, 0.06, -0.12],
     kick: { back: 0.75, up: 3.2, roll: 1.4, side: 0.08 }, spring: { k: 210, c: 19 },
@@ -92,7 +92,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   m16: {
     model: 'm16', cls: 'rifle',
-    hip: { pos: [0.13, -0.175, -0.33], rot: [0.02, 0.05, 0.04] },
+    hip: { pos: [0.13, -0.153, -0.33], rot: [0.02, 0.05, 0.04] },
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.028, 0.07, -0.16],
     kick: { back: 0.6, up: 2.5, roll: 1.2, side: 0.07 }, spring: { k: 215, c: 19 },
@@ -100,7 +100,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   ak47: {
     model: 'ak47', cls: 'rifle',
-    hip: { pos: [0.13, -0.175, -0.33], rot: [0.02, 0.05, 0.04] },
+    hip: { pos: [0.13, -0.137, -0.33], rot: [0.02, 0.05, 0.04] },
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [0.035, 0.08, -0.13],
     kick: { back: 0.8, up: 3.4, roll: 1.8, side: 0.1 }, spring: { k: 195, c: 18 },
@@ -108,7 +108,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   shotgun: {
     model: 'shotgun', cls: 'shotgun',
-    hip: { pos: [0.13, -0.17, -0.31], rot: [0.02, 0.05, 0.03] },
+    hip: { pos: [0.13, -0.122, -0.31], rot: [0.02, 0.05, 0.03] },
     relief: 0.24, lh: 'pump', reload: 'shells', cycle: 'pump',
     charge: [0, 0.03, -0.1],
     kick: { back: 0.8, up: 7, roll: 2.2, side: 0.1 }, spring: { k: 130, c: 13 },
@@ -116,7 +116,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   sniper: {
     model: 'sniper', cls: 'sniper',
-    hip: { pos: [0.13, -0.17, -0.31], rot: [0.02, 0.05, 0.03] },
+    hip: { pos: [0.13, -0.11, -0.31], rot: [0.02, 0.05, 0.03] },
     relief: 0.16, lh: 'grip_l', reload: 'bolt', cycle: 'bolt',
     charge: [0, 0.06, -0.035],
     kick: { back: 0.85, up: 6.5, roll: 1.6, side: 0.06 }, spring: { k: 120, c: 12 },
