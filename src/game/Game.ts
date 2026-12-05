@@ -692,7 +692,11 @@ export class Game {
         return;
       }
       if (!this.input.locked) return;
-      if (e.code === 'KeyF') this.player.flying = !this.player.flying;
+      // Fly is a sandbox-only dev tool: it must not leak into survival runs.
+      if (e.code === 'KeyF' && this.sandbox) {
+        this.player.flying = !this.player.flying;
+        this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
+      }
       if (e.code === 'KeyE') this.interact.interact();
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
       const m = /^Digit([1-6])$/.exec(e.code);
