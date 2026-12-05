@@ -162,6 +162,65 @@ const placeWb = (type) => {
     return { ok: g.research.active === null, active: g.research.active };
   `);
 
+  // ---- Book gate (roadmap 1.1): tier-N recipes require the tier-N book ----
+  // Back at the start workbench for the craft tests.
+  await run('gate: setup (back at workbench)', `
+    g.player.pos.x -= 60; g.player.pos.z -= 60;
+    g.player.pos.y = ground(g.player.pos.x, g.player.pos.z);
+    return { ok: true };
+  `);
+
+  await run('gate: tier-1 item blocked without the book', `
+    clearInv();
+    g.research.books.clear();
+    // Metal hatchet: level 1, small cost (fits the 24-slot inventory).
+    g.inventory.add('wood', 100); g.inventory.add('metal_fragment', 40);
+    const r = { id: 'metal_hatchet', level: 1, cost: { wood: 100, metal_fragment: 40 } };
+    g.craft(r);
+    return { ok: g.inventory.count('metal_hatchet') === 0 && g.inventory.count('wood') === 100,
+      hatchet: g.inventory.count('metal_hatchet'), wood: g.inventory.count('wood') };
+  `);
+
+  await run('gate: tier-1 item allowed with the book', `
+    clearInv();
+    g.research.books.clear();
+    g.research.grantBook(BPS[0], g.inventory); // bp1 book
+    g.inventory.add('wood', 100); g.inventory.add('metal_fragment', 40);
+    const r = { id: 'metal_hatchet', level: 1, cost: { wood: 100, metal_fragment: 40 } };
+    g.craft(r);
+    return { ok: g.inventory.count('metal_hatchet') === 1 && g.inventory.count('wood') === 0,
+      hatchet: g.inventory.count('metal_hatchet'), wood: g.inventory.count('wood') };
+  `);
+
+  await run('gate: tier-2 item blocked without the book', `
+    clearInv();
+    g.research.books.clear();
+    g.research.grantBook(BPS[0], g.inventory); // bp1 only, not bp2
+    g.inventory.add('wood', 400); g.inventory.add('metal_fragment', 250);
+    const r = { id: 'fireaxe', level: 2, cost: { wood: 400, metal_fragment: 250 } };
+    g.craft(r);
+    return { ok: g.inventory.count('fireaxe') === 0, fireaxe: g.inventory.count('fireaxe') };
+  `);
+
+  await run('gate: hands (level 0) item not gated', `
+    clearInv();
+    g.research.books.clear();
+    g.inventory.add('wood', 300);
+    const r = { id: 'spear', level: 0, cost: { wood: 300 } };
+    g.craft(r);
+    return { ok: g.inventory.count('spear') === 1, spear: g.inventory.count('spear') };
+  `);
+
+  await run('gate: book recipe exempt (assemble without owning it)', `
+    clearInv();
+    g.research.books.clear();
+    g.inventory.add('page_1', 2);
+    const r = { id: 'book_1', level: 1, cost: { page_1: 2 } };
+    g.craft(r);
+    return { ok: g.research.hasBook('bp1') && g.inventory.count('book_1') === 1,
+      hasBook: g.research.hasBook('bp1'), book: g.inventory.count('book_1') };
+  `);
+
   console.log('\n=== SUMMARY ===');
   const bad = results.filter((r) => !r.ok);
   console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));

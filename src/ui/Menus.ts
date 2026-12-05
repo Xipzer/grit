@@ -2,7 +2,7 @@ import { Inventory } from '../game/Inventory';
 import { item } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe } from '../game/recipes';
-import { BLUEPRINTS, Research } from '../game/blueprints';
+import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
 
 /**
  * The two pause menus: Q = crafting (tiered, workbench/furnace aware, with
@@ -87,6 +87,7 @@ export class Menus {
     const level = this.opts.craftLevel();
     const furnace = this.opts.nearFurnace();
     const inv = this.inventory;
+    const research = this.opts.research;
 
     const canAfford = (r: Recipe): boolean =>
       Object.entries(r.cost).every(([id, n]) => inv.has(id, n));
@@ -101,13 +102,19 @@ export class Menus {
 
     const row = (r: Recipe, tag: string): string => {
       const def = item(r.id);
-      const unlocked = level >= r.level && (!r.smelt || furnace);
+      // Blueprint gate (roadmap 1.1): a tier-N recipe needs the tier-N book;
+      // book recipes produce the gate and are exempt.
+      const isBook = BLUEPRINTS.some((b) => b.book === r.id);
+      const gate = isBook ? undefined : blueprintForTier(r.level);
+      const bookOk = !gate || research.hasBook(gate.id);
+      const unlocked = level >= r.level && (!r.smelt || furnace) && bookOk;
       const afford = canAfford(r);
+      const gateTag = bookOk ? '' : `needs ${gate!.name}`;
       const cls = unlocked && afford ? '' : 'dim';
       return (
         `<div class="recipe ${cls}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
-        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}</span>` +
+        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${gateTag ? ` <em>${gateTag}</em>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         `</div>`
@@ -122,7 +129,6 @@ export class Menus {
     ];
 
     const nearWb = this.opts.nearWorkbench();
-    const research = this.opts.research;
 
     let html = `<div class="menu-head">
       <h2>Crafting</h2>

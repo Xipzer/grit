@@ -14,7 +14,7 @@ import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
-import { Research, BLUEPRINTS, blueprintById } from './blueprints';
+import { Research, BLUEPRINTS, blueprintById, blueprintForTier } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
@@ -685,6 +685,16 @@ export class Game {
     // the permanent unlock, so route through Research rather than a plain
     // inventory add (a lost book item would otherwise re-lock the tier).
     const bp = BLUEPRINTS.find((b) => b.book === r.id);
+    if (!bp) {
+      // Blueprint gate: a tier-N recipe (level >= 1) requires the tier-N
+      // book. Loot can skip ahead (find the book), crafting cannot — the
+      // book is always the gate. Book recipes and hands/smelt are exempt.
+      const gate = blueprintForTier(r.level);
+      if (gate && !this.research.hasBook(gate.id)) {
+        this.hud.toast(`Requires the ${gate.name} (research or loot)`);
+        return;
+      }
+    }
     if (bp) {
       if (this.research.hasBook(bp.id)) {
         this.hud.toast('Book already researched');
