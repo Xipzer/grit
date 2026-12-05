@@ -5,6 +5,7 @@ import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { ITEMS, item, ToastOpts } from './items';
 import { Weapon } from './Weapon';
+import { bookForItem } from './blueprints';
 import { WATER_LEVEL } from '../world/terrain';
 import * as THREE from 'three';
 
@@ -30,19 +31,23 @@ const DROPS: Partial<Record<ObjType, [string, number, number][]>> = {
   bush: [['food', 1, 1]],
 };
 
-/** Loot tables: [weight, item, min, max]. */
-const LOOT: Record<string, [number, string, number, number][]> = {
-  barrel: [[40, 'metal_fragment', 1, 3], [30, 'scrap', 1, 1], [20, 'food', 1, 1], [10, 'sulfur', 1, 2]],
-  crate: [[30, 'metal_fragment', 2, 4], [25, 'scrap', 1, 2], [20, 'food', 1, 2], [15, 'ammo_9', 5, 10], [10, 'cloth', 5, 10]],
-  milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [10, 'ammo_762', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3]],
-  ammo: [[50, 'ammo_9', 5, 15], [35, 'ammo_556', 3, 8], [15, 'ammo_762', 3, 6]],
+/** Loot tables: [weight, item, min, max]. `fragment` (roadmap 1.1) is the
+ *  research material that feeds blueprint pages. */
+export const LOOT: Record<string, [number, string, number, number][]> = {
+  barrel: [[40, 'metal_fragment', 1, 3], [30, 'scrap', 1, 1], [20, 'food', 1, 1], [10, 'sulfur', 1, 2], [15, 'fragment', 1, 2]],
+  crate: [[30, 'metal_fragment', 2, 4], [25, 'scrap', 1, 2], [20, 'food', 1, 2], [15, 'ammo_9', 5, 10], [10, 'cloth', 5, 10], [15, 'fragment', 1, 3]],
+  milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [10, 'ammo_762', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3], [15, 'fragment', 2, 4]],
+  ammo: [[50, 'ammo_9', 5, 15], [35, 'ammo_556', 3, 8], [15, 'ammo_762', 3, 6], [15, 'fragment', 1, 2]],
 };
 
-/** Rare "skip ahead" loot: [chance, item]. */
-const RARE: Record<string, [number, string][]> = {
-  barrel: [[0.03, 'stone_hatchet']],
-  crate: [[0.05, 'machete']],
-  milcrate: [[0.05, 'pistol'], [0.03, 'rifle']],
+/** Rare "skip ahead" loot: [chance, item]. Pages and books (roadmap 1.1)
+ *  let a player jump a tier without researching — crafting still needs the
+ *  book, but finding one in loot grants the unlock directly. */
+export const RARE: Record<string, [number, string][]> = {
+  barrel: [[0.03, 'stone_hatchet'], [0.03, 'page_1']],
+  crate: [[0.05, 'machete'], [0.04, 'page_1']],
+  milcrate: [[0.05, 'pistol'], [0.03, 'rifle'], [0.03, 'page_2'], [0.02, 'book_1'], [0.012, 'book_2'], [0.008, 'book_3']],
+  ammo: [[0.03, 'page_2']],
 };
 
 /** Containers opened with E instead of punched (one roll = full loot). */
@@ -110,6 +115,8 @@ export class Interact {
   onCraftStation: ((type: string) => void) | null = null;
   /** Melee swing landed on a creature: Game routes it to the creature manager. */
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
+  /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
+  onBlueprintLoot: ((bookId: string) => void) | null = null;
 
   /** The player's weapon (assigned by Game after construction). */
   weapon: Weapon | null = null;
@@ -322,9 +329,19 @@ export class Interact {
       return;
     }
     // Loot containers: one roll, then gone.
-    for (const [it, n] of rollLoot(o.type)) {
+    const loot = rollLoot(o.type);
+    for (const [it, n] of loot) {
+      if (bookForItem(it)) continue; // books are added by the blueprint hook
       const left = this.inventory.add(it, n);
       if (n - left > 0) this.toast(`+${n - left} ${item(it).name}`, { item: it });
+    }
+    this.fireBlueprintLoot(loot);
+  }
+
+  /** Looted blueprint books grant the permanent unlock (skip-ahead). */
+  private fireBlueprintLoot(loot: [string, number][]): void {
+    for (const [it] of loot) {
+      if (bookForItem(it)) this.onBlueprintLoot?.(it);
     }
   }
 
@@ -461,11 +478,13 @@ export class Interact {
       return;
     }
     for (const [it, n] of loot) {
+      if (bookForItem(it)) continue; // books are added by the blueprint hook
       const left = this.inventory.add(it, n);
       const got = n - left;
       if (got <= 0) continue;
       this.toast(`+${got} ${item(it).name}`, { item: it });
     }
+    this.fireBlueprintLoot(loot);
   }
 
   // ------------------------------------------------------------ eat/drink

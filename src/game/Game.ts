@@ -14,7 +14,7 @@ import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
-import { Research, BLUEPRINTS, blueprintById, blueprintForTier } from './blueprints';
+import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
@@ -455,6 +455,14 @@ export class Game {
       this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
       this.overlay.classList.toggle('hidden', !!this.menus.open);
       this.syncPointer();
+    };
+    // Blueprint book looted (roadmap 1.1 skip-ahead): grant the permanent
+    // unlock so the tier is craftable even without researching it.
+    this.interact.onBlueprintLoot = (bookId) => {
+      const bp = bookForItem(bookId);
+      if (bp && this.research.grantBook(bp, this.inventory)) {
+        this.hud.toast(`${item(bookId).name} found — tier unlocked`, { item: bookId });
+      }
     };
 
     // Weapon state machine + pooled projectiles. Ammo is owned by the

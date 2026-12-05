@@ -4,6 +4,8 @@ import { loadAssets, Assets } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
+import { LOOT, RARE } from './game/Interact';
+import { SPECIES } from './game/creatures';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -61,6 +63,9 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__iconList = Object.keys(ITEMS);
   // Blueprint research (roadmap 1.1): expose the tree for headless tooling.
   (window as unknown as Record<string, unknown>).__blueprints = BLUEPRINTS;
+  // Loot + creature drop tables (roadmap 1.1 verification).
+  (window as unknown as Record<string, unknown>).__lootTables = { LOOT, RARE };
+  (window as unknown as Record<string, unknown>).__species = SPECIES;
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
   const grid = overlay.querySelector('.controls-grid');

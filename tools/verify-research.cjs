@@ -221,6 +221,41 @@ const placeWb = (type) => {
       hasBook: g.research.hasBook('bp1'), book: g.inventory.count('book_1') };
   `);
 
+  // ---- Loot drops (roadmap 1.1): fragments, pages, books, skip-ahead ----
+  await run('loot: tables expose fragment + page/book entries', `
+    const { LOOT, RARE } = window.__lootTables;
+    const has = (table, type, item) => (table[type] ?? []).some((e) => e[1] === item);
+    const frag = ['barrel', 'crate', 'milcrate', 'ammo'].every((t) => has(LOOT, t, 'fragment'));
+    const page1 = has(RARE, 'crate', 'page_1') && has(RARE, 'barrel', 'page_1');
+    const page2 = has(RARE, 'milcrate', 'page_2') && has(RARE, 'ammo', 'page_2');
+    const books = has(RARE, 'milcrate', 'book_1') && has(RARE, 'milcrate', 'book_2') && has(RARE, 'milcrate', 'book_3');
+    return { ok: frag && page1 && page2 && books, frag, page1, page2, books };
+  `);
+
+  await run('loot: creatures drop fragments', `
+    const sp = window.__species;
+    const hasFrag = (id) => (sp.find((s) => s.id === id)?.drops ?? []).some((d) => d.id === 'fragment');
+    return { ok: hasFrag('wolf') && hasFrag('skeleton') && hasFrag('dragon'),
+      wolf: hasFrag('wolf'), skeleton: hasFrag('skeleton'), dragon: hasFrag('dragon') };
+  `);
+
+  await run('loot: looting a book grants the unlock (skip-ahead)', `
+    clearInv();
+    g.research.books.clear();
+    g.interact.onBlueprintLoot('book_2');
+    return { ok: g.research.hasBook('bp2') && g.inventory.count('book_2') === 1,
+      hasBook: g.research.hasBook('bp2'), book: g.inventory.count('book_2') };
+  `);
+
+  await run('loot: looting an already-owned book does not double-add', `
+    clearInv();
+    g.research.books.clear();
+    g.research.grantBook(BPS[2], g.inventory); // own book_3 -> 1 item
+    // Loot it again: the hook's grantBook no-ops (already owned), so no 2nd item.
+    g.interact.onBlueprintLoot('book_3');
+    return { ok: g.inventory.count('book_3') === 1, book: g.inventory.count('book_3') };
+  `);
+
   console.log('\n=== SUMMARY ===');
   const bad = results.filter((r) => !r.ok);
   console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));

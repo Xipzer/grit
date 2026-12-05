@@ -77,6 +77,10 @@ export const blueprintById = (id: string): BlueprintDef | undefined =>
 export const blueprintForTier = (tier: number): BlueprintDef | undefined =>
   BLUEPRINTS[tier - 1];
 
+/** Blueprint whose book item is `id` (loot skip-ahead), or undefined. */
+export const bookForItem = (id: string): BlueprintDef | undefined =>
+  BLUEPRINTS.find((b) => b.book === id);
+
 export interface ResearchSave {
   active: string | null;
   progress: number;
