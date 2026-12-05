@@ -9,7 +9,7 @@ import {
   OP, PROTOCOL_VERSION, TICK_RATE,
   ByteReader,
   decodeHello, decodeInput, decodeAction, decodePing,
-  encodeWelcome, encodePong, encodeSnapshot, encodeEvent,
+  encodeWelcome, encodePong, encodeEvent, SnapshotEncoder,
 } from '../protocol.ts';
 import { Simulation } from '../sim/Simulation.ts';
 import type { SimWorldDef } from '../sim/SimWorld.ts';
@@ -69,6 +69,7 @@ export class GameServer {
   };
 
   private nextClientId = 1;
+  private snapEnc = new SnapshotEncoder();
   private eventSeq = 1;
 
   constructor(options: GameServerOptions) {
@@ -80,6 +81,7 @@ export class GameServer {
       worldDefFor: options.worldDefFor,
     });
     this.sim.maxPlayers = options.maxPlayers ?? 128;
+    this.sim.warmSpawn();
   }
 
   addClient(transport: Transport): ClientConn {
@@ -216,8 +218,7 @@ export class GameServer {
       if (c.closed || c.playerId === null) continue;
       const p = this.sim.players.get(c.playerId);
       if (!p) continue;
-      const snap = this.sim.buildSnapshot(p);
-      bytesOut += this.send(c, encodeSnapshot(snap));
+      bytesOut += this.send(c, this.sim.encodeSnapshotInto(p, this.snapEnc));
       snapshots++;
     }
 

@@ -6,8 +6,9 @@
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
 import {
-  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG,
+  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, qpos, qangle8,
 } from '../protocol.ts';
+import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
 import { SimWorld, PLACED_TYPE_LIST, placedTypeIndex } from './SimWorld.ts';
 import type { SimWorldDef } from './SimWorld.ts';
@@ -41,6 +42,9 @@ export interface SimulationOptions {
 const INPUT_BUDGET_MS = 100;
 const MAX_INPUT_QUEUE = 32;
 const RESPAWN_SECONDS = 3;
+/** Chunk pregeneration: ring (chunks) around each player, ms per tick. */
+const PREGEN_RING = 2;
+const PREGEN_BUDGET_MS = 8;
 
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 
@@ -160,6 +164,20 @@ export class Simulation {
       this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       // Idle timeout is enforced by the server transport layer.
     }
+    this.pregenCount = this.world.pregenerate(this.playerPoints(), PREGEN_RING, PREGEN_BUDGET_MS);
+  }
+
+  /** Chunks generated ahead of players during the last tick. */
+  pregenCount = 0;
+
+  private *playerPoints(): Iterable<{ x: number; z: number }> {
+    for (const p of this.players.values()) yield p.ms;
+  }
+
+  /** Warm the chunk cache around spawn before the first player joins. */
+  warmSpawn(ring = 2): number {
+    const s = this.world.spawn();
+    return this.world.pregenerate([s], ring, Infinity);
   }
 
   // --------------------------------------------------------------- actions
@@ -482,6 +500,37 @@ export class Simulation {
       },
       entities,
     };
+  }
+
+  /**
+   * Hot-path twin of buildSnapshot(): writes the same snapshot straight
+   * into a reusable encoder with no per-entity allocation.
+   */
+  encodeSnapshotInto(p: SimPlayer, enc: SnapshotEncoder): Uint8Array {
+    enc.begin(this.tick, p.ackedSeq, p.ackedAction, {
+      x: p.ms.x, y: p.ms.y, z: p.ms.z,
+      vy: p.ms.vy,
+      yaw: p.yaw,
+      flags: playerFlags(p, p.ms.sprinting) | (p.dead ? ENTITY_FLAG.DEAD : 0),
+      health: p.health,
+      stamina: p.stamina,
+    });
+    this.playerGrid.queryInto(p.ms.x, p.ms.z, this.nearPlayers);
+    for (const id of this.nearPlayers) {
+      if (id === p.id) continue;
+      const o = this.players.get(id);
+      if (!o || o.dead) continue;
+      enc.entity(o.id, ENTITY_KIND.PLAYER, playerFlags(o, o.ms.sprinting),
+        qpos(o.ms.x), qpos(o.ms.y), qpos(o.ms.z), qangle8(o.yaw), o.health, 0);
+    }
+    this.placedGrid.queryInto(p.ms.x, p.ms.z, this.nearPlaced);
+    for (const id of this.nearPlaced) {
+      const st = this.world.placedById(id);
+      if (!st) continue;
+      enc.entity(st.id, ENTITY_KIND.PLACED, 0,
+        qpos(st.x + 0.5), qpos(st.y), qpos(st.z + 0.5), 0, st.hp, placedTypeIndex(st.type));
+    }
+    return enc.finish();
   }
 
   /** Players whose input went silent (server kicks them after a timeout). */

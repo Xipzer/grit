@@ -13,25 +13,15 @@
 // Serves GET /health and GET /stats as JSON. Secrets are never logged.
 
 import http from 'node:http';
-import module from 'node:module';
-import { GameServer } from '../src/net/server/GameServer.ts';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import { attachWebSocket } from './ws.mjs';
 
-// The world lane writes extensionless relative imports (Vite resolves them,
-// plain Node ESM does not). Resolve those to .ts so the server can load the
-// shared worldgen module directly. Our own imports keep their extensions.
-module.registerHooks({
-  resolve(specifier, context, nextResolve) {
-    try {
-      return nextResolve(specifier, context);
-    } catch (err) {
-      if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts')) {
-        return nextResolve(specifier + '.ts', context);
-      }
-      throw err;
-    }
-  },
-});
+// Register the .ts resolve hook before any src/ module is linked: static
+// imports would be resolved before this file's body runs, so src/ is
+// loaded with dynamic import() below.
+createRequire(import.meta.url)('./resolve-ts.cjs');
+const { GameServer } = await import('../src/net/server/GameServer.ts');
 
 const PORT = Number(process.env.GRIT_PORT ?? process.env.PORT ?? 8080);
 const SEED = Number(process.env.GRIT_SEED ?? 12345) | 0;
@@ -44,10 +34,12 @@ const STATS_MS = Number(process.env.GRIT_STATS_MS ?? 5000);
 // so the server derives the same finite island world as every client. The
 // import is optional so this server still runs on a branch without it.
 let worldDefFor = null;
-try {
+if (fs.existsSync(new URL('../src/world/worldgen.ts', import.meta.url))) {
+  // Present but broken must fail loudly: an endless fallback world would
+  // silently disagree with every client's island.
   const wg = await import('../src/world/worldgen.ts');
   worldDefFor = (seed) => wg.generateWorld(seed);
-} catch {
+} else {
   console.log('[grit] worldgen not present: endless test world');
 }
 const worldDef = worldDefFor ? worldDefFor(SEED) : null;

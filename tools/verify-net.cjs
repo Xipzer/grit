@@ -8,6 +8,7 @@
 // entity interpolation, and the simulation's combat/clans/building/wipe.
 
 const path = require('node:path');
+require('../server/resolve-ts.cjs');
 const ROOT = path.resolve(__dirname, '..');
 
 let passed = 0;
@@ -192,6 +193,8 @@ function near(a, b, eps = 1e-6) {
         });
       }
     }
+    // Steady state: chunks around players are pregenerated (as on a live server).
+    sim.world.pregenerate([...sim.players.values()].map((q) => q.ms), 2, Infinity);
     const t0 = process.hrtime.bigint();
     for (let t = 0; t < 20; t++) sim.step();
     const msPerTick = Number(process.hrtime.bigint() - t0) / 1e6 / 20;
@@ -200,6 +203,9 @@ function near(a, b, eps = 1e-6) {
     check('positions finite', Number.isFinite(p1.ms.x) && Number.isFinite(p1.ms.y) && Number.isFinite(p1.ms.z));
     const snap = sim.buildSnapshot(p1);
     check('snapshot sees all other players', snap.entities.length === 127, String(snap.entities.length));
+    const fast = sim.encodeSnapshotInto(p1, new P.SnapshotEncoder());
+    const slow = P.encodeSnapshot(snap);
+    check('fast snapshot encoder is byte-identical', fast.length === slow.length && fast.every((b, i) => b === slow[i]), `${fast.length} vs ${slow.length} first diff at ${fast.findIndex((b, i) => b !== slow[i])}`);
 
     // Combat: shoot player 2 (same spot), then friendly fire inside a clan.
     const p2 = sim.players.get(2);

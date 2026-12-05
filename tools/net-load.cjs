@@ -11,6 +11,7 @@
 
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+require('../server/resolve-ts.cjs');
 const http = require('node:http');
 
 const args = process.argv.slice(2);
