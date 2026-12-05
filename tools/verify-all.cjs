@@ -27,6 +27,9 @@ const BATTERIES = [
   'verify-building',
   'verify-save-load',
   'verify-hud',
+  'verify-flyers',
+  'verify-farming',
+  'verify-upkeep',
   'mechanics-test',
   'verify-weapons',
   'verify-tiers',
@@ -124,10 +127,10 @@ const runBattery = (name, env) => {
   }
 
   const env = { ...process.env, GRIT_URL: `http://127.0.0.1:${port}` };
-  const list = BATTERIES.filter((b) => !only || b.includes(only));
+  const list = BATTERIES.filter((b) => only.length === 0 || only.some((o) => b.includes(o)));
   if (!list.length) {
     stop();
-    console.error(`no battery matches --only ${only}`);
+    console.error(`no battery matches --only ${only.join(',')}`);
     process.exit(1);
   }
 
