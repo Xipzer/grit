@@ -110,16 +110,19 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
   `);
 
   await run('placement: "Cell occupied" on an existing structure', `
+    // Anchor model: a wall snaps to the edge of the aimed cell. Occupy the
+    // edge nearest the player, then aim the same edge again -> rejected.
     const p = g.world.placedList()[0];
     select('wall', 3);
-    aimAt(p.x + 0.5, p.y + 0.2, p.z + 0.5);
-    steps(1); rmb(); steps(1);
-    const same = g.world.placedAt(p.x, p.z);
-    // A structure on the cell is repaired instead of replaced (upkeep), so
-    // accept either rejection message as long as nothing is stacked.
-    const rejected = /Cell occupied|repair/i.test(toastText());
-    return { ok: placedCount() === 1 && same.type === 'foundation' && g.inventory.count('wall') === 3 && rejected,
-      placed: placedCount(), cellType: same.type, wall: g.inventory.count('wall'), toast: toastText() };
+    const topHit = { kind: 'placed', x: p.x + 0.5, y: p.y + 0.6, z: p.z + 0.5, nx: 0, ny: 1, nz: 0, dist: 2, placed: p };
+    g.interact.hit = topHit;
+    g.interact.place();
+    const w1 = g.world.placedInCell(p.x, p.z, 0).find((q) => q.type === 'wall');
+    g.interact.hit = topHit; // same edge: nearest to the (unmoved) player
+    g.interact.place();
+    const walls = g.world.placedInCell(p.x, p.z, 0).filter((q) => q.type === 'wall').length;
+    return { ok: !!w1 && walls === 1 && g.inventory.count('wall') === 2 && /Cell occupied/i.test(toastText()),
+      walls, wall: g.inventory.count('wall'), toast: toastText() };
   `);
 
   await run('structures: HP per type, damage survives then destroys + removes mesh', `
