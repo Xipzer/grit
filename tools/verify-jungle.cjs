@@ -122,6 +122,20 @@ const clearInv = () => { g.inventory.slots.fill(null); g.inventory.counts.fill(0
       jungle: j, grass: g2, willow, jShare: +jc.share.toFixed(2), gShare: +gc.share.toFixed(2) };
   `);
 
+  await run('land: jungle decoration stays on land', `
+    // The ocean is explicit in the finite-island world (docs/WORLD.md):
+    // no vegetation instance may sit below the water line (12 m).
+    const jc = findChunk('jungle');
+    if (!jc) return { ok: false, err: 'no jungle chunk' };
+    const objs = g.world.generateObjects(jc.cx, jc.cz)
+      .filter((o) => o.type.startsWith('tree') || o.type === 'hemp' || o.type === 'bush');
+    const grass = g.world.generateGrass(jc.cx, jc.cz).flatMap((e) => e[1]);
+    const decor = g.world.generateDecoration(jc.cx, jc.cz).flatMap((e) => e[1]);
+    const all = [...objs, ...grass, ...decor];
+    const minY = all.reduce((m, o) => Math.min(m, o.y), Infinity);
+    return { ok: all.length > 0 && minY >= 12, count: all.length, minY: +minY.toFixed(2) };
+  `);
+
   await run('lighting: canopy dims the sun and closes fog', `
     const jungle = findBiome('jungle');
     const grass = findBiome('grass');
