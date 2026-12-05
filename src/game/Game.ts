@@ -29,10 +29,16 @@ import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
-const RENDER_DIST = 4; // chunks (64 m each)
+const RENDER_DIST_MAX = 4; // chunks (64 m each)
+const RENDER_DIST_MIN = 2;
+/** Frame-time (ms) thresholds for the adaptive render distance. */
+const PERF_DOWN_MS = 22; // below ~45 fps: shrink the view
+const PERF_UP_MS = 13.5; // above ~74 fps: grow it back
+const PERF_ADAPT_SEC = 1.5; // how long a trend must hold before changing
 /** Chunks around the player that render cheap detail (grass, decoration). */
 const DETAIL_DIST = 2;
-/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
+/** Chunks around the player that cast shadows. */
+const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
 const GEN_BUDGET_MS = 6;
 const DAY_LENGTH = 600; // seconds per full day/night cycle
 const SAVE_KEY = 'grit-save-v1';
@@ -140,6 +146,10 @@ export class Game {
   private cableVersion = -1;
   private stepAcc = 0;
   private wasInWater = false;
+  /** Adaptive render distance: chunk radius scaled by measured frame time. */
+  private renderDist = RENDER_DIST_MAX;
+  private frameEma = 1 / 60;
+  private adaptTimer = 0;
   private eye = new THREE.Vector3();
   private overlay: HTMLElement;
 
@@ -351,7 +361,7 @@ export class Game {
 
     this.scene.background = new THREE.Color();
     // Fog fully closes at the render boundary so chunk edges never show.
-    this.scene.fog = new THREE.Fog(0x87c7eb, 100, RENDER_DIST * CHUNK - 8);
+    this.scene.fog = new THREE.Fog(0x87c7eb, 100, this.renderDist * CHUNK - 8);
 
     // Hemisphere light (sky/ground bounce) reads more natural than a flat ambient.
     this.hemi = new THREE.HemisphereLight(0x87c7eb, 0x5a4a3a, 0.5);
@@ -950,6 +960,7 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    this.adaptQuality(dt);
     // Look deltas drive the viewmodel sway spring.
     const dYaw = this.input.yaw - this.lastYaw;
     const dPitch = this.input.pitch - this.lastPitch;
@@ -1248,8 +1259,9 @@ export class Game {
     (this.scene.background as THREE.Color).copy(hor);
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(hor);
-    fog.near = inJungle ? 40 : 100;
-    fog.far = inJungle ? 170 : RENDER_DIST * CHUNK - 8;
+    const viewFar = this.renderDist * CHUNK - 8;
+    fog.near = inJungle ? 40 : Math.min(100, viewFar * 0.45);
+    fog.far = inJungle ? Math.min(170, viewFar) : viewFar;
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
 
     // Ocean surface follows the same light: fresnel sky tint, sun glint.
@@ -1325,11 +1337,36 @@ export class Game {
     attr.needsUpdate = true;
   }
 
+  /**
+   * Scale the chunk radius to the measured frame time, so a weak GPU holds
+   * the frame budget instead of rendering a fixed 256 m view. Hysteresis:
+   * a trend must hold for PERF_ADAPT_SEC, and each change adds a cooldown.
+   */
+  private adaptQuality(dt: number): void {
+    const ms = Math.min(dt, 0.1) * 1000;
+    this.frameEma = this.frameEma * 0.9 + ms * 0.1;
+    this.adaptTimer += dt;
+    if (this.adaptTimer < PERF_ADAPT_SEC) return;
+    if (this.frameEma > PERF_DOWN_MS && this.renderDist > RENDER_DIST_MIN) {
+      this.renderDist--;
+      this.adaptTimer = -PERF_ADAPT_SEC;
+    } else if (this.frameEma < PERF_UP_MS && this.renderDist < RENDER_DIST_MAX) {
+      this.renderDist++;
+      this.adaptTimer = -PERF_ADAPT_SEC;
+    } else {
+      this.adaptTimer = 0;
+    }
+  }
+
+  /** Current chunk radius (adaptive); exposed for tooling and HUD. */
+  get renderDistance(): number {
+    return this.renderDist;
+  }
+
   /** Stream chunks around the player; unload far ones. */
-  private updateChunks(): void {
-    const pcx = Math.floor(this.player.pos.x / CHUNK);
+  private updateChunks(): void {    const pcx = Math.floor(this.player.pos.x / CHUNK);
     const pcz = Math.floor(this.player.pos.z / CHUNK);
-    const R = RENDER_DIST;
+    const R = this.renderDist;
 
     const genQueue: { cx: number; cz: number; d: number }[] = [];
     for (let dx = -R; dx <= R; dx++) {
@@ -1358,6 +1395,8 @@ export class Game {
     }
     // Cheap detail (grass, decoration) only renders near the camera.
     this.world.updateDetailLOD(pcx, pcz, DETAIL_DIST);
+    // Shadows only from near chunks: the shadow pass is camera-independent.
+    this.world.updateShadowLOD(pcx, pcz, Math.min(SHADOW_DIST, this.renderDist));
   }
 
   // ------------------------------------------------------------ save
