@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 
 /**
  * Loads the CC0 asset set from public/assets:
@@ -52,6 +53,9 @@ export const GLB_NAMES = [
   'ak47', 'suomi', 'luger',
   // Melee weapons (CC0 Melee Weapons Pack), held grip-first like the guns.
   'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
+  // Realistic Poly Haven nature props (CC0, photoscanned), decimated at load.
+  'ph_rock_07', 'ph_rock_09', 'ph_stone_01', 'ph_rock_moss_set_01', 'ph_namaqualand_boulder_02', 'ph_namaqualand_boulder_05', 'ph_tree_stump_01', 'ph_tree_stump_02', 'ph_dead_tree_trunk', 'ph_dry_branches_medium_01', 'ph_fern_02', 'ph_shrub_02', 'ph_shrub_03', 'ph_shrub_04', 'ph_nettle_plant', 'ph_dandelion_01', 'ph_shrub_sorrel_01', 'ph_quiver_tree_02', 'ph_dead_quiver_trunk', 'ph_crystalline_iceplant', 'ph_wild_rooibos_bush', 'ph_dead_quiver_branch_01',
+  'ph_barrel_01', 'ph_wooden_crate_01', 'ph_old_military_crate', 'ph_ammo_box',
 ] as const;
 export type GlbName = (typeof GLB_NAMES)[number];
 
@@ -73,6 +77,69 @@ const GLB_PATH: Partial<Record<GlbName, string>> = {
   'tool-hammer-upgraded': 'kenney/tool-hammer-upgraded.glb',
   'tool-shovel': 'kenney/tool-shovel.glb',
   'tool-shovel-upgraded': 'kenney/tool-shovel-upgraded.glb',
+  ph_rock_07: 'ph/rock_07/rock_07_1k.gltf',
+  ph_rock_09: 'ph/rock_09/rock_09_1k.gltf',
+  ph_stone_01: 'ph/stone_01/stone_01_1k.gltf',
+  ph_rock_moss_set_01: 'ph/rock_moss_set_01/rock_moss_set_01_1k.gltf',
+  ph_namaqualand_boulder_02: 'ph/namaqualand_boulder_02/namaqualand_boulder_02_1k.gltf',
+  ph_namaqualand_boulder_05: 'ph/namaqualand_boulder_05/namaqualand_boulder_05_1k.gltf',
+  ph_tree_stump_01: 'ph/tree_stump_01/tree_stump_01_1k.gltf',
+  ph_tree_stump_02: 'ph/tree_stump_02/tree_stump_02_1k.gltf',
+  ph_dead_tree_trunk: 'ph/dead_tree_trunk/dead_tree_trunk_1k.gltf',
+  ph_dry_branches_medium_01: 'ph/dry_branches_medium_01/dry_branches_medium_01_1k.gltf',
+  ph_fern_02: 'ph/fern_02/fern_02_1k.gltf',
+  ph_shrub_02: 'ph/shrub_02/shrub_02_1k.gltf',
+  ph_shrub_03: 'ph/shrub_03/shrub_03_1k.gltf',
+  ph_shrub_04: 'ph/shrub_04/shrub_04_1k.gltf',
+  ph_nettle_plant: 'ph/nettle_plant/nettle_plant_1k.gltf',
+  ph_dandelion_01: 'ph/dandelion_01/dandelion_01_1k.gltf',
+  ph_shrub_sorrel_01: 'ph/shrub_sorrel_01/shrub_sorrel_01_1k.gltf',
+  ph_quiver_tree_02: 'ph/quiver_tree_02/quiver_tree_02_1k.gltf',
+  ph_dead_quiver_trunk: 'ph/dead_quiver_trunk/dead_quiver_trunk_1k.gltf',
+  ph_crystalline_iceplant: 'ph/crystalline_iceplant/crystalline_iceplant_1k.gltf',
+  ph_wild_rooibos_bush: 'ph/wild_rooibos_bush/wild_rooibos_bush_1k.gltf',
+  ph_dead_quiver_branch_01: 'ph/dead_quiver_branch_01/dead_quiver_branch_01_1k.gltf',
+  ph_barrel_01: 'ph/Barrel_01/Barrel_01_1k.gltf',
+  ph_wooden_crate_01: 'ph/wooden_crate_01/wooden_crate_01_1k.gltf',
+  ph_old_military_crate: 'ph/old_military_crate/old_military_crate_1k.gltf',
+  ph_ammo_box: 'ph/ammo_box/ammo_box_1k.gltf',
+};
+
+/** Poly Haven props: triangle budget after decimation, and an optional
+ *  target horizontal size in metres (photoscans come at real scale, but
+ *  rocks are resized to the game's node sizes). */
+const PH_BUDGET: Partial<Record<GlbName, { tris: number; fit?: number; fitH?: number }>> = {
+  // Rocks and wood: decimated photoscans, resized to the game's node sizes.
+  ph_rock_07: { tris: 1800, fit: 1.6 },
+  ph_rock_09: { tris: 1800, fit: 1.4 },
+  ph_stone_01: { tris: 1500, fit: 1.3 },
+  ph_rock_moss_set_01: { tris: 2400, fit: 2.6 },
+  ph_namaqualand_boulder_02: { tris: 2400, fit: 2.4 },
+  ph_namaqualand_boulder_05: { tris: 2200, fit: 2.0 },
+  ph_tree_stump_01: { tris: 1600, fit: 1.2 },
+  ph_tree_stump_02: { tris: 1600, fit: 1.3 },
+  ph_dead_tree_trunk: { tris: 2400, fit: 5.5 },
+  ph_dead_quiver_trunk: { tris: 2500, fitH: 2.4 },
+  // Foliage is alpha-cut cards: decimation would delete whole leaves, so
+  // these keep their source mesh (budget 0 = no decimation) and are only
+  // drawn near the player (World detail radius).
+  ph_dry_branches_medium_01: { tris: 0, fit: 1.8 },
+  ph_fern_02: { tris: 0, fitH: 0.9 },
+  ph_shrub_02: { tris: 0, fitH: 1.3 },
+  ph_shrub_03: { tris: 0, fitH: 0.9 },
+  ph_shrub_04: { tris: 0, fitH: 1.4 },
+  ph_nettle_plant: { tris: 0, fitH: 1.1 },
+  ph_dandelion_01: { tris: 1500, fitH: 0.35 },
+  ph_shrub_sorrel_01: { tris: 0, fitH: 0.45 },
+  ph_quiver_tree_02: { tris: 9000, fitH: 5.5 },
+  ph_wild_rooibos_bush: { tris: 0, fitH: 1.4 },
+  ph_crystalline_iceplant: { tris: 0, fitH: 0.35 },
+  ph_dead_quiver_branch_01: { tris: 0, fit: 1.6 },
+  // Loot containers, at the game's interaction sizes.
+  ph_barrel_01: { tris: 1500, fitH: 1.0 },
+  ph_wooden_crate_01: { tris: 1500, fit: 1.0 },
+  ph_old_military_crate: { tris: 2000, fit: 1.2 },
+  ph_ammo_box: { tris: 1500, fit: 0.7 },
 };
 
 /** World scale baked into each model's geometry (source units vary). */
@@ -141,7 +208,7 @@ export interface GlbModel {
    *  Guns are the exception — origin at the rear-bottom of the grip,
    *  barrel pointing -z. */
   geo: THREE.BufferGeometry;
-  mat: THREE.Material;
+  mat: THREE.Material | THREE.Material[];
   /** True when the material carries a texture (material color is ignored). */
   textured: boolean;
   /** World size after normalization. */
@@ -150,8 +217,8 @@ export interface GlbModel {
 
 export interface Assets {
   atlas: THREE.CanvasTexture;
-  /** Matching normal-map atlas for the terrain material. */
-  normalAtlas: THREE.CanvasTexture;
+  /** Terrain splat layers (diffuse + normal) as 2D array textures. */
+  terrain: TerrainLayers;
   /**
    * Processed leaf texture for tree canopies: the mossy source is
    * brightened and hue-shifted to a leafy green (the raw texture reads
@@ -181,6 +248,44 @@ const COLS = 4;
 const ROWS = 3;
 const CELL = 512;
 
+/** Terrain splat layers, in array-texture order (see meshing.ts). */
+export const TERRAIN_LAYERS = ['grass', 'forest', 'dirt', 'rock', 'gravel', 'sand', 'snow', 'dry'] as const;
+export type TerrainLayer = (typeof TERRAIN_LAYERS)[number];
+
+export interface TerrainLayers {
+  diffuse: THREE.DataArrayTexture;
+  normal: THREE.DataArrayTexture;
+  count: number;
+}
+
+const LAYER_SIZE = 1024;
+
+/** Pack same-size images into a mipmapped, repeating 2D array texture. */
+function packArray(imgs: HTMLImageElement[], srgb: boolean): THREE.DataArrayTexture {
+  const S = LAYER_SIZE;
+  const data = new Uint8Array(S * S * 4 * imgs.length);
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  imgs.forEach((img, i) => {
+    ctx.clearRect(0, 0, S, S);
+    ctx.drawImage(img, 0, 0, S, S);
+    data.set(ctx.getImageData(0, 0, S, S).data, i * S * S * 4);
+  });
+  const tex = new THREE.DataArrayTexture(data, S, S, imgs.length);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -208,7 +313,7 @@ function averageColor(img: HTMLImageElement): number {
 }
 
 export async function loadAssets(onProgress: (done: number, total: number) => void): Promise<Assets> {
-  const total = TERRAIN_TEX.length * 2 + GLB_NAMES.length;
+  const total = TERRAIN_TEX.length + TERRAIN_LAYERS.length * 2 + GLB_NAMES.length;
   let done = 0;
   const tick = () => onProgress(++done, total);
 
@@ -221,14 +326,23 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
     }),
   );
 
-  // Matching normal maps (same atlas layout) for real surface relief.
-  const normalImgs = await Promise.all(
-    TERRAIN_TEX.map(async (t) => {
-      const img = await loadImage(`assets/textures/${t}_normal.jpg`);
-      tick();
-      return img;
-    }),
-  );
+  // Terrain splat layers: realistic Poly Haven ground textures packed into
+  // two 2D array textures (diffuse sRGB + OpenGL normal), mipmapped.
+  const layerDiff = await Promise.all(TERRAIN_LAYERS.map(async (l) => {
+    const img = await loadImage(`assets/terrain/${l}_diff.jpg`);
+    tick();
+    return img;
+  }));
+  const layerNor = await Promise.all(TERRAIN_LAYERS.map(async (l) => {
+    const img = await loadImage(`assets/terrain/${l}_nor.jpg`);
+    tick();
+    return img;
+  }));
+  const terrain: TerrainLayers = {
+    diffuse: packArray(layerDiff, true),
+    normal: packArray(layerNor, false),
+    count: TERRAIN_LAYERS.length,
+  };
 
   const canvas = document.createElement('canvas');
   canvas.width = COLS * CELL;
@@ -293,19 +407,6 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
   atlas.wrapS = THREE.ClampToEdgeWrapping;
   atlas.wrapT = THREE.ClampToEdgeWrapping;
 
-  const normalCanvas = document.createElement('canvas');
-  normalCanvas.width = COLS * CELL;
-  normalCanvas.height = ROWS * CELL;
-  const nctx = normalCanvas.getContext('2d')!;
-  TERRAIN_TEX.forEach((_, i) => {
-    const col = i % COLS;
-    const row = Math.floor(i / COLS);
-    nctx.drawImage(normalImgs[i], col * CELL, row * CELL, CELL, CELL);
-  });
-  const normalAtlas = new THREE.CanvasTexture(normalCanvas);
-  normalAtlas.wrapS = THREE.ClampToEdgeWrapping;
-  normalAtlas.wrapT = THREE.ClampToEdgeWrapping;
-  normalAtlas.anisotropy = 4;
 
   // Dedicated processed leaf texture for canopies (same processing as the
   // atlas cell, but standalone so it can repeat freely on tree geometry).
@@ -416,6 +517,7 @@ void main() {`,
   addSurfaceDetail(swayMat);
 
   const glbs = {} as Record<GlbName, GlbModel>;
+  await MeshoptSimplifier.ready;
   await Promise.all(
     GLB_NAMES.map(async (name) => {
       const path = GLB_PATH[name] ?? `${name}.glb`;
@@ -433,7 +535,7 @@ void main() {`,
 
   return {
     atlas,
-    normalAtlas,
+    terrain,
     leafTexture,
     cell,
     tint: (t) => tints[t] ?? 0xffffff,
@@ -457,6 +559,8 @@ function processGlb(
   kenneyMat: THREE.Material,
   swayMat: THREE.Material,
 ): GlbModel {
+  const ph = PH_BUDGET[name];
+  if (ph) return processPh(name, scene, ph);
   scene.updateMatrixWorld(true);
   const meshes: THREE.Mesh[] = [];
   scene.traverse((o) => {
@@ -538,6 +642,137 @@ function processGlb(
     geo: merged,
     mat,
     textured,
+    size: { x: size.x, y: size.y, z: size.z },
+  };
+}
+
+/** Decimation stats per Poly Haven model (debug/verification). */
+export const PH_STATS: Record<string, { src: number; out: number }> = {};
+
+/**
+ * Poly Haven photoscan prop: keeps its PBR materials (one group per
+ * source material), decimates every mesh to the model's triangle budget
+ * with meshoptimizer, and resizes/centres it like the rest of the catalog.
+ */
+function processPh(
+  name: GlbName,
+  scene: THREE.Group,
+  budget: { tris: number; fit?: number; fitH?: number },
+): GlbModel {
+  scene.updateMatrixWorld(true);
+  const meshes: THREE.Mesh[] = [];
+  scene.traverse((o) => {
+    if (o instanceof THREE.Mesh) meshes.push(o);
+  });
+
+  let srcTris = 0;
+  for (const m of meshes) {
+    const g = m.geometry;
+    srcTris += (g.index ? g.index.count : g.getAttribute('position').count) / 3;
+  }
+  const ratio = budget.tris > 0 ? Math.min(1, budget.tris / Math.max(1, srcTris)) : 1;
+
+  const parts: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+  let outTris = 0;
+  for (const m of meshes) {
+    const src = m.geometry;
+    const geo = new THREE.BufferGeometry();
+    for (const key of ['position', 'normal', 'uv'] as const) {
+      const a = src.getAttribute(key);
+      if (!a) continue;
+      const arr = new Float32Array(a.count * a.itemSize);
+      for (let i = 0; i < a.count; i++) {
+        for (let k = 0; k < a.itemSize; k++) arr[i * a.itemSize + k] = a.getComponent(i, k);
+      }
+      geo.setAttribute(key, new THREE.BufferAttribute(arr, a.itemSize));
+    }
+    if (!geo.hasAttribute('uv')) {
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 2), 2));
+    }
+    let idx: Uint32Array;
+    if (src.index) idx = new Uint32Array(src.index.array as ArrayLike<number>);
+    else {
+      idx = new Uint32Array(geo.getAttribute('position').count);
+      for (let i = 0; i < idx.length; i++) idx[i] = i;
+    }
+    if (ratio < 1 && idx.length > 300) {
+      const pos = geo.getAttribute('position').array as Float32Array;
+      const target = Math.max(3, Math.floor((idx.length * ratio) / 3) * 3);
+      let [out] = MeshoptSimplifier.simplify(idx, pos, 3, target, 0.02, ['LockBorder']);
+      // Scans with many UV islands stall under LockBorder; relax it.
+      if (out.length > target * 1.6) {
+        [out] = MeshoptSimplifier.simplify(idx, pos, 3, target, 0.05, []);
+      }
+      if (out.length > target * 1.6) {
+        [out] = MeshoptSimplifier.simplify(idx, pos, 3, target, 0.5, []);
+      }
+      idx = out;
+    }
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.applyMatrix4(m.matrixWorld);
+    if (!src.getAttribute('normal')) geo.computeVertexNormals();
+    outTris += idx.length / 3;
+    parts.push(geo);
+    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+    // Foliage cards are single planes: render both sides.
+    const foliage = budget.tris === 0 || name === 'ph_dandelion_01';
+    if (foliage || mat.alphaTest > 0 || mat.transparent) {
+      mat.side = THREE.DoubleSide;
+      mat.transparent = false;
+      if (mat.alphaTest > 0 || mat.alphaMap || mat.map) mat.alphaTest = Math.max(mat.alphaTest, 0.45);
+      // Leaves are lit from their (sky-bent) vertex normal on both faces:
+      // no back-face flip and no tangent normal map, which turned the
+      // undersides black.
+      mat.normalMap = null;
+      mat.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <normal_fragment_begin>',
+          '#include <normal_fragment_begin>\n  normal = normalize( vNormal );',
+        );
+      };
+      mat.needsUpdate = true;
+    }
+    mats.push(mat);
+  }
+
+  const merged = mergeGeometries(parts, true)!;
+  for (const p of parts) p.dispose();
+  // Foliage cards: bend normals toward the sky so leaves are lit like a
+  // canopy instead of going black on their back faces.
+  if (budget.tris === 0 || mats.some((m) => m.alphaTest > 0)) {
+    const nAttr = merged.getAttribute('normal') as THREE.BufferAttribute;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < nAttr.count; i++) {
+      v.set(nAttr.getX(i), Math.abs(nAttr.getY(i)), nAttr.getZ(i)).multiplyScalar(0.4);
+      v.y += 1;
+      v.normalize();
+      nAttr.setXYZ(i, v.x, v.y, v.z);
+    }
+    nAttr.needsUpdate = true;
+  }
+  merged.computeBoundingBox();
+  let bb = merged.boundingBox!;
+  if (budget.fit || budget.fitH) {
+    const size = bb.getSize(new THREE.Vector3());
+    const sc = budget.fitH
+      ? budget.fitH / Math.max(size.y, 1e-3)
+      : budget.fit! / Math.max(size.x, size.z, 1e-3);
+    merged.scale(sc, sc, sc);
+    merged.computeBoundingBox();
+    bb = merged.boundingBox!;
+  }
+  merged.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  merged.userData.shared = true;
+  PH_STATS[name] = { src: Math.round(srcTris), out: Math.round(outTris) };
+
+  const size = merged.boundingBox!.getSize(new THREE.Vector3());
+  return {
+    geo: merged,
+    mat: mats.length === 1 ? mats[0] : mats,
+    textured: true,
     size: { x: size.x, y: size.y, z: size.z },
   };
 }

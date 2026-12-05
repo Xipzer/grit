@@ -163,3 +163,19 @@ texture follows the shore band, and vegetation stays off the sand. Every
 fragment is connected to the main island by a walkable sandbar across its
 bay gap, so no island is unreachable on foot. Terrain uses matching normal
 maps for real surface relief.
+
+## Terrain and props (realistic assets)
+
+Terrain is splat-mapped from eight Poly Haven ground textures (CC0) packed
+into 2D array textures (`public/assets/terrain`, fetched by
+`tools/fetch-terrain-textures.py`): grass, forest floor, mud, rock, gravel,
+sand, snow and dry grass. Each vertex carries eight weights from biome,
+slope, shore and altitude rules (`splatWeights` in `meshing.ts`). The shader
+samples in world space at two rotated scales (no tiling grid, no seams),
+uses triplanar projection on rock, and applies the matching normal maps.
+
+Rocks, stumps, logs, ground cover, desert plants and loot containers are
+Poly Haven photoscans (`tools/fetch-polyhaven-models.py`). Rocks and wood
+are decimated at load with meshoptimizer to a game triangle budget; alpha
+foliage keeps its source mesh and is only drawn within two chunks of the
+viewer (`World.updateDetail`).

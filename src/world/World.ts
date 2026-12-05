@@ -143,17 +143,17 @@ export const OBJ_RADIUS: Record<ObjType, number> = {
 };
 
 const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
-  stone: 'rock_1',
-  metal: 'rock_2',
-  sulfur: 'rock_3',
-  boulder: 'rock_6',
-  stump: 'treestump',
-  hemp: 'plant_2',
+  stone: 'ph_rock_09',
+  metal: 'ph_namaqualand_boulder_05',
+  sulfur: 'ph_stone_01',
+  boulder: 'ph_namaqualand_boulder_02',
+  stump: 'ph_tree_stump_01',
+  hemp: 'ph_nettle_plant',
   bush: 'bushberries_1',
-  barrel: 'barrel',
-  crate: 'box',
-  milcrate: 'box-large',
-  ammo: 'ammo_box_sk',
+  barrel: 'ph_barrel_01',
+  crate: 'ph_wooden_crate_01',
+  milcrate: 'ph_old_military_crate',
+  ammo: 'ph_ammo_box',
 };
 
 /** Non-interactive biome decoration (instanced, never targetable).
@@ -168,7 +168,24 @@ const DECOR_MODELS: GlbName[] = [
   'commontree_dead_1', 'commontree_dead_2', 'commontree_dead_3',
   'dead_pine_tree', 'sm_pine_tree', 'willow_dead_1', 'willow_dead_2',
   'bush_1', 'bush_2', 'woodlog', 'woodlog_moss',
+  // Realistic Poly Haven ground cover, rocks and dead wood.
+  'ph_namaqualand_boulder_05', 'ph_stone_01', 'ph_rock_moss_set_01',
+  'ph_namaqualand_boulder_02', 'ph_tree_stump_02', 'ph_dead_tree_trunk',
+  'ph_dry_branches_medium_01', 'ph_fern_02', 'ph_shrub_02', 'ph_shrub_03',
+  'ph_shrub_04', 'ph_dandelion_01', 'ph_shrub_sorrel_01',
+  'ph_quiver_tree_02', 'ph_dead_quiver_trunk', 'ph_crystalline_iceplant',
+  'ph_wild_rooibos_bush', 'ph_dead_quiver_branch_01',
 ];
+
+/** Dense photoscan foliage: drawn only within the detail radius. */
+const DETAIL_MODELS: ReadonlySet<string> = new Set([
+  'ph_fern_02', 'ph_shrub_02', 'ph_shrub_03', 'ph_shrub_04',
+  'ph_dandelion_01', 'ph_shrub_sorrel_01', 'ph_dry_branches_medium_01',
+  'ph_wild_rooibos_bush', 'ph_crystalline_iceplant', 'ph_dead_quiver_branch_01',
+]);
+
+/** Chunks (Chebyshev distance) around the viewer that draw detail foliage. */
+export const DETAIL_RADIUS = 2;
 
 export class World {
   readonly seed: number;
@@ -189,7 +206,7 @@ export class World {
   // shared materials
   private barkMat: THREE.MeshStandardMaterial;
   private leafMat: THREE.MeshStandardMaterial;
-  private propMats = new Map<string, THREE.Material>();
+  private propMats = new Map<string, THREE.Material | THREE.Material[]>();
   private propGeos = new Map<string, THREE.BufferGeometry>();
 
   constructor(seed: number, assets: Assets, scene: THREE.Scene) {
@@ -246,6 +263,18 @@ export class World {
 
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
+  }
+
+  /** Show detail foliage only in chunks near (x, z). */
+  updateDetail(x: number, z: number, radius = DETAIL_RADIUS): void {
+    const pcx = Math.floor(x / CHUNK);
+    const pcz = Math.floor(z / CHUNK);
+    for (const c of this.chunks.values()) {
+      const near = Math.max(Math.abs(c.cx - pcx), Math.abs(c.cz - pcz)) <= radius;
+      for (const ch of c.group.children) {
+        if (ch.userData.detail) ch.visible = near;
+      }
+    }
   }
 
   /** Generate + build a chunk (terrain mesh, objects, instances). */
@@ -346,6 +375,10 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      if (DETAIL_MODELS.has(model)) {
+        im.userData.detail = true;
+        im.castShadow = true;
+      }
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
@@ -642,43 +675,53 @@ export class World {
         if (beach) {
           // Bare sand: only shore driftwood below.
         } else if (biome === 'grass') {
-          if (r < 0.05) push('flowers', wx, h, wz, s, rot);
-          else if (r < 0.08) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.1) push('plant_3', wx, h, wz, s, rot);
-          else if (r < 0.108) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.116) push('bush_1', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.121) push('woodlog', wx, h, wz, 0.8 + 0.4 * s, rot);
+          if (r < 0.035) push('ph_dandelion_01', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.05) push('flowers', wx, h, wz, s, rot);
+          else if (r < 0.07) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.09) push('ph_shrub_sorrel_01', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.105) push('plant_3', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.115) push('ph_shrub_03', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.119) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.122) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.3 * s, rot);
+          else if (r < 0.125) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.5 * s, rot);
         } else if (biome === 'forest') {
-          if (r < 0.05) push('plant_2', wx, h, wz, s, rot);
-          else if (r < 0.08) push('plant_3', wx, h, wz, s, rot);
-          else if (r < 0.1) push('flowers', wx, h, wz, s, rot);
-          else if (r < 0.11) push('rock_moss_1', wx, h, wz, 0.7 + 0.6 * s, rot);
-          else if (r < 0.118) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.126) push('bush_2', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.13) push('woodlog_moss', wx, h, wz, 0.8 + 0.4 * s, rot);
+          if (r < 0.035) push('ph_fern_02', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.08) push('ph_shrub_04', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.095) push('ph_shrub_02', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.105) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.6 * s, rot);
+          else if (r < 0.113) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.121) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.131) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'desert') {
-          if (r < 0.015) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
-          else if (r < 0.024) push(pick('commontree_dead_', 3, 0x7f2), wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.032) push('woodlog', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.038) push('bush_1', wx, h, wz, 0.5 + 0.3 * s, rot);
+          if (r < 0.012) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.8 * s, rot);
+          else if (r < 0.022) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.032) push('ph_wild_rooibos_bush', wx, h, wz, 0.6 + 0.5 * s, rot);
+          else if (r < 0.038) push('ph_dead_quiver_branch_01', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.042) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.0445) push('ph_quiver_tree_02', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.0465) push('ph_dead_quiver_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'snow') {
-          if (r < 0.012) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
-          else if (r < 0.02) push('treestump', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.03) push('dead_pine_tree', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.036) push('sm_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
+          if (r < 0.012) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
+          else if (r < 0.018) push('ph_stone_01', wx, h, wz, 0.6 + 0.6 * s, rot);
+          else if (r < 0.026) push('dead_pine_tree', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.032) push('sm_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
+          else if (r < 0.036) push('ph_tree_stump_02', wx, h, wz, 0.7 + 0.4 * s, rot);
         } else if (biome === 'rock') {
-          if (r < 0.03) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.7 + 0.6 * s, rot);
-          else if (r < 0.05) push(pick('rock_', 7, 0x7c6), wx, h, wz, 0.6 + 0.7 * s, rot);
-          else if (r < 0.056) push('dead_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
+          if (r < 0.02) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.7 * s, rot);
+          else if (r < 0.04) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
+          else if (r < 0.055) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.6 * s, rot);
+          else if (r < 0.06) push('dead_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         }
 
         // Willows line the water's edge in grass and forest.
-        if ((biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
+        if (!beach && h > WATER_LEVEL + 1 && (biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.02) {
           push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
         } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.012) {
           // Driftwood and dead willows line every shore.
-          if (hash2(wx, wz, seed ^ 0x7d7) < 0.5) push('woodlog', wx, h, wz, 0.8 + 0.5 * s, rot);
+          const dr = hash2(wx, wz, seed ^ 0x7d7);
+          if (dr < 0.45) push('ph_dead_tree_trunk', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (dr < 0.8) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
           else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 0.8 + 0.4 * s, rot);
         }
       }

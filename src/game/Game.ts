@@ -1203,6 +1203,7 @@ export class Game {
       const dz = c.cz - pcz;
       if (dx * dx + dz * dz > maxD) this.world.removeChunk(c.cx, c.cz, this.scene);
     }
+    this.world.updateDetail(this.player.pos.x, this.player.pos.z);
   }
 
   // ------------------------------------------------------------ save

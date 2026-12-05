@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Game } from './game/Game';
 import { MenuScene } from './game/MenuScene';
-import { loadAssets, Assets } from './world/assets';
+import { loadAssets, Assets, PH_STATS } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
@@ -21,6 +21,7 @@ import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
+(window as unknown as Record<string, unknown>).__phStats = PH_STATS;
 
 const app = document.getElementById('app')!;
 

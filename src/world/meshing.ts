@@ -1,34 +1,103 @@
 import * as THREE from 'three';
-import { CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse, biomeAt, forestNoise, shoreSandAt, Biome } from './terrain';
-import { hash2 } from './noise';
-import { Assets, TerrainTex } from './assets';
+import {
+  CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse,
+  biomeAt, forestNoise, shoreSandAt,
+} from './terrain';
+import { fbm2 } from './noise';
+import { Assets, TERRAIN_LAYERS, TerrainLayer } from './assets';
 
 /**
  * Builds one chunk's terrain mesh: a (SEG+1)^2 vertex heightfield grid
- * with per-vertex texture blending. Each vertex carries two atlas UVs
- * (primary biome texture + secondary override) and a blend weight; the
- * material mixes the two samples in the fragment shader.
+ * carrying eight splat weights per vertex (two vec4 attributes), one per
+ * terrain layer in TERRAIN_LAYERS order. The material samples every layer
+ * with a non-zero weight from 2D array textures (realistic Poly Haven
+ * ground: grass, forest floor, mud, rock, gravel, sand, snow, dry grass),
+ * in world space, so texture tiling never depends on vertex UVs.
  */
 
-const BIOME_TEX: Record<Biome, TerrainTex> = {
-  grass: 'grass',
-  forest: 'forest_floor',
-  desert: 'sand',
-  snow: 'snow',
-  rock: 'rock_terrain',
-};
-
-const TILE = 24; // meters per texture repeat (wider = less visible tiling)
-const INSET = 0.004; // UV inset into the atlas cell (bleed guard; keep tiny
-// or the per-tile shrinkage reads as grid lines)
+const L: Record<TerrainLayer, number> = Object.fromEntries(
+  TERRAIN_LAYERS.map((l, i) => [l, i]),
+) as Record<TerrainLayer, number>;
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 }
 
+/** Splat weights at (x, z), normalised to sum 1. Pure. */
+export function splatWeights(
+  x: number, z: number, h: number, seed: number, out: Float32Array,
+): void {
+  out.fill(0);
+  const biome = biomeAt(x, z, seed);
+
+  // Low-frequency patch noise for natural variation inside a biome.
+  const patch = fbm2(x * 0.02 + 31.7, z * 0.02 - 11.3, (seed ^ 0x5a11) | 0, 3);
+  const patch2 = fbm2(x * 0.045 - 7.1, z * 0.045 + 3.9, (seed ^ 0x5a12) | 0, 2);
+
+  switch (biome) {
+    case 'grass': {
+      const f = smoothstep(0.5, 0.62, forestNoise(x, z, seed));
+      out[L.grass] = 1 - f;
+      out[L.forest] = f;
+      // Dry and muddy patches break up the meadow.
+      out[L.dry] += smoothstep(0.58, 0.72, patch) * 0.7;
+      out[L.dirt] += smoothstep(0.66, 0.78, patch2) * 0.5;
+      break;
+    }
+    case 'forest': {
+      const f = smoothstep(0.5, 0.62, forestNoise(x, z, seed));
+      out[L.forest] = Math.max(0.35, f);
+      out[L.grass] = 1 - out[L.forest];
+      out[L.dirt] += smoothstep(0.55, 0.7, patch) * 0.6;
+      break;
+    }
+    case 'desert':
+      out[L.sand] = 1;
+      out[L.dry] += smoothstep(0.55, 0.7, patch) * 0.45;
+      out[L.gravel] += smoothstep(0.68, 0.8, patch2) * 0.5;
+      break;
+    case 'snow':
+      out[L.snow] = 1;
+      out[L.gravel] += smoothstep(0.66, 0.8, patch) * 0.35;
+      break;
+    case 'rock':
+      out[L.gravel] = 1;
+      out[L.rock] = 0.5;
+      break;
+  }
+
+  // Slope: cliffs and steep banks are bare rock, regardless of biome.
+  const slope = terrainSlopeCoarse(x, z, seed);
+  const rockW = smoothstep(0.55, 0.95, slope);
+  // Beaches and river banks: sand at the waterline and on the shore shelf.
+  const sandW = Math.max(
+    smoothstep(WATER_LEVEL + 1.4, WATER_LEVEL + 0.2, h),
+    shoreSandAt(x, z, seed),
+  );
+  // Altitude snow caps.
+  const snowW = smoothstep(34, 40, h + (patch - 0.5) * 4);
+
+  const blendIn = (layer: number, w: number): void => {
+    if (w <= 0) return;
+    let sum = 0;
+    for (let i = 0; i < out.length; i++) sum += out[i];
+    if (sum <= 0) sum = 1;
+    for (let i = 0; i < out.length; i++) out[i] = (out[i] / sum) * (1 - w);
+    out[layer] += w;
+  };
+  blendIn(L.sand, sandW);
+  blendIn(L.rock, rockW);
+  blendIn(L.snow, snowW);
+
+  let sum = 0;
+  for (let i = 0; i < out.length; i++) sum += out[i];
+  if (sum <= 0) { out[L.grass] = 1; return; }
+  for (let i = 0; i < out.length; i++) out[i] /= sum;
+}
+
 export function buildTerrainGeometry(
-  cx: number, cz: number, seed: number, assets: Assets,
+  cx: number, cz: number, seed: number, _assets: Assets,
 ): THREE.BufferGeometry {
   const n = SEG + 1;
   const x0 = cx * CHUNK;
@@ -37,9 +106,9 @@ export function buildTerrainGeometry(
 
   const positions = new Float32Array(n * n * 3);
   const normals = new Float32Array(n * n * 3);
-  const uv = new Float32Array(n * n * 2);
-  const uvB = new Float32Array(n * n * 2);
-  const blend = new Float32Array(n * n);
+  const w0 = new Float32Array(n * n * 4);
+  const w1 = new Float32Array(n * n * 4);
+  const w = new Float32Array(8);
 
   const nrm = { x: 0, y: 1, z: 0 };
   let vi = 0;
@@ -58,52 +127,9 @@ export function buildTerrainGeometry(
       normals[vi * 3 + 1] = nrm.y;
       normals[vi * 3 + 2] = nrm.z;
 
-      // ---- texture selection ----
-      const biome = biomeAt(wx, wz, seed);
-      const base: TerrainTex = BIOME_TEX[biome];
-
-      // Rock override from the COARSE slope: fine ripples must not
-      // mottle the hillside with grey. The mesh normal (nrm) still uses
-      // the fine slope for correct lighting.
-      const coarseSlope = terrainSlopeCoarse(wx, wz, seed);
-      const rockBlend = smoothstep(0.8, 1.05, coarseSlope);
-      const sandBlend = Math.max(
-        smoothstep(WATER_LEVEL + 1.5, WATER_LEVEL - 0.5, h),
-        shoreSandAt(wx, wz, seed),
-      );
-      const snowBlend = smoothstep(34, 38, h);
-      const dirtNoise = hash2(Math.floor(wx), Math.floor(wz), seed ^ 0xd177);
-      const dirtBlend = dirtNoise > 0.72 ? 0.5 : 0;
-
-      // Soft grass<->forest blend so the biome boundary is a gradient,
-      // not a hard line (the hard line read as a "bowl" around trees).
-      let forestSec: TerrainTex | null = null;
-      let forestW = 0;
-      if (biome === 'grass' || biome === 'forest') {
-        const fw = smoothstep(0.5, 0.62, forestNoise(wx, wz, seed));
-        if (biome === 'grass') { forestSec = 'forest_floor'; forestW = fw; }
-        else { forestSec = 'grass'; forestW = 1 - fw; }
-      }
-
-      // Pick the strongest override as the secondary texture.
-      let sec: TerrainTex | null = null;
-      let w = 0;
-      if (forestSec && forestW >= w) { w = forestW; sec = forestSec; }
-      if (rockBlend >= w) { w = rockBlend; sec = 'rock'; }
-      if (sandBlend >= w) { w = sandBlend; sec = 'sand'; }
-      if (snowBlend >= w) { w = snowBlend; sec = 'snow'; }
-      if (dirtBlend >= w && w < 0.5) { w = dirtBlend; sec = 'dirt'; }
-
-      const c1 = assets.cell(base);
-      const c2 = assets.cell(sec ?? base);
-      const fx = ((wx / TILE) % 1 + 1) % 1;
-      const fz = ((wz / TILE) % 1 + 1) % 1;
-      uv[vi * 2] = c1.u + INSET + fx * (c1.w - 2 * INSET);
-      uv[vi * 2 + 1] = c1.v + INSET + fz * (c1.h - 2 * INSET);
-      uvB[vi * 2] = c2.u + INSET + fx * (c2.w - 2 * INSET);
-      uvB[vi * 2 + 1] = c2.v + INSET + fz * (c2.h - 2 * INSET);
-      blend[vi] = w;
-
+      splatWeights(wx, wz, h, seed, w);
+      w0.set(w.subarray(0, 4), vi * 4);
+      w1.set(w.subarray(4, 8), vi * 4);
       vi++;
     }
   }
@@ -129,60 +155,134 @@ export function buildTerrainGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setAttribute('uvB', new THREE.BufferAttribute(uvB, 2));
-  geo.setAttribute('blendA', new THREE.BufferAttribute(blend, 1));
+  geo.setAttribute('splatA', new THREE.BufferAttribute(w0, 4));
+  geo.setAttribute('splatB', new THREE.BufferAttribute(w1, 4));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
   return geo;
 }
 
+/** Metres per texture repeat for each layer (TERRAIN_LAYERS order). */
+const LAYER_TILE = [5.5, 6.0, 5.0, 9.0, 6.5, 9.0, 8.0, 5.5];
+
+/** Per-layer albedo grade so the photo sources sit together under the
+ *  game's lighting: lifts the dark meadow, warms the grey beach sand. */
+const LAYER_TINT = [
+  new THREE.Vector3(1.45, 1.5, 1.2),   // grass
+  new THREE.Vector3(1.3, 1.3, 1.15),   // forest
+  new THREE.Vector3(1.15, 1.08, 1.0),  // dirt
+  new THREE.Vector3(1.05, 1.05, 1.05), // rock
+  new THREE.Vector3(1.1, 1.08, 1.04),  // gravel
+  new THREE.Vector3(1.22, 1.08, 0.84), // sand
+  new THREE.Vector3(1.05, 1.07, 1.12), // snow
+  new THREE.Vector3(1.25, 1.15, 0.95), // dry
+];
+
+const FRAG_COMMON = `
+uniform sampler2DArray tGritDiff;
+uniform sampler2DArray tGritNor;
+uniform float uGritTile[8];
+uniform vec3 uGritTint[8];
+varying vec4 vSplatA;
+varying vec4 vSplatB;
+varying vec3 vGritPos;
+varying vec3 vGritNrm;
+
+// Two-scale, rotated sampling hides texture repetition; far away the
+// coarse scale dominates so distant hills do not show a tiling grid.
+void gritSample(int layer, float w, float farMix, inout vec3 albedo, inout vec3 tn) {
+  if (w < 0.003) return;
+  float tile = uGritTile[layer];
+  vec2 uvA = vGritPos.xz / tile;
+  vec2 uvB = mat2(0.8, -0.6, 0.6, 0.8) * vGritPos.xz / (tile * 3.7) + 0.37;
+  vec3 dA = texture(tGritDiff, vec3(uvA, float(layer))).rgb;
+  vec3 dB = texture(tGritDiff, vec3(uvB, float(layer))).rgb;
+  vec3 nA = texture(tGritNor, vec3(uvA, float(layer))).rgb * 2.0 - 1.0;
+  float m = mix(0.35, 0.85, farMix);
+  albedo += mix(dA, dB, m) * uGritTint[layer] * w;
+  nA.y = -nA.y; // array layers are stored top-down
+  tn += nA * w * (1.0 - farMix * 0.6);
+}
+
+// Rock is projected on all three axes so cliffs do not stretch.
+void gritRock(int layer, float w, inout vec3 albedo, inout vec3 tn, vec3 N) {
+  if (w < 0.003) return;
+  float tile = uGritTile[layer];
+  vec3 bw = pow(abs(N), vec3(4.0));
+  bw /= (bw.x + bw.y + bw.z);
+  vec3 cx = texture(tGritDiff, vec3(vGritPos.zy / tile, float(layer))).rgb;
+  vec3 cy = texture(tGritDiff, vec3(vGritPos.xz / tile, float(layer))).rgb;
+  vec3 cz = texture(tGritDiff, vec3(vGritPos.xy / tile, float(layer))).rgb;
+  albedo += (cx * bw.x + cy * bw.y + cz * bw.z) * uGritTint[layer] * w;
+  vec3 ny = texture(tGritNor, vec3(vGritPos.xz / tile, float(layer))).rgb * 2.0 - 1.0;
+  ny.y = -ny.y;
+  tn += ny * w * bw.y;
+}
+`;
+
+const FRAG_MAP = `
+  vec3 gritAlbedo = vec3(0.0);
+  vec3 gritTN = vec3(0.0);
+  vec3 gritN = normalize(vGritNrm);
+  float gritDist = length(vGritPos - cameraPosition);
+  float gritFar = smoothstep(25.0, 140.0, gritDist);
+  gritSample(0, vSplatA.x, gritFar, gritAlbedo, gritTN);
+  gritSample(1, vSplatA.y, gritFar, gritAlbedo, gritTN);
+  gritSample(2, vSplatA.z, gritFar, gritAlbedo, gritTN);
+  gritRock(3, vSplatA.w, gritAlbedo, gritTN, gritN);
+  gritSample(4, vSplatB.x, gritFar, gritAlbedo, gritTN);
+  gritSample(5, vSplatB.y, gritFar, gritAlbedo, gritTN);
+  gritSample(6, vSplatB.z, gritFar, gritAlbedo, gritTN);
+  gritSample(7, vSplatB.w, gritFar, gritAlbedo, gritTN);
+  // Large-scale tonal variation so a meadow is not one flat colour.
+  float gritMacro = sin(vGritPos.x * 0.011 + sin(vGritPos.z * 0.007) * 2.0)
+                  * sin(vGritPos.z * 0.013 + sin(vGritPos.x * 0.005) * 2.0);
+  gritAlbedo *= 0.92 + 0.08 * gritMacro;
+  diffuseColor.rgb *= gritAlbedo;
+`;
+
+const FRAG_NORMAL = `
+  {
+    vec3 T = normalize(vec3(1.0, 0.0, 0.0) - gritN * gritN.x);
+    vec3 B = cross(T, gritN);
+    vec3 tnn = gritTN;
+    tnn.z = max(tnn.z, 0.0);
+    vec3 nw = normalize(T * tnn.x * 0.9 + B * tnn.y * 0.9 + gritN * max(tnn.z, 0.35));
+    normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
+  }
+`;
+
 /**
- * Terrain material: MeshStandardMaterial with a two-sample atlas mix
- * injected via onBeforeCompile.
+ * Terrain material: MeshStandardMaterial (lighting, shadows, fog) with the
+ * splat sampling injected via onBeforeCompile.
  */
 export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
-    map: assets.atlas,
-    normalMap: assets.normalAtlas,
-    normalScale: new THREE.Vector2(0.9, 0.9),
-    roughness: 0.95,
+    color: 0xffffff,
+    roughness: 0.93,
     metalness: 0,
   });
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.tGritDiff = { value: assets.terrain.diffuse };
+    shader.uniforms.tGritNor = { value: assets.terrain.normal };
+    shader.uniforms.uGritTile = { value: LAYER_TILE };
+    shader.uniforms.uGritTint = { value: LAYER_TINT };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute vec2 uvB;\nattribute float blendA;\nvarying vec2 vUvB;\nvarying float vBlendA;\nvarying vec3 vGritWorld;',
-      )
-      .replace(
-        '#include <uv_vertex>',
-        '#include <uv_vertex>\n  vUvB = uvB;\n  vBlendA = blendA;',
+        '#include <common>\nattribute vec4 splatA;\nattribute vec4 splatB;\n' +
+        'varying vec4 vSplatA;\nvarying vec4 vSplatB;\nvarying vec3 vGritPos;\nvarying vec3 vGritNrm;',
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\n  vGritWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+        '#include <begin_vertex>\n  vSplatA = splatA;\n  vSplatB = splatB;\n' +
+        '  vGritPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n' +
+        '  vGritNrm = normalize(mat3(modelMatrix) * objectNormal);',
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        '#include <common>\nvarying vec2 vUvB;\nvarying float vBlendA;\nvarying vec3 vGritWorld;',
-      )
-      .replace(
-        '#include <map_fragment>',
-        // Mix the second atlas sample into the first.
-        // (three r18x samples the map via vMapUv, not vUv.)
-        'vec4 gritTexel = texture2D(map, vMapUv);\n' +
-        'gritTexel.rgb = mix(gritTexel.rgb, texture2D(map, vUvB).rgb, vBlendA);\n' +
-        'diffuseColor *= gritTexel;\n' +
-        'float gritMacro = sin(vGritWorld.x * 0.013) * sin(vGritWorld.z * 0.011);\n' +
-        'float gritGrain = fract(sin(dot(floor(vGritWorld.xz * 0.9), vec2(12.9898, 78.233))) * 43758.5453);\n' +
-        'diffuseColor.rgb *= 0.9 + 0.1 * gritMacro + 0.08 * (gritGrain - 0.5);',
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\n  roughnessFactor *= 0.9 + 0.2 * gritGrain;',
-      );
+      .replace('#include <common>', '#include <common>\n' + FRAG_COMMON)
+      .replace('#include <map_fragment>', FRAG_MAP)
+      .replace('#include <normal_fragment_maps>', FRAG_NORMAL);
   };
   return mat;
 }
