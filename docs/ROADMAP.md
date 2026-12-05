@@ -134,8 +134,8 @@ The hard goal: **128 players on a single server, local play, no issues.**
 The architecture is designed so the existing deterministic world gen and
 client-side simulation become the foundation, not a rewrite.
 
-**Status (multiplayer branch, v0.58):** 2.1–2.4 core delivered in the
-`multiplayer` worktree: isomorphic sim core (shared world gen + movement),
+**Status (merged to master, v0.62):** 2.1–2.4 core delivered and
+merged: isomorphic sim core (shared world gen + movement),
 authoritative Node WebSocket server at 20 Hz, client prediction +
 reconciliation, interpolation, chunk-grid interest management, PvP deaths
 and respawns, building/raiding damage, clans, wipe, and a 128-bot load
