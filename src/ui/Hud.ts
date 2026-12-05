@@ -17,8 +17,6 @@ import { Research, blueprintById } from '../game/blueprints';
 export class Hud {
   private static readonly HOTBAR = 6;
   private static readonly PX_PER_DEG = 5;
-  /** Half the compass width (620px in index.html) - where the heading lands. */
-  private static readonly COMPASS_HALF = 310;
   private static readonly MAX_TOASTS = 6;
   private static readonly TOAST_MS = 2600;
 
@@ -27,7 +25,9 @@ export class Hud {
   private toasts: HTMLElement;
   private target: HTMLElement;
   private ring: HTMLElement;
+  private compassEl: HTMLElement;
   private compassTape: HTMLElement;
+  private compassHalf = 310;
   private hpVal: HTMLElement;
   private hpEl: HTMLElement;
   private bars: Record<string, HTMLElement> = {};
@@ -60,6 +60,7 @@ export class Hud {
     this.target = document.getElementById('target')!;
     this.pickupEl = document.getElementById('pickup')!;
     this.ring = document.getElementById('ch-ring')!;
+    this.compassEl = document.getElementById('compass')!;
     this.compassTape = document.getElementById('compass-tape')!;
     this.hpVal = document.getElementById('ci-hp-val')!;
     this.hpEl = document.getElementById('ci-hp')!;
@@ -96,6 +97,13 @@ export class Hud {
     }
 
     this.buildCompass();
+    this.measureCompass();
+    window.addEventListener('resize', () => this.measureCompass());
+  }
+
+  /** Keep the heading centred when the responsive CSS resizes the compass. */
+  private measureCompass(): void {
+    this.compassHalf = (this.compassEl.clientWidth || 620) / 2;
   }
 
   /**
@@ -330,7 +338,7 @@ export class Hud {
     const heading = (((-yaw * 180) / Math.PI) % 360 + 360) % 360;
     const p = Hud.PX_PER_DEG;
     const center = (heading + 360) * p;
-    this.compassTape.style.transform = `translateX(${Hud.COMPASS_HALF - center}px)`;
+    this.compassTape.style.transform = `translateX(${this.compassHalf - center}px)`;
     // Bearing readout under the tape.
     const deg = Math.round(heading) % 360;
     this.bearingDeg.textContent = `${deg}°`;

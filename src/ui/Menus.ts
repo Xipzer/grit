@@ -57,6 +57,54 @@ export class Menus {
       }
       this.renderInv();
     });
+    // Hovering a slot previews it in the detail strip below the grid.
+    this.invEl.addEventListener('mouseover', (e) => {
+      const el = (e.target as HTMLElement).closest('.inv-slot') as HTMLElement | null;
+      if (!el) return;
+      const i = parseInt(el.dataset.slot ?? '', 10);
+      if (!Number.isNaN(i)) this.showInvDetail(i);
+    });
+    // Hovering a recipe previews its description in the crafting detail strip.
+    this.craftEl.addEventListener('mouseover', (e) => {
+      const el = (e.target as HTMLElement).closest('.recipe[data-item]') as HTMLElement | null;
+      if (!el) return;
+      this.showCraftDetail(el.dataset.item!);
+    });
+  }
+
+  /** Shared item detail markup (inventory + crafting strips). */
+  private detailHtml(id: string, meta?: string): string {
+    const def = item(id);
+    const rarity = rarityOf(id);
+    return (
+      `<span class="id-icon">${iconHtml(id)}</span>` +
+      `<span class="id-body">` +
+      `<span class="id-line"><span class="id-name">${def.name}</span><span class="id-rarity r-${rarity}">${rarity}</span></span>` +
+      `<span class="id-desc">${def.desc ?? ''}</span>` +
+      `</span>` +
+      (meta ? `<span class="id-meta">${meta}</span>` : '')
+    );
+  }
+
+  private showInvDetail(i: number): void {
+    const box = this.invEl.querySelector('.item-detail');
+    if (!box) return;
+    const id = this.inventory.slots[i];
+    box.innerHTML = id
+      ? this.detailHtml(id, `Slot ${i + 1} / ${this.inventory.size} &middot; x${this.inventory.counts[i]}<br>${i < this.inventory.hotbar ? 'Hotbar' : 'Backpack'}`)
+      : `<span class="id-empty">Empty slot ${i + 1}</span>`;
+  }
+
+  private showCraftDetail(id: string): void {
+    const box = this.craftEl.querySelector('.item-detail');
+    if (!box) return;
+    const r = RECIPES.find((x) => x.id === id);
+    const meta = r
+      ? Object.entries(r.cost)
+          .map(([cid, n]) => `${item(cid).name} x${n}`)
+          .join('<br>')
+      : '';
+    box.innerHTML = this.detailHtml(id, meta);
   }
 
   toggle(which: 'craft' | 'inv'): void {
@@ -112,7 +160,7 @@ export class Menus {
       const gateTag = bookOk ? '' : `needs ${gate!.name}`;
       const cls = unlocked && afford ? '' : 'dim';
       return (
-        `<div class="recipe ${cls}">` +
+        `<div class="recipe ${cls}" data-item="${r.id}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
         `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${gateTag ? ` <em>${gateTag}</em>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
@@ -196,6 +244,9 @@ export class Menus {
     html += `<div class="tier">Furnace ${furnace ? '' : '(stand next to one)'}</div>` +
       smelts.map((r) => row(r, 'smelt')).join('');
 
+    const first = RECIPES.find((r) => r.level === 0) ?? RECIPES[0];
+    html += `<div class="item-detail">${this.detailHtml(first.id, Object.entries(first.cost).map(([cid, n]) => `${item(cid).name} x${n}`).join('<br>'))}</div>`;
+
     this.craftEl.querySelector('.menu-body')!.innerHTML = html;
   }
 
@@ -224,7 +275,16 @@ export class Menus {
         `</div>`;
     }
     html += `</div>
+    <div class="item-detail">${this.invDetailDefault()}</div>
     <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
     this.invEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+
+  private invDetailDefault(): string {
+    const inv = this.inventory;
+    let i = inv.selectedId() ? inv.selected : inv.slots.findIndex(Boolean);
+    if (i < 0) return '<span class="id-empty">Backpack empty</span>';
+    const id = inv.slots[i]!;
+    return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`);
   }
 }
