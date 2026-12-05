@@ -108,7 +108,10 @@ const chunkSnapshot = (cx, cz) => {
       if (!(s >= 0)) ok = false;
       if (Math.abs(Math.hypot(n.x, n.y, n.z) - 1) > 1e-6) badNormal++;
     }
-    return { ok: ok && badNormal === 0 && minH >= 2 && maxH <= 56, minH: +minH.toFixed(2), maxH: +maxH.toFixed(2), badNormal };
+    // Island world: the ocean floor sits at OCEAN_FLOOR (-8) with ~3 m of
+    // relief, so the sanity band extends below zero; the mountain cap is
+    // still MAX_HEIGHT (56).
+    return { ok: ok && badNormal === 0 && minH >= -12 && maxH <= 56, minH: +minH.toFixed(2), maxH: +maxH.toFixed(2), badNormal };
   `);
 
   await run('terrain: height is independent of chunk streaming', `

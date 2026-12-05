@@ -687,24 +687,44 @@ const findFlat = () => {
     mdown(2);
     steps(1);
     const cellX = Math.floor(hit.x), cellZ = Math.floor(hit.z);
-    const p = g.world.placedAt(cellX, cellZ);
+    // Walls are edge-keyed in the anchor model: look the cell up, not the key.
+    const p = g.world.placedInCell(cellX, cellZ).find((q) => q.type === 'wall');
     if (!p) return { ok: false, detail: 'wall not placed' };
     g.inventory.setSelected(g.inventory.slots.indexOf('sniper'));
-    steps(1);
+    steps(2);
     const wood0 = g.inventory.count('wood');
-    const bx = flat.x - 15, bz = flat.z;
-    teleport(bx, bz);
-    aimAt(cellX + 0.5, p.y + 0.9, cellZ + 0.5);
-    steps(1);
-    const eye = new T.Vector3();
-    g.player.eyePosition(eye);
-    const d = new T.Vector3();
-    g.input.viewDirection(d);
-    const h2 = g.world.raycast(eye.x, eye.y, eye.z, d.x, d.y, d.z, 25);
-    if (!h2 || h2.kind !== 'placed' || h2.placed.id !== p.id) return { ok: false, detail: 'wall not in clear line of sight' };
-    fireSemi(70);
+    // The bullet flies from the MUZZLE, not the eye: a plant 0.3 m from the
+    // muzzle (its chunk streams in only after the stand teleports) swallows
+    // the shot. Try stand positions around the wall until the MUZZLE raycast
+    // — the exact collision the bullet flies — has the wall as closest hit.
+    const wx2 = cellX + 0.5, wz2 = cellZ + 0.5;
+    let fired = false;
+    for (let k = 0; k < 16 && !fired; k++) {
+      const ang = (k / 16) * Math.PI * 2;
+      const bx = wx2 - Math.cos(ang) * 15, bz = wz2 - Math.sin(ang) * 15;
+      if (ground(bx, bz) < 12.5 || g.world.slopeAt(bx, bz) > 0.5) continue;
+      teleport(bx, bz);
+      const m0 = new T.Vector3();
+      if (!g.character.muzzleWorld(m0)) continue;
+      const e0 = new T.Vector3();
+      g.player.eyePosition(e0);
+      const dx = wx2 - m0.x, dy = p.y + 0.9 - m0.y, dz = wz2 - m0.z;
+      const l = Math.hypot(dx, dy, dz) || 1;
+      aimAt(e0.x + (dx / l) * 500, e0.y + (dy / l) * 500, e0.z + (dz / l) * 500);
+      steps(1);
+      const m1 = new T.Vector3();
+      if (!g.character.muzzleWorld(m1)) continue;
+      const d = new T.Vector3();
+      g.input.viewDirection(d);
+      const h2 = g.world.raycast(m1.x, m1.y, m1.z, d.x, d.y, d.z, 25);
+      if (!h2 || h2.kind !== 'placed' || h2.placed.id !== p.id) continue;
+      fireSemi(70);
+      fired = true;
+    }
+    if (!fired) return { ok: false, detail: 'wall not in clear line of sight from any stand' };
     steps(5);
-    const p2 = g.world.placedAt(cellX, cellZ);
+    // Walls are edge-keyed: placedAt (edge-less lookup) can never find them.
+    const p2 = g.world.placedInCell(cellX, cellZ).find((q) => q.type === 'wall');
     const wood1 = g.inventory.count('wood');
     return { ok: !p2 && wood1 - wood0 === 30, placed: !!p, destroyed: !p2, wood: wood1 - wood0 };
   `);
