@@ -37,6 +37,10 @@ export const GLB_NAMES = [
   'grass', 'grass_2', 'grass_short',
   'treestump', 'treestump_moss',
   'plant_1', 'plant_2', 'plant_3', 'flowers',
+  // Dead wood, fallen logs and extra shrubs for biome-lived-in decoration.
+  'commontree_dead_1', 'commontree_dead_2', 'commontree_dead_3',
+  'dead_pine_tree', 'sm_pine_tree', 'willow_dead_1', 'willow_dead_2',
+  'bush_1', 'bush_2', 'woodlog', 'woodlog_moss',
   // Kenney Survival Kit originals — small units, shared colormap atlas.
   'barrel', 'box', 'box-large', 'tent', 'fence', 'campfire-pit', 'workbench',
   'tool-axe', 'tool-axe-upgraded', 'tool-pickaxe', 'tool-pickaxe-upgraded',
@@ -84,6 +88,8 @@ const GLB_SCALE: Partial<Record<GlbName, number>> = {
   grass: 0.5, grass_2: 0.5, grass_short: 1.0,
   bushberries_1: 0.75, bushberries_2: 0.75,
   treestump: 0.8, treestump_moss: 0.8,
+  bush_1: 0.75, bush_2: 0.75, woodlog: 1.0, woodlog_moss: 1.0,
+  dead_pine_tree: 1.0, sm_pine_tree: 0.8,
 };
 
 /** Per-model part fixes: source GLBs with parts misplaced. The offset is
@@ -117,7 +123,7 @@ export const HELD_MELEE: ReadonlySet<string> = new Set([
 const GRIP: ReadonlySet<string> = new Set([...GUNS, ...HELD_MELEE]);
 const KENNEY: ReadonlySet<string> = new Set(Object.keys(GLB_PATH));
 const isTree = (n: string): boolean =>
-  /^(commontree|pinetree|birchtree|willow)_/.test(n);
+  /^(commontree|pinetree|birchtree|willow|dead_pine|sm_pine)_/.test(n);
 
 /** Wind-sway models: grass, plants, flowers and all trees. */
 const SWAY: ReadonlySet<string> = new Set(

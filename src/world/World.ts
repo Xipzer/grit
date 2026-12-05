@@ -165,6 +165,9 @@ const DECOR_MODELS: GlbName[] = [
   'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
   'rock_4', 'rock_5', 'rock_7',
   'willow_1', 'willow_2', 'willow_3', 'willow_4', 'willow_5',
+  'commontree_dead_1', 'commontree_dead_2', 'commontree_dead_3',
+  'dead_pine_tree', 'sm_pine_tree', 'willow_dead_1', 'willow_dead_2',
+  'bush_1', 'bush_2', 'woodlog', 'woodlog_moss',
 ];
 
 export class World {
@@ -463,7 +466,7 @@ export class World {
         if (biome === 'forest') treeP = 0.14;
         else if (biome === 'snow') treeP = 0.07;
         else if (biome === 'rock') treeP = 0.01;
-        else if (biome === 'desert') treeP = 0.012;
+        else if (biome === 'desert') treeP = 0; // dead wood, not living trees
         const r = hash2(wx, wz, seed);
         if (r < treeP && slope < 0.8) {
           const pineP = biome === 'snow' ? 0.85 : 0.35;
@@ -638,25 +641,40 @@ export class World {
           else if (r < 0.08) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
           else if (r < 0.1) push('plant_3', wx, h, wz, s, rot);
           else if (r < 0.108) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.116) push('bush_1', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.121) push('woodlog', wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'forest') {
           if (r < 0.05) push('plant_2', wx, h, wz, s, rot);
           else if (r < 0.08) push('plant_3', wx, h, wz, s, rot);
           else if (r < 0.1) push('flowers', wx, h, wz, s, rot);
           else if (r < 0.11) push('rock_moss_1', wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.118) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.126) push('bush_2', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.13) push('woodlog_moss', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'desert') {
           if (r < 0.015) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.024) push(pick('commontree_dead_', 3, 0x7f2), wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.032) push('woodlog', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.038) push('bush_1', wx, h, wz, 0.5 + 0.3 * s, rot);
         } else if (biome === 'snow') {
           if (r < 0.012) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
           else if (r < 0.02) push('treestump', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.03) push('dead_pine_tree', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.036) push('sm_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         } else if (biome === 'rock') {
           if (r < 0.03) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.05) push(pick('rock_', 7, 0x7c6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.056) push('dead_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         }
 
         // Willows line the water's edge in grass and forest.
         if ((biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
           push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
+        } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.012) {
+          // Driftwood and dead willows line every shore.
+          if (hash2(wx, wz, seed ^ 0x7d7) < 0.5) push('woodlog', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 0.8 + 0.4 * s, rot);
         }
       }
     }

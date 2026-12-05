@@ -145,3 +145,12 @@ The Rust economy is unchanged: one item per placement, `PLACED_HP`, decay
 (`upkeep.ts`), tier gating, and the 8 m build range. Foundations cannot be
 placed in water (ground must be at least `WATER_LEVEL + 0.5`). Right-click
 stays the placement input; E keeps its service actions.
+
+## Main-menu backdrop
+
+The title screen renders the real world behind the menu (`src/game/MenuScene.ts`):
+a looping flyover camera over the island, chunk streaming, the full
+day/night cycle and the weather system, all advancing faster than gameplay
+so the scene visibly changes while you choose a mode. The HUD is hidden and
+the overlay is translucent; pressing Play tears the menu scene down and
+starts the Game on the same seed.

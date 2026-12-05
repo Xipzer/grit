@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Game } from './game/Game';
+import { MenuScene } from './game/MenuScene';
 import { loadAssets, Assets } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
@@ -22,8 +23,6 @@ import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
 (window as unknown as Record<string, unknown>).__THREE = THREE;
 
 const app = document.getElementById('app')!;
-const canvas = document.createElement('canvas');
-app.appendChild(canvas);
 
 const params = new URLSearchParams(location.search);
 
@@ -60,11 +59,15 @@ if (timeParam !== null && timeParam !== '') {
 let gender: 'm' | 'f' = params.get('gender') === 'f' ? 'f' : 'm';
 
 const overlay = document.getElementById('overlay')!;
+const hud = document.getElementById('hud')!;
 const loadBar = document.getElementById('load-bar')!;
 const loadText = document.getElementById('load-text')!;
 
 function build(assets: Assets): void {
   overlay.classList.add('hidden');
+  hud.style.display = '';
+  const canvas = document.createElement('canvas');
+  app.appendChild(canvas);
   const game = new Game(canvas, seed, startT, gender, assets, { sandbox: mode === 'sandbox' });
   (window as unknown as Record<string, unknown>).__game = game;
   // Icon tooling: render any item's 3D model to a PNG data URL (used by
@@ -155,7 +158,18 @@ if (params.get('menu') === '0') {
   modeX.addEventListener('click', () => setMode('sandbox'));
 
   assetsPromise.then((assets) => {
+    // Live 3D backdrop: the camera pans over the real world with weather
+    // and day/night advancing while the menu is open.
+    hud.style.display = 'none';
+    const menuCanvas = document.createElement('canvas');
+    app.appendChild(menuCanvas);
+    const menu = new MenuScene(menuCanvas, seed, assets, startT);
+    menu.start();
     playBtn.disabled = false;
-    playBtn.addEventListener('click', () => build(assets));
+    playBtn.addEventListener('click', () => {
+      menu.stop();
+      menuCanvas.remove();
+      build(assets);
+    }, { once: true });
   });
 }
