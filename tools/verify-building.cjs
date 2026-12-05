@@ -4,7 +4,7 @@
 //   - real right-click placement: aim at the ground, place a foundation,
 //     the item leaves the bag and the cell is occupied
 //   - placement rules: "Too close" when the cell overlaps the player and
-//     "Cell occupied" on an existing structure
+//     right-click on an occupied cell never stacks a structure
 //   - structure HP: damage survives below max, destroys at 0, and the mesh
 //     is removed (foundation/wall/roof/door differ)
 //   - campfire: lit -> burns down over its 10 min -> relight with wood
@@ -115,7 +115,10 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
     aimAt(p.x + 0.5, p.y + 0.2, p.z + 0.5);
     steps(1); rmb(); steps(1);
     const same = g.world.placedAt(p.x, p.z);
-    return { ok: placedCount() === 1 && same.type === 'foundation' && g.inventory.count('wall') === 3 && toastText().includes('Cell occupied'),
+    // A structure on the cell is repaired instead of replaced (upkeep), so
+    // accept either rejection message as long as nothing is stacked.
+    const rejected = /Cell occupied|repair/i.test(toastText());
+    return { ok: placedCount() === 1 && same.type === 'foundation' && g.inventory.count('wall') === 3 && rejected,
       placed: placedCount(), cellType: same.type, wall: g.inventory.count('wall'), toast: toastText() };
   `);
 
