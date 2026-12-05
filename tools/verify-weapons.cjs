@@ -31,6 +31,13 @@ const g = window.__game;
 const T = window.__THREE;
 const DT = 1 / 60;
 const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+// The viewmodel sway is a damped spring pushed by the look delta. Aiming at a
+// target pushes it, so the muzzle drifts a few cm between the aim frame and
+// the firing frame — at 15 m that displaces the impact enough to miss a 1 m
+// wall and hit a tree instead. The sway is a viewmodel effect, not damage, so
+// pin it to rest for the standoff tests (same rationale as the damage-test).
+const zeroSway = () => { const c = g.character; c.swayX = 0; c.swayY = 0; c.swayVX = 0; c.swayVY = 0; };
+const stepsSway = (n) => { for (let i = 0; i < n; i++) { zeroSway(); g.update(DT); } };
 const ground = (x, z) => g.world.heightAt(x, z);
 const teleport = (x, z, off = 0) => {
   g.player.pos.set(x, ground(x, z) + off, z);
@@ -704,6 +711,8 @@ const findFlat = () => {
       const bx = wx2 - Math.cos(ang) * 15, bz = wz2 - Math.sin(ang) * 15;
       if (ground(bx, bz) < 12.5 || g.world.slopeAt(bx, bz) > 0.5) continue;
       teleport(bx, bz);
+      steps(1); // settle: stream in the stand chunk
+      zeroSway(); // pin the muzzle at rest
       const m0 = new T.Vector3();
       if (!g.character.muzzleWorld(m0)) continue;
       const e0 = new T.Vector3();
@@ -711,7 +720,8 @@ const findFlat = () => {
       const dx = wx2 - m0.x, dy = p.y + 0.9 - m0.y, dz = wz2 - m0.z;
       const l = Math.hypot(dx, dy, dz) || 1;
       aimAt(e0.x + (dx / l) * 500, e0.y + (dy / l) * 500, e0.z + (dz / l) * 500);
-      steps(1);
+      steps(1); // aim frame (pushes the sway spring)
+      zeroSway(); // pin the muzzle back at rest (same position as m0)
       const m1 = new T.Vector3();
       if (!g.character.muzzleWorld(m1)) continue;
       const d = new T.Vector3();
