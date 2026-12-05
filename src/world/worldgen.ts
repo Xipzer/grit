@@ -18,7 +18,7 @@ import { wetness } from './hydro';
  */
 
 /** Half-size of the world (playable + ocean), metres. */
-export const WORLD_EXTENT = 5600;
+export const WORLD_EXTENT = 7200;
 /** Nominal land radius of the parent island (~4.6 km across). */
 export const MAIN_ISLAND_RADIUS = 2300;
 /** Width of the coastline blend from land to ocean floor. */
@@ -36,14 +36,17 @@ export interface IslandDef {
   /** World translation of this piece (main = 0). */
   x: number;
   z: number;
-  /** Main: parent radius. Satellite: bite radius. */
+  /** Main: parent radius. Satellite: fragment land radius. */
   radius: number;
   /** Per-piece noise salt for the bite edge. */
   salt: number;
-  /** Satellite only: the parent-space bite centre/radius it broke from. */
+  /** Satellite only: the parent-space bite centre it broke from. */
   bx?: number;
   bz?: number;
+  /** Socket radius removed from the main island. */
   br?: number;
+  /** Fragment land radius (larger than the socket). */
+  fr?: number;
 }
 
 export interface MonumentDef {
@@ -148,11 +151,12 @@ export function islandMaskAt(x: number, z: number, isl: IslandDef, def: WorldDef
   }
   const qx = x - isl.x;
   const qz = z - isl.z;
-  const lim = (isl.br ?? 0) * 1.3 + COAST_BAND;
-  if (Math.hypot(qx - (isl.bx ?? 0), qz - (isl.bz ?? 0)) > lim) return 0;
-  const b = biteMaskAt(qx, qz, isl, seed);
-  if (b <= 0) return 0;
-  return parentMaskAt(qx, qz, seed) * b;
+  const fr = isl.fr ?? isl.radius;
+  const d = Math.hypot(qx - (isl.bx ?? 0), qz - (isl.bz ?? 0));
+  if (d > fr * 1.15 + COAST_BAND) return 0;
+  const disc = 1 - smoothstep(fr - 80, fr + 80, d);
+  if (disc <= 0) return 0;
+  return parentMaskAt(qx, qz, seed) * disc;
 }
 
 /** Combined land mask: the highest of every piece's mask. */
@@ -217,7 +221,8 @@ function pickFragmentSite(isl: IslandDef, seed: number): { x: number; z: number 
   const br = isl.br ?? 0;
   let best = { x: bx, z: bz };
   let bestScore = -Infinity;
-  for (let rr = 0; rr <= br * 0.55; rr += 24) {
+  const fr = isl.fr ?? br;
+  for (let rr = 0; rr <= fr * 0.5; rr += 24) {
     const steps = rr === 0 ? 1 : Math.max(8, Math.round((Math.PI * 2 * rr) / 40));
     for (let i = 0; i < steps; i++) {
       const a = (i / steps) * Math.PI * 2;
@@ -226,8 +231,8 @@ function pickFragmentSite(isl: IslandDef, seed: number): { x: number; z: number 
       const pm = parentMaskAt(qx, qz, seed);
       const wx = qx + isl.x, wz = qz + isl.z;
       if (pm < 0.95 || wetness(qx, qz, seed) > 0.05 || wetness(wx, wz, seed) > 0.05) continue;
-      // Stay well inside the fracture so the pad is on the fragment.
-      if (biteMaskAt(qx, qz, isl, seed) < 0.98) continue;
+      // Stay well inside the fragment so the pad is on land.
+      if (Math.hypot(qx - bx, qz - bz) > fr * 0.55) continue;
       const score = pm - rr * 0.0005;
       if (score > bestScore) {
         bestScore = score;
@@ -250,21 +255,22 @@ export function generateWorld(seed: number): WorldDef {
   const baseAngle = hash2(3, 5, s) * Math.PI * 2;
   for (let i = 0; i < count; i++) {
     const a = baseAngle + (i / count) * Math.PI * 2 + (hash2(i, 17, s) - 0.5) * 0.6;
-    const br = 380 + hash2(i, 29, s) * 300; // 380-680 m bite radius
-    const bc = 1750 + hash2(i, 31, s) * 300; // bites reach the coast
+    const br = 350 + hash2(i, 29, s) * 300; // socket radius
+    const fr = 800 + hash2(i, 37, s) * 1000; // fragment radius: 800-1800 (variable)
+    const bc = 1900 + hash2(i, 31, s) * 200; // socket breaches the coast (a bay)
     const bx = Math.cos(a) * bc;
     const bz = Math.sin(a) * bc;
     // Push the fragment just offshore: its inner edge clears the socket by
     // a small gap, so it reads as the piece that broke out of the bay.
-    const gap = 400 + hash2(i, 23, s) * 400;
-    const d = 2 * br + gap;
+    const gap = 300 + hash2(i, 23, s) * 400;
+    const d = br + fr + gap;
     islands.push({
       kind: 'satellite',
       x: Math.cos(a) * d,
       z: Math.sin(a) * d,
-      radius: br,
+      radius: fr,
       salt: i + 1,
-      bx, bz, br,
+      bx, bz, br, fr,
     });
   }
 

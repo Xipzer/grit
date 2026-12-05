@@ -12,7 +12,7 @@ Source of truth: `src/world/worldgen.ts`.
 ```ts
 interface WorldDef {
   seed: number;
-  extent: number;                 // half-size, metres (5600)
+  extent: number;                 // half-size, metres (7200)
   islands: IslandDef[];           // main + 2-4 broken-off fragments
   monuments: MonumentDef[];       // one per fragment + a main starter pad
   spawn: { x: number; z: number }; // preferred spawn (height from terrain)
@@ -28,16 +28,18 @@ the DOM, so the multiplayer lane can run it on a server.
 
 The world is not a primary island with unrelated satellites. A single
 large **parent island** is generated first (nominal radius 2300 m, ~4.6 km
-across), then **2-4 bites** are taken out of it near the coast. Each bite is
-translated just offshore by `2·biteRadius + gap` (gap 400-800 m). The main
+across), then **2-4 bites** are taken out of its coast. Each fragment is a
+much larger disc of the parent land (800-1800 m radius, variable) centred on
+its bite, translated just offshore by `socket + fragment + gap`. The main
 island keeps the matching bay and each fragment carries the parent
-coastline and terrain style of the piece it broke from.
+coastline and terrain style.
 
-- **Main island**: the parent minus every bite.
-- **2-4 fragments**: 380-680 m bite radius, sitting just off their bays.
+- **Main island**: the parent minus every socket.
+- **2-4 fragments**: 800-1800 m land radius (some almost main-island size,
+  some much smaller), sitting just off their bays.
 - Each fragment hosts one monument (`oil_rig`, `space_center` or
   `airdrop_pad`); the main island has a starter airdrop pad at half radius.
-- **World extent**: ±5600 m. Every piece fits inside it. Beyond it is open
+- **World extent**: ±7200 m. Every piece fits inside it. Beyond it is open
   ocean in every direction.
 
 ### Land mask
@@ -55,10 +57,11 @@ all the way round). The mask ramps from 1 to 0 across a 160 m coastline band:
 mask = 1 - smoothstep(r - 80, r + 80, distance)
 ```
 
-A bite is a disc of noisy radius (`±22%`) around its centre. The main mask
-is the parent mask multiplied by `(1 - bite)` for every fragment; a
-fragment's mask is the parent mask times its own bite mask, evaluated in
-parent space and translated to its world position. The combined mask is the
+A socket is a disc of noisy radius (`±22%`) around its centre, breaching
+the coast so it reads as a bay. The main mask is the parent mask multiplied
+by `(1 - socket)` for every fragment; a fragment's mask is the parent mask
+times a larger disc around the socket, evaluated in parent space and
+translated to its world position. The combined mask is the
 maximum over pieces. Outside the bounding ring no coastline noise is
 evaluated, so open ocean is cheap.
 

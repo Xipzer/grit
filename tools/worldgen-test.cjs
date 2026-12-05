@@ -144,8 +144,21 @@ const def = W.worldFor(g.seed);
   `);
 
   await run('extent: every island fits inside ±extent', `
-    const bad = def.islands.filter((i) => Math.abs(i.x) + i.radius > def.extent || Math.abs(i.z) + i.radius > def.extent);
+    const bad = def.islands.filter((i) =>
+      Math.abs(i.x) + Math.abs(i.bx || 0) + i.radius > def.extent ||
+      Math.abs(i.z) + Math.abs(i.bz || 0) + i.radius > def.extent);
     return { ok: bad.length === 0, extent: def.extent, bad: bad.length };
+  `);
+
+  await run('fragments: variable, some almost main-island size', `
+    const sat = def.islands.filter((i) => i.kind === 'satellite');
+    const radii = sat.map((i) => i.radius);
+    const min = Math.min(...radii), max = Math.max(...radii);
+    const main = def.islands.find((i) => i.kind === 'main').radius;
+    return {
+      ok: radii.length >= 2 && max - min > 150 && max > main * 0.5,
+      radii: radii.map((r) => Math.round(r)), mainRadius: main, min: Math.round(min), max: Math.round(max),
+    };
   `);
 
   await run('spawn: on land, above water, walkable slope', `
