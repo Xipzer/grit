@@ -442,16 +442,25 @@ export class World {
         // Trees.
         let treeP = 0.05;
         if (biome === 'forest') treeP = 0.14;
+        else if (biome === 'jungle') treeP = 0.2;
         else if (biome === 'snow') treeP = 0.07;
         else if (biome === 'rock') treeP = 0.01;
         else if (biome === 'desert') treeP = 0.012;
         const r = hash2(wx, wz, seed);
         if (r < treeP && slope < 0.8) {
-          const pineP = biome === 'snow' ? 0.85 : 0.35;
+          const pineP = biome === 'snow' ? 0.85 : biome === 'jungle' ? 0.05 : 0.35;
           const type: ObjType = hash2(wx, wz, seed ^ 0x77) < pineP ? 'tree_pine' : 'tree_oak';
           const vr = hash2(wx, wz, seed ^ 0x44);
           let variant: string;
           if (type === 'tree_pine') variant = `pinetree_${1 + Math.floor(vr * 5)}`;
+          else if (biome === 'jungle') {
+            // Dense broadleaf canopy: willows and birches dominate.
+            variant = vr < 0.55
+              ? `willow_${1 + Math.floor(hash2(wx, wz, seed ^ 0x46) * 5)}`
+              : vr < 0.8
+                ? `birchtree_${1 + Math.floor(hash2(wx, wz, seed ^ 0x45) * 5)}`
+                : `commontree_${1 + Math.floor(vr * 5)}`;
+          }
           else if ((biome === 'grass' || biome === 'forest') && vr > 0.8) variant = `birchtree_${1 + Math.floor(hash2(wx, wz, seed ^ 0x45) * 5)}`;
           else variant = `commontree_${1 + Math.floor(vr * 5)}`;
           // Size variation: 8% saplings (0.5–0.75×), 7% giants (1.9–3.2×,
@@ -467,7 +476,7 @@ export class World {
         }
 
         // Stone / metal / sulfur nodes.
-        const stoneP = biome === 'rock' ? 0.05 : biome === 'desert' ? 0.012 : 0.02;
+        const stoneP = biome === 'rock' ? 0.05 : biome === 'desert' ? 0.012 : biome === 'jungle' ? 0.015 : 0.02;
         if (r >= treeP && r < treeP + stoneP) {
           push('stone', wx, h, wz, 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
           continue;
@@ -493,13 +502,14 @@ export class World {
           continue;
         }
 
-        // Hemp + bushes (green biomes).
-        if (biome === 'grass' || biome === 'forest') {
-          if (hash2(wx, wz, seed ^ 0x1e) < 0.012) {
+        // Hemp + bushes (green biomes; the jungle is the lushest).
+        if (biome === 'grass' || biome === 'forest' || biome === 'jungle') {
+          const lush = biome === 'jungle' ? 1.8 : 1;
+          if (hash2(wx, wz, seed ^ 0x1e) < 0.012 * lush) {
             push('hemp', wx, h, wz, 0.9 + 0.3 * hash2(wx, wz, seed ^ 0x1f), hash2(wx, wz, seed ^ 0x1a) * Math.PI * 2);
             continue;
           }
-          if (hash2(wx, wz, seed ^ 0x2b) < 0.015) {
+          if (hash2(wx, wz, seed ^ 0x2b) < 0.015 * lush) {
             push('bush', wx, h, wz, 0.9 + 0.4 * hash2(wx, wz, seed ^ 0x2c), hash2(wx, wz, seed ^ 0x2d) * Math.PI * 2);
             continue;
           }
@@ -560,6 +570,7 @@ export class World {
         const biome = biomeAt(wx, wz, seed);
         let p = 0.45;
         if (biome === 'forest') p = 0.3;
+        else if (biome === 'jungle') p = 0.62;
         else if (biome === 'desert') p = 0.06;
         else if (biome === 'snow') p = 0.12;
         else if (biome === 'rock') p = 0.05;
@@ -577,6 +588,13 @@ export class World {
           fern.push({
             x: wx, y: h, z: wz,
             scale: 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x6f5),
+            rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
+          });
+        }
+        if (biome === 'jungle' && hash2(wx, wz, seed ^ 0x6e5) < 0.18) {
+          fern.push({
+            x: wx, y: h, z: wz,
+            scale: 0.9 + 0.7 * hash2(wx, wz, seed ^ 0x6f5),
             rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
           });
         }
@@ -628,6 +646,14 @@ export class World {
           else if (r < 0.1) push('flowers', wx, h, wz, s, rot);
           else if (r < 0.11) push('rock_moss_1', wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.118) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+        } else if (biome === 'jungle') {
+          // Dense undergrowth: big leaves, berries, the odd flower.
+          if (r < 0.1) push('plant_1', wx, h, wz, 1 + 0.6 * s, rot);
+          else if (r < 0.18) push('plant_2', wx, h, wz, 1 + 0.5 * s, rot);
+          else if (r < 0.24) push('plant_3', wx, h, wz, 0.9 + 0.5 * s, rot);
+          else if (r < 0.28) push('bushberries_2', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.3) push('flowers', wx, h, wz, s, rot);
+          else if (r < 0.31) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
         } else if (biome === 'desert') {
           if (r < 0.015) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
         } else if (biome === 'snow') {
@@ -639,7 +665,7 @@ export class World {
         }
 
         // Willows line the water's edge in grass and forest.
-        if ((biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
+        if ((biome === 'grass' || biome === 'forest' || biome === 'jungle') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
           push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
         }
       }

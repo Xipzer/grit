@@ -13,6 +13,7 @@ import { Assets, TerrainTex } from './assets';
 const BIOME_TEX: Record<Biome, TerrainTex> = {
   grass: 'grass',
   forest: 'forest_floor',
+  jungle: 'forest_floor',
   desert: 'sand',
   snow: 'snow',
   rock: 'rock_terrain',
