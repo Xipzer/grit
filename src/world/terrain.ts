@@ -241,9 +241,62 @@ export function themeWeightAt(x: number, z: number, seed: number): { biome: Biom
   return best;
 }
 
-/** Humidity noise in [0, 1): the jungle mask (roadmap 1.7). */
+/** Humidity noise in [0, 1): dithers the jungle zone edge (roadmap 1.7). */
 export function humidityAt(x: number, z: number, seed: number): number {
   return fbm2(x * 0.0035 + 611.7, z * 0.0035 + 421.3, (seed ^ 0x6a11) | 0, 3);
+}
+
+/** Jungle zone: angular half-width (rad) and radial band (fraction of R). */
+export const JUNGLE_HALF_ANGLE = 0.75;
+export const JUNGLE_R_IN = 0.42;
+export const JUNGLE_R_OUT = 1.1;
+
+const jungleAngles = new Map<number, number>();
+
+/**
+ * Bearing (rad) of the jungle zone on the main island: the direction
+ * farthest from every fragment's bay, so the jungle never collides with
+ * a themed (desert/snow/forest) coast. Pure function of the WorldDef.
+ */
+export function jungleZoneAngle(seed: number): number {
+  let a = jungleAngles.get(seed);
+  if (a !== undefined) return a;
+  const bays = worldFor(seed).islands
+    .filter((i) => i.kind === 'satellite')
+    .map((i) => Math.atan2(i.bz ?? 0, i.bx ?? 0));
+  let best = 0;
+  let bestGap = -1;
+  for (let k = 0; k < 72; k++) {
+    const t = (k / 72) * Math.PI * 2;
+    let gap = Math.PI;
+    for (const b of bays) {
+      const d = Math.abs(Math.atan2(Math.sin(t - b), Math.cos(t - b)));
+      gap = Math.min(gap, d);
+    }
+    if (gap > bestGap + 1e-9) { bestGap = gap; best = t; }
+  }
+  a = best;
+  jungleAngles.set(seed, a);
+  return a;
+}
+
+/**
+ * Jungle zone weight in [0, 1] (roadmap 1.7, Valheim-style biome zone):
+ * a sector of the main island's humid lowland ring, from the mountain
+ * foothills out to the coast, centred on `jungleZoneAngle`. Fragments
+ * and open ocean are always 0.
+ */
+export function jungleZoneAt(x: number, z: number, seed: number): number {
+  const R = MAIN_ISLAND_RADIUS;
+  const d = Math.hypot(x, z);
+  if (d > R * (JUNGLE_R_OUT + 0.1)) return 0;
+  const t = jungleZoneAngle(seed);
+  const a = Math.atan2(z, x);
+  const da = Math.abs(Math.atan2(Math.sin(a - t), Math.cos(a - t)));
+  const wa = 1 - smoothstep(JUNGLE_HALF_ANGLE * 0.7, JUNGLE_HALF_ANGLE * 1.15, da);
+  const wr = smoothstep(R * (JUNGLE_R_IN - 0.06), R * (JUNGLE_R_IN + 0.06), d)
+    * (1 - smoothstep(R * (JUNGLE_R_OUT - 0.08), R * JUNGLE_R_OUT, d));
+  return wa * wr;
 }
 
 /** Biome at (x, z): island theme, then elevation + slope + low-frequency masks. */
@@ -262,10 +315,14 @@ export function biomeAt(x: number, z: number, seed: number): Biome {
   // Coarse slope: fine ripples must not flip a hillside to rock.
   const slope = terrainSlopeCoarse(x, z, seed);
   if (slope > 0.95 || h > 44) return 'rock';
+  // Jungle zone (roadmap 1.7): one humid lowland sector of the main
+  // island, edge dithered by humidity. Land only, off the steep rock.
+  const jz = jungleZoneAt(x, z, seed);
+  if (jz > 0 && h > WATER_LEVEL && h < 34 && slope < 0.7 && jz + (humidityAt(x, z, seed) - 0.5) * 0.5 > 0.5) {
+    return 'jungle';
+  }
   const desert = fbm2(x * 0.002 + 511.3, z * 0.002 + 271.9, (seed ^ 0x51ed) | 0, 2);
   if (desert > 0.62 && h < 28) return 'desert';
-  // Jungle: warm, humid lowlands (roadmap 1.7). Keep it off steep rock.
-  if (humidityAt(x, z, seed) > 0.58 && h < 34 && slope < 0.7) return 'jungle';
   if (forestNoise(x, z, seed) > 0.56) return 'forest';
   return 'grass';
 }

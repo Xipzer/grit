@@ -130,6 +130,9 @@ feeding blueprint research. Covered by `tools/creature-test.cjs`.
 **Status (v0.60, done):** humidity-masked jungle biome with denser
 trees/undergrowth/ferns, canopy shade and closed-in fog, jungle fauna
 entries, and the boomerang + silent blowpipe (darts); `tools/verify-jungle.cjs`.
+v0.63: the jungle is now one Valheim-style zone on the finite island (a
+sector of the main island's lowland ring facing away from the fragment
+bays) instead of scattered patches; see docs/WORLD.md.
 
 ---
 

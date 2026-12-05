@@ -7,7 +7,9 @@ import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
-import { monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt } from './world/terrain';
+import {
+  monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt, jungleZoneAt, jungleZoneAngle,
+} from './world/terrain';
 import { monumentLayout } from './world/monuments';
 import {
   resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, STOREY, BUILD_RANGE,
@@ -105,7 +107,9 @@ function build(assets: Assets): void {
     crops: CROPS, pens: PENS, cropGrowth, penCap: PEN_CAP, maxFeed: MAX_FEED,
   };
   // Jungle biome (roadmap 1.7) for headless verification.
-  (window as unknown as Record<string, unknown>).__terrain = { biomeAt };
+  (window as unknown as Record<string, unknown>).__terrain = {
+    biomeAt, jungleZoneAt, jungleZoneAngle, mainRadius: MAIN_ISLAND_RADIUS,
+  };
   // Vehicles (Naval Update) for headless verification: the isomorphic sim
   // (stepVehicle, raftSites, tuning) and the sea surface height.
   (window as unknown as Record<string, unknown>).__vehicles = { ...vehicleSim, WATER_LEVEL };
