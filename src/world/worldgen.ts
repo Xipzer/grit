@@ -18,7 +18,7 @@ import { wetness } from './hydro';
  */
 
 /** Half-size of the world (playable + ocean), metres. */
-export const WORLD_EXTENT = 7600;
+export const WORLD_EXTENT = 8000;
 /** Nominal land radius of the parent island (~4.6 km across). */
 export const MAIN_ISLAND_RADIUS = 2300;
 /** Width of the coastline blend from land to ocean floor. */
@@ -121,7 +121,7 @@ function biteRadiusAt(isl: IslandDef, qx: number, qz: number, seed: number): num
     (seed ^ 0xb17e) | 0,
     3,
   );
-  return (isl.br ?? 0) * (1 + (n - 0.5) * 0.8); // ±40%: a ragged socket
+  return (isl.br ?? 0) * (1 + (n - 0.5) * 1.1); // ±55%: a ragged socket
 }
 
 /** Noisy fragment boundary radius (±25%): a natural, lobed island edge. */
@@ -133,7 +133,7 @@ function fragmentRadiusAt(isl: IslandDef, qx: number, qz: number, seed: number):
     (seed ^ 0xf00d) | 0,
     4,
   );
-  return (isl.fr ?? isl.radius) * (1 + (n - 0.5) * 0.5);
+  return (isl.fr ?? isl.radius) * (1 + (n - 0.5) * 0.9); // ±45%
 }
 
 /** Mask of a bite in parent space: 1 inside the fracture, 0 outside. */
@@ -165,7 +165,7 @@ export function islandMaskAt(x: number, z: number, isl: IslandDef, def: WorldDef
   const qz = z - isl.z;
   const fr = isl.fr ?? isl.radius;
   const d = Math.hypot(qx - (isl.bx ?? 0), qz - (isl.bz ?? 0));
-  if (d > fr * 1.3 + COAST_BAND) return 0;
+  if (d > fr * 1.5 + COAST_BAND) return 0;
   const r = fragmentRadiusAt(isl, qx, qz, seed);
   const disc = 1 - smoothstep(r - 80, r + 80, d);
   if (disc <= 0) return 0;
