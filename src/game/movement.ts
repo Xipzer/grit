@@ -67,6 +67,8 @@ export interface MoveInput {
   strafe: number;
   jump: boolean;
   sprint: boolean;
+  /** Aiming/firing with a gun or bow cancels the sprint this frame. */
+  noSprint?: boolean;
 }
 
 export function createMoveState(x: number, y: number, z: number): MoveState {
@@ -116,7 +118,8 @@ export function stepMovement(
     if (s.vy < -3) s.vy = -3;
     if (input.jump) s.vy = 3.2;
   } else {
-    const canSprint = sprint && stamina > 0 && moving;
+    // ADS / firing cancels the sprint (Game sets noSprint from the weapon).
+    const canSprint = sprint && stamina > 0 && moving && !input.noSprint;
     const speed = canSprint ? SPRINT_SPEED : WALK_SPEED;
     s.vx = mx * speed;
     s.vz = mz * speed;

@@ -22,6 +22,10 @@ export class Player {
   flying = false;
   inWater = false;
   eyeHeight = 1.62;
+  /** Set by Game while the weapon is aiming / firing: sprint is suppressed. */
+  noSprint = false;
+  /** True while actually sprinting this frame (ground movement only). */
+  sprinting = false;
 
   private ms: MoveState = {
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
@@ -78,7 +82,7 @@ export class Player {
 
     stepMovement(
       ms,
-      { yaw: this.yaw, forward: f, strafe: s, jump: input.keys.has('Space'), sprint },
+      { yaw: this.yaw, forward: f, strafe: s, jump: input.keys.has('Space'), sprint, noSprint: this.noSprint },
       this.world,
       dt,
       stamina,

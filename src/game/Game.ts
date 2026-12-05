@@ -460,7 +460,7 @@ export class Game {
     }
     setHeldProtos(held);
 
-    this.character = new Character(gender, assets.arms);
+    this.character = new Character(gender, assets.fp);
     this.camera.add(this.character.group);
     this.character.group.traverse((o) => o.layers.set(1));
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
@@ -559,6 +559,7 @@ export class Game {
       }
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
+    this.weapon.aimPitch = () => this.input.pitch;
     this.weapon.onKick = (pitch, yaw) => {
       // Aim punch: the shot pattern moves the actual aim (Rust-style climb).
       this.input.pitch = Math.min(1.55, this.input.pitch + pitch);
@@ -604,6 +605,7 @@ export class Game {
       if (hit.creature) {
         if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
+          this.hud.hitmarker(headshot);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -624,6 +626,7 @@ export class Game {
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
+      this.hud.hitmarker(false);
       if (this.creatures.damage(id, dmg, x, y, z)) {
         this.particles.burst(x, y, z, 'blood');
       }
@@ -966,7 +969,10 @@ export class Game {
     // muzzle/nock world transforms see this frame's view.
     this.player.eyePosition(this.eye);
     this.camera.position.copy(this.eye);
-    this.camera.rotation.set(this.player.pitch, this.player.yaw, 0);
+    // Camera punch (presentation only): the aim lives in input yaw/pitch, so
+    // bullets never follow this offset.
+    const pu = this.character.punch.x;
+    this.camera.rotation.set(this.player.pitch + pu.x, this.player.yaw + pu.y, pu.z);
     this.camera.updateMatrixWorld(true);
 
     // ADS: zoom the FOV toward the weapon's zoom factor (75 when idle).
@@ -981,6 +987,10 @@ export class Game {
       const sprinting =
         (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight')) &&
         !this.player.inWater && !this.player.flying;
+      // Aiming or pulling the trigger with a gun / bow cancels the sprint
+      // (the weapon then takes its sprint-out time before the first shot).
+      const ranged = this.weapon.kind === 'gun' || this.weapon.kind === 'bow';
+      this.player.noSprint = ranged && (this.input.aimHeld || this.input.harvestHeld);
       if (this.multiplayer?.net.predictor) {
         // Server-authoritative movement with client prediction: feed the
         // local intent, then copy the predicted state into the camera body.
@@ -992,7 +1002,7 @@ export class Game {
           yaw: this.input.yaw,
           pitch: this.input.pitch,
           jump: this.input.keys.has('Space'),
-          sprint: sprinting,
+          sprint: sprinting && !this.player.noSprint,
           fire: this.input.harvestHeld,
           aim: this.input.aimHeld,
         });
@@ -1034,7 +1044,7 @@ export class Game {
         triggerEdge: this.input.consumeTriggerEdge(),
         aiming: this.input.aimHeld,
         moving,
-        sprinting,
+        sprinting: sprinting && this.player.sprinting,
       });
       if (this.input.consumeReload()) {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
@@ -1042,6 +1052,7 @@ export class Game {
       }
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
+        sprinting: sprinting && this.player.sprinting,
       });
       this.projectiles.update(dt);
       // Fauna: stream + simulate around the player (paused while the menu

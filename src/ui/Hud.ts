@@ -169,6 +169,38 @@ export class Hud {
    * Red vignette pulse + crosshair hit marker when the player takes damage.
    * Restarts the CSS animation on every hit.
    */
+  private hitEl: HTMLElement | null = null;
+  private hitmarkerTimer = 0;
+
+  /**
+   * Hit marker: a white X around the crosshair on a confirmed creature hit,
+   * red and larger on a headshot (2026-shooter convention). Pure feedback.
+   */
+  hitmarker(head: boolean): void {
+    if (!this.hitEl) {
+      const el = document.createElement('div');
+      el.id = 'hitmarker';
+      el.style.cssText = 'position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;opacity:0;transition:opacity 0.18s ease-out;';
+      for (const r of [45, 135, 225, 315]) {
+        const t = document.createElement('div');
+        t.style.cssText = `position:absolute;left:-1px;top:-1px;width:2px;height:7px;background:currentColor;transform:rotate(${r}deg) translateY(-11px);transform-origin:1px 1px;box-shadow:0 0 2px rgba(0,0,0,0.8);`;
+        el.appendChild(t);
+      }
+      document.body.appendChild(el);
+      this.hitEl = el;
+    }
+    const el = this.hitEl;
+    el.style.color = head ? '#ff4a3a' : '#ffffff';
+    el.style.transform = head ? 'scale(1.35)' : 'scale(1)';
+    el.style.transition = 'none';
+    el.style.opacity = '1';
+    clearTimeout(this.hitmarkerTimer);
+    this.hitmarkerTimer = window.setTimeout(() => {
+      el.style.transition = 'opacity 0.18s ease-out';
+      el.style.opacity = '0';
+    }, 90);
+  }
+
   damageFlash(): void {
     const el = this.dmgFlash;
     el.classList.remove('pulse');

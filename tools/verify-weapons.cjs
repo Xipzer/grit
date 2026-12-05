@@ -411,11 +411,14 @@ const findFlat = () => {
   // (dot > 0.9). A wrong local frame swings the head across the body and the
   // horizontal dot collapses (~0.1 at roll 0, <=0.69 at neighbouring rolls),
   // so this catches a per-variant frame mismatch the manual probe used to.
-  await run('tools: hatchet/pickaxe striking face points forward at rest (roll -1.57)', `
+  // v0.62 viewmodel rework: the fp tool GLBs put the striking face (axe
+  // edge / pick spike) on tool-local +Y (handle along -Z), so the head
+  // direction is read from +Y instead of the old rolled +X.
+  await run('tools: hatchet/pickaxe striking face points forward at rest', `
     const headDir = () => {
       const held = g.character.held;
       held.updateWorldMatrix(true, false);
-      const x = new T.Vector3(1, 0, 0).applyQuaternion(held.getWorldQuaternion(new T.Quaternion()));
+      const x = new T.Vector3(0, 1, 0).applyQuaternion(held.getWorldQuaternion(new T.Quaternion()));
       const camQ = new T.Quaternion();
       g.camera.getWorldQuaternion(camQ);
       const cam = x.applyQuaternion(camQ.invert());
@@ -477,9 +480,9 @@ const findFlat = () => {
     // Katana blade runs along local -Z (grip-origin GLB, points forward).
     const kct = atContact('katana');
     const kat = camDir(0, 0, -1);
-    // Pickaxe spike runs along local +X (head offset +X from the handle).
+    // Pickaxe spike runs along tool-local +Y (fp GLB frame, v0.62).
     const pct = atContact('stone_pickaxe');
-    const pik = camDir(1, 0, 0);
+    const pik = camDir(0, 1, 0);
     return { ok: Math.abs(kat.angle) < 10 && pik.horizFwd > 0.9,
       katana: { contact: kct, blade: kat }, pickaxe: { contact: pct, spike: pik } };
   `);
@@ -817,6 +820,84 @@ const findFlat = () => {
   // scan matters), and (b) the transparent/opacity round-trip must restore
   // exactly (three.js reads material.transparent fresh each frame for sort
   // order and syncs opacity per-frame, so no needsUpdate is required).
+  // ---- v0.62 viewmodel rework ----------------------------------------------
+  // ADS is exact by construction: at full ADS the rear sight sits on the
+  // camera axis (screen centre) for every gun.
+  await run('ADS: rear sight on screen centre at full ADS (all guns)', `
+    const GUNS = [['pistol','ammo_9'],['luger','ammo_9'],['uzi','ammo_9'],['suomi','ammo_9'],['rifle','ammo_556'],['m16','ammo_556'],['ak47','ammo_762'],['shotgun','ammo_12'],['sniper','ammo_556']];
+    const out = {}; let ok = true;
+    for (const [id, am] of GUNS) {
+      arm(id, [am, 60]);
+      steps(25);
+      const ch = g.character; ch.swayX = ch.swayY = ch.swayVX = ch.swayVY = 0;
+      mdown(2); steps(70);
+      ch.swayX = ch.swayY = ch.swayVX = ch.swayVY = 0; steps(1);
+      const s = ch.sockets.sight;
+      const p = s.getWorldPosition(new T.Vector3());
+      const cam = g.camera; const inv = new T.Matrix4().copy(cam.matrixWorld).invert();
+      const c = p.applyMatrix4(inv);
+      const off = Math.hypot(c.x, c.y);
+      out[id] = { off: +off.toFixed(4), z: +c.z.toFixed(3) };
+      if (off > 0.004 || c.z > -0.1) ok = false;
+      mup(2); steps(20);
+    }
+    return { ok, out };
+  `);
+
+  // Tactical reload: the magazine leaves the gun into the support hand,
+  // a fresh one is seated before the ammo transfer, and it ends in the gun.
+  await run('reload: magazine beats (hand mid-reload, seated at end)', `
+    arm('rifle', ['ammo_556', 90]);
+    steps(30);
+    g.weapon.mag = 20;
+    g.weapon.startReload();
+    const dur = g.weapon.reloadT;
+    const ch = g.character;
+    const at = (ph) => { while (g.weapon.reloading && g.weapon.reloadPhase < ph) g.update(1/120); return ch.magState; };
+    const s25 = at(0.25), s46 = at(0.46), s62 = at(0.62), s70 = at(0.7);
+    while (g.weapon.reloading) g.update(1/60);
+    steps(2);
+    const end = ch.magState, parentIsGun = ch.mag && ch.mag.parent === ch.held;
+    return { ok: s25 === 'hand' && s46 === 'hidden' && s62 === 'hand' && s70 === 'gun' && end === 'gun' && parentIsGun && g.weapon.mag === 30,
+      dur: +dur.toFixed(2), s25, s46, s62, s70, end, parentIsGun, mag: g.weapon.mag };
+  `);
+
+  // Recoil: a spray climbs the aim; releasing the trigger recovers part of
+  // the climb but never drops below the spray's starting pitch.
+  await run('recoil: spray climbs, partial recovery, never below start', `
+    arm('rifle', ['ammo_556', 90]);
+    steps(30);
+    g.input.pitch = 0;
+    const p0 = g.input.pitch;
+    mdown(0); steps(40); mup(0);
+    const peak = g.input.pitch;
+    steps(60);
+    const after = g.input.pitch;
+    return { ok: peak > p0 + 0.03 && after < peak - 0.01 && after >= p0 - 1e-4,
+      p0, peak: +peak.toFixed(4), after: +after.toFixed(4) };
+  `);
+
+  // Sprint-to-fire: a trigger pull at the end of a sprint fires only after
+  // the class sprint-out time (rifle 0.2 s), and the pull is buffered.
+  await run('sprint-to-fire: first shot waits for the sprint-out time', `
+    arm('m16', ['ammo_556', 90]);
+    const flat = findFlat();
+    if (flat) teleport(flat.x, flat.z);
+    steps(30);
+    g.input.keys.add('KeyW'); g.input.keys.add('ShiftLeft');
+    steps(30);
+    const sprintT = g.character.sprintT;
+    const mag0 = g.weapon.mag;
+    mdown(0); steps(1);
+    let frames = 0;
+    while (g.weapon.mag === mag0 && frames < 60) { steps(1); frames++; }
+    mup(0);
+    g.input.keys.clear();
+    const t = (frames + 1) / 60;
+    return { ok: sprintT > 0.8 && t >= 0.15 && t <= 0.32,
+      sprintT: +sprintT.toFixed(2), firstShotAfter: +t.toFixed(3) };
+  `);
+
   await run('vmfade: no world mesh shares viewmodel materials', `
     arm('pistol', ['ammo_9', 10]);
     steps(5);
