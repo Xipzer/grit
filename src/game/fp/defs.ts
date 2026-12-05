@@ -220,21 +220,32 @@ const THRUST: ToolDef['swing'] = {
 
 const restOf = (s: ToolDef['swing']): ToolKey => s.keys[0];
 
+/** Contact-key grip position override: moves the strike so the HEAD (not
+ *  the grip) lands on the crosshair ray at contact, per model length (review
+ *  H4; melee damage is the centre raycast at contactTime). */
+const at = (sw: ToolDef['swing'], hit: V3): ToolDef['swing'] => {
+  const keys = sw.keys.map((k) => k.slice() as ToolKey);
+  keys[sw.contact][1] = hit[0];
+  keys[sw.contact][2] = hit[1];
+  keys[sw.contact][3] = hit[2];
+  return { keys, contact: sw.contact };
+};
+
 const tool = (model: string, swing: ToolDef['swing'], twoHanded = false, extra: Partial<ToolDef> = {}): ToolDef => ({
   model, rest: restOf(swing), swing, twoHanded, ...extra,
 });
 
 export const TOOL_DEFS: Record<string, ToolDef> = {
-  stone_hatchet: tool('hatchet', CHOP(), false, { headTint: 0x8a8174 }),
-  metal_hatchet: tool('hatchet', CHOP()),
-  fireaxe: tool('fireaxe', CHOP(1.1)),
+  stone_hatchet: tool('hatchet', at(CHOP(), [0.187, -0.131, -0.44]), false, { headTint: 0x8a8174 }),
+  metal_hatchet: tool('hatchet', at(CHOP(), [0.187, -0.131, -0.44])),
+  fireaxe: tool('fireaxe', at(CHOP(1.1), [0.378, -0.257, -0.44])),
   stone_pickaxe: tool('pickaxe', PICK, false, { headTint: 0x8a8174 }),
   metal_pickaxe: tool('pickaxe', PICK),
   machete: tool('machete', SLASH(0.22)),
   katana: tool('katana', SLASH(0), true),
   knife: tool('knife', STAB),
-  sledge: tool('sledge', SMASH, true),
-  battleaxe: tool('battleaxe', SMASH, true),
+  sledge: tool('sledge', at(SMASH, [0.187, -0.3, -0.4]), true),
+  battleaxe: tool('battleaxe', at(SMASH, [0.177, -0.145, -0.4]), true),
   spear: tool('spear', THRUST, true),
   torch: tool('torch', CHOP()),
 };
