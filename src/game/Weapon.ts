@@ -179,6 +179,11 @@ export class Weapon {
     this.swingT = 0;
     this.recoil = 0;
     this.ads = 0;
+    // A swap cancels any in-flight sprint stagger and buffered semi-auto shot,
+    // so the new weapon fires cleanly instead of inheriting the old one's
+    // pending state (review follow-up).
+    this.staggerT = 0;
+    this.pendingEdge = false;
     this.mag = 0;
     if (this.stats?.kind === 'gun') {
       this.mag = Math.min(this.stats.magSize ?? 8, this.getAmmo());
@@ -247,6 +252,11 @@ export class Weapon {
     }
     // Sprint stagger: the first shot after starting a sprint is delayed.
     // A semi-auto pull during the stagger is held back, not lost.
+    // Buffer a semi-auto pull that lands during the sprint stagger: it fires
+    // as soon as the stagger clears, even if the trigger was released in
+    // between. Decision: keep it — a tap is a deliberate shot, so honouring it
+    // (rather than dropping it on release) matches player intent. The buffer
+    // is cleared on fire and on weapon swap (set()).
     if (!s.auto && f.triggerEdge && this.staggerT > 0) this.pendingEdge = true;
     const want = s.auto ? f.triggerHeld : (f.triggerEdge || this.pendingEdge);
     if (!want || this.fireT > 0 || this.staggerT > 0) return;

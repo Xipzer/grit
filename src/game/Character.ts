@@ -78,10 +78,18 @@ function arcAtContact(arc: MeleeArc, contactTime: number): MeleeArc {
   const ci = arc.contact;
   const lo = ci > 0 ? k[ci - 1][0] : 0;
   const hi = ci < k.length - 1 ? k[ci + 1][0] : 1;
+  // The contact beat must stay between its neighbours or the arc's time
+  // ordering breaks (meleeArcRot walks the keys in order).
   const t = Math.max(lo, Math.min(hi, contactTime));
   if (Math.abs(t - k[ci][0]) < 1e-6) return arc;
   const keys = k.slice();
   keys[ci] = [t, k[ci][1], k[ci][2], k[ci][3]];
+  // Assert the clamp held: the rewritten contact time is in range and the arc
+  // is still time-sorted (a bad MELEE_ARC contact index would break here).
+  if (t < lo || t > hi) throw new Error('arcAtContact: contact not clamped');
+  for (let i = 1; i < keys.length; i++) {
+    if (keys[i][0] < keys[i - 1][0]) throw new Error('arcAtContact: arc keys out of order');
+  }
   return { keys, contact: ci };
 }
 
@@ -1581,6 +1589,16 @@ export class Character {
       if (w && w.kind === 'melee' && w.swingT > 0) {
         swayW = smooth(0.08, 0.25, Math.abs(w.swingT - w.contactTime));
       }
+      // Sway coefficients are identical for tools and guns (0.25 rad/unit
+      // rotation, 0.02 m/unit position) but the PIVOT differs: a tool is
+      // rotated at the SHOULDER with the head far out on the lever, so its tip
+      // swings much further than the grip; a gun is offset at the armsRoot and
+      // was measured near its grip. The reported ~29x tip ratio (fireaxe vs
+      // rifle) is that lever-arm difference, not a coefficient difference
+      // (measured ~2x at the bbox centre: fireaxe 0.061 vs rifle 0.032).
+      // Intentional: the tool needs a visible swing sway, the gun stays tight.
+      // swayW damps it to 0 at the melee contact beat so the crosshair-raycast
+      // strike stays on the arc.
       const rx = (this.swayY * 0.25 + bobRx) * swayW;
       const ry = this.swayX * 0.25 * swayW;
       const rz = (this.swayX * 0.3 + bobRz) * swayW;
