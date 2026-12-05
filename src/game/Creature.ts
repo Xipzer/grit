@@ -116,7 +116,11 @@ export class Creature {
       g.position.set(x, this.y - proto.centerOff, z);
     } else if (species.water) {
       const [lo, hi] = species.altitude ?? [0.4, 0.8];
-      this.y = WATER_LEVEL - lo - ((x * 13 + z * 7) % 100) / 100 * (hi - lo);
+      const bed = terrainHeight(x, z, seed);
+      const depth = WATER_LEVEL - lo - ((x * 13 + z * 7) % 100) / 100 * (hi - lo);
+      // Never sink through the bed in shallow water (a whale's 2-3 m depth
+      // band is deeper than some rivers); stay under the surface.
+      this.y = Math.min(WATER_LEVEL - 0.2, Math.max(depth, bed + 0.5));
       g.position.set(x, this.y - proto.centerOff, z);
     } else {
       this.y = terrainHeight(x, z, seed);
