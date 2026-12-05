@@ -274,7 +274,13 @@ const findCreature = (opts) => {
 
   // ----------------------------------------------------------- raycast
   await run('raycast: crosshair on a creature -> target readout (name + hp/maxHp)', `
-    const r = findCreature({ minRadius: 0.3, standoff: 4, maxDist: 60 });
+    // Retry: under load the local fauna streams in late and wandering
+    // creatures shift their line of sight, so a clear shot may take a beat.
+    let r = null;
+    for (let attempt = 0; attempt < 6 && !r; attempt++) {
+      r = findCreature({ minRadius: 0.3, standoff: 4, maxDist: 60 });
+      if (!r) steps(90);
+    }
     if (!r) return { ok: false, detail: 'no creature with a clear line' };
     steps(1);
     const hit = g.interact.hit;
@@ -482,12 +488,19 @@ const findCreature = (opts) => {
   await run('noise: gunshot alerts a creature that cannot see the player', `
     // Stand beyond the creature's sight but inside the 40 m gunshot
     // radius: the noise (not the bullet) must trigger the reaction.
+    // Water species are skipped (their standoff spot is usually the sea)
+    // and candidates are tried nearest-first. Disturbed creatures need
+    // ~2-3 s to calm back to idle, so the wait between attempts is 3 s.
+    const WATER = new Set(['fish', 'piranha', 'whale']);
     let c = null;
-    for (let attempt = 0; attempt < 8 && !c; attempt++) {
-      for (const e of g.creatures.list()) {
-        if (!['idle', 'wander'].includes(e.state)) continue;
-        const r = g.world.creatures.get(e.id);
-        if (!r) continue;
+    for (let attempt = 0; attempt < 12 && !c; attempt++) {
+      const cands = g.creatures.list()
+        .filter((e) => ['idle', 'wander'].includes(e.state) && !WATER.has(e.species))
+        .map((e) => ({ e, r: g.world.creatures.get(e.id) }))
+        .filter((x) => x.r)
+        .sort((a, b) => dist(a.r.x, a.r.z, g.player.pos.x, g.player.pos.z) -
+                        dist(b.r.x, b.r.z, g.player.pos.x, g.player.pos.z));
+      for (const { e, r } of cands) {
         const sight = SIGHT[e.species] ?? 10;
         const standoff = Math.min(30, Math.max(8, sight + 4));
         const ang = Math.atan2(g.player.pos.z - r.z, g.player.pos.x - r.x);
@@ -500,7 +513,7 @@ const findCreature = (opts) => {
         c = { e, standoff, sight };
         break;
       }
-      if (!c) steps(60);
+      if (!c) steps(180);
     }
     if (!c) return { ok: false, detail: 'no idle/wander creature we can stand beyond its sight' };
     const state0 = g.creatures.live.get(c.e.id).c.state;
