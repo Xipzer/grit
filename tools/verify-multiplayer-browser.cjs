@@ -15,10 +15,21 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const http = require('node:http');
 const os = require('node:os');
+const net = require('node:net');
+
+const freePort = () => new Promise((resolve, reject) => {
+  const srv = net.createServer();
+  srv.unref();
+  srv.on('error', reject);
+  srv.listen(0, '127.0.0.1', () => {
+    const { port } = srv.address();
+    srv.close(() => resolve(port));
+  });
+});
 
 const ROOT = path.resolve(__dirname, '..');
-const WEB_PORT = Number(process.env.GRIT_WEB_PORT ?? 4319);
-const WS_PORT = Number(process.env.GRIT_WS_PORT ?? 8092);
+let WEB_PORT = Number(process.env.GRIT_WEB_PORT ?? 4319);
+let WS_PORT = Number(process.env.GRIT_WS_PORT ?? 8092);
 const SEED = Number(process.env.GRIT_SEED ?? 12345);
 const PUPPETEER_PATH = process.env.PUPPETEER_PATH
   ?? '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer';
@@ -46,16 +57,28 @@ async function waitFor(port, route, label) {
 
 (async () => {
   const puppeteer = require(PUPPETEER_PATH);
+  // Fresh ports unless the caller pinned them, so a leaked run can never make
+  // the next one test a stale preview.
+  if (!process.env.GRIT_WEB_PORT) WEB_PORT = await freePort();
+  if (!process.env.GRIT_WS_PORT) WS_PORT = await freePort();
   const server = spawn(process.execPath, ['server/server.mjs'], {
     cwd: ROOT,
     env: { ...process.env, GRIT_PORT: String(WS_PORT), GRIT_SEED: String(SEED), GRIT_STATS_MS: '0' },
     stdio: ['ignore', 'ignore', 'inherit'],
+    detached: true,
   });
-  const preview = spawn('npx', ['vite', 'preview', '--port', String(WEB_PORT), '--strictPort'], {
+  const preview = spawn(path.join(ROOT, 'node_modules', '.bin', 'vite'), ['preview', '--port', String(WEB_PORT), '--strictPort'], {
     cwd: ROOT,
     stdio: ['ignore', 'ignore', 'inherit'],
+    detached: true,
   });
-  const stop = () => { try { server.kill('SIGTERM'); } catch { /* gone */ } try { preview.kill('SIGTERM'); } catch { /* gone */ } };
+  // Kill the whole group: killing the npx/vite wrapper alone leaked the
+  // preview server and the next run silently reused it.
+  const killGroup = (child) => {
+    if (!child || child.killed) return;
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { /* gone */ } }
+  };
+  const stop = () => { killGroup(server); killGroup(preview); };
   process.on('exit', stop);
 
   try {
@@ -98,10 +121,31 @@ async function waitFor(port, route, label) {
     await clients[0].page.evaluate(() => {
       const g = window.__game;
       g.input.locked = true;
-      g.input.yaw = 0;
+      // Walk toward the clearest heading: a tree at spawn made the old fixed
+      // yaw=0 walk ~1 m and pass/fail on a knife edge.
+      let bestYaw = 0, best = -1e9;
+      for (let i = 0; i < 8; i++) {
+        const yaw = (i / 8) * Math.PI * 2;
+        const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+        const tx = g.player.pos.x + dx * 4, tz = g.player.pos.z + dz * 4;
+        const blocked = g.world.objectsNear(tx, tz, 2).length;
+        const score = (blocked ? -10 : 0) - g.world.slopeAt(tx, tz);
+        if (score > best) { best = score; bestYaw = yaw; }
+      }
+      g.input.yaw = bestYaw;
       g.input.keys.add('KeyW');
     });
-    await sleep(2500);
+    // Headless swiftshader with two WebGL clients can run at a few FPS, and
+    // the game clamps dt: wall-clock sleeps under-measure distance. Poll the
+    // predicted position until it has clearly moved (or give up).
+    for (let i = 0; i < 30; i++) {
+      await sleep(500);
+      const p = await clients[0].page.evaluate(() => {
+        const s = window.__game.multiplayer.net.predictor.state;
+        return { x: s.x, z: s.z };
+      });
+      if (Math.hypot(p.x - before.x, p.z - before.z) > 5) break;
+    }
 
     const alice = await clients[0].page.evaluate(() => {
       const g = window.__game;
