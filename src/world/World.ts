@@ -633,7 +633,12 @@ export class World {
         }
       }
     }
-    out.push(...this.extraObjects);
+    // Standalone objects (grown saplings, airdrop crates, vehicle hulls)
+    // honour the radius too: the world rafts are always present, and an
+    // unfiltered list leaked them into every proximity query.
+    for (const o of this.extraObjects) {
+      if (Math.hypot(o.x - x, o.z - z) <= r) out.push(o);
+    }
     return out;
   }
 
