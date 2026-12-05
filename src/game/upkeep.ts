@@ -18,12 +18,12 @@ import { Inventory } from './Inventory';
 export const DECAY_TYPES: ReadonlySet<string> = new Set([
   'foundation', 'wall', 'roof', 'door',
   'workbench1', 'workbench2', 'workbench3', 'furnace',
-  'generator', 'recycler', 'sleeping_bag',
+  'generator', 'recycler', 'battery', 'sleeping_bag',
 ]);
 
 /** Metal stations repair with fragments instead of wood. */
 const METAL_TYPES: ReadonlySet<string> = new Set([
-  'workbench1', 'workbench2', 'workbench3', 'furnace', 'generator', 'recycler',
+  'workbench1', 'workbench2', 'workbench3', 'furnace', 'generator', 'recycler', 'battery',
 ]);
 
 export const GENERATOR_RADIUS = 18;

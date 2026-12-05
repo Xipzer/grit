@@ -58,6 +58,8 @@ export interface Placed {
     hp?: number;
     /** Fuel seconds left (generator/recycler). */
     fuel?: number;
+    /** Stored energy in kJ (battery, roadmap 1.3). */
+    charge?: number;
     /** Crop plot: planted crop and harvest count. */
     seed?: string;
     harvests?: number;

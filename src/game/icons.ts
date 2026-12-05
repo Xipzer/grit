@@ -137,7 +137,7 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
     case 'sniper': case 'shotgun':
     case 'ak47': case 'suomi': case 'luger': case 'uzi': case 'm16':
     case 'knife': case 'fireaxe': case 'katana': case 'sledge': case 'battleaxe':
-    case 'torch':
+    case 'torch': case 'wire':
       return buildItemMesh(id);
   }
 
@@ -545,6 +545,16 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       g.add(funnel);
       box(g, 0.1, 0.06, 0.1, M.iron, 0.08, 0.05, 0.16);
       box(g, 0.08, 0.05, 0.08, M.metal, -0.08, 0.1, 0.16);
+      break;
+    }
+    case 'battery': {
+      // Cell bank: housing, four charge cells and two terminal posts.
+      box(g, 0.46, 0.34, 0.26, M.iron, 0, 0, 0);
+      for (let i = 0; i < 4; i++) {
+        box(g, 0.07, 0.2, 0.02, i < 3 ? M.glow : M.dark, -0.16 + i * 0.1, 0.02, 0.14);
+      }
+      box(g, 0.05, 0.12, 0.05, M.metal, 0.14, 0.22, 0);
+      box(g, 0.05, 0.12, 0.05, M.metal, -0.14, 0.22, 0);
       break;
     }
     case 'crop_plot': {

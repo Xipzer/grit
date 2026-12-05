@@ -11,6 +11,7 @@ import {
   repairCost, repairAmount, FUEL_PER_WOOD,
   GENERATOR_FUEL_MAX, RECYCLER_FUEL_MAX,
 } from './upkeep';
+import { Power, isPowerNode, WIRE_REACH } from './power';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import * as THREE from 'three';
 
@@ -175,6 +176,8 @@ export class Interact {
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
   onBlueprintLoot: ((bookId: string) => void) | null = null;
+  /** Power grid (roadmap 1.3), set by Game after construction. */
+  power: Power | null = null;
 
   /** The player's weapon (assigned by Game after construction). */
   weapon: Weapon | null = null;
@@ -244,12 +247,26 @@ export class Interact {
       const max = PLACED_HP[p.type] ?? 0;
       if (max > 0) {
         const hp = p.extra?.hp ?? max;
-        const hint = hp < max
-          ? 'Right-click to repair'
-          : p.type === 'generator' || p.type === 'recycler'
-            ? `Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`
-            : undefined;
-        if (hint) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, hint };
+        const parts: string[] = [];
+        if (hp < max) parts.push('Right-click to repair');
+        if (p.type === 'generator' || p.type === 'recycler') {
+          parts.push(`Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`);
+        }
+        // Power grid state (roadmap 1.3): charge for batteries, else the
+        // share of its draw the grid is supplying.
+        const grid = this.power?.stateOf(p);
+        if (grid) {
+          if (p.type === 'battery') {
+            parts.push(`Charge ${Math.floor(p.extra?.charge ?? 0)}/${grid.capacity}`);
+          } else if (grid.fraction >= 0.999) {
+            parts.push('Powered');
+          } else if (grid.fraction > 0) {
+            parts.push(`Brownout ${Math.round(grid.fraction * 100)}%`);
+          } else {
+            parts.push('Unpowered');
+          }
+        }
+        if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, hint: parts.join(' · ') };
       }
     }
     return null;
@@ -506,6 +523,45 @@ export class Interact {
     const fuelMax = p.type === 'generator'
       ? GENERATOR_FUEL_MAX
       : p.type === 'recycler' ? RECYCLER_FUEL_MAX : 0;
+
+    // Power grid (roadmap 1.3): with wire in hand, right-click two power
+    // nodes to link them into one grid.
+    if (sel === 'wire' && this.power) {
+      if (!isPowerNode(p.type)) {
+        if (this.power.pending) {
+          this.power.pending = null;
+          this.toast('Wire cancelled');
+        }
+        return;
+      }
+      const pending = this.power.pending;
+      if (!pending) {
+        this.power.pending = p.id;
+        this.toast(`Wire started at ${item(p.type).name} — right-click another node`);
+        return;
+      }
+      if (pending === p.id) {
+        this.power.pending = null;
+        this.toast('Wire cancelled');
+        return;
+      }
+      const a = this.world.placedList().find((q) => q.id === pending);
+      const d = a ? Math.hypot(a.x - p.x, a.z - p.z) : Infinity;
+      if (!a || d > WIRE_REACH) {
+        this.power.pending = null;
+        this.toast(`Out of reach (max ${WIRE_REACH} m)`);
+      } else if (this.power.linked(pending, p.id)) {
+        this.toast('Already linked'); // keep the pending end for another try
+      } else if (this.inventory.remove('wire', 1) !== 1) {
+        this.toast('No wire left');
+      } else {
+        this.power.link(pending, p.id);
+        this.power.pending = null;
+        if (this.onPlace) this.onPlace(p.x + 0.5, p.y + 0.7, p.z + 0.5, 'spark');
+        this.toast(`Wired ${item(a.type).name} → ${item(p.type).name} (${Math.round(d)} m)`);
+      }
+      return;
+    }
 
     if (fuelMax > 0 && sel === 'wood' && (p.extra?.fuel ?? 0) < fuelMax) {
       if (this.inventory.remove('wood', 1) === 1) {

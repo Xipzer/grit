@@ -13,6 +13,7 @@ const METAL = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.35,
 const IRON = new THREE.MeshStandardMaterial({ color: 0x4a4d55, roughness: 0.5, metalness: 0.7 });
 const BLADE = new THREE.MeshStandardMaterial({ color: 0xd4d8de, roughness: 0.25, metalness: 0.9 });
 const FLAME = new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 });
+const COPPER = new THREE.MeshStandardMaterial({ color: 0xb87333, roughness: 0.4, metalness: 0.8 });
 
 let heldProtos: Record<string, THREE.Object3D> = {};
 
@@ -217,6 +218,23 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       const g = new THREE.Group();
       g.add(handle(0.5));
       g.add(box(0.06, 0.1, 0.2, METAL, 0, 0.02, -0.5));
+      return g;
+    }
+    case 'wire': {
+      // A coil of copper cable with a stripped lead end.
+      const g = new THREE.Group();
+      const c1 = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.03, 8, 18), COPPER);
+      c1.position.z = -0.12;
+      c1.rotation.x = 0.35;
+      g.add(c1);
+      const c2 = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.026, 8, 18), COPPER);
+      c2.position.set(0.02, 0.02, -0.17);
+      c2.rotation.x = 0.35;
+      g.add(c2);
+      const lead = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 6), METAL);
+      lead.rotation.x = Math.PI / 2;
+      lead.position.set(-0.08, -0.02, -0.22);
+      g.add(lead);
       return g;
     }
     // ---- blueprint rework additions (roadmap 1.1): procedural, real-world

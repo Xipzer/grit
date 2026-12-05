@@ -20,6 +20,7 @@ import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
 import { Airdrop } from './Airdrop';
+import { Power } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { buildSandboxDisplay } from './Sandbox';
@@ -56,6 +57,9 @@ interface SaveData {
   extra: { x: number; y: number; z: number; scale: number; rot: number }[];
   /** Blueprint research state (roadmap 1.1). */
   research?: import('./blueprints').ResearchSave;
+  /** Power grid wire links (roadmap 1.3). Battery charge rides on the
+   *  placed structures' extra state. */
+  power?: { links: [string, string][] };
 }
 
 /**
@@ -109,6 +113,8 @@ export class Game {
   readonly research = new Research();
   /** Airdrop supply drops (roadmap 1.5). */
   readonly airdrop: Airdrop;
+  /** Power grid (roadmap 1.3): nodes, wire links and battery charge. */
+  readonly power = new Power();
   /** Base upkeep & decay (roadmap 1.2). */
   readonly upkeep: Upkeep;
   /** Livestock & farming (roadmap 1.4). */
@@ -461,6 +467,7 @@ export class Game {
       this.inventory, this.survival,
       (t, opts) => this.hud.toast(t, opts),
     );
+    this.interact.power = this.power;
     this.scene.add(this.interact.ghost);
 
     // Harvest/impact feedback: material-colored particle bursts at the hit
@@ -985,6 +992,9 @@ export class Game {
     }
 
     this.world.updatePlaced(dt);
+    // Power grid (roadmap 1.3): rebuild grids and move energy before the
+    // consumers (upkeep, farm) read their powered state this tick.
+    this.power.update(dt, this.world.placedList());
     // Base decay (roadmap 1.2) runs even with a menu open, like the rest of
     // the world clock. Sandbox freezes it so inspection never erodes.
     if (!this.sandbox) this.upkeep.update(dt);
@@ -1216,6 +1226,7 @@ export class Game {
       objHp: this.world.objHp,
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
+      power: this.power.serialize(),
     };
     try {
       localStorage.setItem(this.saveKey, JSON.stringify(data));
@@ -1242,6 +1253,7 @@ export class Game {
       this.survival.load(data.stats);
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
+      this.power.load(data.power);
     } catch {
       // corrupted save: start fresh
     }
