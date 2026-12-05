@@ -670,8 +670,10 @@ export class Character {
     // Sprint: gun canted down-in across the chest.
     const sp = this.sprintT;
     if (sp > 0.001) {
-      pos.add(new THREE.Vector3(-0.03, -0.045, 0.05).multiplyScalar(sp));
-      quat.multiply(this.q1.setFromEuler(new THREE.Euler(-0.32 * sp, 0.55 * sp, 0.35 * sp)));
+      // Low-ready sprint carry: muzzle dipped and canted in toward centre,
+      // gun pulled in and down a little (premultiplied: camera-space axes).
+      pos.add(new THREE.Vector3(-0.035, -0.01, 0.06).multiplyScalar(sp));
+      quat.premultiply(this.q1.setFromEuler(new THREE.Euler(0.12 * sp, 0.5 * sp, 0.55 * sp)));
     }
     const off = tl ? sampleChannel(tl, tlT, 'gun') : null;
     if (off) {
@@ -791,15 +793,11 @@ export class Character {
         return;
       }
       case 'port': {
-        if (g?.cls === 'sniper') {
-          out.p.copy(local(-0.01, 0.105, -0.11));
-          out.a.copy(dirG(0, 0, -1));
-          out.n.copy(dirG(0.4, -0.9, 0));
-        } else {
-          out.p.copy(local(0, -0.02, -0.12));
-          out.a.copy(dirG(0, 0, -1));
-          out.n.copy(dirG(0, 1, 0));
-        }
+        // Rounds feed from underneath (tube / internal box): loading from
+        // below keeps the support forearm out of the sight line.
+        out.p.copy(local(0, -0.02, -0.12));
+        out.a.copy(dirG(0, 0, -1));
+        out.n.copy(dirG(0, 1, 0));
         return;
       }
       case 'bolt':
