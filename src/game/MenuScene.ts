@@ -3,6 +3,7 @@ import { World } from '../world/World';
 import { Assets } from '../world/assets';
 import { Weather } from './Weather';
 import { CHUNK, WATER_LEVEL } from '../world/terrain';
+import { makeWaterSurface, WaterUniforms } from '../world/water';
 
 /**
  * 3D main-menu backdrop: a slow, infinite camera pan over the island with
@@ -91,6 +92,7 @@ export class MenuScene {
   private moon: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
   private water: THREE.Mesh;
+  private waterUniforms: WaterUniforms;
   private rain: THREE.LineSegments;
   private rainPos: Float32Array;
   private clock = new THREE.Clock();
@@ -176,11 +178,9 @@ export class MenuScene {
     this.scene.add(this.moon);
 
     // Ocean plane (follows the camera like the game's).
-    const waterGeo = new THREE.PlaneGeometry(2200, 2200);
-    waterGeo.rotateX(-Math.PI / 2);
-    this.water = new THREE.Mesh(waterGeo, new THREE.MeshStandardMaterial({
-      color: 0x1d5f8a, transparent: true, opacity: 0.82, roughness: 0.15, metalness: 0.1,
-    }));
+    const water = makeWaterSurface(900, 160);
+    this.water = water.mesh;
+    this.waterUniforms = water.uniforms;
     this.water.position.y = WATER_LEVEL + 0.35;
     this.scene.add(this.water);
 
@@ -305,6 +305,13 @@ export class MenuScene {
     if (this.weather.lightning > 0.01) hor.lerp(new THREE.Color(0.72, 0.78, 0.95), this.weather.lightning * 0.5);
     (this.scene.background as THREE.Color).copy(hor);
     (this.scene.fog as THREE.Fog).color.copy(hor);
+
+    const wu = this.waterUniforms;
+    wu.uTime.value = this.time;
+    wu.uSunDir.value.copy(this.sunDir);
+    wu.uDay.value = day;
+    wu.uSky.value.copy(hor);
+    wu.uCamPos.value.copy(this.camera.position);
   }
 
   private updateChunks(): void {

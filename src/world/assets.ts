@@ -352,6 +352,41 @@ void main() {`,
       );
   };
 
+  // Procedural surface detail for the flat-shaded catalog: a stable
+  // world-space grain that breaks up the plastic look of trees, rocks and
+  // props without any extra textures.
+  const addSurfaceDetail = (mat: THREE.MeshStandardMaterial): void => {
+    const prev = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prev) prev.call(mat, shader, renderer);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGritW;')
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  vGritW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+#else
+  vGritW = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#endif`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGritW;')
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+  float gritN = fract(sin(dot(floor(vGritW.xz * 1.7) + floor(vGritW.y * 1.3), vec2(12.9898, 78.233))) * 43758.5453);
+  diffuseColor.rgb *= 0.86 + 0.28 * gritN;`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\n  roughnessFactor *= 0.85 + 0.3 * gritN;',
+        );
+    };
+  };
+  addSurfaceDetail(flatMat);
+  addSurfaceDetail(swayMat);
+
   const glbs = {} as Record<GlbName, GlbModel>;
   await Promise.all(
     GLB_NAMES.map(async (name) => {

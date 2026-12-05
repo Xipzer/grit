@@ -5,7 +5,7 @@ import {
 import { wetness } from './hydro';
 
 export const CHUNK = 64; // meters per chunk
-export const SEG = 32; // segments per chunk (2 m quads)
+export const SEG = 40; // segments per chunk (1.6 m quads)
 export const WATER_LEVEL = 12;
 export const MAX_HEIGHT = 56;
 
