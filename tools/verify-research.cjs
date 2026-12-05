@@ -1,0 +1,174 @@
+// GRIT blueprint research verification (roadmap 1.1) — headless puppeteer.
+//
+// Checks the fragment -> page -> book research tree end to end:
+//   - Research class: start (materials), progress, pause off-workbench,
+//     completion grants the page item, book assembly, permanent unlock,
+//     and the linear prereq chain (bp2 needs the bp1 book).
+//   - Integration: placing a workbench + g.researchPage drives the update
+//     loop tick, and the HUD research indicator shows while active.
+//
+// Usage: node tools/verify-research.cjs
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+
+const H = `
+const g = window.__game;
+const DT = 1 / 60;
+const BPS = window.__blueprints;          // [bp1, bp2, bp3]
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const ground = (x, z) => g.world.heightAt(x, z);
+const teleport = (x, z) => { g.player.pos.set(x, ground(x, z), z); g.player.vel.set(0, 0, 0); };
+const clearInv = () => { g.inventory.slots.fill(null); g.inventory.counts.fill(0); };
+const placeWb = (type) => {
+  const cx = Math.round(g.player.pos.x) + 1, cz = Math.round(g.player.pos.z) + 1;
+  g.world.setPlaced({ id: 'wb-' + type, type, x: cx, y: ground(cx, cz), z: cz });
+};
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('return (function () { ' + H + '\n' + body + '\n})();'));
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 300) };
+    }
+    const ok = !!(detail && detail.ok);
+    results.push({ name, ok });
+    console.log((ok ? 'OK  ' : 'BAD ') + name + '  ' + JSON.stringify(detail).slice(0, 240));
+    return detail;
+  };
+
+  await run('setup', `
+    g.input.locked = true;
+    for (let i = 0; i < 400; i++) g.update(DT);
+    placeWb('workbench1'); // at the player's start position for the loop tests
+    return { ok: true, bps: BPS.length };
+  `);
+
+  // ---- Research class: start requires materials ----
+  await run('start: needs materials', `
+    clearInv();
+    g.research.cancel();
+    const c = g.research.canResearch(BPS[0], g.inventory);
+    return { ok: !c.ok, reason: c.reason };
+  `);
+
+  await run('start: pays cost + sets active', `
+    clearInv();
+    g.inventory.add('fragment', 8); g.inventory.add('wood', 400);
+    const started = g.research.startResearch(BPS[0], g.inventory);
+    return { ok: started && g.research.active === 'bp1' && g.inventory.count('fragment') === 0 && g.inventory.count('wood') === 0,
+      active: g.research.active, frag: g.inventory.count('fragment'), wood: g.inventory.count('wood') };
+  `);
+
+  await run('progress: advances at workbench', `
+    const p0 = g.research.progress;
+    steps(30); // 0.5 s at 60 fps
+    const p1 = g.research.progress;
+    return { ok: p1 > p0, p0: +p0.toFixed(3), p1: +p1.toFixed(3) };
+  `);
+
+  await run('progress: pauses off workbench', `
+    g.player.pos.x += 50; g.player.pos.z += 50;
+    g.player.pos.y = ground(g.player.pos.x, g.player.pos.z);
+    const p0 = g.research.progress;
+    steps(30);
+    const p1 = g.research.progress;
+    return { ok: p1 === p0, p0: +p0.toFixed(3), p1: +p1.toFixed(3) };
+  `);
+
+  await run('complete: grants the page item', `
+    g.player.pos.x -= 50; g.player.pos.z -= 50;
+    g.player.pos.y = ground(g.player.pos.x, g.player.pos.z);
+    const before = g.inventory.count('page_1');
+    steps(BPS[0].pageTime * 60 + 10); // cover the 45 s page time + margin
+    const after = g.inventory.count('page_1');
+    return { ok: after === before + 1 && g.research.active === null, before, after, active: g.research.active };
+  `);
+
+  await run('book: assembles from pages + permanent unlock', `
+    clearInv();
+    g.research.cancel();
+    g.inventory.add('page_1', 2);
+    const granted = g.research.craftBook(BPS[0], g.inventory);
+    return { ok: granted && g.research.hasBook('bp1') && g.inventory.count('book_1') === 1 && g.inventory.count('page_1') === 0,
+      hasBook: g.research.hasBook('bp1'), book: g.inventory.count('book_1'), pages: g.inventory.count('page_1') };
+  `);
+
+  await run('prereq: bp2 blocked without bp1 book', `
+    const fresh = new (Object.getPrototypeOf(g.research).constructor)();
+    clearInv();
+    g.inventory.add('fragment', 20); g.inventory.add('metal_fragment', 150); g.inventory.add('scrap', 8);
+    const c = fresh.canResearch(BPS[1], g.inventory);
+    return { ok: !c.ok, reason: c.reason };
+  `);
+
+  await run('prereq: bp2 allowed with bp1 book', `
+    const fresh = new (Object.getPrototypeOf(g.research).constructor)();
+    fresh.grantBook(BPS[0], g.inventory);
+    clearInv();
+    g.inventory.add('fragment', 20); g.inventory.add('metal_fragment', 150); g.inventory.add('scrap', 8);
+    const c = fresh.canResearch(BPS[1], g.inventory);
+    return { ok: c.ok, reason: c.reason };
+  `);
+
+  // ---- Integration: workbench + researchPage drives the loop ----
+  await run('integration: researchPage at a workbench', `
+    clearInv();
+    g.research.books.clear(); // the book test granted bp1 to the live instance
+    g.research.cancel();
+    // The setup workbench is still at the player's start position.
+    g.inventory.add('fragment', 8); g.inventory.add('wood', 400);
+    g.researchPage('bp1');
+    const active0 = g.research.active;
+    const p0 = g.research.progress;
+    steps(30);
+    const p1 = g.research.progress;
+    const hudVisible = document.getElementById('research').style.display !== 'none';
+    return { ok: active0 === 'bp1' && p1 > p0 && hudVisible, active0, p0: +p0.toFixed(3), p1: +p1.toFixed(3), hudVisible };
+  `);
+
+  await run('integration: researchPage away from workbench no-ops', `
+    clearInv();
+    g.research.cancel();
+    g.player.pos.x += 60; g.player.pos.z += 60;
+    g.player.pos.y = ground(g.player.pos.x, g.player.pos.z);
+    g.inventory.add('fragment', 8); g.inventory.add('wood', 400);
+    g.researchPage('bp1');
+    return { ok: g.research.active === null, active: g.research.active };
+  `);
+
+  console.log('\n=== SUMMARY ===');
+  const bad = results.filter((r) => !r.ok);
+  console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  await browser.close();
+  process.exit(bad.length === 0 ? 0 : 1);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});

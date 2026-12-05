@@ -267,6 +267,33 @@
         text-transform: uppercase; cursor: pointer;
       }
       .recipe button:disabled { background: #2a3038; color: rgba(255, 255, 255, 0.35); cursor: default; }
+      /* Blueprint research progress bar (inline in the research row). */
+      .r-prog {
+        position: relative; width: 120px; height: 8px; border-radius: 2px;
+        background: rgba(255, 255, 255, 0.10); overflow: hidden;
+      }
+      .r-prog-fill {
+        position: absolute; left: 0; top: 0; bottom: 0;
+        background: linear-gradient(90deg, #38b8c8, #4f9a2e);
+      }
+
+      /* HUD research indicator (top-left, below the dev readout). */
+      #research {
+        position: absolute; top: 34px; left: 12px; width: 240px;
+        display: none; pointer-events: none;
+        font-size: 11px; font-weight: 600; letter-spacing: 0.05em;
+        color: rgba(255, 255, 255, 0.85); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+      }
+      #research .research-label { margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+      #research .research-bar {
+        position: relative; height: 6px; border-radius: 2px;
+        background: rgba(0, 0, 0, 0.5); border: 1px solid rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+      #research .research-fill {
+        position: absolute; left: 0; top: 0; bottom: 0;
+        background: linear-gradient(90deg, #38b8c8, #4f9a2e);
+      }
 
       .inv-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
       .inv-slot {
@@ -365,6 +392,7 @@
     <div id="hud">
       <div id="dmg-flash"></div>
       <div id="stats"></div>
+      <div id="research"><div class="research-label"></div><div class="research-bar"><div class="research-fill"></div></div></div>
       <div id="compass"><div id="compass-tape"></div><div id="compass-needle"></div></div>
       <div id="crosshair">
         <div id="ch-ring"></div>

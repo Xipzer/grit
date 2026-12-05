@@ -2,10 +2,12 @@ import { Inventory } from '../game/Inventory';
 import { item } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe } from '../game/recipes';
+import { BLUEPRINTS, Research } from '../game/blueprints';
 
 /**
- * The two pause menus: Q = crafting (tiered, workbench/furnace aware),
- * Tab = inventory (24 slots, click-to-swap).
+ * The two pause menus: Q = crafting (tiered, workbench/furnace aware, with
+ * the blueprint research tree on top), Tab = inventory (24 slots,
+ * click-to-swap).
  */
 export class Menus {
   open: 'craft' | 'inv' | null = null;
@@ -20,15 +22,28 @@ export class Menus {
       craftLevel: () => number;
       nearFurnace: () => boolean;
       onCraft: (r: Recipe) => void;
+      research: Research;
+      nearWorkbench: () => boolean;
+      onResearch: (bpId: string) => void;
+      onCancelResearch: () => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
     this.invEl = document.getElementById('menu-inv')!;
     this.craftEl.addEventListener('click', (e) => {
-      const btn = (e.target as HTMLElement).closest('button[data-recipe]');
-      if (!btn) return;
-      const r = RECIPES.find((x) => x.id === (btn as HTMLButtonElement).dataset.recipe);
-      if (r) this.opts.onCraft(r);
+      const el = e.target as HTMLElement;
+      const recipeBtn = el.closest('button[data-recipe]');
+      if (recipeBtn) {
+        const r = RECIPES.find((x) => x.id === (recipeBtn as HTMLButtonElement).dataset.recipe);
+        if (r) this.opts.onCraft(r);
+        return;
+      }
+      const researchBtn = el.closest('button[data-research]');
+      if (researchBtn) {
+        this.opts.onResearch((researchBtn as HTMLButtonElement).dataset.research!);
+        return;
+      }
+      if (el.closest('button[data-cancel-research]')) this.opts.onCancelResearch();
     });
     this.invEl.addEventListener('click', (e) => {
       const el = (e.target as HTMLElement).closest('.inv-slot');
@@ -106,10 +121,67 @@ export class Menus {
       ['Workbench 3', RECIPES.filter((r) => r.level === 3)],
     ];
 
+    const nearWb = this.opts.nearWorkbench();
+    const research = this.opts.research;
+
     let html = `<div class="menu-head">
       <h2>Crafting</h2>
-      <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''} — Q to close</div>
+      <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''}${nearWb ? ' · at workbench' : ''} — Q to close</div>
     </div>`;
+
+    // ---- Blueprint research (roadmap 1.1): fragment -> page -> book ----
+    html += `<div class="tier">Blueprint Research ${nearWb ? '' : '(stand at a workbench)'}</div>`;
+    for (const bp of BLUEPRINTS) {
+      const held = research.pagesHeld(bp, inv);
+      const owned = research.hasBook(bp.id);
+      const active = research.active === bp.id;
+      const otherActive = research.active !== null && !active;
+      const can = research.canResearch(bp, inv);
+
+      let status: string;
+      let action: string;
+      let dim = false;
+      if (owned) {
+        status = 'book owned';
+        action = '';
+        dim = true;
+      } else if (active) {
+        const pct = Math.min(100, (research.progress / bp.pageTime) * 100);
+        const remain = Math.max(0, Math.ceil(bp.pageTime - research.progress));
+        status = `researching · ${Math.round(pct)}% · ${remain}s`;
+        action = `<span class="r-prog"><span class="r-prog-fill" style="width:${pct}%"></span></span>` +
+          `<button data-cancel-research>Cancel</button>`;
+      } else if (otherActive) {
+        status = 'research in progress';
+        action = '';
+        dim = true;
+      } else if (bp.requires && !research.hasBook(bp.requires)) {
+        status = `needs the ${bp.requires === 'bp1' ? 'Tier 1' : bp.requires === 'bp2' ? 'Tier 2' : 'Tier 3'} book`;
+        action = '';
+        dim = true;
+      } else {
+        status = `page ${held}/${bp.pages} · ${Math.round(bp.pageTime)}s each`;
+        const enabled = nearWb && can.ok;
+        action = `<button data-research="${bp.id}" ${enabled ? '' : 'disabled'}>Research</button>`;
+        if (!enabled) dim = true;
+      }
+
+      const costHtml = Object.entries(bp.pageCost)
+        .map(([id, n]) => {
+          const ok = inv.has(id, n);
+          return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
+        })
+        .join(' ');
+
+      html +=
+        `<div class="recipe ${dim ? 'dim' : ''}">` +
+        `<span class="r-icon">${iconHtml(bp.page)}</span>` +
+        `<span class="r-name">${bp.name} <em>${status}</em></span>` +
+        `<span class="r-cost">${costHtml}</span>` +
+        action +
+        `</div>`;
+    }
+
     for (const [name, list] of tiers) {
       if (list.length === 0) continue;
       html += `<div class="tier">${name}</div>` + list.map((r) => row(r, '')).join('');

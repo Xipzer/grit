@@ -4,6 +4,7 @@ import { item, rarityOf, ToastOpts } from '../game/items';
 import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
 import { Weapon } from '../game/Weapon';
+import { Research, blueprintById } from '../game/blueprints';
 
 /**
  * Rust-style HUD:
@@ -41,6 +42,9 @@ export class Hud {
   private ammoReload: HTMLElement;
   private dmgFlash: HTMLElement;
   private crosshair: HTMLElement;
+  private researchEl: HTMLElement;
+  private researchLabel: HTMLElement;
+  private researchFill: HTMLElement;
 
   constructor() {
     this.stats = document.getElementById('stats')!;
@@ -58,6 +62,9 @@ export class Hud {
     this.ammoReload = this.ammoEl.querySelector('.ammo-reload')!;
     this.dmgFlash = document.getElementById('dmg-flash')!;
     this.crosshair = document.getElementById('crosshair')!;
+    this.researchEl = document.getElementById('research')!;
+    this.researchLabel = this.researchEl.querySelector('.research-label')!;
+    this.researchFill = this.researchEl.querySelector('.research-fill')!;
 
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < Hud.HOTBAR; i++) {
@@ -197,6 +204,28 @@ export class Hud {
       el.classList.remove('in');
       el.classList.add('out');
     }, 900);
+  }
+
+  /**
+   * Blueprint research indicator (top-left): shown only while a page is
+   * being researched. The label names the blueprint and the remaining time;
+   * the bar fills as the page completes.
+   */
+  updateResearch(research: Research): void {
+    if (!research.active) {
+      this.researchEl.style.display = 'none';
+      return;
+    }
+    const bp = blueprintById(research.active);
+    if (!bp) {
+      this.researchEl.style.display = 'none';
+      return;
+    }
+    const pct = Math.min(100, (research.progress / bp.pageTime) * 100);
+    const remain = Math.max(0, Math.ceil(bp.pageTime - research.progress));
+    this.researchEl.style.display = 'block';
+    this.researchLabel.textContent = `Researching ${bp.name} · ${remain}s`;
+    this.researchFill.style.width = `${pct}%`;
   }
 
   /**

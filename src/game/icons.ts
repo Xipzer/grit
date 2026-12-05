@@ -415,36 +415,44 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       break;
     }
     case 'page_1': case 'page_2': case 'page_3': {
-      // Blueprint page: a sheet of paper with faint text lines and a
-      // tier-coloured corner mark (green/blue/purple).
+      // Blueprint page: a sheet of paper standing toward the camera (a
+      // vertical card), with faint text lines and a tier-coloured corner
+      // mark (green/blue/purple). A second sheet peeks out behind for depth.
       const tier = id === 'page_1' ? M.tier1 : id === 'page_2' ? M.tier2 : M.tier3;
-      const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.012, 0.46), M.paper);
-      sheet.rotation.x = -0.35;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.44, 0.012), M.paper);
+      back.position.set(0.03, -0.02, -0.02);
+      back.rotation.set(-0.08, 0.18, 0.04);
+      g.add(back);
+      const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.44, 0.014), M.paper);
+      sheet.rotation.set(-0.08, 0.12, -0.02);
       g.add(sheet);
       const lines = 5;
       for (let i = 0; i < lines; i++) {
-        const w = i === lines - 1 ? 0.16 : 0.26;
-        const l = new THREE.Mesh(new THREE.BoxGeometry(w, 0.006, 0.02), M.ink);
-        l.position.set(-0.03 + (i % 2) * 0.01, 0.008, -0.16 + i * 0.075);
-        l.rotation.x = -0.35;
+        const w = i === lines - 1 ? 0.16 : 0.24;
+        const l = new THREE.Mesh(new THREE.BoxGeometry(w, 0.016, 0.006), M.ink);
+        l.position.set(-0.02, 0.13 - i * 0.07, 0.008);
+        l.rotation.copy(sheet.rotation);
         g.add(l);
       }
-      const mark = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.014, 0.09), tier);
-      mark.position.set(0.115, 0.006, 0.155);
-      mark.rotation.x = -0.35;
+      const mark = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.016), tier);
+      mark.position.set(0.09, -0.14, 0.008);
+      mark.rotation.copy(sheet.rotation);
       g.add(mark);
       break;
     }
     case 'book_1': case 'book_2': case 'book_3': {
-      // Blueprint book: closed hardcover with a tier-coloured cover, a
-      // white page block inset on the fore-edge, and a darker spine band.
+      // Blueprint book: an upright closed hardcover, front cover toward the
+      // camera. Tier-coloured covers top and bottom, a white page block
+      // inset on the fore-edge, and a darker spine band on the left.
       const tier = id === 'book_1' ? M.tier1 : id === 'book_2' ? M.tier2 : M.tier3;
-      const cover = box(g, 0.34, 0.09, 0.44, tier, 0, 0, 0);
-      cover.rotation.set(-0.3, 0.35, 0);
-      const pages = box(g, 0.3, 0.07, 0.41, M.paper, 0.02, 0.005, 0.01);
-      pages.rotation.set(-0.3, 0.35, 0);
-      const spine = box(g, 0.05, 0.095, 0.445, M.ink, -0.155, 0, 0);
-      spine.rotation.set(-0.3, 0.35, 0);
+      const grp = new THREE.Group();
+      box(grp, 0.34, 0.44, 0.02, tier, 0, 0, 0.045); // front cover
+      box(grp, 0.34, 0.44, 0.02, tier, 0, 0, -0.045); // back cover
+      box(grp, 0.3, 0.4, 0.07, M.paper, 0.01, 0, 0); // page block
+      box(grp, 0.05, 0.44, 0.11, M.ink, -0.155, 0, 0); // spine
+      box(grp, 0.22, 0.05, 0.006, M.ink, 0.02, 0.13, 0.052); // title band
+      grp.rotation.set(-0.1, 0.32, 0);
+      g.add(grp);
       break;
     }
     default:

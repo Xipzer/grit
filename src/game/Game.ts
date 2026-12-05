@@ -14,7 +14,7 @@ import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
-import { Research } from './blueprints';
+import { Research, BLUEPRINTS, blueprintById } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
@@ -382,7 +382,15 @@ export class Game {
       craftLevel: () => workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       nearFurnace: () => furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       onCraft: (r) => this.craft(r),
+      research: this.research,
+      nearWorkbench: () =>
+        workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1,
+      onResearch: (bpId) => this.researchPage(bpId),
+      onCancelResearch: () => this.research.cancel(),
     });
+    this.research.onChange = () => {
+      if (this.menus.open === 'craft') this.menus.refresh();
+    };
 
     // First-person held prototypes (realistic GLBs from the catalog):
     // firearms + melee weapons share the grip-origin convention.
@@ -673,12 +681,44 @@ export class Game {
       this.hud.toast('Stand next to a furnace');
       return;
     }
+    // Blueprint books (roadmap 1.1): assembling a full page set also grants
+    // the permanent unlock, so route through Research rather than a plain
+    // inventory add (a lost book item would otherwise re-lock the tier).
+    const bp = BLUEPRINTS.find((b) => b.book === r.id);
+    if (bp) {
+      if (this.research.hasBook(bp.id)) {
+        this.hud.toast('Book already researched');
+        return;
+      }
+      if (!this.research.craftBook(bp, this.inventory)) {
+        this.hud.toast('Not enough pages');
+        return;
+      }
+      this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
+      return;
+    }
     if (!this.inventory.pay(r.cost)) {
       this.hud.toast('Not enough materials');
       return;
     }
     this.inventory.add(r.id, 1);
     this.hud.toast(`Crafted ${item(r.id).name}`);
+  }
+
+  /** Start researching the next page of a blueprint (from the craft menu). */
+  private researchPage(bpId: string): void {
+    const bp = blueprintById(bpId);
+    if (!bp) return;
+    if (workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) < 1) {
+      this.hud.toast('Stand next to a workbench to research');
+      return;
+    }
+    if (!this.research.startResearch(bp, this.inventory)) {
+      const c = this.research.canResearch(bp, this.inventory);
+      this.hud.toast(c.reason || 'Cannot research');
+      return;
+    }
+    this.hud.toast(`Researching ${bp.name} page (${Math.round(bp.pageTime)}s)`);
   }
 
   /** Sandbox: grant the full kit (first entry only) and build the
@@ -704,8 +744,12 @@ export class Game {
       ['door', 10], ['sapling', 20], ['sleeping_bag', 1],
       // consumable
       ['food', 10],
+      // blueprint research (roadmap 1.1): pages + fragments; books are
+      // granted as permanent unlocks below so every tier is craftable.
+      ['fragment', 200], ['page_1', 2], ['page_2', 3], ['page_3', 4],
     ];
     for (const [id, n] of kit) this.inventory.add(id, n);
+    for (const bp of BLUEPRINTS) this.research.grantBook(bp, this.inventory);
     buildSandboxDisplay(this.world, this.assets, this.scene, this.spawnPoint);
     this.hud.toast('Sandbox: full kit granted, all items on display around spawn.');
   }
@@ -863,6 +907,17 @@ export class Game {
 
     this.world.updatePlaced(dt);
 
+    // Blueprint research (roadmap 1.1): progresses while the player stands
+    // at a workbench; pauses (no refund) when they walk away or open a menu.
+    {
+      const nearWb =
+        workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1;
+      const done = this.research.update(dt, nearWb, this.inventory);
+      if (done) {
+        this.hud.toast(`Research complete: ${item(done.page).name}`, { item: done.page });
+      }
+    }
+
     // Void safety.
     if (this.player.pos.y < -12) {
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
@@ -886,6 +941,7 @@ export class Game {
       WEATHER_GLYPH[this.weather.state],
       this.character.scopeAmount,
     );
+    this.hud.updateResearch(this.research);
 
     this.saveTimer += dt;
     if (this.saveTimer > 5) {

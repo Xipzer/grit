@@ -45,6 +45,13 @@ export const RECIPES: Recipe[] = [
   { id: 'sledge', level: 3, cost: { wood: 300, metal_fragment: 700 } },
   { id: 'suomi', level: 3, cost: { wood: 1800, metal_fragment: 1800, scrap: 60 } },
   { id: 'luger', level: 3, cost: { wood: 600, metal_fragment: 900, scrap: 30 } },
+  // ---- blueprint books (roadmap 1.1: combine researched pages) ----
+  // Assembled at the workbench of the tier they unlock. Crafting a book is
+  // a normal recipe, but Game.craft() routes it through Research so the
+  // book also becomes a permanent unlock (not just an inventory item).
+  { id: 'book_1', level: 1, cost: { page_1: 2 } },
+  { id: 'book_2', level: 2, cost: { page_2: 3 } },
+  { id: 'book_3', level: 3, cost: { page_3: 4 } },
   // ---- furnace ----
   { id: 'metal_fragment', level: 0, cost: { metal_ore: 1 }, smelt: true },
   { id: 'sulfur', level: 0, cost: { sulfur_ore: 1 }, smelt: true },
