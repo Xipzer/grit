@@ -19,6 +19,7 @@ import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
+import { Airdrop } from './Airdrop';
 import { buildSandboxDisplay } from './Sandbox';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
@@ -104,6 +105,8 @@ export class Game {
   readonly weather: Weather;
   /** Blueprint research tree (roadmap 1.1): pages, books, active research. */
   readonly research = new Research();
+  /** Airdrop supply drops (roadmap 1.5). */
+  readonly airdrop: Airdrop;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -391,6 +394,15 @@ export class Game {
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
     };
+
+    // Airdrops (roadmap 1.5): periodic supply drops with a beacon.
+    this.airdrop = new Airdrop(this.world, this.scene, assets);
+    this.airdrop.onSpawn = () => {
+      this.hud.toast('Airdrop incoming nearby');
+      this.audio.uiOpen();
+    };
+    this.airdrop.onExpire = () => this.hud.toast('Airdrop despawned');
+    this.airdrop.onLooted = () => this.hud.toast('Airdrop looted');
 
     // First-person held prototypes (realistic GLBs from the catalog):
     // firearms + melee weapons share the grip-origin convention.
@@ -947,6 +959,9 @@ export class Game {
         this.hud.toast(`Research complete: ${item(done.page).name}`, { item: done.page });
       }
     }
+
+    // Airdrops (roadmap 1.5): periodic supply drops + beacon pulse.
+    this.airdrop.update(dt, this.player.pos.x, this.player.pos.z);
 
     // Void safety.
     if (this.player.pos.y < -12) {

@@ -16,6 +16,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
+  airdrop: 'Airdrop',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -38,6 +39,8 @@ export const LOOT: Record<string, [number, string, number, number][]> = {
   crate: [[30, 'metal_fragment', 2, 4], [25, 'scrap', 1, 2], [20, 'food', 1, 2], [15, 'ammo_9', 5, 10], [10, 'cloth', 5, 10], [15, 'fragment', 1, 3]],
   milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [10, 'ammo_762', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3], [15, 'fragment', 2, 4]],
   ammo: [[50, 'ammo_9', 5, 15], [35, 'ammo_556', 3, 8], [15, 'ammo_762', 3, 6], [15, 'fragment', 1, 2]],
+  // Airdrop (roadmap 1.5): a supply drop pays military-grade loot.
+  airdrop: [[30, 'ammo_556', 15, 30], [25, 'ammo_762', 10, 20], [20, 'metal_fragment', 10, 20], [15, 'scrap', 5, 10], [10, 'fragment', 10, 20]],
 };
 
 /** Rare "skip ahead" loot: [chance, item]. Pages and books (roadmap 1.1)
@@ -48,6 +51,7 @@ export const RARE: Record<string, [number, string][]> = {
   crate: [[0.05, 'machete'], [0.04, 'page_1']],
   milcrate: [[0.05, 'pistol'], [0.03, 'rifle'], [0.03, 'page_2'], [0.02, 'book_1'], [0.012, 'book_2'], [0.008, 'book_3']],
   ammo: [[0.03, 'page_2']],
+  airdrop: [[0.4, 'page_2'], [0.25, 'page_3'], [0.18, 'book_2'], [0.1, 'book_3']],
 };
 
 /** Containers opened with E instead of punched (one roll = full loot). */
@@ -111,12 +115,16 @@ function rollLoot(type: string): [string, number][] {
   if (table) {
     let total = 0;
     for (const [w] of table) total += w;
-    let r = Math.random() * total;
-    for (const [w, it, a, b] of table) {
-      r -= w;
-      if (r <= 0) {
-        out.push([it, rand(a, b)]);
-        break;
+    // Airdrops are supply drops: two weighted rolls instead of one.
+    const rolls = type === 'airdrop' ? 2 : 1;
+    for (let k = 0; k < rolls; k++) {
+      let r = Math.random() * total;
+      for (const [w, it, a, b] of table) {
+        r -= w;
+        if (r <= 0) {
+          out.push([it, rand(a, b)]);
+          break;
+        }
       }
     }
   }

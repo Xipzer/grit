@@ -24,7 +24,8 @@ export type ObjType =
   | 'tree_oak' | 'tree_pine' | 'stump'
   | 'stone' | 'metal' | 'sulfur' | 'boulder'
   | 'hemp' | 'bush'
-  | 'barrel' | 'crate' | 'milcrate' | 'ammo';
+  | 'barrel' | 'crate' | 'milcrate' | 'ammo'
+  | 'airdrop';
 
 export interface WorldObject {
   id: string;
@@ -103,7 +104,7 @@ const OBJ_HP: Record<ObjType, number> = {
   tree_oak: 3, tree_pine: 3, stump: 2,
   stone: 3, metal: 4, sulfur: 3, boulder: 5,
   hemp: 2, bush: 1,
-  barrel: 1, crate: 1, milcrate: 1, ammo: 1,
+  barrel: 1, crate: 1, milcrate: 1, ammo: 1, airdrop: 1,
 };
 
 /** Max HP of destructible placed structures (types without an entry are
@@ -116,7 +117,7 @@ export const OBJ_RADIUS: Record<ObjType, number> = {
   tree_oak: 1.3, tree_pine: 1.3, stump: 0.65,
   stone: 0.75, metal: 0.75, sulfur: 0.65, boulder: 1.15,
   hemp: 0.5, bush: 0.75,
-  barrel: 0.55, crate: 0.65, milcrate: 0.65, ammo: 0.5,
+  barrel: 0.55, crate: 0.65, milcrate: 0.65, ammo: 0.5, airdrop: 0.9,
 };
 
 const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {

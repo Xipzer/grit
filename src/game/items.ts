@@ -3,11 +3,10 @@
  * (1 = bare-hand pace). Weapons carry damage; guns carry an ammo id.
  */
 
-export type ObjType =
-  | 'tree_oak' | 'tree_pine' | 'stump'
-  | 'stone' | 'metal' | 'sulfur' | 'boulder'
-  | 'hemp' | 'bush'
-  | 'barrel' | 'crate' | 'milcrate' | 'ammo';
+// Single source of truth: the world's object types (type-only import, so
+// there is no runtime cycle between items and World).
+import type { ObjType } from '../world/World';
+export type { ObjType };
 
 export type ItemKind = 'resource' | 'tool' | 'weapon' | 'building' | 'consumable' | 'blueprint';
 
