@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType } from '../world/World';
 import { Assets } from '../world/assets';
+import { makeWaterSurface, WaterUniforms } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
@@ -83,6 +84,7 @@ export class Game {
   private sky: THREE.Mesh;
   private stars: THREE.Points;
   private water: THREE.Mesh;
+  private waterUniforms: WaterUniforms;
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
   private rainField: THREE.LineSegments;
@@ -359,18 +361,13 @@ export class Game {
     this.scene.add(this.moon);
     this.scene.add(this.moon.target);
 
-    const waterGeo = new THREE.PlaneGeometry(600, 600);
-    waterGeo.rotateX(-Math.PI / 2);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x1d5f8a,
-      transparent: true,
-      opacity: 0.82,
-      roughness: 0.15,
-      metalness: 0.1,
-    });
-    this.water = new THREE.Mesh(waterGeo, waterMat);
+    // Ocean: an animated swell surface that follows the player. It reaches
+    // well past the fog so the sea reads as open water from any shore; the
+    // island world itself is finite (src/world/worldgen.ts).
+    const water = makeWaterSurface(900, 160);
+    this.water = water.mesh;
+    this.waterUniforms = water.uniforms;
     this.water.position.y = WATER_LEVEL + 0.35;
-    this.water.receiveShadow = true;
     this.scene.add(this.water);
 
     // Rain: a 70 m box of short streaks that follows the player (like the
@@ -1153,6 +1150,14 @@ export class Game {
     (this.scene.background as THREE.Color).copy(hor);
     (this.scene.fog as THREE.Fog).color.copy(hor);
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
+
+    // Ocean surface follows the same light: fresnel sky tint, sun glint.
+    const wu = this.waterUniforms;
+    wu.uTime.value = this.time;
+    wu.uSunDir.value.copy(dir);
+    wu.uDay.value = day;
+    wu.uSky.value.copy(hor);
+    wu.uCamPos.value.copy(this.camera.position);
 
     // Sky dome and stars follow the camera so they always surround the view.
     this.sky.position.copy(this.camera.position);

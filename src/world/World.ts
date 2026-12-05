@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {
   CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
-  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt, Biome,
+  monumentSites, monumentSiteAt, Biome,
 } from './terrain';
+import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
@@ -50,8 +51,12 @@ export interface Placed {
   id: string;
   type: string;
   x: number; // grid cell (integers)
-  y: number; // terrain height at the cell
+  y: number; // base world height of this level
   z: number;
+  /** Storey (0 = ground). Missing on old saves = 0. */
+  level?: number;
+  /** Wall/door edge 0..3 (N, E, S, W). Missing = -1 (full cell). */
+  edge?: number;
   extra?: {
     lit?: number;
     grow?: number;
@@ -162,6 +167,9 @@ const DECOR_MODELS: GlbName[] = [
   'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
   'rock_4', 'rock_5', 'rock_7',
   'willow_1', 'willow_2', 'willow_3', 'willow_4', 'willow_5',
+  'commontree_dead_1', 'commontree_dead_2', 'commontree_dead_3',
+  'dead_pine_tree', 'sm_pine_tree', 'willow_dead_1', 'willow_dead_2',
+  'bush_1', 'bush_2', 'woodlog', 'woodlog_moss',
 ];
 
 export class World {
@@ -418,8 +426,22 @@ export class World {
 
   // ---------------------------------------------------------------- objects
 
+  /** True when a chunk is entirely open ocean (no land touches it). Ocean
+   *  chunks render the flat sea floor only: no objects, grass or decor. */
+  private chunkIsOcean(cx: number, cz: number): boolean {
+    const def = worldFor(this.seed);
+    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    for (let i = 0; i <= 2; i++) {
+      for (let j = 0; j <= 2; j++) {
+        if (landMaskAt(x0 + (i * CHUNK) / 2, z0 + (j * CHUNK) / 2, def) > 0.02) return false;
+      }
+    }
+    return true;
+  }
+
   private generateObjects(cx: number, cz: number): WorldObject[] {
     const objs: WorldObject[] = [];
+    if (this.chunkIsOcean(cx, cz)) return objs;
     const seed = this.seed;
 
     const push = (type: ObjType, x: number, y: number, z: number, scale: number, rot: number, variant?: string): void => {
@@ -454,7 +476,7 @@ export class World {
         if (biome === 'forest') treeP = 0.14;
         else if (biome === 'snow') treeP = 0.07;
         else if (biome === 'rock') treeP = 0.01;
-        else if (biome === 'desert') treeP = 0.012;
+        else if (biome === 'desert') treeP = 0; // dead wood, not living trees
         const r = hash2(wx, wz, seed);
         if (r < treeP && slope < 0.8) {
           const pineP = biome === 'snow' ? 0.85 : 0.35;
@@ -539,24 +561,20 @@ export class World {
   private monumentPropsInChunk(cx: number, cz: number): MonumentProp[] {
     const seed = this.seed;
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
-    const margin = 34 + MONUMENT_BLEND + 4; // max pad radius + blend
     const out: MonumentProp[] = [];
-    for (let mx = Math.floor((x0 - margin) / MONUMENT_CELL); mx <= Math.floor((x0 + CHUNK + margin) / MONUMENT_CELL); mx++) {
-      for (let mz = Math.floor((z0 - margin) / MONUMENT_CELL); mz <= Math.floor((z0 + CHUNK + margin) / MONUMENT_CELL); mz++) {
-        const site = monumentInCell(mx, mz, seed);
-        if (!site) continue;
-        for (const p of monumentLayout(site, seed)) {
-          if (p.x < x0 || p.x >= x0 + CHUNK || p.z < z0 || p.z >= z0 + CHUNK) continue;
-          out.push(p);
-        }
+    for (const site of monumentSites(seed)) {
+      for (const p of monumentLayout(site, seed)) {
+        if (p.x < x0 || p.x >= x0 + CHUNK || p.z < z0 || p.z >= z0 + CHUNK) continue;
+        out.push(p);
       }
     }
     return out;
   }
 
   private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const seed = this.seed;
     const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
+    if (this.chunkIsOcean(cx, cz)) return out;
+    const seed = this.seed;
     const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
@@ -604,8 +622,9 @@ export class World {
    * rock in desert/snow/rock, willows at the water's edge.
    */
   private generateDecoration(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const seed = this.seed;
     const lists = new Map<GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]>();
+    if (this.chunkIsOcean(cx, cz)) return [];
+    const seed = this.seed;
     const push = (model: GlbName, x: number, y: number, z: number, scale: number, rot: number): void => {
       let l = lists.get(model);
       if (!l) { l = []; lists.set(model, l); }
@@ -632,25 +651,40 @@ export class World {
           else if (r < 0.08) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
           else if (r < 0.1) push('plant_3', wx, h, wz, s, rot);
           else if (r < 0.108) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.116) push('bush_1', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.121) push('woodlog', wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'forest') {
           if (r < 0.05) push('plant_2', wx, h, wz, s, rot);
           else if (r < 0.08) push('plant_3', wx, h, wz, s, rot);
           else if (r < 0.1) push('flowers', wx, h, wz, s, rot);
           else if (r < 0.11) push('rock_moss_1', wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.118) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.126) push('bush_2', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.13) push('woodlog_moss', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'desert') {
           if (r < 0.015) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.024) push(pick('commontree_dead_', 3, 0x7f2), wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.032) push('woodlog', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.038) push('bush_1', wx, h, wz, 0.5 + 0.3 * s, rot);
         } else if (biome === 'snow') {
           if (r < 0.012) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
           else if (r < 0.02) push('treestump', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.03) push('dead_pine_tree', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.036) push('sm_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         } else if (biome === 'rock') {
           if (r < 0.03) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.05) push(pick('rock_', 7, 0x7c6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.056) push('dead_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         }
 
         // Willows line the water's edge in grass and forest.
         if ((biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
           push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
+        } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.012) {
+          // Driftwood and dead willows line every shore.
+          if (hash2(wx, wz, seed ^ 0x7d7) < 0.5) push('woodlog', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 0.8 + 0.4 * s, rot);
         }
       }
     }
@@ -703,16 +737,47 @@ export class World {
 
   // ---------------------------------------------------------------- placed
 
-  placedKey(x: number, z: number): string {
-    return `${x}:${z}`;
+  placedKey(x: number, z: number, level = 0, edge = -1): string {
+    // Level 0 full-cell pieces keep the legacy key so old saves load.
+    return level === 0 && edge < 0 ? `${x}:${z}` : `${x}:${z}:${level}:${edge}`;
   }
 
   placedList(): Placed[] {
     return [...this.placed.values()];
   }
 
-  placedAt(x: number, z: number): Placed | undefined {
-    return this.placed.get(this.placedKey(x, z));
+  placedAt(x: number, z: number, level = 0, edge = -1): Placed | undefined {
+    return this.placed.get(this.placedKey(x, z, level, edge));
+  }
+
+  /** Every placed structure in a cell (any level/edge), or one level. */
+  placedInCell(x: number, z: number, level?: number): Placed[] {
+    const out: Placed[] = [];
+    for (const p of this.placed.values()) {
+      if (p.x !== x || p.z !== z) continue;
+      if (level !== undefined && (p.level ?? 0) !== level) continue;
+      out.push(p);
+    }
+    return out;
+  }
+
+  // BuildGrid: anchor-model queries (src/world/building.ts).
+  hasFoundation(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).some((p) => p.type === 'foundation');
+  }
+
+  hasWall(x: number, z: number, level: number, edge?: number): boolean {
+    return this.placedInCell(x, z, level).some(
+      (p) => (p.type === 'wall' || p.type === 'door') && (edge === undefined || (p.edge ?? -1) === edge),
+    );
+  }
+
+  hasRoof(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).some((p) => p.type === 'roof');
+  }
+
+  hasAny(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).length > 0;
   }
 
   setPlaced(p: Placed): void {
@@ -961,7 +1026,17 @@ export class World {
       }
     }
 
-    g.position.set(x, p.y, z);
+    // Walls and doors sit on a cell EDGE; foundations/roofs fill the cell.
+    const edge = p.edge ?? -1;
+    let ox = 0;
+    let oz = 0;
+    if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+      if (edge === 0) oz = -0.41;
+      else if (edge === 2) oz = 0.41;
+      else if (edge === 1) { ox = 0.41; g.rotation.y = Math.PI / 2; }
+      else { ox = -0.41; g.rotation.y = Math.PI / 2; }
+    }
+    g.position.set(x + ox, p.y, z + oz);
     g.traverse((o) => {
       if (o instanceof THREE.Mesh && o.name !== 'flame') {
         o.castShadow = true;
@@ -969,6 +1044,11 @@ export class World {
       }
     });
     return g;
+  }
+
+  /** A structure's real shape at the cell origin, for the placement ghost. */
+  buildPreview(type: string, edge = -1): THREE.Object3D {
+    return this.buildPlacedMesh({ id: 'preview', type, x: 0, y: 0, z: 0, level: 0, edge });
   }
 
   private placedMatCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -1164,9 +1244,17 @@ export class World {
     // Placed: ray vs AABB.
     for (const p of this.placed.values()) {
       const h = this.placedHeight(p.type);
-      const minx = p.x, maxx = p.x + 1;
+      let minx = p.x, maxx = p.x + 1;
+      let minz = p.z, maxz = p.z + 1;
+      const edge = p.edge ?? -1;
+      // Walls/doors are a thin slab on one cell edge.
+      if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+        if (edge === 0) maxz = p.z + 0.18;
+        else if (edge === 2) minz = p.z + 0.82;
+        else if (edge === 1) maxx = p.x + 0.18;
+        else minx = p.x + 0.82;
+      }
       const miny = p.y, maxy = p.y + h;
-      const minz = p.z, maxz = p.z + 1;
       let tmin = 0.3;
       let tmax = maxDist;
       let hitAxis = -1;
@@ -1274,15 +1362,22 @@ export class World {
 
   // ---------------------------------------------------------------- spawn
 
-  /** Find a spawn point near the origin: dry land, gentle slope, not a desert. */
+  /** Resolve the WorldDef spawn: dry land, gentle slope, not a desert. */
   findSpawn(): { x: number; y: number; z: number } {
+    const def = worldFor(this.seed);
+    const sx = Math.round(def.spawn.x);
+    const sz = Math.round(def.spawn.z);
+    const sh = this.heightAt(sx + 0.5, sz + 0.5);
+    if (sh >= WATER_LEVEL + 1.5 && sh <= 30 && this.slopeAt(sx + 0.5, sz + 0.5) <= 0.5) {
+      return { x: sx + 0.5, y: sh + 0.01, z: sz + 0.5 };
+    }
     let fallback: { x: number; y: number; z: number } | null = null;
-    for (let r = 0; r < 64; r += 4) {
+    for (let r = 0; r < 96; r += 4) {
       for (let dx = -r; dx <= r; dx += 4) {
         for (let dz = -r; dz <= r; dz += 4) {
           if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-          const x = 8 + dx;
-          const z = 8 + dz;
+          const x = sx + dx;
+          const z = sz + dz;
           const h = this.heightAt(x, z);
           if (h < WATER_LEVEL + 1.5 || h > 30) continue;
           if (this.slopeAt(x, z) > 0.5) continue;
@@ -1293,7 +1388,7 @@ export class World {
         }
       }
     }
-    return fallback ?? { x: 8.5, y: 20, z: 8.5 };
+    return fallback ?? { x: sx + 0.5, y: this.heightAt(sx + 0.5, sz + 0.5), z: sz + 0.5 };
   }
 
   // The assets reference is set after construction (avoids circular init).

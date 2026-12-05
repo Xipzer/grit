@@ -20,14 +20,7 @@ const g = window.__game;
 const M = window.__monuments;
 const DT = 1 / 60;
 const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
-const nearSite = () => {
-  for (let r = 0; r <= 3; r++) for (let mx = -r; mx <= r; mx++) for (let mz = -r; mz <= r; mz++) {
-    if (Math.max(Math.abs(mx), Math.abs(mz)) !== r) continue;
-    const s = M.inCell(mx, mz, g.seed);
-    if (s) return s;
-  }
-  return null;
-};
+const nearSite = () => M.sites(g.seed).slice().sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z))[0] ?? null;
 `;
 
 (async () => {
@@ -75,23 +68,12 @@ const nearSite = () => {
     return { ok: true, type: site.type, x: Math.round(site.x), z: Math.round(site.z) };
   `);
 
-  // ---- site mask ----
-  await run('mask: deterministic + density + all three types', `
-    let ok = true;
-    for (let mx = -20; mx <= 20 && ok; mx++) for (let mz = -20; mz <= 20 && ok; mz++) {
-      const a = M.inCell(mx, mz, g.seed), b = M.inCell(mx, mz, g.seed);
-      if (!!a !== !!b) ok = false;
-      else if (a && (a.x !== b.x || a.type !== b.type)) ok = false;
-    }
-    const types = new Set();
-    let n = 0, total = 0;
-    for (let mx = -30; mx <= 30; mx++) for (let mz = -30; mz <= 30; mz++) {
-      total++;
-      const s = M.inCell(mx, mz, g.seed);
-      if (s) { n++; types.add(s.type); }
-    }
-    const p = n / total;
-    return { ok: ok && p > 0.35 && p < 0.75 && types.size === 3, deterministic: ok, density: +p.toFixed(2), types: [...types] };
+  // ---- site list ----
+  await run('sites: deterministic + all three types', `
+    const a = M.sites(g.seed), b = M.sites(g.seed);
+    const types = new Set(a.map((s) => s.type));
+    const same = a.length === b.length && a.every((s, i) => s.x === b[i].x && s.z === b[i].z && s.type === b[i].type);
+    return { ok: same && a.length >= 3 && types.size === 3, count: a.length, types: [...types] };
   `);
 
   // ---- flat pad ----

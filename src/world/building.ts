@@ -1,0 +1,216 @@
+import { WATER_LEVEL } from './terrain';
+
+/**
+ * Fortnite-style placement anchors with a Rust building economy
+ * (BUILDING.md / WORLD.md).
+ *
+ * A structure lives at `(cell, level)`, plus an `edge` for walls/doors:
+ *
+ *   level 0  ── foundation on the ground, wall on a cell edge
+ *   level 1  ── foundation stacked on a level-0 foundation, roof over walls
+ *   level 2  ── the next storey, and so on
+ *
+ * One level is one storey (`STOREY` metres), so a foundation at level N+1
+ * sits exactly on top of the level-N foundation and a roof sits on top of
+ * the walls below it. The Rust economy is untouched: one item per place,
+ * `PLACED_HP`, decay (`upkeep.ts`), tier gating and the 8 m build range.
+ */
+
+/** Vertical distance between levels (metres). A wall is 1.8 m tall. */
+export const STOREY = 2.0;
+/** Maximum placement distance from the player (metres). */
+export const BUILD_RANGE = 8;
+
+export const FOUNDATION_H = 0.15;
+export const WALL_H = 1.8;
+export const ROOF_H = 0.12;
+
+/** Building types that use the anchor model. Everything else (campfire,
+ *  workbench, crop plot...) is a simple ground cell. */
+export type BuildKind = 'foundation' | 'wall' | 'roof' | 'door';
+
+const BUILD_KINDS: ReadonlySet<string> = new Set(['foundation', 'wall', 'roof', 'door']);
+
+export function isBuildKind(type: string): type is BuildKind {
+  return BUILD_KINDS.has(type);
+}
+
+/** Anything the anchor resolver needs to know about a placed structure. */
+export interface PlacedLike {
+  type: string;
+  x: number;
+  z: number;
+  level?: number;
+  edge?: number;
+  y: number;
+}
+
+/** Raycast hit subset (matches World.Hit). */
+export interface BuildHit {
+  kind: 'terrain' | 'object' | 'placed' | 'creature';
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  placed?: PlacedLike;
+}
+
+/** The placement grid, implemented by World (and by test harnesses). */
+export interface BuildGrid {
+  heightAt(x: number, z: number): number;
+  hasFoundation(x: number, z: number, level: number): boolean;
+  hasWall(x: number, z: number, level: number, edge?: number): boolean;
+  hasRoof(x: number, z: number, level: number): boolean;
+  hasAny(x: number, z: number, level: number): boolean;
+}
+
+export interface Anchor {
+  x: number;
+  z: number;
+  level: number;
+  /** Wall/door edge 0..3 (N, E, S, W); -1 for full-cell pieces. */
+  edge: number;
+  /** Base world height of the piece. */
+  y: number;
+}
+
+export interface Validation {
+  ok: boolean;
+  reason?: string;
+}
+
+/** Edge offsets: 0 = -z (N), 1 = +x (E), 2 = +z (S), 3 = -x (W). */
+export const EDGE_DX = [0, 1, 0, -1];
+export const EDGE_DZ = [-1, 0, 1, 0];
+
+/** Base height of a level: the ground at the cell plus whole storeys. */
+export function levelY(grid: BuildGrid, x: number, z: number, level: number): number {
+  return grid.heightAt(x + 0.5, z + 0.5) + level * STOREY;
+}
+
+/** The cell edge nearest a point (used when aiming at a foundation top). */
+export function nearestEdge(px: number, pz: number, cx: number, cz: number): number {
+  const dx = px - (cx + 0.5);
+  const dz = pz - (cz + 0.5);
+  if (Math.abs(dx) > Math.abs(dz)) return dx > 0 ? 1 : 3;
+  return dz > 0 ? 2 : 0;
+}
+
+/** The edge a face normal points at (a side hit on a foundation/wall). */
+export function edgeFromNormal(nx: number, nz: number): number {
+  if (Math.abs(nx) > Math.abs(nz)) return nx > 0 ? 1 : 3;
+  return nz > 0 ? 2 : 0;
+}
+
+/**
+ * Resolve the anchor a hit implies for a building type. Null when the hit
+ * cannot support that type (e.g. a roof with nothing under it).
+ */
+export function resolveAnchor(
+  kind: BuildKind,
+  hit: BuildHit,
+  player: { x: number; z: number },
+  grid: BuildGrid,
+): Anchor | null {
+  if (!hit || hit.kind === 'object' || hit.kind === 'creature') return null;
+
+  if (hit.kind === 'terrain') {
+    const x = Math.floor(hit.x);
+    const z = Math.floor(hit.z);
+    if (kind === 'foundation') {
+      return { x, z, level: 0, edge: -1, y: grid.heightAt(x + 0.5, z + 0.5) };
+    }
+    if (kind === 'wall' || kind === 'door') {
+      return {
+        x, z, level: 0,
+        edge: nearestEdge(player.x, player.z, x, z),
+        y: grid.heightAt(x + 0.5, z + 0.5),
+      };
+    }
+    return null; // a roof needs a structure under it
+  }
+
+  const p = hit.placed;
+  if (!p) return null;
+  const level = p.level ?? 0;
+  const edge = p.edge ?? -1;
+  const top = hit.ny > 0.5;
+
+  if (kind === 'foundation') {
+    if (p.type === 'foundation' && top) {
+      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: levelY(grid, p.x, p.z, level + 1) };
+    }
+    // Side of anything: build a ground foundation in the adjacent cell.
+    if (!top) {
+      const x = p.x + Math.round(hit.nx);
+      const z = p.z + Math.round(hit.nz);
+      return { x, z, level: 0, edge: -1, y: grid.heightAt(x + 0.5, z + 0.5) };
+    }
+    return null;
+  }
+
+  if (kind === 'wall' || kind === 'door') {
+    if (p.type === 'foundation') {
+      const e = top ? nearestEdge(player.x, player.z, p.x, p.z) : edgeFromNormal(hit.nx, hit.nz);
+      return { x: p.x, z: p.z, level, edge: e, y: levelY(grid, p.x, p.z, level) };
+    }
+    if (p.type === 'wall' || p.type === 'door') {
+      // Another edge of the same cell at the same level.
+      const e = (edge + 2) % 4;
+      return { x: p.x, z: p.z, level, edge: e, y: levelY(grid, p.x, p.z, level) };
+    }
+    return null;
+  }
+
+  // Roof: on top of walls, or over a foundation that already has walls.
+  if (kind === 'roof') {
+    if (p.type === 'wall' || p.type === 'door') {
+      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: levelY(grid, p.x, p.z, level + 1) };
+    }
+    if (p.type === 'foundation' && top && grid.hasWall(p.x, p.z, level)) {
+      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: levelY(grid, p.x, p.z, level + 1) };
+    }
+    return null;
+  }
+  return null;
+}
+
+/** Whether an anchor is legal to build on, independent of inventory. */
+export function validateAnchor(kind: BuildKind, a: Anchor, grid: BuildGrid): Validation {
+  if (kind === 'foundation') {
+    if (grid.hasAny(a.x, a.z, a.level)) return { ok: false, reason: 'Cell occupied' };
+    if (a.level === 0) {
+      if (grid.heightAt(a.x + 0.5, a.z + 0.5) < WATER_LEVEL + 0.5) {
+        return { ok: false, reason: 'Cannot build in water' };
+      }
+    } else if (!grid.hasFoundation(a.x, a.z, a.level - 1)) {
+      return { ok: false, reason: 'No foundation below' };
+    }
+    return { ok: true };
+  }
+
+  if (kind === 'wall' || kind === 'door') {
+    if (a.edge < 0) return { ok: false, reason: 'No edge' };
+    if (grid.hasWall(a.x, a.z, a.level, a.edge)) return { ok: false, reason: 'Cell occupied' };
+    if (grid.hasRoof(a.x, a.z, a.level)) return { ok: false, reason: 'Cell occupied' };
+    if (a.level > 0) {
+      const nx = a.x + EDGE_DX[a.edge];
+      const nz = a.z + EDGE_DZ[a.edge];
+      const supported =
+        grid.hasFoundation(a.x, a.z, a.level) || grid.hasFoundation(nx, nz, a.level);
+      if (!supported) return { ok: false, reason: 'No foundation' };
+    }
+    return { ok: true };
+  }
+
+  // Roof.
+  if (grid.hasRoof(a.x, a.z, a.level) || grid.hasAny(a.x, a.z, a.level)) {
+    return { ok: false, reason: 'Cell occupied' };
+  }
+  if (!grid.hasWall(a.x, a.z, a.level - 1) && !grid.hasFoundation(a.x, a.z, a.level - 1)) {
+    return { ok: false, reason: 'No support' };
+  }
+  return { ok: true };
+}
