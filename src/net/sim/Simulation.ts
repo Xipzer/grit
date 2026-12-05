@@ -11,22 +11,29 @@ import {
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
 import { SimWorld, PLACED_TYPE_LIST, placedTypeIndex } from './SimWorld.ts';
-import type { SimWorldDef } from './SimWorld.ts';
+import type { SimWorldDef, SimWorldSave } from './SimWorld.ts';
 import {
   createSimPlayer, applyInputStep, playerFlags,
-  addItem, removeItem,
+  addItem, removeItem, recordHistory, positionAt,
 } from './SimPlayer.ts';
 import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
+import { recipeById } from '../../game/recipes.ts';
 
 export interface SimEvent {
   type: string;
   payload: Record<string, unknown>;
   to: number | 'all' | 'others';
   except?: number;
+}
+
+export interface SimulationSave {
+  version: 1;
+  world: SimWorldSave;
+  savedAt: number;
 }
 
 export interface SimulationOptions {
@@ -45,6 +52,23 @@ const RESPAWN_SECONDS = 3;
 /** Chunk pregeneration: ring (chunks) around each player, ms per tick. */
 const PREGEN_RING = 2;
 const PREGEN_BUDGET_MS = 8;
+/** Lag compensation: never rewind further than this (ticks; 250 ms). */
+const MAX_REWIND_TICKS = 5;
+/** Loot bags dropped on death. */
+const BAG_ID_BASE = 40000;
+const BAG_ID_SPAN = 20000;
+const BAG_LIFETIME_TICKS = TICK_RATE * 300; // 5 min
+const LOOT_REACH = 2.5;
+
+export interface LootBag {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  items: Record<string, number>;
+  owner: number;
+  expiresTick: number;
+}
 
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 
@@ -58,6 +82,11 @@ export class Simulation {
   tick = 0;
   events: SimEvent[] = [];
 
+  readonly bags = new Map<number, LootBag>();
+  private nextBag = 0;
+  private bagGrid = new SpatialGrid();
+  private nearBags = new Set<number>();
+  private tmpPos = { x: 0, y: 0, z: 0 };
   private playerGrid = new SpatialGrid();
   private placedGrid = new SpatialGrid();
   private nearPlayers = new Set<number>();
@@ -147,7 +176,6 @@ export class Simulation {
 
   step(): void {
     this.tick++;
-    this.events = [];
     for (const p of this.players.values()) {
       if (p.dead) {
         if (this.tick >= p.respawnTick) this.respawn(p);
@@ -164,7 +192,64 @@ export class Simulation {
       this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       // Idle timeout is enforced by the server transport layer.
     }
+    for (const p of this.players.values()) recordHistory(p, this.tick);
+    for (const b of this.bags.values()) {
+      if (this.tick >= b.expiresTick) this.removeBag(b.id);
+    }
     this.pregenCount = this.world.pregenerate(this.playerPoints(), PREGEN_RING, PREGEN_BUDGET_MS);
+  }
+
+  // ------------------------------------------------------------- loot bags
+
+  private dropBag(owner: SimPlayer, items: Record<string, number>): LootBag | null {
+    if (Object.keys(items).length === 0) return null;
+    let id = 0;
+    for (let i = 0; i < BAG_ID_SPAN; i++) {
+      const cand = BAG_ID_BASE + ((this.nextBag + i) % BAG_ID_SPAN);
+      if (!this.bags.has(cand)) { id = cand; this.nextBag = (cand - BAG_ID_BASE + 1) % BAG_ID_SPAN; break; }
+    }
+    if (!id) return null;
+    const b: LootBag = {
+      id, x: owner.ms.x, y: owner.ms.y, z: owner.ms.z,
+      items: { ...items }, owner: owner.id,
+      expiresTick: this.tick + BAG_LIFETIME_TICKS,
+    };
+    this.bags.set(id, b);
+    this.bagGrid.set(id, b.x, b.z);
+    return b;
+  }
+
+  private removeBag(id: number): void {
+    this.bags.delete(id);
+    this.bagGrid.delete(id);
+  }
+
+  /** Take everything from the nearest bag in reach. */
+  private lootNearestBag(p: SimPlayer): LootBag | null {
+    let best: LootBag | null = null;
+    let bestD = LOOT_REACH;
+    this.bagGrid.queryInto(p.ms.x, p.ms.z, this.nearBags, 1);
+    for (const id of this.nearBags) {
+      const b = this.bags.get(id);
+      if (!b) continue;
+      const d = Math.hypot(b.x - p.ms.x, b.y - p.ms.y, b.z - p.ms.z);
+      if (d <= bestD) { bestD = d; best = b; }
+    }
+    if (!best) return null;
+    for (const [item, n] of Object.entries(best.items)) addItem(p, item, n);
+    this.removeBag(best.id);
+    this.events.push({ type: 'looted', payload: { bag: best.id, by: p.id, items: best.items }, to: 'all' });
+    return best;
+  }
+
+  /**
+   * Hand over every event raised since the last drain: during the tick and
+   * between ticks (actions, joins arrive whenever their frame does).
+   */
+  drainEvents(): SimEvent[] {
+    const out = this.events;
+    this.events = [];
+    return out;
   }
 
   /** Chunks generated ahead of players during the last tick. */
@@ -209,8 +294,12 @@ export class Simulation {
         ok(reason);
         break;
       }
+      case 'loot':
+        ok(this.lootNearestBag(p) ? undefined : 'no bag in reach');
+        break;
       case 'harvest': {
-        const reason = this.harvest(p);
+        // E on a loot bag loots it; otherwise harvest the nearest resource.
+        const reason = this.lootNearestBag(p) ? undefined : this.harvest(p);
         ok(reason);
         break;
       }
@@ -251,18 +340,35 @@ export class Simulation {
     const dir = viewDir(p.yaw, p.pitch);
     const range = def.weapon?.range ?? 100;
 
+    // Lag compensation: test other players where this shooter SAW them
+    // (their render tick, interpolated ~100 ms in the past), clamped so a
+    // client cannot claim an arbitrarily old world.
+    const rewindTick = p.renderTick > 0
+      ? Math.max(this.tick - MAX_REWIND_TICKS, Math.min(this.tick, p.renderTick))
+      : this.tick;
+    const pos = this.tmpPos;
+
     // Players first (nearest hit wins against structures too).
     let bestT = range;
     let victim: SimPlayer | null = null;
-    for (const other of this.players.values()) {
-      if (other.id === p.id || other.dead) continue;
-      const t = raySphere(origin, dir, { x: other.ms.x, y: other.ms.y + 0.9, z: other.ms.z }, 0.55, bestT);
+    const rangeChunks = Math.ceil(range / 64) + 1;
+    this.playerGrid.queryInto(p.ms.x, p.ms.z, this.nearPlayers, rangeChunks);
+    for (const id of this.nearPlayers) {
+      const other = this.players.get(id);
+      if (!other || other.id === p.id || other.dead) continue;
+      if (rewindTick >= this.tick || !positionAt(other, rewindTick, pos)) {
+        pos.x = other.ms.x; pos.y = other.ms.y; pos.z = other.ms.z;
+      }
+      const t = raySphere(origin, dir, { x: pos.x, y: pos.y + 0.9, z: pos.z }, 0.55, bestT);
       if (t >= 0 && t < bestT) { bestT = t; victim = other; }
     }
 
-    // Placed structures (AABB over the grid cell).
+    // Placed structures (AABB over the grid cell), via the interest grid.
     let placedId = 0;
-    for (const s of this.world.allPlaced()) {
+    this.placedGrid.queryInto(p.ms.x, p.ms.z, this.nearPlaced, rangeChunks);
+    for (const sid of this.nearPlaced) {
+      const s = this.world.placedById(sid);
+      if (!s) continue;
       const h = this.world.placedHeight(s.type);
       const t = rayAABB(origin, dir,
         { x: s.x, y: s.y, z: s.z },
@@ -312,9 +418,13 @@ export class Simulation {
     victim.respawnTick = this.tick + RESPAWN_SECONDS * TICK_RATE;
     const dropped = this.opts.dropInventoryOnDeath === false ? {} : victim.inventory;
     if (this.opts.dropInventoryOnDeath !== false) victim.inventory = {};
+    const bag = this.dropBag(victim, dropped);
     this.events.push({
       type: 'death',
-      payload: { id: victim.id, name: victim.name, by: killer.id, byName: killer.name, dropped },
+      payload: {
+        id: victim.id, name: victim.name, by: killer.id, byName: killer.name,
+        dropped, bag: bag ? bag.id : null,
+      },
       to: 'all',
     });
   }
@@ -324,15 +434,28 @@ export class Simulation {
   private place(p: SimPlayer, type: string, x: number, z: number): string | undefined {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return 'bad position';
     if (!PLACED_TYPE_LIST.includes(type)) return 'unknown structure';
-    if ((p.inventory[type] ?? 0) <= 0) return 'none in inventory';
+    // Use a crafted item if carried, else pay its hand recipe on the spot
+    // (Rust's building plan): the server is the only one who can pay.
+    let cost: Record<string, number> | null = null;
+    if ((p.inventory[type] ?? 0) <= 0) {
+      const r = recipeById(type);
+      if (!r || r.level > 0 || r.smelt) return 'none in inventory';
+      for (const [item, n] of Object.entries(r.cost)) {
+        if ((p.inventory[item] ?? 0) < n) return `needs ${n} ${item}`;
+      }
+      cost = r.cost;
+    }
     const cx = Math.floor(x);
     const cz = Math.floor(z);
     if (!this.world.contains(cx + 0.5, cz + 0.5)) return 'outside the world';
     if (Math.hypot(cx + 0.5 - p.ms.x, cz + 0.5 - p.ms.z) > 8) return 'too far';
-    for (const s of this.world.allPlaced()) {
-      if (s.x === cx && s.z === cz) return 'cell occupied';
+    this.placedGrid.queryInto(cx + 0.5, cz + 0.5, this.nearPlaced, 0);
+    for (const id of this.nearPlaced) {
+      const s = this.world.placedById(id);
+      if (s && s.x === cx && s.z === cz) return 'cell occupied';
     }
-    removeItem(p, type, 1);
+    if (cost) for (const [item, n] of Object.entries(cost)) removeItem(p, item, n);
+    else removeItem(p, type, 1);
     const s = this.world.addPlaced(type, cx, cz, p.id);
     this.placedGrid.set(s.id, cx + 0.5, cz + 0.5);
     this.events.push({
@@ -437,6 +560,26 @@ export class Simulation {
     return 'unknown admin op';
   }
 
+  /** Durable server state: structures and harvested nodes. */
+  save(): SimulationSave {
+    return {
+      version: 1,
+      world: this.world.serialize(),
+      savedAt: Date.now(),
+    };
+  }
+
+  /**
+   * Restore a save written by save(). Players and clans are session state
+   * and are not persisted. Returns false on a seed mismatch (a wipe).
+   */
+  load(save: SimulationSave): boolean {
+    if (!save || save.version !== 1 || !this.world.load(save.world)) return false;
+    this.placedGrid.clear();
+    for (const s of this.world.allPlaced()) this.placedGrid.set(s.id, s.x + 0.5, s.z + 0.5);
+    return true;
+  }
+
   /** Wipe: new seed, no structures, no clans, everyone back to spawn. */
   wipe(seed: number): void {
     const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
@@ -444,6 +587,8 @@ export class Simulation {
     this.clans.clear();
     this.invites.clear();
     this.placedGrid.clear();
+    this.bags.clear();
+    this.bagGrid.clear();
     for (const p of this.players.values()) {
       p.dead = false;
       p.clan = null;
@@ -483,6 +628,16 @@ export class Simulation {
         flags: 0,
         x: s.x + 0.5, y: s.y, z: s.z + 0.5,
         yaw: 0, hp: s.hp, aux: placedTypeIndex(s.type),
+      });
+    }
+
+    this.bagGrid.queryInto(p.ms.x, p.ms.z, this.nearBags);
+    for (const id of this.nearBags) {
+      const b = this.bags.get(id);
+      if (!b) continue;
+      entities.push({
+        id: b.id, kind: ENTITY_KIND.RESOURCE, flags: 0,
+        x: b.x, y: b.y, z: b.z, yaw: 0, hp: 0, aux: 0,
       });
     }
 
@@ -529,6 +684,12 @@ export class Simulation {
       if (!st) continue;
       enc.entity(st.id, ENTITY_KIND.PLACED, 0,
         qpos(st.x + 0.5), qpos(st.y), qpos(st.z + 0.5), 0, st.hp, placedTypeIndex(st.type));
+    }
+    this.bagGrid.queryInto(p.ms.x, p.ms.z, this.nearBags);
+    for (const id of this.nearBags) {
+      const b = this.bags.get(id);
+      if (!b) continue;
+      enc.entity(b.id, ENTITY_KIND.RESOURCE, 0, qpos(b.x), qpos(b.y), qpos(b.z), 0, 0, 0);
     }
     return enc.finish();
   }

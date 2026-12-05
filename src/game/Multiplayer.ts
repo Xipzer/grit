@@ -22,6 +22,8 @@ export interface MultiplayerOptions {
 const BODY_GEO = new THREE.CapsuleGeometry(0.32, 0.8, 4, 10);
 const HEAD_GEO = new THREE.SphereGeometry(0.24, 12, 10);
 const PLACED_GEO = new THREE.BoxGeometry(1, 1, 1);
+const BAG_GEO = new THREE.BoxGeometry(0.5, 0.35, 0.4);
+const BAG_MAT = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
 
 /**
  * Browser-side multiplayer presentation: remote avatars, placed structures
@@ -33,6 +35,7 @@ export class Multiplayer {
   readonly group = new THREE.Group();
   private avatars = new Map<number, { group: THREE.Group; label: THREE.Sprite; name: string }>();
   private placed = new Map<number, THREE.Mesh>();
+  private bags = new Map<number, THREE.Mesh>();
   private names = new Map<number, string>();
   private hooks: MultiplayerHooks;
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
@@ -69,6 +72,7 @@ export class Multiplayer {
 
   private onSnapshot(snap: Snapshot): void {
     const seenPlaced = new Set<number>();
+    const seenBags = new Set<number>();
     for (const e of snap.entities) {
       if (e.kind === ENTITY_KIND.PLAYER) {
         if (e.id === this.net.playerId) continue;
@@ -76,6 +80,17 @@ export class Multiplayer {
       } else if (e.kind === ENTITY_KIND.PLACED) {
         seenPlaced.add(e.id);
         this.ensurePlaced(e.id, e.aux, e.x, e.y, e.z, e.hp);
+      } else if (e.kind === ENTITY_KIND.RESOURCE) {
+        // Loot bag dropped on death (aux 0). Press E next to it to loot.
+        seenBags.add(e.id);
+        let bag = this.bags.get(e.id);
+        if (!bag) {
+          bag = new THREE.Mesh(BAG_GEO, BAG_MAT);
+          bag.castShadow = true;
+          this.group.add(bag);
+          this.bags.set(e.id, bag);
+        }
+        bag.position.set(e.x, e.y + 0.18, e.z);
       }
     }
     // Interest management: structures outside the radius are hidden until
@@ -84,6 +99,12 @@ export class Multiplayer {
       if (!seenPlaced.has(id)) {
         this.group.remove(mesh);
         this.placed.delete(id);
+      }
+    }
+    for (const [id, mesh] of this.bags) {
+      if (!seenBags.has(id)) {
+        this.group.remove(mesh);
+        this.bags.delete(id);
       }
     }
   }
@@ -169,6 +190,9 @@ export class Multiplayer {
       }
       case 'death':
         this.hooks.toast(`${e.payload.name} was killed by ${e.payload.byName}`);
+        break;
+      case 'looted':
+        if (Number(e.payload.by) === this.net.playerId) this.hooks.toast('Looted a bag', { kind: 'good' });
         break;
       case 'chat':
         this.hooks.toast(`${e.payload.name}: ${e.payload.text}`);

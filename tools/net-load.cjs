@@ -77,6 +77,7 @@ async function main() {
       GRIT_SEED: String(SEED),
       GRIT_SPAWN_SPREAD: String(SPAWN_SPREAD),
       GRIT_STATS_MS: '0',
+      GRIT_SAVE: '',
     };
     server = spawn(process.execPath, ['server/server.mjs'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
     server.stdout.on('data', (d) => process.stderr.write('[server] ' + d));

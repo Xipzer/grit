@@ -49,6 +49,14 @@ export interface SimWorldDef {
 
 const MAX_CHUNK_CACHE = 8192;
 
+export interface SimWorldSave {
+  version: 1;
+  seed: number;
+  nextPlacedId: number;
+  placed: SimPlaced[];
+  depleted: string[];
+}
+
 export class SimWorld implements MoveWorld {
   seed: number;
   /** Authoritative finite-world definition, or null for an endless test world. */
@@ -244,6 +252,33 @@ export class SimWorld implements MoveWorld {
       return true;
     }
     return false;
+  }
+
+  /** Durable state for a server restart (world gen itself is never saved). */
+  serialize(): SimWorldSave {
+    return {
+      version: 1,
+      seed: this.seed,
+      nextPlacedId: this.nextPlacedId,
+      placed: [...this.placed.values()].map((p) => ({ ...p })),
+      depleted: [...this.depleted],
+    };
+  }
+
+  /** Restore a save; returns false (and changes nothing) on a seed mismatch. */
+  load(save: SimWorldSave): boolean {
+    if (!save || save.version !== 1 || save.seed !== this.seed) return false;
+    this.placed.clear();
+    for (const p of save.placed ?? []) {
+      if (typeof p.id !== 'number' || typeof p.type !== 'string') continue;
+      this.placed.set(p.id, { ...p });
+    }
+    this.depleted = new Set(save.depleted ?? []);
+    let next = Math.max(1000, save.nextPlacedId ?? 1000);
+    for (const k of this.placed.keys()) if (k + 1 > next) next = k + 1;
+    this.nextPlacedId = next;
+    this.placedDirty = true;
+    return true;
   }
 
   /** Wipe: new seed, no placed structures, no harvested resources. */

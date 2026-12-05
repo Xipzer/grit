@@ -35,6 +35,7 @@ function near(a, b, eps = 1e-6) {
   const { Predictor } = await import(path.join(ROOT, 'src/net/prediction.ts'));
   const { Interpolator } = await import(path.join(ROOT, 'src/net/interpolation.ts'));
   const { SpatialGrid } = await import(path.join(ROOT, 'src/net/Interest.ts'));
+  const { GameServer } = await import(path.join(ROOT, 'src/net/server/GameServer.ts'));
 
   console.log('protocol');
   {
@@ -44,6 +45,8 @@ function near(a, b, eps = 1e-6) {
     check('input axes quantized', near(back.forward, 0.7, 0.01) && near(back.strafe, -0.4, 0.01), `${back.forward},${back.strafe}`);
     check('input yaw/pitch quantized', near(back.yaw, 1.234, 1e-3) && near(back.pitch, -0.2, 1e-3));
     check('input buttons', back.buttons === (P.BUTTON.JUMP | P.BUTTON.SPRINT));
+    const withTick = P.decodeInput(rd(P.encodeInput({ ...cmd, renderTick: 987654 })));
+    check('input renderTick', withTick.renderTick === 987654);
 
     const action = { actionId: 7, type: 'place', payload: { type: 'wall', x: 12, z: -3 } };
     const ab = P.decodeAction(rd(P.encodeAction(action)));
@@ -246,6 +249,87 @@ function near(a, b, eps = 1e-6) {
     // Wipe.
     sim.wipe(777);
     check('wipe reseeds and clears', sim.world.seed === 777 && sim.world.placedCount() === 0 && sim.clans.size === 0 && p1.dead === false);
+  }
+
+  console.log('lag compensation, loot bags, persistence');
+  {
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const a = sim.addPlayer('shooter');
+    const b = sim.addPlayer('target');
+    // Target stands 10 m east at tick T, then runs 3 m north.
+    b.ms.x = a.ms.x + 10; b.ms.z = a.ms.z; b.ms.y = a.ms.y;
+    sim.step();
+    const seenTick = sim.tick;
+    b.ms.z = a.ms.z + 3;
+    sim.step();
+    sim.step();
+    a.yaw = -Math.PI / 2; // +x
+    a.pitch = Math.atan2(b.ms.y + 0.9 - (a.ms.y + 1.62), 10);
+    a.fireCooldown = 0;
+    a.renderTick = 0;
+    const hp0 = b.health;
+    sim.applyAction(a.id, { actionId: 1, type: 'shoot', payload: {} });
+    check('no rewind: shot at the old spot misses', b.health === hp0, `${hp0} -> ${b.health}`);
+    a.fireCooldown = 0;
+    a.renderTick = seenTick;
+    sim.applyAction(a.id, { actionId: 2, type: 'shoot', payload: {} });
+    check('rewound to render tick: same shot hits', b.health < hp0, `${hp0} -> ${b.health}`);
+    const hp1 = b.health;
+    a.fireCooldown = 0;
+    a.renderTick = seenTick - 50; // claims a world 2.5 s old
+    for (let i = 0; i < 6; i++) sim.step();
+    sim.applyAction(a.id, { actionId: 3, type: 'shoot', payload: {} });
+    check('rewind is clamped (no 2.5 s old hits)', b.health === hp1, `${hp1} -> ${b.health}`);
+
+    // Death drops a bag; E (harvest) next to it loots it.
+    b.inventory = { ammo_9: 30, wood: 5 };
+    b.health = 1;
+    b.ms.z = a.ms.z;
+    for (let i = 0; i < 2; i++) sim.step();
+    a.fireCooldown = 0;
+    a.renderTick = sim.tick;
+    sim.applyAction(a.id, { actionId: 4, type: 'shoot', payload: {} });
+    check('kill drops a loot bag', b.dead && sim.bags.size === 1);
+    const bag = [...sim.bags.values()][0];
+    const snapA = sim.buildSnapshot(a);
+    check('bag is in the snapshot', snapA.entities.some((e) => e.id === bag.id && e.kind === P.ENTITY_KIND.RESOURCE));
+    const ammoBefore = a.inventory.ammo_9 ?? 0;
+    a.ms.x = bag.x + 1; a.ms.z = bag.z; a.ms.y = bag.y;
+    sim.applyAction(a.id, { actionId: 5, type: 'harvest', payload: {} });
+    check('E loots the bag', sim.bags.size === 0 && (a.inventory.ammo_9 ?? 0) === ammoBefore + 30 && a.inventory.wood >= 5);
+
+    // Persistence roundtrip.
+    a.inventory.wall = 3;
+    sim.applyAction(a.id, { actionId: 6, type: 'place', payload: { type: 'wall', x: Math.floor(a.ms.x) + 2, z: Math.floor(a.ms.z) } });
+    sim.world.depleteResource('0:0:stone:2:2');
+    const saved = JSON.parse(JSON.stringify(sim.save()));
+    const sim2 = new Simulation(12345, {});
+    check('save restores structures', sim2.load(saved) && sim2.world.placedCount() === sim.world.placedCount() && sim2.world.placedCount() >= 1);
+    check('save restores depleted nodes', sim2.world.isDepleted('0:0:stone:2:2'));
+    const p2 = sim2.addPlayer('newcomer');
+    const st = [...sim2.world.allPlaced()][0];
+    p2.ms.x = st.x + 0.5; p2.ms.z = st.z + 5;
+    check('restored structures are in snapshots', sim2.buildSnapshot(p2).entities.some((e) => e.id === st.id));
+    sim2.world.addPlaced('wall', st.x + 3, st.z, p2.id);
+    check('new ids do not collide after restore', new Set([...sim2.world.allPlaced()].map((q) => q.id)).size === sim2.world.placedCount());
+    check('save for another seed is refused', !new Simulation(999, {}).load(saved));
+  }
+
+  console.log('server sessions');
+  {
+    const gs = new GameServer({ seed: 12345 });
+    const sent = [];
+    const c = gs.addClient({ send: (b) => sent.push(new Uint8Array(b)), close: () => {} });
+    gs.handleMessage(c.id, P.encodeHello('acker'));
+    gs.tick();
+    sent.length = 0;
+    // An action arriving BETWEEN ticks must still be acknowledged.
+    gs.handleMessage(c.id, P.encodeAction({ actionId: 77, type: 'chat', payload: { text: 'hi' } }));
+    gs.tick();
+    const events = sent.filter((b) => b[0] === P.OP.EVENT).map((b) => P.decodeEvent(rd(b)));
+    check('between-tick action is acked', events.some((e) => e.type === 'action' && e.payload.actionId === 77 && e.payload.ok));
+    check('between-tick chat is delivered', events.some((e) => e.type === 'chat' && e.payload.text === 'hi'));
+    check('garbage frame rejected, not thrown', gs.handleMessage(c.id, new Uint8Array([P.OP.INPUT, 1])) === false);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

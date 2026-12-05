@@ -210,7 +210,8 @@ export class GameServer {
     const t0 = performance.now();
     this.sim.step();
 
-    for (const e of this.sim.events) this.routeEvent(e);
+    const events = this.sim.drainEvents();
+    for (const e of events) this.routeEvent(e);
 
     let bytesOut = 0;
     let snapshots = 0;
@@ -241,7 +242,7 @@ export class GameServer {
       tickMs: performance.now() - t0,
       bytesOut,
       snapshots,
-      events: this.sim.events.length,
+      events: events.length,
     };
     return this.lastStats;
   }

@@ -8,7 +8,7 @@
  * Layout convention: every message starts with a u8 opcode.
  */
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const TICK_RATE = 20;
 export const TICK_MS = 1000 / TICK_RATE;
 /** Interest radius in chunks (matches the client's RENDER_DIST). */
@@ -195,6 +195,9 @@ export interface InputCmd {
   yaw: number;
   pitch: number;
   buttons: number;
+  /** Server tick the client is rendering remote entities at (lag
+   *  compensation). 0 = unknown, no rewind. */
+  renderTick?: number;
 }
 
 export function encodeInput(cmd: InputCmd): Uint8Array {
@@ -207,6 +210,7 @@ export function encodeInput(cmd: InputCmd): Uint8Array {
     .u16(qangle(cmd.yaw))
     .i16(Math.round(cmd.pitch * 10000))
     .u16(cmd.buttons)
+    .u32(cmd.renderTick ?? 0)
     .finish();
 }
 
@@ -219,6 +223,7 @@ export function decodeInput(r: ByteReader): InputCmd {
     yaw: dangle(r.u16()),
     pitch: r.i16() / 10000,
     buttons: r.u16(),
+    renderTick: r.remaining >= 4 ? r.u32() : 0,
   };
 }
 

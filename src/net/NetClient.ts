@@ -39,6 +39,9 @@ export interface NetClientOptions {
   onClose?: () => void;
 }
 
+/** Remote entities are rendered this many ticks in the past (~100 ms). */
+export const INTERP_DELAY_TICKS = 2;
+
 interface PendingAction {
   cmd: ActionCmd;
   sentAt: number;
@@ -133,6 +136,8 @@ export class NetClient {
         yaw: i.yaw,
         pitch: i.pitch,
         buttons,
+        // Lag compensation: the tick remote entities are drawn at.
+        renderTick: Math.max(0, this.serverTick - INTERP_DELAY_TICKS),
       };
       this.predictor.predict(cmd);
       this.ws!.send(toBuffer(encodeInput(cmd)));
@@ -167,7 +172,7 @@ export class NetClient {
   sampleEntity(id: number, renderTick?: number): ReturnType<Interpolator['sample']> {
     const interp = this.entities.get(id);
     if (!interp) return null;
-    const delayTicks = 2; // ~100 ms interpolation buffer
+    const delayTicks = INTERP_DELAY_TICKS;
     return interp.sample(renderTick ?? this.serverTick - delayTicks);
   }
 
