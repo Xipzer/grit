@@ -521,10 +521,22 @@ export class Game {
           dmg *= 1.0 - f * 0.6; // 1.0 at fullRange, 0.4 at range
         }
       }
-      // Headshot: a hit in the creature's head region (the top 25% of its
-      // height, measured from the body centre) deals the weapon's per-class
-      // multiplier (pistol 1.3, SMG 1.4, rifle 1.5, shotgun 1.2, sniper 2.0).
-      const headshot = !!(hit.creature && hit.y > hit.creature.y + hit.creature.height * 0.25);
+      // Headshot: a hit in the creature's head region deals the weapon's
+      // per-class multiplier (pistol 1.3, SMG 1.4, rifle 1.5, shotgun 1.2,
+      // sniper 2.0). Where the head reads depends on the body plan: for
+      // humanoids/birds it is the top of the silhouette, but for quadrupeds
+      // (and fish) the top of the box is the BACK, so the head is the front-top
+      // and the hit must be forward of centre too (review follow-up v0.33).
+      let headshot = false;
+      if (hit.creature) {
+        const c = hit.creature;
+        if (c.head === 'front') {
+          const fwd = (hit.x - c.x) * c.fwdX + (hit.z - c.z) * c.fwdZ;
+          headshot = fwd > c.radius * 0.35 && hit.y > c.y + c.height * 0.1;
+        } else if (c.head === 'top') {
+          headshot = hit.y > c.y + c.height * 0.25;
+        }
+      }
       if (headshot) dmg *= item(shot.gun).weapon?.headshot ?? 1;
       if (hit.creature) {
         if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {

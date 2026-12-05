@@ -137,6 +137,14 @@ export class Creature {
     );
   }
 
+  /** Unit facing (x, z) for the headshot front test: the creature turns to
+   *  face the player, so the head is in this direction. */
+  heading(out: { x: number; z: number }): { x: number; z: number } {
+    out.x = Math.sin(this.group.rotation.y);
+    out.z = Math.cos(this.group.rotation.y);
+    return out;
+  }
+
   /** Hit radius for the raycast ref — scales with the species' world size
    *  (height for ground, wingspan for flyers), not the GLB normalization
    *  factor, so a 1.3 m sheep is ~0.45 m wide to hit. */

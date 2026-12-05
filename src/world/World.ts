@@ -1,8 +1,12 @@
 import * as THREE from 'three';
-import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad } from './terrain';
+import {
+  CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
+  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt,
+} from './terrain';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
+import { MONUMENT_MODELS, MonumentProp, monumentLayout } from './monuments';
 import { Assets, GlbName } from './assets';
 
 /**
@@ -64,6 +68,12 @@ export interface CreatureRef {
   height: number;
   hp: number;
   maxHp: number;
+  /** Unit facing in the x/z plane: the head points this way. */
+  fwdX: number;
+  fwdZ: number;
+  /** Where the head reads for the headshot region: 'top' (humanoids/birds),
+   *  'front' (quadrupeds/fish), 'none' (slime). */
+  head: 'top' | 'front' | 'none';
 }
 
 export interface Hit {
@@ -172,8 +182,9 @@ export class World {
     const leaf = assets.leafTexture;
     this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0xd8e8a8, roughness: 0.95, emissive: 0x2a4418, emissiveIntensity: 0.4 });
 
-    // Prop geometry/materials from the GLB catalog (harvestable + decor).
-    for (const name of new Set([...Object.values(PROP_MODEL), ...DECOR_MODELS])) {
+    // Prop geometry/materials from the GLB catalog (harvestable + decor
+    // + monument structures).
+    for (const name of new Set([...Object.values(PROP_MODEL), ...DECOR_MODELS, ...MONUMENT_MODELS])) {
       const gm = assets.glb(name);
       this.propGeos.set(name, gm.geo);
       this.propMats.set(name, gm.mat);
@@ -401,6 +412,10 @@ export class World {
       for (let j = 0; j < 16; j++) {
         const wx = cx * CHUNK + i * 4 + 2;
         const wz = cz * CHUNK + j * 4 + 2;
+        // Monument plazas stay clear of vegetation and roadside loot; the
+        // monument stamps its own props at the end of this method.
+        const site = monumentSiteAt(wx, wz, seed);
+        if (site && Math.hypot(wx - site.x, wz - site.z) <= site.radius + 2) continue;
         const h = terrainHeight(wx, wz, seed);
         if (h < WATER_LEVEL + 0.5) continue;
         const biome = biomeAt(wx, wz, seed);
@@ -480,7 +495,35 @@ export class World {
         }
       }
     }
+
+    // Monuments (roadmap 1.5): stamp this chunk's share of every
+    // overlapping monument's loot containers.
+    for (const p of this.monumentPropsInChunk(cx, cz)) {
+      if (p.kind !== 'loot') continue;
+      push(p.type!, p.x, p.y, p.z, p.scale, p.rot);
+    }
     return objs;
+  }
+
+  /** Every monument prop (structure + loot) inside this chunk's bounds.
+   *  Monuments are deterministic, so each prop belongs to exactly one
+   *  chunk no matter which chunk asks. */
+  private monumentPropsInChunk(cx: number, cz: number): MonumentProp[] {
+    const seed = this.seed;
+    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    const margin = 34 + MONUMENT_BLEND + 4; // max pad radius + blend
+    const out: MonumentProp[] = [];
+    for (let mx = Math.floor((x0 - margin) / MONUMENT_CELL); mx <= Math.floor((x0 + CHUNK + margin) / MONUMENT_CELL); mx++) {
+      for (let mz = Math.floor((z0 - margin) / MONUMENT_CELL); mz <= Math.floor((z0 + CHUNK + margin) / MONUMENT_CELL); mz++) {
+        const site = monumentInCell(mx, mz, seed);
+        if (!site) continue;
+        for (const p of monumentLayout(site, seed)) {
+          if (p.x < x0 || p.x >= x0 + CHUNK || p.z < z0 || p.z >= z0 + CHUNK) continue;
+          out.push(p);
+        }
+      }
+    }
+    return out;
   }
 
   private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
@@ -583,6 +626,12 @@ export class World {
         }
       }
     }
+    // Monument structures (tents, fences, fires, benches).
+    for (const p of this.monumentPropsInChunk(cx, cz)) {
+      if (p.kind !== 'struct' || !p.model) continue;
+      push(p.model, p.x, p.y, p.z, p.scale, p.rot);
+    }
+
     const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
     for (const [model, list] of lists) if (list.length) out.push([model, list]);
     return out;

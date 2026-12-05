@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
-import { SPECIES, SPECIES_BY_ID, Spawn, spawnForChunk } from './creatures';
+import { SPECIES, SPECIES_BY_ID, Spawn, spawnForChunk, headKind } from './creatures';
 import { Creature, CreatureProto, NoiseEvent } from './Creature';
 
 /**
@@ -49,6 +49,7 @@ export class CreatureManager {
   private noiseT = 0;
   private player = { pos: new THREE.Vector3(), sprinting: false, inWater: false };
   private refV = new THREE.Vector3();
+  private fwdV = { x: 0, z: 0 };
 
   /** Master switch (test hook / future setting): off = no spawns, no
    *  simulation, no raycast refs, and any live creatures are despawned. */
@@ -218,6 +219,7 @@ export class CreatureManager {
     for (const l of this.live.values()) {
       if (l.c.state === 'dead') continue;
       l.c.bodyCenter(this.refV);
+      const fwd = l.c.heading(this.fwdV);
       this.world.creatures.set(l.c.id, {
         id: l.c.id,
         name: l.c.species.name,
@@ -228,6 +230,9 @@ export class CreatureManager {
         height: l.c.species.size,
         hp: l.c.hp,
         maxHp: l.c.hp0,
+        fwdX: fwd.x,
+        fwdZ: fwd.z,
+        head: headKind(l.c.species.id),
       });
     }
   }

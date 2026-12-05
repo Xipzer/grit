@@ -71,6 +71,22 @@ export interface Species {
 
 const TIER_WEIGHT = [40, 30, 20, 8];
 
+/** Where a species' head reads for the headshot region.
+ *  'top'   head is the top of the silhouette (humanoids, upright birds) —
+ *          a pure height test is correct.
+ *  'front' head is at the front of the body (quadrupeds, fish, whales) — the
+ *          top of the box is the BACK, so the test must also require the hit
+ *          to be forward of centre.
+ *  'none'  no head (slime) — never a headshot.
+ *  Keep in sync with SPECIES; default 'front' covers the quadruped majority. */
+const HEAD_KIND: Record<string, 'top' | 'front' | 'none'> = {
+  chick: 'top', bird: 'top', eagle: 'top', skeleton: 'top',
+  slime: 'none',
+};
+export function headKind(id: string): 'top' | 'front' | 'none' {
+  return HEAD_KIND[id] ?? 'front';
+}
+
 export const SPECIES: Species[] = [
   // ---- tier 0: passive, weak, everywhere -------------------------------
   {
