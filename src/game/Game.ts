@@ -20,7 +20,7 @@ import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
 import { Airdrop } from './Airdrop';
-import { Power } from './power';
+import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { buildSandboxDisplay } from './Sandbox';
@@ -126,6 +126,7 @@ export class Game {
   private timeOfDay: number;
   private saveKey: string;
   private saveTimer = 0;
+  private powerVisT = 0;
   private stepAcc = 0;
   private wasInWater = false;
   private eye = new THREE.Vector3();
@@ -419,6 +420,8 @@ export class Game {
     // Base upkeep (roadmap 1.2): placed structures decay, scaled by base
     // size; generators slow it, recyclers turn scrap into fragments.
     this.upkeep = new Upkeep(this.world, this.inventory, () => this.player.pos);
+    // Power grid (roadmap 1.3): a powered recycler runs on the grid.
+    this.upkeep.powerAt = (p) => this.power.fractionOf(p);
     this.upkeep.onDestroyed = (p) => this.hud.toast(`${item(p.type).name} decayed`);
     this.upkeep.onProduce = (id, n) => {
       const left = this.inventory.add(id, n);
@@ -782,8 +785,22 @@ export class Game {
       this.hud.toast('Not enough materials');
       return;
     }
-    this.inventory.add(r.id, 1);
-    this.hud.toast(`Crafted ${item(r.id).name}`);
+    // Power grid (roadmap 1.3): a powered furnace doubles smelting.
+    const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
+    this.inventory.add(r.id, smeltN);
+    this.hud.toast(`Crafted ${item(r.id).name}${smeltN > 1 ? ' ×2 (powered furnace)' : ''}`);
+  }
+
+  /** True when the nearest station of one of `types` within reach is powered. */
+  private poweredStationNear(types: string[], x: number, z: number): boolean {
+    let best: Placed | null = null;
+    let bestD = 8;
+    for (const p of this.world.placedList()) {
+      if (!types.includes(p.type)) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d <= bestD) { best = p; bestD = d; }
+    }
+    return best !== null && this.power.powered(best);
   }
 
   /** Start researching the next page of a blueprint (from the craft menu). */
@@ -995,6 +1012,11 @@ export class Game {
     // Power grid (roadmap 1.3): rebuild grids and move energy before the
     // consumers (upkeep, farm) read their powered state this tick.
     this.power.update(dt, this.world.placedList());
+    this.powerVisT += dt;
+    if (this.powerVisT >= 1) {
+      this.powerVisT = 0;
+      this.world.refreshPowerVisuals(BATTERY_CAPACITY);
+    }
     // Base decay (roadmap 1.2) runs even with a menu open, like the rest of
     // the world clock. Sandbox freezes it so inspection never erodes.
     if (!this.sandbox) this.upkeep.update(dt);
@@ -1005,7 +1027,11 @@ export class Game {
     {
       const nearWb =
         workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1;
-      const done = this.research.update(dt, nearWb, this.inventory);
+      // Power grid (roadmap 1.3): a powered workbench researches twice as fast.
+      const speed = this.poweredStationNear(
+        ['workbench1', 'workbench2', 'workbench3'], this.player.pos.x, this.player.pos.z,
+      ) ? 2 : 1;
+      const done = this.research.update(dt * speed, nearWb, this.inventory);
       if (done) {
         this.hud.toast(`Research complete: ${item(done.page).name}`, { item: done.page });
       }

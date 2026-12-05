@@ -750,6 +750,33 @@ export class World {
     return false;
   }
 
+  /** Refresh power visuals from placed state (throttle externally):
+   *  battery cells fill with charge, the generator lamp shows fuel. */
+  refreshPowerVisuals(batteryCapacity: number): void {
+    for (const child of this.placedGroup.children) {
+      const p = this.placed.get(child.userData.placedId as string);
+      if (!p) continue;
+      if (p.type === 'battery') {
+        const charge = p.extra?.charge ?? 0;
+        for (let i = 0; i < 4; i++) {
+          const cell = child.getObjectByName('cell' + i);
+          if (cell instanceof THREE.Mesh) {
+            (cell.material as THREE.MeshBasicMaterial).color.setHex(
+              charge >= (i + 1) * (batteryCapacity / 4) ? 0x6ee03a : 0x333a20,
+            );
+          }
+        }
+      } else if (p.type === 'generator') {
+        const lamp = child.getObjectByName('lamp');
+        if (lamp instanceof THREE.Mesh) {
+          (lamp.material as THREE.MeshBasicMaterial).color.setHex(
+            (p.extra?.fuel ?? 0) > 0 ? 0x40ff60 : 0x552222,
+          );
+        }
+      }
+    }
+  }
+
   private buildPlacedMesh(p: Placed): THREE.Object3D {
     const g = new THREE.Group();
     const planks = this.placedMat('planks');
