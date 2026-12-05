@@ -14,7 +14,6 @@
 
 import http from 'node:http';
 import module from 'node:module';
-import { GameServer } from '../src/net/server/GameServer.ts';
 import { attachWebSocket } from './ws.mjs';
 
 // The world lane writes extensionless relative imports (Vite resolves them,
@@ -32,6 +31,10 @@ module.registerHooks({
     }
   },
 });
+
+// Loaded AFTER the resolve hook: a static import would resolve the world
+// lane's extensionless imports before registerHooks() could rewrite them.
+const { GameServer } = await import('../src/net/server/GameServer.ts');
 
 const PORT = Number(process.env.GRIT_PORT ?? process.env.PORT ?? 8080);
 const SEED = Number(process.env.GRIT_SEED ?? 12345) | 0;
