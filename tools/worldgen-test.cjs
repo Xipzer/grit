@@ -71,14 +71,14 @@ const def = W.worldFor(g.seed);
     };
   `);
 
-  await run('main island: ~3.8 km across', `
+  await run('main island: large enough (~4.6 km parent)', `
     // Walk east from the centre until the land mask drops below 0.5.
     let edge = 0;
-    for (let d = 500; d <= 2600; d += 10) {
+    for (let d = 500; d <= 3200; d += 10) {
       if (W.landMaskAt(d, 0, def) < 0.5) { edge = d; break; }
     }
     const span = edge * 2;
-    return { ok: edge > 1400 && edge < 2400, edge, spanKm: +(span / 1000).toFixed(2) };
+    return { ok: edge > 1500 && edge < 3000, edge, spanKm: +(span / 1000).toFixed(2) };
   `);
 
   await run('coastline: natural, not circular', `
@@ -87,13 +87,60 @@ const def = W.worldFor(g.seed);
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
       let r = 0;
-      for (let d = 1200; d <= 2600; d += 10) {
+      for (let d = 1200; d <= 3200; d += 10) {
         if (W.landMaskAt(Math.cos(a) * d, Math.sin(a) * d, def) < 0.5) { r = d; break; }
       }
       radii.push(r);
     }
     const min = Math.min(...radii), max = Math.max(...radii);
     return { ok: max - min > 80, min, max, variation: max - min };
+  `);
+
+  await run('inland water: rivers and large lakes on land', `
+    let wetLand = 0, land = 0, riverMax = 0, lakeMax = 0;
+    for (let x = -2000; x <= 2000; x += 40) {
+      for (let z = -2000; z <= 2000; z += 40) {
+        if (W.landMaskAt(x, z, def) < 0.9) continue;
+        land++;
+        const r = W.riverStrength(x, z, g.seed);
+        const l = W.lakeMask(x, z, g.seed);
+        if (Math.max(r, l) > 0.5) wetLand++;
+        if (r > riverMax) riverMax = r;
+        if (l > lakeMax) lakeMax = l;
+      }
+    }
+    const frac = land ? wetLand / land : 0;
+    return { ok: riverMax > 0.9 && lakeMax > 0.9 && frac > 0.03, landSamples: land, wetFraction: +frac.toFixed(3), riverMax: +riverMax.toFixed(2), lakeMax: +lakeMax.toFixed(2) };
+  `);
+
+  await run('inland water: actually below the waterline on land', `
+    let land = 0, wet = 0, maxWetRun = 0, run = 0;
+    for (let x = -2200; x <= 2200; x += 30) {
+      for (let z = -2200; z <= 2200; z += 30) {
+        if (W.landMaskAt(x, z, def) < 0.9) { run = 0; continue; }
+        land++;
+        const h = g.world.heightAt(x, z);
+        if (h < 12) { wet++; run++; if (run > maxWetRun) maxWetRun = run; }
+        else run = 0;
+      }
+    }
+    const frac = land ? wet / land : 0;
+    return { ok: frac > 0.03 && frac < 0.3 && maxWetRun >= 8, landSamples: land, wetFraction: +frac.toFixed(3), longestRun: maxWetRun };
+  `);
+
+  await run('biomes: diverse across the island', `
+    const counts = { grass: 0, forest: 0, desert: 0, snow: 0, rock: 0 };
+    let total = 0;
+    for (let x = -2200; x <= 2200; x += 60) {
+      for (let z = -2200; z <= 2200; z += 60) {
+        if (W.landMaskAt(x, z, def) < 0.6) continue;
+        if (g.world.heightAt(x, z) < 12) continue;
+        counts[W.biomeAt(x, z, g.seed)]++;
+        total++;
+      }
+    }
+    const kinds = Object.values(counts).filter((n) => n > 0).length;
+    return { ok: kinds >= 4 && counts.grass > 0 && counts.forest > 0, kinds, total, counts };
   `);
 
   await run('extent: every island fits inside ±extent', `

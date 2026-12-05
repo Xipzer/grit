@@ -105,7 +105,7 @@ const OUT = process.argv[2] || '/tmp/grit-world-map.png';
     ctx.font = '15px sans-serif';
     ctx.fillStyle = '#9fc3dd';
     ctx.fillText(`${def.islands.length} islands · ${def.monuments.length} monuments · ±${def.extent} m`, 32, 74);
-    ctx.fillText('main island ~3.8 km across · dotted = world extent', 32, 96);
+    ctx.fillText(`parent island ~${((W.mainRadius * 2) / 1000).toFixed(1)} km across · dotted = world extent`, 32, 96);
 
     document.body.innerHTML = '';
     document.body.style.margin = '0';

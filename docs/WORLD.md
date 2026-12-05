@@ -12,9 +12,9 @@ Source of truth: `src/world/worldgen.ts`.
 ```ts
 interface WorldDef {
   seed: number;
-  extent: number;                 // half-size, metres (3500)
-  islands: IslandDef[];           // main + 2-4 satellites
-  monuments: MonumentDef[];       // one per satellite + a main starter pad
+  extent: number;                 // half-size, metres (5600)
+  islands: IslandDef[];           // main + 2-4 broken-off fragments
+  monuments: MonumentDef[];       // one per fragment + a main starter pad
   spawn: { x: number; z: number }; // preferred spawn (height from terrain)
   oceanFloor: number;             // -8
 }
@@ -24,21 +24,28 @@ interface WorldDef {
 result. `src/world/terrain.ts` imports it; nothing in `worldgen.ts` touches
 the DOM, so the multiplayer lane can run it on a server.
 
-## Islands
+## One island, broken apart
 
-- **Main island**: nominal land radius 1900 m (~3.8 km across).
-- **2-4 satellite islands**: radius 260-600 m, centred 2.45-2.9 km out.
-- Each satellite hosts one monument (`oil_rig`, `space_center` or
+The world is not a primary island with unrelated satellites. A single
+large **parent island** is generated first (nominal radius 2300 m, ~4.6 km
+across), then **2-4 bites** are taken out of it near the coast. Each bite is
+translated just offshore by `2·biteRadius + gap` (gap 400-800 m). The main
+island keeps the matching bay and each fragment carries the parent
+coastline and terrain style of the piece it broke from.
+
+- **Main island**: the parent minus every bite.
+- **2-4 fragments**: 380-680 m bite radius, sitting just off their bays.
+- Each fragment hosts one monument (`oil_rig`, `space_center` or
   `airdrop_pad`); the main island has a starter airdrop pad at half radius.
-- **World extent**: ±3500 m. Every island fits inside it. Beyond it is open
+- **World extent**: ±5600 m. Every piece fits inside it. Beyond it is open
   ocean in every direction.
 
 ### Land mask
 
-Each island's coastline is a circle of radius
+The parent coastline is a circle of radius
 
 ```
-r(angle) = radius * (1 + (fbm - 0.5) * 0.30)      // ±15%
+r(angle) = 2300 * (1 + (fbm - 0.5) * 0.30)      // ±15%
 ```
 
 where the fBm is sampled on the unit circle (so the coastline is continuous
@@ -48,9 +55,12 @@ all the way round). The mask ramps from 1 to 0 across a 160 m coastline band:
 mask = 1 - smoothstep(r - 80, r + 80, distance)
 ```
 
-The combined mask is the maximum of every island's mask. Outside the
-bounding ring the coastline noise is never evaluated, so open ocean is
-cheap.
+A bite is a disc of noisy radius (`±22%`) around its centre. The main mask
+is the parent mask multiplied by `(1 - bite)` for every fragment; a
+fragment's mask is the parent mask times its own bite mask, evaluated in
+parent space and translated to its world position. The combined mask is the
+maximum over pieces. Outside the bounding ring no coastline noise is
+evaluated, so open ocean is cheap.
 
 ### Height
 
@@ -62,11 +72,20 @@ cheap.
    rise in the central third of the main island.
 3. Clamp inland ground to just above the waterline
    (`WATER_LEVEL + 1.6`) so inland lows are never underwater.
-4. Blend to the deep ocean floor (`-8` plus gentle relief) by the land
+4. Carve **rivers and lakes** (`src/world/hydro.ts`) below the waterline:
+   rivers follow the zero contour of a low-frequency field, lakes are broad
+   basins where another field is high. The ocean plane fills the result.
+5. Blend to the deep ocean floor (`-8` plus gentle relief) by the land
    mask, biased toward land: `t = land²(3-2·land)`.
 
 The result is a natural beach where the blend crosses `WATER_LEVEL = 12`,
 then deep water. No land ever exists outside the mask.
+
+### Biomes
+
+`biomeAt` combines elevation, coarse slope and low-frequency masks into
+`grass`, `forest`, `desert`, `snow` and `rock`. The parent island is large
+enough that all five appear, and rivers/lakes add wet lowland variation.
 
 ### Spawn
 

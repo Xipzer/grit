@@ -2,6 +2,7 @@ import { fbm2, ridged2 } from './noise';
 import {
   worldFor, landMaskAt, MonumentDef, MAIN_ISLAND_RADIUS,
 } from './worldgen';
+import { wetness } from './hydro';
 
 export const CHUNK = 64; // meters per chunk
 export const SEG = 32; // segments per chunk (2 m quads)
@@ -47,6 +48,14 @@ function baseHeight(x: number, z: number, seed: number): number {
   // Inland ground stays just above the waterline; only the coastline
   // blend (below) takes it under. This keeps spawn and monuments dry.
   h = Math.max(WATER_LEVEL + 1.6, Math.min(MAX_HEIGHT, h));
+
+  // Rivers and lakes: carve the land below the waterline so the ocean
+  // plane fills them. `land` keeps the carve on the islands.
+  const wet = wetness(x, z, seed) * Math.min(1, land * 1.4);
+  if (wet > 0.001) {
+    const bed = WATER_LEVEL - 1.4 - wet * 2.2;
+    h = h * (1 - wet) + Math.min(h, bed) * wet;
+  }
 
   // Deep ocean floor with gentle relief. Outside the mask this is the
   // whole heightfield; across the coast band it blends into the land.
