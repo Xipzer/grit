@@ -68,6 +68,10 @@ export class Game {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private vmCamera: THREE.PerspectiveCamera;
+  /** Recoil punch already applied to the aim (pitch, yaw). */
+  private lastPunch = new THREE.Vector3();
+  /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
+  private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
    *  top of the world + viewmodel when a scoped weapon is at full ADS. */
   private scopeScene: THREE.Scene;
@@ -537,9 +541,11 @@ export class Game {
     this.weapon.onDryClick = () => this.audio.emptyClick();
     this.weapon.aimPitch = () => this.input.pitch;
     this.weapon.onKick = (pitch, yaw) => {
-      // Aim punch: the shot pattern moves the actual aim (Rust-style climb).
-      this.input.pitch = Math.min(1.55, this.input.pitch + pitch);
-      this.input.yaw += yaw;
+      // Aim recoil (pattern climb + recovery) moves the real aim, but it is
+      // queued and applied at the END of the frame with the punch, so a shot
+      // fired this frame leaves exactly along the camera axis the player sees.
+      this.pendingKick.x += pitch;
+      this.pendingKick.y += yaw;
     };
     this.weapon.onReloadStart = (duration) => {
       this.audio.reload();
@@ -896,10 +902,11 @@ export class Game {
     // muzzle/nock world transforms see this frame's view.
     this.player.eyePosition(this.eye);
     this.camera.position.copy(this.eye);
-    // Camera punch (presentation only): the aim lives in input yaw/pitch, so
-    // bullets never follow this offset.
-    const pu = this.character.punch.x;
-    this.camera.rotation.set(this.player.pitch + pu.x, this.player.yaw + pu.y, pu.z);
+    // The camera looks exactly along the aim (input yaw/pitch, which already
+    // carries the recoil punch, see below), so the crosshair, the ADS sight,
+    // the scope reticle and the bullets always agree. Only the punch's ROLL is
+    // presentation: a roll about the view axis never moves the centre.
+    this.camera.rotation.set(this.input.pitch, this.input.yaw, this.character.punch.x.z);
     this.camera.updateMatrixWorld(true);
 
     // ADS: zoom the FOV toward the weapon's zoom factor (75 when idle).
@@ -943,6 +950,16 @@ export class Game {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
       });
+      // Recoil punch is folded INTO the aim (review B2): the spring's
+      // per-frame change in pitch/yaw is applied to the real aim, so it kicks
+      // up and settles back while bullets, crosshair and sight stay in step.
+      {
+        const pu = this.character.punch.x;
+        this.input.pitch = Math.max(-1.55, Math.min(1.55, this.input.pitch + pu.x - this.lastPunch.x + this.pendingKick.x));
+        this.input.yaw += pu.y - this.lastPunch.y + this.pendingKick.y;
+        this.lastPunch.copy(pu);
+        this.pendingKick.set(0, 0);
+      }
       this.projectiles.update(dt);
       // Fauna: stream + simulate around the player (paused while the menu
       // is open, like everything else in the playing gate).

@@ -171,7 +171,8 @@ export class Character {
   private harvestT = 0;
   private kickPos = new Spring3(200, 19);
   private kickRot = new Spring3(200, 19);
-  /** Camera-only punch (pitch, yaw, roll), read by Game after it sets the camera. */
+  /** Recoil punch spring (pitch, yaw, roll). Game folds pitch/yaw into the
+   *  real aim each frame; roll is a camera-only tilt about the view axis. */
   readonly punch = new Spring3(260, 26);
   private cycle: { keys: TLKey[]; dur: number; t: number } | null = null;
   private prevPhase = 0;

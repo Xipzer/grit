@@ -34,7 +34,8 @@ export interface GunDef {
   kick: { back: number; up: number; roll: number; side: number };
   /** Kick spring stiffness / damping (lower = heavier, slower settle). */
   spring: { k: number; c: number };
-  /** Camera-only punch impulse (rad/s, pitch up): presentation, never moves the aim. */
+  /** Aim punch impulse (rad/s, pitch up): a spring Game folds into the real
+   *  aim, so it kicks the crosshair and bullets together and settles back. */
   punch: number;
   /** Seconds to bring the gun up out of a sprint (sprint-to-fire). */
   sprintOut: number;
