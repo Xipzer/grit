@@ -441,7 +441,10 @@ const findCreature = (opts) => {
     g.survival.stats.health = 100;
     let r = findCreature({ species: AGGRESSIVE, minRadius: 0.25, standoff: 2, maxDist: 150 });
     if (!r) {
-      r = findCreature({ minRadius: 0.25, standoff: 2, maxDist: 150 });
+      // Any creature works, but only ones with a known damage value (the
+      // fallback used to pick flyers like the eagle, which are not melee
+      // attackers and have no entry in CDMG).
+      r = findCreature({ species: new Set(Object.keys(CDMG)), minRadius: 0.25, standoff: 2, maxDist: 150 });
       if (!r) return { ok: false, detail: 'no creature with a clear line at 2 m' };
     }
     const sp = r.species;
