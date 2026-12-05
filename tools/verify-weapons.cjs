@@ -904,6 +904,31 @@ const findFlat = () => {
     return { ok, out };
   `);
 
+  // Review nice-to-have: no melee weapon's contact beat is silently clamped.
+  await run('melee: every contactTime sits inside its swing (no clamp)', `
+    const a = g.character.auditContactBeats();
+    const bad = a.filter((r) => r.clamped);
+    return { ok: a.length >= 10 && bad.length === 0, n: a.length, bad };
+  `);
+
+  // Review nice-to-have: a pump gun one shell short loads ONE shell.
+  await run('shotgun: one shell short animates one load, two short animates two', `
+    const loads = (missingOne) => {
+      arm('shotgun', ['ammo_12', 20]);
+      steps(30);
+      g.weapon.mag = missingOne ? 1 : 0;
+      let n = 0;
+      const ch = g.character; const f = ch.fire.bind(ch);
+      ch.fire = (ev) => { if (ev === 'load') n++; f(ev); };
+      g.weapon.startReload();
+      while (g.weapon.reloading) g.update(1 / 60);
+      ch.fire = f;
+      return n;
+    };
+    const one = loads(true), two = loads(false);
+    return { ok: one === 1 && two === 2, one, two };
+  `);
+
   await run('vmfade: no world mesh shares viewmodel materials', `
     arm('pistol', ['ammo_9', 10]);
     steps(5);

@@ -45,7 +45,10 @@ export interface GunDef {
   flash: number;
   /** Aim recoil pattern: vertical climb per shot (rad), horizontal wander
    *  amplitude (rad), pattern phase seed, fraction of the climb that
-   *  recovers after the trigger is released. */
+   *  recovers after the trigger is released. `recover` < 1 is INTENTIONAL
+   *  (Rust-style): a spray leaves part of its climb in the aim, so the player
+   *  has to pull down; heavier, slower guns recover more (sniper 0.85,
+   *  shotgun 0.8, pistols 0.75) than spray weapons (rifles 0.45-0.5). */
   pattern: { v: number; h: number; seed: number; recover: number };
 }
 

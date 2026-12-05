@@ -125,6 +125,18 @@ export const TIMELINES: Record<string, TLKey[]> = {
     { t: 0.8, lh: 'pump', fl: 'foregrip', gun: ZERO },
     { t: 1, gun: ZERO, lh: 'pump' },
   ],
+  // One shell short: a single feed, then back onto the pump.
+  shells1: [
+    { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip' },
+    { t: 0.12, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },
+    { t: 0.2, ev: 'shell' },
+    { t: 0.24, lh: 'pouch', fl: 'pinch' },
+    { t: 0.46, lh: 'port' },
+    { t: 0.5, ev: 'load' },
+    { t: 0.52, ev: 'jolt' },
+    { t: 0.78, lh: 'pump', fl: 'foregrip', gun: ZERO },
+    { t: 1, gun: ZERO, lh: 'pump' },
+  ],
   shellsEmpty: [
     { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip', part: 0 },
     { t: 0.08, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },

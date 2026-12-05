@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildItemMesh } from './Tools';
+import { item } from './items';
 import type { Weapon } from './Weapon';
 import { FPBody, type Side } from './fp/FPBody';
 import { BOW, DEFAULT_SWING, GUN_DEFS, TOOL_DEFS, type GunDef, type ToolDef, type ToolKey, type V3 } from './fp/defs';
@@ -118,6 +119,26 @@ function swingAtContact(s: ToolDef['swing'], contactTime: number): ToolDef['swin
   const keys = k.slice();
   keys[ci] = [t, ...k[ci].slice(1)] as ToolKey;
   return { keys, contact: ci };
+}
+
+/**
+ * Audit every melee tool's contact beat (asserted by verify-weapons): the
+ * weapon's contactTime must fall strictly inside its swing's neighbouring
+ * keys (0.02 margin), or swingAtContact would clamp it and the on-screen
+ * strike would land on a different beat than the damage.
+ */
+export function auditContactBeats(): { id: string; contactTime: number; lo: number; hi: number; clamped: boolean }[] {
+  const out = [];
+  for (const [id, def] of Object.entries(TOOL_DEFS)) {
+    const w = item(id)?.weapon;
+    if (!w || w.kind !== 'melee') continue;
+    const ct = Math.max(0.05, Math.min(0.95, w.contactTime ?? 0.5));
+    const k = def.swing.keys, ci = def.swing.contact;
+    const lo = ci > 0 ? k[ci - 1][0] + 0.02 : 0;
+    const hi = ci < k.length - 1 ? k[ci + 1][0] - 0.02 : 1;
+    out.push({ id, contactTime: ct, lo, hi, clamped: ct < lo || ct > hi });
+  }
+  return out;
 }
 
 /** Sample a swing: position + rotation of the tool grip in camera space. */
@@ -249,6 +270,11 @@ export class Character {
       this.group.add(m);
       this.casings.push({ mesh: m, v: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0 });
     }
+  }
+
+  /** Contact-beat audit for the harnesses (see auditContactBeats). */
+  auditContactBeats(): ReturnType<typeof auditContactBeats> {
+    return auditContactBeats();
   }
 
   /** Legacy alias used by the harnesses: the body root is the arms root. */
@@ -631,7 +657,11 @@ export class Character {
     if (reloading && !this.wasReloading) {
       const empty = !!w?.reloadEmpty;
       const base = g.reload;
-      this.reloadKeys = TIMELINES[empty && TIMELINES[base + 'Empty'] ? base + 'Empty' : base] ?? TIMELINES.mag;
+      // A pump gun one shell short loads one shell, not the two-shell feed.
+      const missing = w ? w.magSize() - w.mag : 2;
+      const name = empty && TIMELINES[base + 'Empty'] ? base + 'Empty'
+        : base === 'shells' && missing <= 1 ? 'shells1' : base;
+      this.reloadKeys = TIMELINES[name] ?? TIMELINES.mag;
       this.prevPhase = 0;
       this.cycle = null;
     }
@@ -678,6 +708,8 @@ export class Character {
     if (sp > 0.001) {
       // Low-ready sprint carry: muzzle dipped and canted in toward centre,
       // gun pulled in and down a little (premultiplied: camera-space axes).
+      // Sprint convention for every held item: the business end yaws IN
+      // across the chest (+yaw) and cants (+roll); tools/bow follow suit.
       pos.add(new THREE.Vector3(-0.035, -0.01, 0.06).multiplyScalar(sp));
       quat.premultiply(this.q1.setFromEuler(new THREE.Euler(0.12 * sp, 0.5 * sp, 0.55 * sp)));
     }
@@ -1009,6 +1041,11 @@ export class Character {
     const r1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(...BOW.drawn.rot));
     const quat = r0.slerp(r1, d);
     const sk = 1 - 0.6 * d;
+    if (this.sprintT > 0.001) {
+      // Same sprint convention as guns/tools: lowered, yawed in (+), canted.
+      pos.add(new THREE.Vector3(0.02, -0.06, 0.04).multiplyScalar(this.sprintT));
+      quat.premultiply(this.q1.setFromEuler(new THREE.Euler(-0.2 * this.sprintT, 0.2 * this.sprintT, 0.15 * this.sprintT)));
+    }
     pos.addScaledVector(swayPos, sk);
     quat.premultiply(this.q1.setFromEuler(new THREE.Euler(swayRot.x * sk, swayRot.y * sk, swayRot.z * sk)));
     const kr = this.kickRot.x;
