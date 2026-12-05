@@ -6,6 +6,7 @@ import { Survival } from './Survival';
 import { ITEMS, item, ToastOpts } from './items';
 import { Weapon } from './Weapon';
 import { bookForItem } from './blueprints';
+import { Farm } from './farm';
 import {
   repairCost, repairAmount, FUEL_PER_WOOD,
   GENERATOR_FUEL_MAX, RECYCLER_FUEL_MAX,
@@ -32,8 +33,8 @@ const DROPS: Partial<Record<ObjType, [string, number, number][]>> = {
   boulder: [['stone', 4, 7]],
   metal: [['metal_ore', 1, 2]],
   sulfur: [['sulfur_ore', 1, 2]],
-  hemp: [['cloth', 1, 2]],
-  bush: [['food', 1, 1]],
+  hemp: [['cloth', 1, 2], ['hemp_seed', 1, 1]],
+  bush: [['food', 1, 1], ['wheat_seed', 1, 1]],
 };
 
 /** Loot tables: [weight, item, min, max]. `fragment` (roadmap 1.1) is the
@@ -177,6 +178,8 @@ export class Interact {
 
   /** The player's weapon (assigned by Game after construction). */
   weapon: Weapon | null = null;
+  /** Livestock & farming (assigned by Game after construction). */
+  farm: Farm | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -224,6 +227,20 @@ export class Interact {
     }
     if (h.kind === 'placed' && h.placed) {
       const p = h.placed;
+      if (p.type === 'crop_plot') {
+        const grow = p.extra?.grow ?? 0;
+        return {
+          name: item(p.type).name, hp: 0, maxHp: 0,
+          hint: !p.extra?.seed ? 'Press E to plant' : grow >= 1 ? 'Press E to harvest' : `Growing ${Math.floor(grow * 100)}%`,
+        };
+      }
+      if (p.type === 'cow_pen' || p.type === 'sheep_pen') {
+        const stored = Math.floor(p.extra?.produce ?? 0);
+        return {
+          name: item(p.type).name, hp: 0, maxHp: 0,
+          hint: stored > 0 ? 'Press E to collect' : `Press E to feed (${Math.ceil(p.extra?.fed ?? 0)}s)`,
+        };
+      }
       const max = PLACED_HP[p.type] ?? 0;
       if (max > 0) {
         const hp = p.extra?.hp ?? max;
@@ -465,7 +482,13 @@ export class Interact {
       x: cell.x,
       y: cell.y,
       z: cell.z,
-      extra: def.placeable === 'campfire' ? { lit: 1 } : undefined,
+      extra: def.placeable === 'campfire'
+        ? { lit: 1 }
+        : def.placeable === 'crop_plot'
+          ? { grow: 0 }
+          : def.placeable === 'cow_pen' || def.placeable === 'sheep_pen'
+            ? { animals: 1, fed: 0, produce: 0, breed: 0 }
+            : undefined,
     });
     if (this.onPlace) this.onPlace(cell.x + 0.5, cell.y + 0.15, cell.z + 0.5, 'dust');
     this.toast(`${def.name} placed`);
@@ -567,6 +590,8 @@ export class Interact {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
       return;
     }
+    // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
+    if (h?.kind === 'placed' && h.placed && this.farm?.use(h.placed)) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
@@ -625,6 +650,12 @@ export class Interact {
       if (this.survival.eat(60, 10)) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+      }
+    } else if (sel === 'milk') {
+      if (this.survival.eat(10, 5)) {
+        this.survival.drink(25);
+        this.inventory.remove('milk', 1);
+        this.toast('Drank milk (+25 thirst, +10 hunger, +5 HP)', { item: 'milk' });
       }
     }
   }

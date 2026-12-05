@@ -20,6 +20,10 @@ export const RECIPES: Recipe[] = [
   { id: 'torch', level: 0, cost: { wood: 25, cloth: 5 } },
   { id: 'sleeping_bag', level: 0, cost: { cloth: 30 } },
   { id: 'sapling', level: 0, cost: { wood: 10, cloth: 1 } },
+  // ---- livestock & farming (roadmap 1.4) ----
+  { id: 'crop_plot', level: 0, cost: { wood: 50, stone: 20 } },
+  { id: 'cow_pen', level: 1, cost: { wood: 300, cloth: 30 } },
+  { id: 'sheep_pen', level: 1, cost: { wood: 300, cloth: 30 } },
   { id: 'foundation', level: 0, cost: { wood: 100 } },
   { id: 'wall', level: 0, cost: { wood: 100 } },
   { id: 'roof', level: 0, cost: { wood: 100 } },

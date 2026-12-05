@@ -21,6 +21,7 @@ import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
 import { Airdrop } from './Airdrop';
 import { Upkeep } from './upkeep';
+import { Farm } from './farm';
 import { buildSandboxDisplay } from './Sandbox';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
@@ -110,6 +111,8 @@ export class Game {
   readonly airdrop: Airdrop;
   /** Base upkeep & decay (roadmap 1.2). */
   readonly upkeep: Upkeep;
+  /** Livestock & farming (roadmap 1.4). */
+  readonly farm: Farm;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -419,6 +422,15 @@ export class Game {
       }
     };
 
+    // Livestock & farming (roadmap 1.4): crops grow, pens produce while
+    // fed. State lives in Placed.extra, so farms save with the base.
+    this.farm = new Farm(this.world, this.inventory);
+    this.farm.onProduce = (id, n) => {
+      this.hud.pickup(id, n);
+      this.audio.pickup();
+    };
+    this.farm.onMessage = (text) => this.hud.toast(text);
+
     // First-person held prototypes (realistic GLBs from the catalog):
     // firearms + melee weapons share the grip-origin convention.
     const held: Record<string, THREE.Object3D> = {};
@@ -586,6 +598,7 @@ export class Game {
     // asynchronously; they appear as each GLB finishes).
     this.creatures = new CreatureManager(this.scene, this.world, this.seed);
     this.interact.weapon = this.weapon;
+    this.interact.farm = this.farm;
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
       if (this.creatures.damage(id, dmg, x, y, z)) {
         this.particles.burst(x, y, z, 'blood');
@@ -801,6 +814,9 @@ export class Game {
       ['door', 10], ['sapling', 20], ['sleeping_bag', 1],
       // base upkeep (roadmap 1.2)
       ['generator', 3], ['recycler', 3],
+      // livestock & farming (roadmap 1.4)
+      ['crop_plot', 10], ['cow_pen', 3], ['sheep_pen', 3],
+      ['wheat_seed', 50], ['hemp_seed', 50], ['wheat', 100], ['milk', 20], ['wool', 50],
       // consumable
       ['food', 10],
       // blueprint research (roadmap 1.1): pages + fragments; books are
@@ -968,6 +984,7 @@ export class Game {
     // Base decay (roadmap 1.2) runs even with a menu open, like the rest of
     // the world clock. Sandbox freezes it so inspection never erodes.
     if (!this.sandbox) this.upkeep.update(dt);
+    this.farm.update(dt);
 
     // Blueprint research (roadmap 1.1): progresses while the player stands
     // at a workbench; pauses (no refund) when they walk away or open a menu.

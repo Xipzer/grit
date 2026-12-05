@@ -73,6 +73,11 @@ fragments while fuelled; `tools/verify-upkeep.cjs`.
   harvested repeatedly — sustainable resource loops replace one-off loot.
 - **Why:** a sustainable mid-game economy, and a reason to defend a base.
 
+**Status (v0.59, done):** crop plots plant wheat/hemp seeds, grow on the
+world clock and regrow after each harvest; cow/sheep pens produce
+milk/wool while fed and breed up to 4 animals; milk restores thirst,
+hunger and health; `tools/verify-farming.cjs`.
+
 ### 1.5 Monuments with guaranteed loot
 - Procedural **monuments** (airdrop pads, oil rigs, space centers) placed
   by the existing road/monument noise mask, each with a **guaranteed loot

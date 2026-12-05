@@ -117,6 +117,13 @@ export const ITEMS: Record<string, ItemDef> = {
   egg: I({ id: 'egg', name: 'Egg', icon: '🥚', max: 20, kind: 'resource', rarity: 'uncommon', desc: 'From chicks and birds.' }),
   dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare. The key to the fauna layer.' }),
 
+  // ---- livestock & farming (roadmap 1.4) ----
+  milk: I({ id: 'milk', name: 'Milk', icon: '🥛', max: 20, kind: 'consumable', rarity: 'uncommon', desc: 'From cows. Drink (E): +25 thirst, +10 hunger, +5 health.' }),
+  wool: I({ id: 'wool', name: 'Wool', icon: '🧶', max: 50, kind: 'resource', rarity: 'common', desc: 'From sheep. Cloth and bedding.' }),
+  wheat: I({ id: 'wheat', name: 'Wheat', icon: '🌾', max: 100, kind: 'resource', rarity: 'common', desc: 'Harvested from crop plots. Feed livestock.' }),
+  wheat_seed: I({ id: 'wheat_seed', name: 'Wheat Seed', icon: '🌱', max: 50, kind: 'resource', rarity: 'common', desc: 'Plant in a crop plot.' }),
+  hemp_seed: I({ id: 'hemp_seed', name: 'Hemp Seed', icon: '🌿', max: 50, kind: 'resource', rarity: 'common', desc: 'Plant in a crop plot for cloth.' }),
+
   // ---- blueprint research (roadmap 1.1: fragment -> page -> book) ----
   fragment: I({ id: 'fragment', name: 'Blueprint Fragment', icon: '🧩', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Research material. Loot and creatures. Feeds blueprint pages.' }),
   page_1: I({ id: 'page_1', name: 'Tier 1 Page', icon: '📄', max: 3, kind: 'blueprint', rarity: 'uncommon', desc: 'Blueprint page. Research at a workbench or find in loot. 2 pages make the Tier 1 book.' }),
@@ -266,6 +273,9 @@ export const ITEMS: Record<string, ItemDef> = {
   roof: I({ id: 'roof', name: 'Wood Roof', icon: '📐', max: 50, kind: 'building', rarity: 'common', placeable: 'roof', desc: '100 wood. Base building.' }),
   door: I({ id: 'door', name: 'Wood Door', icon: '🚪', max: 10, kind: 'building', rarity: 'common', placeable: 'door', desc: '300 wood. Base building.' }),
   sapling: I({ id: 'sapling', name: 'Sapling', icon: '🌱', max: 20, kind: 'building', rarity: 'common', placeable: 'sapling', desc: '10 wood + 1 cloth. Grows into a tree in 3 min.' }),
+  crop_plot: I({ id: 'crop_plot', name: 'Crop Plot', icon: '🪴', max: 10, kind: 'building', rarity: 'common', placeable: 'crop_plot', desc: '50 wood + 20 stone. Plant seeds, harvest repeatedly.' }),
+  cow_pen: I({ id: 'cow_pen', name: 'Cow Pen', icon: '🐄', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'cow_pen', desc: '300 wood + 30 cloth. Feed for milk; breeds.' }),
+  sheep_pen: I({ id: 'sheep_pen', name: 'Sheep Pen', icon: '🐑', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'sheep_pen', desc: '300 wood + 30 cloth. Feed for wool; breeds.' }),
   torch: I({ id: 'torch', name: 'Torch', icon: '🕯️', max: 10, kind: 'tool', rarity: 'common', desc: '25 wood + 5 cloth. Light in the dark.' }),
   sleeping_bag: I({ id: 'sleeping_bag', name: 'Sleeping Bag', icon: '🛏️', max: 1, kind: 'building', rarity: 'rare', desc: '30 cloth. (Skip to next morning — coming soon.)' }),
 };

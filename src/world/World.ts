@@ -65,6 +65,8 @@ export interface Placed {
     animals?: number;
     fed?: number;
     produce?: number;
+    /** Livestock pen: seconds toward the next birth. */
+    breed?: number;
   };
 }
 
@@ -843,6 +845,41 @@ export class World {
         g.add(top);
         break;
       }
+      case 'crop_plot': {
+        // Tilled soil with a small crop whose size follows growth.
+        box(1, 0.12, 1, this.placedMat('dirt'), 0.06);
+        const grow = p.extra?.grow ?? 0;
+        const cropMat = new THREE.MeshStandardMaterial({ color: 0x6fae3a, roughness: 0.95 });
+        const rows = 3;
+        for (let i = 0; i < rows; i++) {
+          const h = 0.12 + grow * 0.5;
+          const stalk = new THREE.Mesh(new THREE.ConeGeometry(0.05, h, 5), cropMat);
+          stalk.position.set(-0.26 + i * 0.26, 0.12 + h / 2, 0);
+          g.add(stalk);
+        }
+        break;
+      }
+      case 'cow_pen':
+      case 'sheep_pen': {
+        const fence = this.terrainAssets!.glb('fence');
+        for (let i = 0; i < 4; i++) {
+          const f = new THREE.Mesh(fence.geo, fence.mat);
+          f.scale.setScalar(0.28);
+          const a = (i / 4) * Math.PI * 2;
+          f.position.set(Math.cos(a) * 0.36, 0, Math.sin(a) * 0.36);
+          f.rotation.y = a + Math.PI / 2;
+          g.add(f);
+        }
+        const trough = box(0.5, 0.16, 0.18, planks, 0.08);
+        trough.position.z = -0.3;
+        const post = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12, 0.5, 0.12),
+          new THREE.MeshStandardMaterial({ color: p.type === 'cow_pen' ? 0xd8c8b0 : 0xf0f0e8 }),
+        );
+        post.position.set(0.3, 0.25, 0.3);
+        g.add(post);
+        break;
+      }
     }
 
     g.position.set(x, p.y, z);
@@ -1109,6 +1146,11 @@ export class World {
         return 1.0;
       case 'generator':
         return 0.8;
+      case 'crop_plot':
+        return 0.3;
+      case 'cow_pen':
+      case 'sheep_pen':
+        return 1.0;
       case 'sapling':
         return 0.7;
       default:

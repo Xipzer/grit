@@ -9,6 +9,7 @@ import { SPECIES } from './game/creatures';
 import { monumentInCell, monumentSiteAt, monumentTier, MONUMENT_CELL } from './world/terrain';
 import { monumentLayout } from './world/monuments';
 import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
+import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -77,6 +78,10 @@ function build(assets: Assets): void {
   // Base upkeep (roadmap 1.2) for headless verification.
   (window as unknown as Record<string, unknown>).__upkeep = {
     decayScale, decayPerSecond, repairCost, repairAmount,
+  };
+  // Livestock & farming (roadmap 1.4) for headless verification.
+  (window as unknown as Record<string, unknown>).__farm = {
+    crops: CROPS, pens: PENS, cropGrowth, penCap: PEN_CAP, maxFeed: MAX_FEED,
   };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
