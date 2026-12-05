@@ -127,6 +127,7 @@ export class Game {
   private saveKey: string;
   private saveTimer = 0;
   private powerVisT = 0;
+  private cableVersion = -1;
   private stepAcc = 0;
   private wasInWater = false;
   private eye = new THREE.Vector3();
@@ -1012,6 +1013,10 @@ export class Game {
     // Power grid (roadmap 1.3): rebuild grids and move energy before the
     // consumers (upkeep, farm) read their powered state this tick.
     this.power.update(dt, this.world.placedList());
+    if (this.power.version !== this.cableVersion) {
+      this.cableVersion = this.power.version;
+      this.world.setPowerCables(this.power.links);
+    }
     this.powerVisT += dt;
     if (this.powerVisT >= 1) {
       this.powerVisT = 0;

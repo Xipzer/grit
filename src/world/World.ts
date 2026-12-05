@@ -171,6 +171,9 @@ export class World {
   private chunks = new Map<string, Chunk>();
   private placed = new Map<string, Placed>();
   private placedGroup = new THREE.Group();
+  /** Visible power cables (roadmap 1.3), rebuilt when links change. */
+  private cableGroup = new THREE.Group();
+  private cableMat = new THREE.LineBasicMaterial({ color: 0x9a6a2a });
   private extraObjects: WorldObject[] = [];
   private extraGroup = new THREE.Group();
 
@@ -210,6 +213,7 @@ export class World {
       this.propMats.set(name, gm.mat);
     }
 
+    this.placedGroup.add(this.cableGroup);
     scene.add(this.placedGroup);
     scene.add(this.extraGroup);
   }
@@ -748,6 +752,30 @@ export class World {
     }
     p.extra = { ...p.extra, hp };
     return false;
+  }
+
+  /** Rebuild the visible power cables: a sagging line per wire link,
+   *  from node top to node top. Cheap to call on every link change. */
+  setPowerCables(links: [string, string][]): void {
+    for (const child of [...this.cableGroup.children]) {
+      this.cableGroup.remove(child);
+      if (child instanceof THREE.Line) child.geometry.dispose();
+    }
+    for (const [a, b] of links) {
+      const pa = this.placed.get(a), pb = this.placed.get(b);
+      if (!pa || !pb) continue;
+      const pts: THREE.Vector3[] = [];
+      const N = 12;
+      for (let i = 0; i <= N; i++) {
+        const t = i / N;
+        pts.push(new THREE.Vector3(
+          pa.x + 0.5 + (pb.x - pa.x) * t,
+          pa.y + 1.0 + (pb.y - pa.y) * t - Math.sin(t * Math.PI) * 0.45,
+          pa.z + 0.5 + (pb.z - pa.z) * t,
+        ));
+      }
+      this.cableGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), this.cableMat));
+    }
   }
 
   /** Refresh power visuals from placed state (throttle externally):

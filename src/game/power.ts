@@ -56,6 +56,8 @@ export class Power {
   pending: string | null = null;
   /** placed id -> grid representative (filled by update). */
   private nodeGrid = new Map<string, string>();
+  /** Bumped whenever the link set changes (drives the cable visuals). */
+  version = 0;
 
   linked(a: string, b: string): boolean {
     return this.links.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
@@ -65,6 +67,7 @@ export class Power {
   link(a: string, b: string): boolean {
     if (a === b || this.linked(a, b)) return false;
     this.links.push([a, b]);
+    this.version++;
     return true;
   }
 
@@ -72,12 +75,15 @@ export class Power {
     const i = this.links.findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a));
     if (i < 0) return false;
     this.links.splice(i, 1);
+    this.version++;
     return true;
   }
 
   /** Drop links whose endpoints no longer exist. */
   prune(existing: Set<string>): void {
+    const before = this.links.length;
     this.links = this.links.filter(([a, b]) => existing.has(a) && existing.has(b));
+    if (this.links.length !== before) this.version++;
   }
 
   /**
@@ -194,5 +200,6 @@ export class Power {
   load(data: { links?: [string, string][] } | undefined): void {
     this.links = (data?.links ?? []).map(([a, b]) => [a, b]);
     this.pending = null;
+    this.version++;
   }
 }
