@@ -365,6 +365,7 @@ const RELOAD_ARC: Record<string, ReloadKey[]> = {
     { t: 0.2, px: -0.05, py: -0.03, rx: -0.08, rz: 0.28 },
     { t: 0.45, px: -0.07, py: -0.05, rx: -0.14, rz: 0.38 }, // bolt back
     { t: 0.65, px: -0.05, py: -0.025, rx: -0.08, rz: 0.22 }, // bolt forward
+    { t: 0.72, px: -0.065, py: -0.055, rx: -0.13, rz: 0.32 }, // mag in (0.72 ammo transfer)
     { t: 0.88, px: -0.01, py: -0.005, rx: -0.01, rz: 0.03 },
     { t: 1.0 },
   ],
