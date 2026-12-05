@@ -6,6 +6,8 @@ import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE } from './game/Interact';
 import { SPECIES } from './game/creatures';
+import { monumentInCell, monumentSiteAt, monumentTier, MONUMENT_CELL } from './world/terrain';
+import { monumentLayout } from './world/monuments';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -66,6 +68,10 @@ function build(assets: Assets): void {
   // Loot + creature drop tables (roadmap 1.1 verification).
   (window as unknown as Record<string, unknown>).__lootTables = { LOOT, RARE };
   (window as unknown as Record<string, unknown>).__species = SPECIES;
+  // Monuments (roadmap 1.5) for headless verification.
+  (window as unknown as Record<string, unknown>).__monuments = {
+    cell: MONUMENT_CELL, inCell: monumentInCell, at: monumentSiteAt, tier: monumentTier, layout: monumentLayout,
+  };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
   const grid = overlay.querySelector('.controls-grid');
