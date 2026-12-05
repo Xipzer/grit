@@ -1,0 +1,333 @@
+{
+ "pistol": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/Pistol_1.fbx",
+  "len": 0.19,
+  "origin": [
+   0.035,
+   0.05
+  ],
+  "sockets": {
+   "muzzle": [
+    0.19,
+    0.1
+   ],
+   "sight": [
+    0.03,
+    0.12
+   ],
+   "eject": [
+    0.11,
+    0.115
+   ]
+  },
+  "parts": {
+   "slide": [
+    [
+     0.0953,
+     0.1014
+    ],
+    [
+     0.1707,
+     0.1032
+    ],
+    [
+     0.0244,
+     0.1174
+    ],
+    [
+     0.1709,
+     0.1183
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "luger": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/Pistol_5.fbx",
+  "len": 0.21,
+  "origin": [
+   0.04,
+   0.06
+  ],
+  "sockets": {
+   "muzzle": [
+    0.21,
+    0.116
+   ],
+   "sight": [
+    0.03,
+    0.135
+   ],
+   "eject": [
+    0.12,
+    0.13
+   ]
+  },
+  "parts": {
+   "slide": [
+    [
+     0.1032,
+     0.1164
+    ],
+    [
+     0.1887,
+     0.1183
+    ],
+    [
+     0.0269,
+     0.1341
+    ],
+    [
+     0.1889,
+     0.1351
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "rifle": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/AssaultRifle2_1.fbx",
+  "len": 0.84,
+  "origin": [
+   0.25,
+   0.125
+  ],
+  "sockets": {
+   "muzzle": [
+    0.84,
+    0.22
+   ],
+   "sight": [
+    0.28,
+    0.27
+   ],
+   "grip_l": [
+    0.55,
+    0.195
+   ],
+   "eject": [
+    0.34,
+    0.2
+   ]
+  },
+  "parts": {
+   "mag": [
+    [
+     0.4033,
+     0.0879
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "m16": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/AssaultRifle2_2.fbx",
+  "len": 0.95,
+  "origin": [
+   0.3,
+   0.15
+  ],
+  "sockets": {
+   "muzzle": [
+    0.95,
+    0.267
+   ],
+   "sight": [
+    0.34,
+    0.33
+   ],
+   "grip_l": [
+    0.62,
+    0.228
+   ],
+   "eject": [
+    0.4,
+    0.24
+   ]
+  },
+  "parts": {
+   "mag": [
+    [
+     0.4885,
+     0.1064
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "ak47": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/AssaultRifle_2.fbx",
+  "len": 0.88,
+  "origin": [
+   0.285,
+   0.13
+  ],
+  "sockets": {
+   "muzzle": [
+    0.88,
+    0.22
+   ],
+   "sight": [
+    0.48,
+    0.245
+   ],
+   "grip_l": [
+    0.58,
+    0.185
+   ],
+   "eject": [
+    0.4,
+    0.2
+   ]
+  },
+  "parts": {
+   "mag": [
+    [
+     0.4498,
+     0.0938
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "suomi": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/SubmachineGun_2.fbx",
+  "len": 0.68,
+  "origin": [
+   0.33,
+   0.12
+  ],
+  "sockets": {
+   "muzzle": [
+    0.68,
+    0.24
+   ],
+   "sight": [
+    0.28,
+    0.3
+   ],
+   "grip_l": [
+    0.53,
+    0.19
+   ],
+   "eject": [
+    0.42,
+    0.24
+   ]
+  },
+  "parts": {
+   "mag": [
+    [
+     0.4441,
+     0.0878
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "uzi": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/SubmachineGun_1.fbx",
+  "len": 0.36,
+  "origin": [
+   0.075,
+   0.1
+  ],
+  "sockets": {
+   "muzzle": [
+    0.36,
+    0.178
+   ],
+   "sight": [
+    0.034,
+    0.222
+   ],
+   "grip_l": [
+    0.25,
+    0.14
+   ],
+   "eject": [
+    0.17,
+    0.2
+   ]
+  },
+  "parts": {
+   "mag": [
+    [
+     0.1823,
+     0.0696
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "shotgun": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/Shotgun_1.fbx",
+  "len": 1.04,
+  "origin": [
+   0.33,
+   0.085
+  ],
+  "sockets": {
+   "muzzle": [
+    1.04,
+    0.155
+   ],
+   "sight": [
+    0.4,
+    0.178
+   ],
+   "grip_l": [
+    0.73,
+    0.11
+   ],
+   "eject": [
+    0.44,
+    0.14
+   ]
+  },
+  "parts": {
+   "pump": [
+    [
+     0.7273,
+     0.1115
+    ]
+   ]
+  },
+  "xs": 1.6
+ },
+ "sniper": {
+  "src": "staging/guns/ugp/Ultimate Gun Pack - July 2019/FBX/SniperRifle_1.fbx",
+  "len": 1.15,
+  "origin": [
+   0.33,
+   0.1
+  ],
+  "sockets": {
+   "muzzle": [
+    1.15,
+    0.167
+   ],
+   "sight": [
+    0.32,
+    0.204
+   ],
+   "grip_l": [
+    0.68,
+    0.11
+   ],
+   "eject": [
+    0.4,
+    0.17
+   ]
+  },
+  "parts": {
+   "bolt": [
+    [
+     0.3646,
+     0.1619
+    ]
+   ]
+  },
+  "xs": 1.6
+ }
+}

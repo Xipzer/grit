@@ -71,7 +71,7 @@ const aimAt = (x, y, z) => {
     window.cancelAnimationFrame = () => {};
   });
 
-  await page.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page.goto('http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!window.__game', { timeout: 60000, polling: 100 });
 
   const results = [];

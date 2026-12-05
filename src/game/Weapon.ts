@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { item, ItemDef, WeaponStats } from './items';
+import { GUN_DEFS } from './fp/defs';
 
 /** One projectile leaving a weapon (a shotgun fires several at once). */
 export interface Shot {
@@ -71,8 +72,6 @@ export class Weapon {
   private reloadDone = false;
   /** Sprint-to-fire stagger remaining (s); blocks the next shot. */
   private staggerT = 0;
-  /** Was the player sprinting last frame (edge detection for the stagger). */
-  private wasSprinting = false;
   /** Semi-auto trigger edge held back by the sprint stagger (fires when it ends). */
   private pendingEdge = false;
 
@@ -197,12 +196,14 @@ export class Weapon {
     if (this.recoil < 0.001) this.recoil = 0;
     this.sinceShot += dt;
     this.bloom = Math.max(0, this.bloom - dt * 2.2);
-    // Sprint-to-fire: starting a sprint staggers the next shot (0.12 s);
-    // shots while sprinting carry extra spread (read in fire/releaseBow).
+    // Sprint-to-fire: while sprinting the gun is down (sprint pose); when the
+    // sprint ends (the trigger / ADS cancels it, see Game) the weapon needs
+    // its class sprint-out time before the first shot. A trigger pull in that
+    // window is buffered, not lost.
     const sprinting = !!(f.sprinting && f.moving);
-    if (sprinting && !this.wasSprinting) this.staggerT = 0.12;
-    this.wasSprinting = sprinting;
-    this.staggerT = Math.max(0, this.staggerT - dt);
+    const out = GUN_DEFS[this.id]?.sprintOut ?? 0.15;
+    if (sprinting) this.staggerT = out;
+    else this.staggerT = Math.max(0, this.staggerT - dt);
     // Reload cancels ADS (viewmodel-research S9): the scope overlay and the
     // FOV zoom both key off `ads`, so dropping it here fades the lens out and
     // un-zooms the camera while RELOAD_ARC swings the root. If the player is

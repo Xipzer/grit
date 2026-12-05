@@ -10,7 +10,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = 'http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12';
 const OUT = '/tmp/opencode/grit-icons-ui';
 
 (async () => {

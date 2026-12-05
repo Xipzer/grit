@@ -24,7 +24,7 @@ const LONG = new Set(['rifle', 'sniper', 'shotgun']);
     window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
     window.cancelAnimationFrame = () => {};
   });
-  await page.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page.goto('http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
 
   let failed = 0;

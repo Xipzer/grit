@@ -10,7 +10,7 @@ const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modu
 const fs = require('fs');
 const path = require('path');
 
-const BASE = 'http://localhost:4173/?menu=0&fresh=1&seed=123';
+const BASE = 'http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123';
 const OUT = process.argv[2] || '/tmp/opencode/grit-atmo';
 
 const H = `

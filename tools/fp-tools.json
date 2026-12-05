@@ -1,0 +1,298 @@
+{
+ "hatchet": {
+  "src": "staging/survival/Survival Pack - Sept 2020/FBX/Axe_Small.fbx",
+  "len": 0.42,
+  "rot": [
+   -90,
+   90,
+   0
+  ],
+  "origin": [
+   0.07,
+   0.0263
+  ],
+  "sockets": {
+   "tip": [
+    0.4,
+    0.12
+   ]
+  },
+  "parts": {
+   "head": [
+    [
+     0.33,
+     0.5,
+     -1,
+     1
+    ]
+   ]
+  }
+ },
+ "fireaxe": {
+  "src": "staging/survival/Survival Pack - Sept 2020/FBX/Axe.fbx",
+  "len": 0.78,
+  "rot": [
+   -90,
+   90,
+   0
+  ],
+  "origin": [
+   0.09,
+   0.1038
+  ],
+  "sockets": {
+   "tip": [
+    0.74,
+    0.25
+   ],
+   "grip_l": [
+    0.3,
+    0.1038
+   ]
+  },
+  "parts": {}
+ },
+ "knife": {
+  "src": "staging/survival/Survival Pack - Sept 2020/FBX/Knife.fbx",
+  "len": 0.29,
+  "rot": [
+   -90,
+   -90,
+   0
+  ],
+  "origin": [
+   0.045,
+   0.018
+  ],
+  "sockets": {
+   "tip": [
+    0.29,
+    0.03
+   ]
+  },
+  "parts": {}
+ },
+ "torch": {
+  "src": "staging/survival/Survival Pack - Sept 2020/FBX/WoodenTorch_Fire.fbx",
+  "len": 0.55,
+  "rot": [
+   -90,
+   0,
+   0
+  ],
+  "origin": [
+   0.1,
+   0.0394
+  ],
+  "sockets": {
+   "tip": [
+    0.5,
+    0.04
+   ]
+  },
+  "parts": {}
+ },
+ "pickaxe": {
+  "src": "staging/melee/ct_pickaxe.glb",
+  "len": 0.78,
+  "rot": [
+   0,
+   90,
+   0
+  ],
+  "origin": [
+   0.08,
+   0.254
+  ],
+  "sockets": {
+   "tip": [
+    0.76,
+    0.5
+   ]
+  },
+  "parts": {
+   "head": [
+    [
+     0.68,
+     0.9,
+     -1,
+     1
+    ]
+   ]
+  }
+ },
+ "machete": {
+  "src": "staging/melee/ct_machete.glb",
+  "len": 0.58,
+  "rot": [
+   0,
+   -90,
+   0
+  ],
+  "origin": [
+   0.05,
+   0.0207
+  ],
+  "sockets": {
+   "tip": [
+    0.57,
+    0.03
+   ]
+  },
+  "parts": {}
+ },
+ "katana": {
+  "src": "staging/melee/qm_katana.glb",
+  "len": 1.0,
+  "rot": [
+   0,
+   90,
+   180
+  ],
+  "origin": [
+   0.2,
+   0.125
+  ],
+  "sockets": {
+   "tip": [
+    0.99,
+    0.08
+   ],
+   "grip_l": [
+    0.08,
+    0.125
+   ]
+  },
+  "parts": {}
+ },
+ "sledge": {
+  "src": "staging/melee/ct_sledge.glb",
+  "len": 0.86,
+  "rot": [
+   0,
+   90,
+   0
+  ],
+  "origin": [
+   0.1,
+   0.09
+  ],
+  "sockets": {
+   "tip": [
+    0.84,
+    0.09
+   ],
+   "grip_l": [
+    0.42,
+    0.09
+   ]
+  },
+  "parts": {}
+ },
+ "battleaxe": {
+  "src": "staging/melee/qm_doubleaxe.glb",
+  "len": 0.85,
+  "rot": [
+   -90,
+   90,
+   0
+  ],
+  "origin": [
+   0.1,
+   0.2322
+  ],
+  "sockets": {
+   "tip": [
+    0.8,
+    0.42
+   ],
+   "grip_l": [
+    0.4,
+    0.2322
+   ]
+  },
+  "parts": {}
+ },
+ "spear": {
+  "src": "staging/melee/qm_spear.glb",
+  "len": 1.7,
+  "rot": [
+   -90,
+   0,
+   0
+  ],
+  "origin": [
+   0.5,
+   0.11
+  ],
+  "sockets": {
+   "tip": [
+    1.7,
+    0.11
+   ],
+   "grip_l": [
+    0.9,
+    0.11
+   ]
+  },
+  "parts": {}
+ },
+ "bow": {
+  "src": "staging/melee/ct_bow.glb",
+  "len": 1.15,
+  "lenAxis": 2,
+  "rot": [
+   90,
+   0,
+   -90
+  ],
+  "origin": [
+   0.22,
+   0.575
+  ],
+  "sockets": {
+   "nock": [
+    0.0008,
+    0.575
+   ],
+   "tip_t": [
+    0.0008,
+    1.1
+   ],
+   "tip_b": [
+    0.0008,
+    0.05
+   ]
+  },
+  "parts": {
+   "string": [
+    [
+     -0.01,
+     0.004,
+     0.02,
+     1.13
+    ]
+   ]
+  }
+ },
+ "arrow": {
+  "src": "staging/melee/ct_arrow.glb",
+  "len": 0.72,
+  "rot": [
+   0,
+   0,
+   0
+  ],
+  "origin": [
+   0.0,
+   0.0176
+  ],
+  "sockets": {
+   "tip": [
+    0.72,
+    0.0176
+   ]
+  },
+  "parts": {}
+ }
+}

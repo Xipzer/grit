@@ -67,7 +67,7 @@ const stubLock = () => {
   });
 
   // ================================================================ sandbox
-  await page.goto('http://localhost:4173/?sandbox=1&fresh=1&seed=123', { waitUntil: 'load', timeout: 60000 });
+  await page.goto('http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?sandbox=1&fresh=1&seed=123', { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!document.querySelector(".menu-shell")', { timeout: 30000, polling: 100 });
 
   const results = [];
@@ -337,7 +337,7 @@ const stubLock = () => {
     window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
     window.cancelAnimationFrame = () => {};
   });
-  await page2.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page2.goto('http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
   await page2.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
 
   let surv;

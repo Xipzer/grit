@@ -28,6 +28,10 @@ export class Player {
   flying = false;
   inWater = false;
   eyeHeight = 1.62;
+  /** Set by Game while the weapon is aiming / firing: sprint is suppressed. */
+  noSprint = false;
+  /** True while actually sprinting this frame (ground movement only). */
+  sprinting = false;
 
   constructor(private world: World) {}
 
@@ -77,6 +81,7 @@ export class Player {
     }
 
     this.inWater = !this.flying && this.pos.y < WATER_LEVEL + 0.4;
+    this.sprinting = false;
 
     if (this.flying) {
       const speed = sprint ? FLY_SPRINT : FLY_SPEED;
@@ -92,7 +97,9 @@ export class Player {
       if (this.vel.y < -3) this.vel.y = -3;
       if (input.keys.has('Space')) this.vel.y = 3.2;
     } else {
-      const canSprint = sprint && stamina > 0 && moving;
+      // ADS / firing cancels the sprint (Game sets noSprint from the weapon).
+      const canSprint = sprint && stamina > 0 && moving && !this.noSprint;
+      this.sprinting = canSprint;
       const speed = canSprint ? SPRINT_SPEED : WALK_SPEED;
       this.vel.x = mx * speed;
       this.vel.z = mz * speed;

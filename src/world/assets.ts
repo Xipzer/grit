@@ -160,14 +160,21 @@ export interface Assets {
   /** Wind-sway uniforms shared by all swaying vegetation materials. */
   swayUniforms: SwayUniforms;
   /**
-   * Animated first-person arms (Godot FPS template, MIT). Loaded separately
-   * from the catalog so the skeleton + animation clips survive (the catalog
-   * path merges geometry and would kill them). `scene` carries the 33-bone
-   * rig with `HolderR`/`HolderL` weapon sockets; `clips` are the 27 weapon
-   * clips (pistol/rifle/sniper/shotgun fire + reload, ...).
+   * First-person viewmodel set (docs/ASSETS.md), loaded as raw scenes so the
+   * skeleton, named moving parts (mag / slide / pump / bolt / head / string)
+   * and socket empties (muzzle / sight / grip_l / tip / nock ...) survive:
+   *  - `body`: the rigged first-person body (Quaternius UAL mannequin, CC0),
+   *  - `models`: one scene per viewmodel (see FP_MODELS).
    */
-  arms: { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
+  fp: { body: THREE.Object3D; models: Record<string, THREE.Object3D> };
 }
+
+/** First-person viewmodel GLBs under assets/models/fp/ (tools/build-fp-*.py). */
+export const FP_MODELS = [
+  'pistol', 'luger', 'uzi', 'rifle', 'm16', 'ak47', 'suomi', 'shotgun', 'sniper',
+  'hatchet', 'fireaxe', 'knife', 'torch', 'pickaxe', 'machete', 'katana',
+  'sledge', 'battleaxe', 'spear', 'bow', 'arrow',
+] as const;
 
 const COLS = 4;
 const ROWS = 3;
@@ -356,11 +363,15 @@ void main() {`,
     }),
   );
 
-  // ---- animated first-person arms (Godot FPS template, MIT) ----
-  // Loaded as its own scene so the 33-bone skeleton and the 27 weapon
-  // clips survive (processGlb would merge them into one static mesh).
-  const armsGltf = await loader.loadAsync('assets/models/arms.glb');
-  const arms = { scene: armsGltf.scene, clips: armsGltf.animations };
+  // ---- first-person viewmodel set (raw scenes: skeleton, parts, sockets) ----
+  const fpBody = (await loader.loadAsync('assets/models/fp/fp_body.glb')).scene;
+  const fpModels: Record<string, THREE.Object3D> = {};
+  await Promise.all(
+    FP_MODELS.map(async (n) => {
+      fpModels[n] = (await loader.loadAsync(`assets/models/fp/${n}.glb`)).scene;
+    }),
+  );
+  const fp = { body: fpBody, models: fpModels };
 
   return {
     atlas,
@@ -370,7 +381,7 @@ void main() {`,
     glbs,
     glb: (name) => glbs[name],
     swayUniforms,
-    arms,
+    fp,
   };
 }
 

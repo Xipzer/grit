@@ -1,604 +1,40 @@
 import * as THREE from 'three';
 import { buildItemMesh } from './Tools';
 import type { Weapon } from './Weapon';
+import { FPBody, type Side } from './fp/FPBody';
+import { BOW, DEFAULT_SWING, GUN_DEFS, TOOL_DEFS, type GunDef, type ToolDef, type ToolKey, type V3 } from './fp/defs';
+import {
+  CYCLES, TIMELINES, sampleChannel, sampleFingers, sampleHand,
+  type HandTarget, type ReloadEvent, type TLKey,
+} from './fp/reload';
 
 /**
- * First-person character: tactical arms + held item, positioned CoD/Battlefield
- * style — weapon close to the camera in the lower-right, hands wrapped on the
- * grips, forearms entering from the bottom of the screen (shoulders and
- * elbows sit below the frame).
+ * First-person character: a rigged body (arms + hands + upper torso) whose
+ * hands are IK-solved onto the held item every frame, and a procedural
+ * viewmodel controller that moves the item the way modern shooters do:
  *
- * Layout (camera space, metres, eye at origin, looking down -z):
- *   - arm groups pivot at the shoulder (off-screen, below the frame) so the
- *     harvest swing arcs correctly; only the forearms are visible.
- *   - guns: held small + close (viewmodel scale 0.34-0.89), muzzle ~0.3-0.8 m
- *     ahead just right+below the crosshair, pitched so the stock butt exits the
- *     bottom of the frame — modern FPS framing where the rear face of the stock
- *     is never on screen. The gun + both hands are children of the character
- *     group (static two-handed pose); the arms are built to reach the wrists.
- *     Hands are counter-scaled back to ~real size.
- *   - tools: held in the right hand, a child of the right arm so the harvest
- *     swing carries them.
+ *  - guns: authored hip pose per weapon, ADS that puts the rear sight on the
+ *    camera axis at a per-weapon eye relief (exact by construction), spring
+ *    recoil (back + muzzle flip + roll, pivoting about the sight in ADS),
+ *    camera punch, look-lag sway, stride-locked bob, sprint pose and
+ *    sprint-out, raise on equip, tactical vs empty reload choreography with
+ *    real magazine beats (strip, stow, fetch, seat, charge), per-shot
+ *    mechanical cycles (slide, pump, bolt) and ejected casings;
+ *  - melee + tools: per-family swing tracks (chop, pick, smash, slash, stab,
+ *    thrust) of the tool's full pose with the contact key pinned to the
+ *    weapon's contactTime; two-handed tools put the support hand on the haft;
+ *  - bow: bow in the left hand, the right hand hooks the string and draws it
+ *    to the anchor; the string and nocked arrow follow the hand.
  *
- * `gender` scales the arms (female = thinner).
+ * Everything renders on layer 1 (Game's viewmodel pass, 54 deg camera).
  */
 
-const SLEEVE = new THREE.MeshStandardMaterial({ color: 0x33372e, roughness: 0.9 });
-const GLOVE = new THREE.MeshStandardMaterial({ color: 0x20232a, roughness: 0.85 });
+/** Named moving parts in the fp GLBs (everything else under the root is a socket). */
+const PART_NAMES = new Set(['mag', 'slide', 'pump', 'bolt', 'head', 'string']);
 
-/** Hermite smoothstep (clamped) — the scope ramp and eyebox easing. */
 function smooth(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
-}
-
-/** Melee swing keyframe: [swingT, rightArm.rotation.x, rightArm.rotation.z,
- *  ext?]. `ext` is the forward arm extension in metres (positive = toward the
- *  target, i.e. camera -z): the thrust/stab channel (review blocker 2). */
-type MeleeKey = [number, number, number, number?];
-/** Per-weapon melee swing arc: keyframes plus the index of the contact
- *  keyframe (the deepest strike). The segment leading INTO the contact uses a
- *  punchy ease-in (the arm accelerates into the strike); every other segment
- *  uses smoothstep, so the return is a slower recovery (ref §3.7-3.9). */
-interface MeleeArc {
-  keys: MeleeKey[];
-  contact: number;
-}
-/** Interpolate a melee swing arc at swingT t (0..1) into the right-arm
- *  rotation (x, z) and forward extension (ext). */
-function meleeArcRot(arc: MeleeArc, t: number): { x: number; z: number; ext: number } {
-  const k = arc.keys;
-  if (t <= k[0][0]) return { x: k[0][1], z: k[0][2], ext: k[0][3] ?? 0 };
-  const last = k[k.length - 1];
-  if (t >= last[0]) return { x: last[1], z: last[2], ext: last[3] ?? 0 };
-  for (let i = 0; i < k.length - 1; i++) {
-    const a = k[i], b = k[i + 1];
-    if (t >= a[0] && t <= b[0]) {
-      const span = b[0] - a[0];
-      const u = span > 0 ? (t - a[0]) / span : 0;
-      // Punchy strike into the contact; smoothstep everywhere else.
-      const s = i + 1 === arc.contact ? u * u : u * u * (3 - 2 * u);
-      return {
-        x: a[1] + (b[1] - a[1]) * s,
-        z: a[2] + (b[2] - a[2]) * s,
-        ext: (a[3] ?? 0) + ((b[3] ?? 0) - (a[3] ?? 0)) * s,
-      };
-    }
-  }
-  return { x: last[1], z: last[2], ext: last[3] ?? 0 };
-}
-
-/** Return a copy of `arc` whose contact keyframe lands exactly at
- *  `contactTime` (clamped between its neighbours so the keyframes stay
- *  ordered). This keeps the on-screen strike and the creature-hit beat on the
- *  same frame, with the weapon's contactTime (items.ts) as the single source
- *  of truth. Returns the original arc unchanged when already aligned. */
-function arcAtContact(arc: MeleeArc, contactTime: number): MeleeArc {
-  const k = arc.keys;
-  const ci = arc.contact;
-  const lo = ci > 0 ? k[ci - 1][0] : 0;
-  const hi = ci < k.length - 1 ? k[ci + 1][0] : 1;
-  // The contact beat must stay between its neighbours or the arc's time
-  // ordering breaks (meleeArcRot walks the keys in order).
-  const t = Math.max(lo, Math.min(hi, contactTime));
-  if (Math.abs(t - k[ci][0]) < 1e-6) return arc;
-  const keys = k.slice();
-  keys[ci] = [t, k[ci][1], k[ci][2], k[ci][3]];
-  // Assert the clamp held: the rewritten contact time is in range and the arc
-  // is still time-sorted (a bad MELEE_ARC contact index would break here).
-  if (t < lo || t > hi) throw new Error('arcAtContact: contact not clamped');
-  for (let i = 1; i < keys.length; i++) {
-    if (keys[i][0] < keys[i - 1][0]) throw new Error('arcAtContact: arc keys out of order');
-  }
-  return { keys, contact: ci };
-}
-
-const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger', 'uzi', 'm16']);
-
-/** Tier guns borrow the arms template's clips for their weapon class. */
-const CLIP_ALIAS: Record<string, string> = {
-  ak47: 'rifle',
-  suomi: 'smg',
-  luger: 'pistol',
-  uzi: 'smg',
-  m16: 'rifle',
-};
-
-/** Camera-space pose per gun: origin (grip rear-bottom) position + Euler
- *  rotation, and the local offsets of the right/left hand grips.
- *  Gun local frame: origin at grip rear-bottom, barrel along -z.
- *  handL may be null → the left arm stays relaxed (one-handed hold). */
-interface GunPose {
-  pos: [number, number, number];
-  rot: [number, number, number];
-  /** viewmodel scale: long guns are held small + close (CoD/BF6 style) so the
-   *  stock butt exits the frame while the hands stay in it. Hands are
-   *  counter-scaled back to ~real size. */
-  scale: number;
-  /** right hand, gun-local UNSCALED (wraps the trigger grip) */
-  handR: [number, number, number];
-  /** left hand, gun-local UNSCALED (foregrip / support), or null for one-handed */
-  handL: [number, number, number] | null;
-  /** left hand grips a horizontal rail (foregrip) vs a vertical grip */
-  leftHorizontal: boolean;
-}
-
-// Poses solved against the real GLB geometry (origin at grip rear-bottom,
-// barrel along -z): the muzzle is pinned just right+below the crosshair and the
-// gun is pitched so the stock butt drops out of the bottom of the frame (or
-// clips the near plane) while both hands stay in view. `pos` is the camera-space
-// origin; `rot` = (pitch, yaw, 0) XYZ; `scale` shrinks the viewmodel.
-const GUN_POSE: Record<string, GunPose> = {
-  // Makarov: 17 cm. Short gun — the whole pistol stays in frame (butt visible
-  // low-right is correct). One-handed. Muzzle pinned just right+below the
-  // crosshair; barrel reads forward (not pitched at the sky).
-  pistol: {
-    pos: [0.0841, -0.1549, -0.3114],
-    rot: [0.25, 0.4, 0],
-    scale: 1.02,
-    handR: [0.0, 0.03, -0.06],
-    handL: null,
-    leftHorizontal: false,
-  },
-  // M4A1: 86 cm. Muzzle near the crosshair, stock clipped at the bottom-right.
-  // Moderate pitch so the barrel reads forward.
-  rifle: {
-    pos: [0.1443, -0.1963, -0.3708],
-    rot: [0.4, 0.28, 0],
-    scale: 0.5,
-    handR: [0.0, 0.1, -0.09],
-    handL: [0.0, 0.15, -0.5],
-    leftHorizontal: true,
-  },
-  // Sniper: 112 cm. Muzzle near the crosshair; long body runs to the
-  // bottom-right. Left hand cradles the fore-end.
-  sniper: {
-    pos: [0.1566, -0.1984, -0.4633],
-    rot: [0.5, 0.26, 0],
-    scale: 0.5,
-    handR: [0.0, 0.07, -0.13],
-    handL: [0.0, 0.13, -0.66],
-    leftHorizontal: true,
-  },
-  // Shotgun: 122 cm (longest). Muzzle near the crosshair, long barrel to the
-  // bottom-right.
-  shotgun: {
-    pos: [0.1667, -0.2331, -0.3307],
-    rot: [0.5, 0.28, 0],
-    scale: 0.42,
-    handR: [0.0, 0.1, -0.06],
-    handL: [0.0, 0.12, -0.55],
-    leftHorizontal: true,
-  },
-  // Blueprint rework additions (roadmap 1.1): procedural guns. The animated
-  // arms path (ARM_GUN_LOCAL) is the one used in-game; these cover the
-  // no-arms fallback. Compact uzi holds like a pistol; the m16 like a rifle.
-  uzi: {
-    pos: [0.09, -0.15, -0.32],
-    rot: [0.25, 0.4, 0],
-    scale: 1.0,
-    handR: [0.0, 0.02, -0.05],
-    handL: null,
-    leftHorizontal: false,
-  },
-  m16: {
-    pos: [0.1443, -0.1963, -0.3708],
-    rot: [0.4, 0.28, 0],
-    scale: 0.5,
-    handR: [0.0, 0.1, -0.09],
-    handL: [0.0, 0.15, -0.5],
-    leftHorizontal: true,
-  },
-};
-
-/** Tool grip offsets (item-local, origin at handle butt, handle along -z).
- *  The bow's origin is already on the grip, so its offset is 0. */
-const TOOL_GRIP: Record<string, number> = {
-  stone_hatchet: 0.1,
-  metal_hatchet: 0.1,
-  stone_pickaxe: 0.12,
-  metal_pickaxe: 0.12,
-  machete: 0.11,
-  spear: 0.3,
-  bow: 0,
-  rock: 0.05,
-  knife: 0.06,
-  fireaxe: 0.1,
-  katana: 0.12,
-  sledge: 0.12,
-  battleaxe: 0.12,
-};
-
-/** Per-item tool-space +y offset (m) that seats the procedural fist on the
- *  handle. The fist renders offset from the hand origin (its quaternion swings
- *  the palm/fingers mass off the grip axis), so a small offset recentres it.
- *  Tuned per item against the held-shots audit; the bow needs none. */
-const TOOL_HAND_OFFSET: Record<string, number> = {
-  stone_hatchet: 0.12,
-  metal_hatchet: 0.12,
-  stone_pickaxe: 0.12,
-  metal_pickaxe: 0.12,
-  machete: 0.12,
-  spear: 0.12,
-  rock: 0.12,
-  knife: 0.12,
-  fireaxe: 0.12,
-  katana: 0.12,
-  sledge: 0.12,
-  battleaxe: 0.12,
-};
-
-/** Per-item held pose (applied on top of the wrist placement). One entry per
- *  item so the audit fixes are data, not scattered code: position offset in
- *  camera space (m), Euler rotation (rad) replacing the old flat tilt, and an
- *  optional viewmodel scale. Items without an entry use the defaults below. */
-interface HeldPose {
-  pos?: [number, number, number];
-  rot: [number, number, number];
-  scale?: number;
-}
-const DEFAULT_TOOL_POSE: HeldPose = { rot: [-0.15, 0, 0] };
-const TOOL_POSE: Record<string, HeldPose> = {
-  // Tools: handle along the forearm (up-forward), head high and forward, so
-  // the working plane is the sagittal plane (body-parallel), not across the
-  // chest. Values in radians.
-  // Hatchet + pickaxe share a roll of -1.57 (head/spike rolled so the
-  // striking face points forward at the target, not across the body). The
-  // hatchet's cutting edge and the pickaxe's spike both lead the swing; the
-  // pickaxe keeps a slightly lower pitch so the spike reads as a line.
-  stone_hatchet: { rot: [1.0, 0.18, -1.57], pos: [0.02, 0.01, -0.14], scale: 0.85 },
-  metal_hatchet: { rot: [1.0, 0.18, -1.57], pos: [0.02, 0.01, -0.14], scale: 0.85 },
-  stone_pickaxe: { rot: [0.95, 0.12, -1.57], pos: [0.02, 0.01, -0.16], scale: 0.85 },
-  metal_pickaxe: { rot: [0.95, 0.12, -1.57], pos: [0.02, 0.01, -0.16], scale: 0.85 },
-  machete: { rot: [0.75, 0.25, 0.15], pos: [0.01, 0, -0.1], scale: 0.9 },
-  spear: { rot: [0.12, 0.08, 0], pos: [0, 0.02, 0] },
-  bow: { rot: [0.04, -0.45, -0.15], pos: [0.06, 0.1, -0.02] },
-  // Melee GLBs: blade forward and up, handle along the forearm.
-  knife: { rot: [0.55, 0.25, -0.3], pos: [-0.01, 0.02, -0.04], scale: 1.1 },
-  fireaxe: { rot: [0.9, 0.2, -0.1], pos: [0.02, 0.01, -0.14], scale: 0.85 },
-  katana: { rot: [0.55, 0.2, -0.15], pos: [0.02, 0.02, -0.1], scale: 0.9 },
-  sledge: { rot: [0.9, 0.15, -0.2], pos: [0.02, 0.01, -0.18], scale: 0.85 },
-  battleaxe: { rot: [0.95, 0.18, -0.1], pos: [0.02, 0.01, -0.16], scale: 0.85 },
-};
-
-/** Per-weapon melee swing arcs (ref §3.7-3.9). Each weapon gets a distinct
- *  silhouette instead of the old shared pendulum:
- *   - CHOPS (hatchets/fireaxe/battleaxe): overhead, the head winds up high,
- *     strikes down with the handle near-vertical at an EARLY contact, then
- *     recoils up/right and clears the centre.
- *   - PICKS: the axe rig with reduced pitch; the spike strikes in the
- *     sagittal (front-back) plane — LESS lateral than the hatchet chop.
- *   - SLASHES: the blade crosses the crosshair, no overhead arc, quick
- *     recovery. Katana cuts HORIZONTAL (arm pitches down to level the blade);
- *     the machete keeps a downward diagonal.
- *   - STAB (knife): a short forward jab along the view axis (ext channel).
- *   - THRUST (spear): a forward lunge along the view axis — near-level arm,
- *     the ext channel drives the whole arm + spear into the target.
- *   - SMASHES (rock/sledge): a heavy overhead with a big windup and a slow
- *     return.
- * Keyframes are [swingT, arm.x, arm.z, ext?]; arm.x + = head up/right, arm.z + =
- *  head swept left toward centre (probed on-screen), ext + = forward arm
- *  extension along the view axis (m). `contact` marks the strike keyframe so
- *  the arm accelerates into it (fast travel, slow return). */
-const MELEE_ARC: Record<string, MeleeArc> = {
-  // Chops: overhead. Head winds up high/right, strikes down with the handle
-  // near-vertical at an early contact, then recoils up/right and clears centre.
-  stone_hatchet: { contact: 2, keys: [[0, 0, 0], [0.25, 0.3, -0.08], [0.45, -0.4, 0.25], [0.7, 0.1, -0.2], [1, 0, 0]] },
-  metal_hatchet: { contact: 2, keys: [[0, 0, 0], [0.25, 0.3, -0.08], [0.45, -0.4, 0.25], [0.7, 0.1, -0.2], [1, 0, 0]] },
-  fireaxe: { contact: 2, keys: [[0, 0, 0], [0.24, 0.35, -0.1], [0.46, -0.45, 0.3], [0.72, 0.12, -0.25], [1, 0, 0]] },
-  battleaxe: { contact: 2, keys: [[0, 0, 0], [0.26, 0.4, -0.12], [0.5, -0.5, 0.32], [0.75, 0.14, -0.28], [1, 0, 0]] },
-  // Picks: the axe rig with reduced pitch; the spike strikes in the sagittal
-  // (front-back) plane, so it is LESS lateral than the hatchet chop (z 0.15
-  // vs 0.25) — a forward punch, not a lateral sweep (review high 8).
-  stone_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.15], [0.72, 0.08, -0.22], [1, 0, 0]] },
-  metal_pickaxe: { contact: 2, keys: [[0, 0, 0], [0.25, 0.22, -0.15], [0.48, -0.3, 0.15], [0.72, 0.08, -0.22], [1, 0, 0]] },
-  // Slashes: the blade crosses the crosshair, no overhead arc, quick recovery.
-  // Katana: a HORIZONTAL cut — the arm pitches DOWN at contact (x -0.4) to
-  // cancel the TOOL_POSE up-tilt, so the blade crosses the crosshair level
-  // (probed 4 deg, was 21 deg diagonal); wide z sweep, distinct from the
-  // machete's downward diagonal (review high 8).
-  katana: { contact: 2, keys: [[0, 0, 0], [0.22, 0.18, -0.18], [0.48, -0.4, 0.45], [0.7, 0.1, -0.22], [1, 0, 0]] },
-  machete: { contact: 2, keys: [[0, 0, 0], [0.2, 0.22, -0.09], [0.46, -0.32, 0.33], [0.68, 0.07, -0.16], [1, 0, 0]] },
-  // Stab: a short forward jab — the blade leads along the view axis (ext
-  // channel), only a slight diagonal, quick retract (review blocker 2).
-  knife: { contact: 2, keys: [[0, 0, 0, 0], [0.2, 0.16, -0.06, 0.02], [0.42, -0.08, 0.06, 0.2], [0.6, 0.03, -0.04, 0.06], [1, 0, 0, 0]] },
-  // Thrust: a forward lunge along the view axis — the arm stays near level
-  // (no chop pitch) and the ext channel drives the whole arm + spear ~0.3 m
-  // into the target at the contact beat (review blocker 2).
-  spear: { contact: 2, keys: [[0, 0, 0, 0], [0.18, 0.1, -0.02, 0.03], [0.42, -0.05, 0.03, 0.3], [0.6, 0.0, 0, 0.1], [1, 0, 0, 0]] },
-  // Smashes: a heavy overhead with a big windup and a slow return.
-  rock: { contact: 2, keys: [[0, 0, 0], [0.3, 0.42, -0.12], [0.55, -0.52, 0.35], [0.78, 0.16, -0.3], [1, 0, 0]] },
-  // Sledge: heavy overhead, but the contact beat is pulled EARLIER (0.52,
-  // was 0.58) toward the ~40% guidance — the long windup is kept, the strike
-  // just lands sooner (review high 8).
-  sledge: { contact: 2, keys: [[0, 0, 0], [0.3, 0.05, -0.05], [0.52, -0.5, 0.35], [0.78, 0.1, -0.1], [1, 0, 0]] },
-};
-/** Fallback arc for a melee weapon without an entry: the old shared swing,
- *  expressed as keyframes (peak at t=0.5). */
-const DEFAULT_MELEE_ARC: MeleeArc = { contact: 1, keys: [[0, 0, 0], [0.5, -1.15, 0.35], [1, 0, 0]] };
-
-/** Hand-authored reload pose keyframe: a camera-space offset on the
- *  viewmodel root. Optional fields default to 0. */
-interface ReloadKey {
-  t: number;
-  px?: number; py?: number; pz?: number; // position (m, camera space)
-  rx?: number; ry?: number; rz?: number; // rotation (rad, camera frame)
-}
-type ReloadPose = { px: number; py: number; pz: number; rx: number; ry: number; rz: number };
-const RELOAD_REST: ReloadPose = { px: 0, py: 0, pz: 0, rx: 0, ry: 0, rz: 0 };
-
-/** Per-class reload poses (ref §3.2-3.5). The baked template clips are
- *  near-static for pistol/rifle/smg, so without these the reload reads as
- *  nothing. Each keyframe drives a camera-space offset on the viewmodel root:
- *  drop toward centre + muzzle-down tilt + roll, with a mag-swap beat (mag
- *  out → mag in) that lands on the gameplay ammo transfer (phase 0.72).
- *  Distinct silhouettes per class:
- *   - RIFLE: the baseline — a deep drop + big roll to expose the mag.
- *   - PISTOL: quick and subtle (fast mag swap, small amplitude).
- *   - SMG: the rifle pose, lighter and less rolled (shorter, lighter object).
- *   - SHOTGUN: a lower, stiffer drop for the pump; less roll.
- *   - SNIPER: a slow, deliberate drop + bolt-sweep roll (longest reload). */
-const RELOAD_ARC: Record<string, ReloadKey[]> = {
-  rifle: [
-    { t: 0.0 },
-    { t: 0.18, px: -0.03, py: -0.05, rx: -0.1, rz: 0.22 },
-    { t: 0.42, px: -0.05, py: -0.1, rx: -0.18, rz: 0.42 }, // mag out (lowest)
-    { t: 0.72, px: -0.04, py: -0.06, rx: -0.1, rz: 0.26 }, // mag in (lands on the 0.72 ammo transfer)
-    { t: 0.9, px: -0.01, py: -0.01, rx: -0.02, rz: 0.04 },
-    { t: 1.0 },
-  ],
-  pistol: [
-    { t: 0.0 },
-    { t: 0.2, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 },
-    { t: 0.45, px: -0.025, py: -0.07, rx: -0.12, rz: 0.28 }, // mag out
-    { t: 0.72, px: -0.015, py: -0.035, rx: -0.06, rz: 0.14 }, // mag in (ammo transfer)
-    { t: 1.0 },
-  ],
-  smg: [
-    { t: 0.0 },
-    { t: 0.22, px: -0.02, py: -0.04, rx: -0.08, rz: 0.16 },
-    { t: 0.48, px: -0.03, py: -0.07, rx: -0.14, rz: 0.3 }, // mag out
-    { t: 0.72, px: -0.02, py: -0.035, rx: -0.07, rz: 0.14 }, // mag in (ammo transfer)
-    { t: 1.0 },
-  ],
-  shotgun: [
-    { t: 0.0 },
-    { t: 0.25, px: -0.02, py: -0.045, rx: -0.08, rz: 0.18 },
-    { t: 0.5, px: -0.035, py: -0.08, rx: -0.15, rz: 0.34 }, // pump back
-    { t: 0.75, px: -0.015, py: -0.03, rx: -0.05, rz: 0.1 },
-    { t: 1.0 },
-  ],
-  sniper: [
-    { t: 0.0 },
-    { t: 0.2, px: -0.05, py: -0.03, rx: -0.08, rz: 0.28 },
-    { t: 0.45, px: -0.07, py: -0.05, rx: -0.14, rz: 0.38 }, // bolt back
-    { t: 0.65, px: -0.05, py: -0.025, rx: -0.08, rz: 0.22 }, // bolt forward
-    { t: 0.72, px: -0.065, py: -0.055, rx: -0.13, rz: 0.32 }, // mag in (0.72 ammo transfer)
-    { t: 0.88, px: -0.01, py: -0.005, rx: -0.01, rz: 0.03 },
-    { t: 1.0 },
-  ],
-};
-
-/** Clip weights per class. The shotgun and sniper template clips carry a big,
- *  odd root swing (the gun jumps up / sweeps right), so the baked clip is
- *  damped for those two and the hand-authored pose (RELOAD_ARC) leads: the
- *  shotgun's pump is a whole-arm (root-bone) swing with near-static hands, so
- *  the clip adds little hand detail and RELOAD_ARC drives the pump. The
- *  sniper's charge, by contrast, lives in the hand/holder bones (a bolt
- *  sweep), so it gets a higher weight to stay visible (review high 9). */
-const RELOAD_CLIP_WEIGHT: Record<string, number> = {
-  pistol: 1, rifle: 1, smg: 1, shotgun: 0.35, sniper: 0.35,
-};
-
-/** How long a mid-fire clip eases back to the ready frame when a reload
- *  interrupts it (review high 9: blend, don't snap). */
-const FIRE_SNAP_DUR = 0.08;
-
-/** Interpolate a reload pose at phase t (0..1). Smoothstep between keys;
- *  clamped to the first/last key outside the range. */
-function reloadPose(keys: ReloadKey[], t: number): ReloadPose {
-  const F = ['px', 'py', 'pz', 'rx', 'ry', 'rz'] as const;
-  const val = (k: ReloadKey, f: (typeof F)[number]) => k[f] ?? 0;
-  const at = (k: ReloadKey): ReloadPose => {
-    const p = {} as ReloadPose;
-    for (const f of F) p[f] = val(k, f);
-    return p;
-  };
-  const first = keys[0], last = keys[keys.length - 1];
-  if (t <= first.t) return at(first);
-  if (t >= last.t) return at(last);
-  for (let i = 0; i < keys.length - 1; i++) {
-    const a = keys[i], b = keys[i + 1];
-    if (t >= a.t && t <= b.t) {
-      const span = b.t - a.t;
-      const u = span > 0 ? (t - a.t) / span : 0;
-      const s = u * u * (3 - 2 * u);
-      const p = {} as ReloadPose;
-      for (const f of F) p[f] = val(a, f) + (val(b, f) - val(a, f)) * s;
-      return p;
-    }
-  }
-  return at(last);
-}
-
-/** Muzzle offset in gun-local (unscaled) space, per gun. The GLB barrel runs
- *  along -z from the grip origin, so the muzzle is a fixed distance down -z. */
-const MUZZLE_LOCAL: Record<string, [number, number, number]> = {  // Muzzle face in gun-local (unscaled) space, from the GLB geometry probe
-  // (barrel front). Used for the projectile origin and the ADS centre shift.
-  pistol: [0.0048, 0.1165, -0.2557],
-  rifle: [-0.0009, 0.199, -0.8588],
-  sniper: [-0.004, 0.379, -1.1201],
-  shotgun: [-0.0012, 0.2302, -1.2192],
-  // Tier guns: normalized-space barrel tip (grip at origin, barrel -z).
-  ak47: [-0.0025, 0.2211, -0.8765],
-  suomi: [-0.0043, 0.1749, -0.8749],
-  luger: [0.0284, 0.1416, -0.2938],
-  // Blueprint rework additions (roadmap 1.1): procedural, grip at origin,
-  // barrel along -z (see buildItemMesh in Tools.ts).
-  uzi: [0, 0.07, -0.28],
-  m16: [0, 0.06, -0.88],
-};
-
-/** Rear-sight (or optic) centre in gun-local space: the point the eye looks
- *  through. ADS aligns THIS to the camera axis, never the muzzle (the muzzle
- *  sits 2.5-4 cm below the sight line, which is why pinning it misaligned the
- *  sights). Probed from each GLB's topmost rear vertex cluster. */
-/** Hip framing per weapon class: where the MUZZLE should sit in camera space.
- *  Modern FPS references put it just right of centre and just below the
- *  crosshair (x 55-63% of screen width, y 50-55% of height), at the given
- *  distance. NDC is derived from those screen fractions (see muzzleTarget). */
-const HIP_MUZZLE: Record<string, { z: number; ndcX: number; ndcY: number }> = {
-  pistol: { z: -0.5, ndcX: 0.25, ndcY: -0.1 },
-  smg: { z: -0.8, ndcX: 0.16, ndcY: -0.04 },
-  rifle: { z: -0.85, ndcX: 0.16, ndcY: -0.04 },
-  shotgun: { z: -1.0, ndcX: 0.12, ndcY: -0.04 },
-  sniper: { z: -1.0, ndcX: 0.12, ndcY: -0.04 },
-};
-/** Viewmodel camera FOV (must match Game.vmCamera). */
-const VM_FOV = 54;
-/** Weapon id -> framing class. */
-const WEAPON_CLASS: Record<string, string> = {
-  pistol: 'pistol', luger: 'pistol',
-  rifle: 'rifle', ak47: 'rifle', m16: 'rifle',
-  sniper: 'sniper', shotgun: 'shotgun', suomi: 'smg', uzi: 'smg',
-};
-
-/** Distance from the camera to the sight plane at full ADS. */
-const EYE_RELIEF: Record<string, number> = {
-  pistol: 0.3, rifle: 0.24, sniper: 0.2, shotgun: 0.26,
-  ak47: 0.24, suomi: 0.26, luger: 0.3,
-  uzi: 0.26, m16: 0.24,
-};
-
-const SIGHT_LOCAL: Record<string, [number, number, number]> = {
-  pistol: [0.0048, 0.1245, -0.0982],
-  rifle: [-0.0006, 0.2547, -0.2533],
-  sniper: [-0.0037, 0.3836, -1.0659],
-  shotgun: [-0.0011, 0.231, -0.4352],
-  ak47: [-0.0025, 0.2493, -0.4612],
-  suomi: [-0.0043, 0.1966, -0.3992],
-  luger: [0.0284, 0.149, -0.0611],
-  // Blueprint rework additions (roadmap 1.1): rear-sight centre in the
-  // procedural guns' local frame (grip at origin, barrel -z).
-  uzi: [0, 0.09, -0.05],
-  m16: [0, 0.09, -0.1],
-};
-
-// ---- Animated arms (Godot FPS template, MIT) --------------------------------
-// The arms scene root carries the hip/ADS pose (the template applies it to the
-// scene root, not the skeleton's root bone). The fire/reload clips animate the
-// bones on top of that. Guns are parented into the right hand with a fixed
-// local transform tuned at the ADS pose, so the muzzle sits on the crosshair
-// when aiming and sweeps to the "slightly below-right" hip look automatically.
-const HIP_QUAT = new THREE.Quaternion(-0.04358, -0.04358, 0.0019, 0.9981);
-const ADS_QUAT = new THREE.Quaternion(); // identity
-/** Gun local transform in the handR frame (tuned at the ADS pose). */
-const ARM_GUN_LOCAL: Record<string, { pos: [number, number, number]; quat: [number, number, number, number] }> = {
-  pistol: { pos: [-0.0002, 0.01, -0.045], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
-  rifle: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
-  sniper: { pos: [-0.0008, 0.05, -0.105], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
-  shotgun: { pos: [0.0034, 0.0298, -0.095], quat: [0.7059, -0.0405, -0.0405, 0.7059] },
-  // Tier guns: grip placed at the approved gun's on-screen hold point.
-  ak47: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
-  suomi: { pos: [0.0224, -0.0677, -0.0694], quat: [0.7368, 0.0056, 0.0052, 0.6761] },
-  luger: { pos: [-0.0002, 0.01, -0.045], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
-  // Blueprint rework additions (roadmap 1.1): procedural guns reuse the
-  // approved hold point of their class (uzi = SMG grip, m16 = rifle grip).
-  uzi: { pos: [0.0224, -0.0677, -0.0694], quat: [0.7368, 0.0056, 0.0052, 0.6761] },
-  m16: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
-};
-const X_AXIS = new THREE.Vector3(1, 0, 0);
-
-/** Shoulders sit below the bottom of the frame so only forearms show. */
-const SHOULDER_R = new THREE.Vector3(0.3, -0.52, -0.05);
-const SHOULDER_L = new THREE.Vector3(-0.3, -0.52, -0.05);
-/** Wrist targets (camera space) for tools and the relaxed pose. */
-const WRIST_TOOL = new THREE.Vector3(0.26, -0.32, -0.42);
-/** Left-hand wrist target (bow arm), mirrored. */
-const WRIST_TOOL_L = new THREE.Vector3(-0.26, -0.32, -0.42);
-const RELAXED_R = new THREE.Vector3(0.24, -0.36, -0.36);
-const RELAXED_L = new THREE.Vector3(-0.22, -0.38, -0.32);
-
-function shadowed<T extends THREE.Object3D>(o: T): T {
-  o.traverse((c) => {
-    if (c instanceof THREE.Mesh) c.castShadow = true;
-  });
-  return o;
-}
-
-/** Tapered limb segment between two points (cylinder + joint spheres). */
-function limb(
-  from: THREE.Vector3,
-  to: THREE.Vector3,
-  r1: number,
-  r2: number,
-  mat: THREE.Material,
-): THREE.Group {
-  const g = new THREE.Group();
-  const dir = to.clone().sub(from);
-  const len = Math.max(0.001, dir.length());
-  const mid = from.clone().add(to).multiplyScalar(0.5);
-  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, len, 10), mat);
-  cyl.position.copy(mid);
-  cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-  g.add(cyl);
-  const j1 = new THREE.Mesh(new THREE.SphereGeometry(r1, 10, 8), mat);
-  j1.position.copy(from);
-  const j2 = new THREE.Mesh(new THREE.SphereGeometry(r2, 10, 8), mat);
-  j2.position.copy(to);
-  g.add(j1, j2);
-  return shadowed(g);
-}
-
-/**
- * Procedural hand: palm + four wrapping fingers + thumb, all in a dark
- * tactical glove so it reads as a clean silhouette. The origin sits ON the
- * grip centre; the palm encloses the near side and the fingers curl around
- * the far side so they show past the grip's outline.
- *
- * `axis`: 'vertical' wraps an upright grip (palm on the +z / camera side,
- * fingers stacked along y curling to -z); 'horizontal' wraps a rail along z
- * (palm on top, fingers side-by-side curling under the front).
- */
-function buildHand(side: 1 | -1, axis: 'vertical' | 'horizontal'): THREE.Group {
-  const g = new THREE.Group();
-  if (axis === 'vertical') {
-    // Palm on the near (+z) side of the grip.
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.075, 0.024), GLOVE);
-    palm.position.set(0, 0.004, 0.015);
-    g.add(palm);
-    // Four fingers stacked along y, each curling from the palm around the
-    // far (-z) side of the grip.
-    for (let i = 0; i < 4; i++) {
-      const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.0105, 0.032, 4, 8), GLOVE);
-      f.position.set(0, 0.026 - i * 0.017, -0.008);
-      f.rotation.x = 1.85;
-      g.add(f);
-    }
-    // Thumb up the near-left side (right hand) / near-right (left hand).
-    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.038, 4, 8), GLOVE);
-    thumb.position.set(-side * 0.03, 0.02, 0.012);
-    thumb.rotation.z = -side * 0.18;
-    g.add(thumb);
-  } else {
-    // Palm on top of the rail.
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.024, 0.07), GLOVE);
-    palm.position.set(0, 0.013, 0);
-    g.add(palm);
-    // Four fingers side-by-side along x, curling under the front of the rail.
-    for (let i = 0; i < 4; i++) {
-      const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.0105, 0.03, 4, 8), GLOVE);
-      f.position.set((i - 1.5) * 0.013, -0.012, -0.018);
-      f.rotation.x = 1.5;
-      g.add(f);
-    }
-    // Thumb along the side, pointing forward.
-    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.036, 4, 8), GLOVE);
-    thumb.position.set(-side * 0.03, 0.006, -0.02);
-    thumb.rotation.x = 1.57;
-    g.add(thumb);
-  }
-  return shadowed(g);
 }
 
 /** Radial muzzle-flash sprite: hot white core, orange petals, transparent edge. */
@@ -608,15 +44,14 @@ function flashTexture(): THREE.CanvasTexture {
   const ctx = cv.getContext('2d')!;
   const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
   g.addColorStop(0, 'rgba(255,255,235,1)');
-  g.addColorStop(0.22, 'rgba(255,225,140,0.95)');
-  g.addColorStop(0.5, 'rgba(255,150,50,0.55)');
+  g.addColorStop(0.18, 'rgba(255,230,150,0.95)');
+  g.addColorStop(0.45, 'rgba(255,150,50,0.5)');
   g.addColorStop(1, 'rgba(255,90,0,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
-  // Four tapered petals so the flash reads as a star, not a blob.
   ctx.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
     ctx.save();
     ctx.translate(64, 64);
     ctx.rotate(a);
@@ -625,9 +60,9 @@ function flashTexture(): THREE.CanvasTexture {
     pg.addColorStop(1, 'rgba(255,120,20,0)');
     ctx.fillStyle = pg;
     ctx.beginPath();
-    ctx.moveTo(0, -7);
+    ctx.moveTo(0, -6);
     ctx.lineTo(62, 0);
-    ctx.lineTo(0, 7);
+    ctx.lineTo(0, 6);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -637,479 +72,343 @@ function flashTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-const FLASH_DUR = 0.055;
+const FLASH_DUR = 0.05;
+const EQUIP_DUR = 0.32;
+
+/** Damped spring, 3 channels. */
+class Spring3 {
+  readonly x = new THREE.Vector3();
+  readonly v = new THREE.Vector3();
+  constructor(public k: number, public c: number) {}
+  step(dt: number): void {
+    const n = Math.min(8, Math.max(1, Math.ceil(dt / (1 / 240))));
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      this.v.x += (-this.k * this.x.x - this.c * this.v.x) * h;
+      this.v.y += (-this.k * this.x.y - this.c * this.v.y) * h;
+      this.v.z += (-this.k * this.x.z - this.c * this.v.z) * h;
+      this.x.addScaledVector(this.v, h);
+    }
+  }
+  reset(): void {
+    this.x.set(0, 0, 0);
+    this.v.set(0, 0, 0);
+  }
+}
+
+/** Quaternion from a tool key: local -Z -> handle dir, +Y -> edge. */
+function toolQuat(d: THREE.Vector3, e: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
+  const z = d.clone().normalize().negate();
+  const y = e.clone().addScaledVector(z, -e.dot(z)).normalize();
+  const x = new THREE.Vector3().crossVectors(y, z);
+  return out.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+/** Pin the contact key of a swing to contactTime (clamped between neighbours). */
+function swingAtContact(s: ToolDef['swing'], contactTime: number): ToolDef['swing'] {
+  const k = s.keys;
+  const ci = s.contact;
+  const lo = ci > 0 ? k[ci - 1][0] + 0.02 : 0;
+  const hi = ci < k.length - 1 ? k[ci + 1][0] - 0.02 : 1;
+  const t = Math.max(lo, Math.min(hi, contactTime));
+  if (Math.abs(t - k[ci][0]) < 1e-6) return s;
+  const keys = k.slice();
+  keys[ci] = [t, ...k[ci].slice(1)] as ToolKey;
+  return { keys, contact: ci };
+}
+
+/** Sample a swing: position + rotation of the tool grip in camera space. */
+function sampleSwing(s: ToolDef['swing'], t: number, pos: THREE.Vector3, quat: THREE.Quaternion): void {
+  const k = s.keys;
+  let i = 0;
+  while (i < k.length - 2 && t > k[i + 1][0]) i++;
+  const a = k[i], b = k[i + 1];
+  const span = b[0] - a[0];
+  const u0 = span > 0 ? Math.max(0, Math.min(1, (t - a[0]) / span)) : 1;
+  // Accelerate into the contact; ease everywhere else.
+  const u = i + 1 === s.contact ? u0 * u0 : u0 * u0 * (3 - 2 * u0);
+  pos.set(a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u);
+  const qa = toolQuat(new THREE.Vector3(a[4], a[5], a[6]), new THREE.Vector3(a[7], a[8], a[9]), new THREE.Quaternion());
+  const qb = toolQuat(new THREE.Vector3(b[4], b[5], b[6]), new THREE.Vector3(b[7], b[8], b[9]), new THREE.Quaternion());
+  quat.slerpQuaternions(qa, qb, u);
+}
+
+interface Casing {
+  mesh: THREE.Mesh;
+  v: THREE.Vector3;
+  spin: THREE.Vector3;
+  life: number;
+}
+
+const BRASS = new THREE.MeshStandardMaterial({ color: 0xc9a043, roughness: 0.35, metalness: 0.8 });
+const SHELL_RED = new THREE.MeshStandardMaterial({ color: 0xa82a20, roughness: 0.6 });
+const MAG_MAT = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.6, metalness: 0.3 });
 
 export class Character {
   readonly group = new THREE.Group();
-  /** Viewmodel animation node: guns (with hands) are children of the rig so
-   *  recoil / reload / ADS / sway move the weapon as a unit. Tools stay
-   *  children of the right arm so the harvest swing carries them. */
-  readonly rig = new THREE.Group();
+  /** Rigged first-person body (null only if the asset failed to load). */
+  readonly body: FPBody | null;
+  /** Held viewmodel item root (child of `group`, camera space). */
+  held: THREE.Object3D | null = null;
+  heldId: string | null = null;
+  private kind: 'gun' | 'tool' | 'bow' | 'item' | null = null;
+  private gun: GunDef | null = null;
+  private tool: ToolDef | null = null;
+  private parts: Record<string, THREE.Object3D> = {};
+  private partRest: Record<string, { p: THREE.Vector3; q: THREE.Quaternion }> = {};
+  private sockets: Record<string, THREE.Object3D> = {};
+  private models: Record<string, THREE.Object3D>;
 
-  private rightArm: THREE.Group;
-  private leftArm: THREE.Group;
-  private limbsR = new THREE.Group();
-  private limbsL = new THREE.Group();
-  private held: THREE.Object3D | null = null;
-  private heldId: string | null = null;
-  private heldIsGun = false;
-  /** Camera-space shift that centres the muzzle on the crosshair (ADS). */
-  private adsShift = new THREE.Vector3();
-  /** Per-weapon ADS offset that puts the rear sight on the camera axis. */
-  private adsPos = new THREE.Vector3();
-  /** Per-weapon hip offset that puts the hand web at the AAA hip framing. */
-  private hipPos = new THREE.Vector3();
-  private swing = 0; // 0..1 harvest swing phase
-  private bobT = 0;
-  private bobPhase = 0; // stride-locked bob phase (radians)
-  private swayX = 0;
-  private swayY = 0;
-  private swayVX = 0;
-  private swayVY = 0;
-  /** Scoped-weapon fade (0..1): the PiP scope overlay fades in at full ADS. */
+  // ---- motion state ------------------------------------------------------
+  swayX = 0;
+  swayY = 0;
+  swayVX = 0;
+  swayVY = 0;
+  private bobPhase = 0;
+  private time = 0;
+  private equipT = 1;
+  private sprintT = 0;
+  private harvestT = 0;
+  private kickPos = new Spring3(200, 19);
+  private kickRot = new Spring3(200, 19);
+  /** Camera-only punch (pitch, yaw, roll), read by Game after it sets the camera. */
+  readonly punch = new Spring3(260, 26);
+  private cycle: { keys: TLKey[]; dur: number; t: number } | null = null;
+  private prevPhase = 0;
+  private wasReloading = false;
+  private reloadKeys: TLKey[] | null = null;
+  private slideLocked = false;
+
+  // ---- magazine / shells / casings -------------------------------------
+  private mag: THREE.Object3D | null = null;
+  private magState: 'gun' | 'hand' | 'drop' | 'hidden' = 'gun';
+  private magVel = new THREE.Vector3();
+  private magDropT = 0;
+  private shell: THREE.Mesh;
+  private casings: Casing[] = [];
+  private casingNext = 0;
+
+  // ---- scope ---------------------------------------------------------------
   private scopeFade = 0;
-  /** Viewmodel (gun) fade for the scope transition. Runs on its OWN, earlier
-   *  ramp than the lens (ads 0.25 -> 0.65 vs 0.45 -> 1.0): solveAdsPos is
-   *  only exact at ads 1, so while the lens is still transparent the gun
-   *  sits off-centre — a half-faded gun there reads as a ghost through the
-   *  lens (review blocker 5). The gun therefore finishes fading well before
-   *  the lens is mostly in. */
   private vmFade = 0;
-  /** Viewmodel materials + their resting opacity/transparent flags, so the
-   *  scope fade can dim the gun + arms and restore them on release. */
-  private vmMats: { m: THREE.Material; op: number; tr: boolean }[] = [];
-  /** Scope overlay state read by Game's render pass: `amount` is the 0..1
-   *  fade (0 = hip, 1 = fully scoped) and `eye` is the eyebox offset in
-   *  camera space (drives the directional scope shadow). */
+  vmMats: { m: THREE.Material; op: number; tr: boolean }[] = [];
   scopeAmount = 0;
   readonly scopeEye = new THREE.Vector3();
-  private thin: number;
-  private v1 = new THREE.Vector3();
-  private v2 = new THREE.Vector3();
-  private q1 = new THREE.Quaternion();
-  private q2 = new THREE.Quaternion();
+
+  // ---- bow -----------------------------------------------------------------
+  private bowString: THREE.Line | null = null;
+  private bowArrow: THREE.Object3D | null = null;
+  private nockLocal = new THREE.Vector3();
 
   // ---- muzzle flash ------------------------------------------------------
   private flashSprite: THREE.Sprite;
   private flashLight: THREE.PointLight;
   private flashT = 0;
 
-  // ---- animated arms (Godot FPS template, MIT) ---------------------------
-  private armsRoot: THREE.Object3D | null = null;
-  private armsMixer: THREE.AnimationMixer | null = null;
-  private armsClips: Map<string, THREE.AnimationClip> = new Map();
-  private fireAction: THREE.AnimationAction | null = null;
-  private reloadAction: THREE.AnimationAction | null = null;
-  // Mid-fire clip blending: when a reload starts while the fire clip is still
-  // playing, ease its time back to the ready frame (0) over FIRE_SNAP_DUR
-  // instead of snapping (review high 9). 0 = not blending.
-  private fireSnapT = 0;
-  private fireSnapFrom = 0;
+  private v1 = new THREE.Vector3();
+  private v2 = new THREE.Vector3();
+  private q1 = new THREE.Quaternion();
+  private camToWorld = new THREE.Matrix4();
 
-  constructor(
-    gender: 'm' | 'f',
-    arms?: { scene: THREE.Object3D; clips: THREE.AnimationClip[] },
-  ) {
-    this.thin = gender === 'f' ? 0.82 : 1;
-    this.rightArm = new THREE.Group();
-    this.rightArm.position.copy(SHOULDER_R);
-    this.leftArm = new THREE.Group();
-    this.leftArm.position.copy(SHOULDER_L);
-    this.rightArm.add(this.limbsR);
-    this.leftArm.add(this.limbsL);
-    this.group.add(this.rig, this.rightArm, this.leftArm);
-    // Muzzle flash lives in the character group (camera space) and is
-    // positioned from the real muzzle each frame it is alive. Kept in the
-    // scene from the start so the light count never changes (no shader
-    // recompiles when equipping or firing).
+  constructor(gender: 'm' | 'f', fp?: { body: THREE.Object3D; models: Record<string, THREE.Object3D> }) {
+    this.models = fp?.models ?? {};
+    this.body = fp ? new FPBody(fp.body, gender === 'f' ? 0.95 : 1) : null;
+    if (this.body) {
+      this.group.add(this.body.root);
+      this.body.root.visible = false;
+    }
     this.flashSprite = new THREE.Sprite(
       new THREE.SpriteMaterial({
-        map: flashTexture(),
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        transparent: true,
-        opacity: 0,
+        map: flashTexture(), blending: THREE.AdditiveBlending,
+        depthWrite: false, transparent: true, opacity: 0,
       }),
     );
     this.flashSprite.visible = false;
     this.flashLight = new THREE.PointLight(0xffa050, 0, 8, 1.5);
     this.group.add(this.flashSprite, this.flashLight);
-    if (arms) this.setupArms(arms);
-    this.rebuildArms();
-  }
-
-  /**
-   * Clone the arms scene into the character group, rebind the skeleton to the
-   * cloned bones, hide the placeholder weapon + ammo meshes, and set up the
-   * animation mixer. The scene root carries the hip/ADS pose; the clips
-   * animate the bones on top of it.
-   */
-  private setupArms(arms: { scene: THREE.Object3D; clips: THREE.AnimationClip[] }): void {
-    const root = arms.scene.clone(true);
-    // Hide every mesh except the SkinnedMesh body: the placeholder weapon and
-    // ammo meshes are siblings of the hand bones and would otherwise show.
-    root.traverse((o) => {
-      if (o instanceof THREE.Mesh && o.name !== 'fps_arms_extended') o.visible = false;
-    });
-    // scene.clone(true) keeps the ORIGINAL skeleton's bones; rebind to the
-    // cloned bones or the skin renders at the rest pose (behind the camera).
-    const sm = root.getObjectByName('fps_arms_extended') as THREE.SkinnedMesh | null;
-    if (sm) {
-      const bones = sm.skeleton.bones.map(
-        (b) => root.getObjectByName(b.name) as THREE.Bone,
-      );
-      sm.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
-      sm.frustumCulled = false;
-      // The GLB ships a single untextured gray material, which renders the
-      // arms as a flat gray blob. Recolor to the sleeve tone used by the
-      // procedural arms so they read as clothing, not a rock. Clone so the
-      // cached source material (shared with the hidden placeholder meshes)
-      // is left untouched.
-      const m = (sm.material as THREE.MeshStandardMaterial).clone();
-      m.color.set(0x33372e);
-      m.roughness = 0.9;
-      m.metalness = 0;
-      sm.material = m;
-    }
-    root.scale.setScalar(this.thin);
-    root.visible = false; // shown when a gun is held
-    this.group.add(root);
-    this.armsRoot = root;
-    this.armsMixer = new THREE.AnimationMixer(root);
-    for (const c of arms.clips) this.armsClips.set(c.name, c);
-    this.armsMixer.addEventListener('finished', (e) => {
-      // Reload clip finished: blend back to the ready (idle) frame.
-      if (e.action === this.reloadAction) this.setArmsIdle();
-    });
-  }
-
-  /** (Re)build the arm meshes reaching for the current held item.
-   *  Arm meshes live in arm-local space (shoulder at origin). Only the
-   *  limb groups are cleared — held tools/hands survive. */
-  private rebuildArms(): void {
-    this.limbsR.clear();
-    this.limbsL.clear();
-
-    const t = this.thin;
-    // Wrist targets in camera space.
-    let wristR = RELAXED_R.clone();
-    let wristL = RELAXED_L.clone();
-    if (this.heldIsGun && this.held) {
-      const pose = GUN_POSE[this.heldId!];
-      if (pose) {
-        const q = new THREE.Quaternion().setFromEuler(
-          new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
-        );
-        const p = new THREE.Vector3(...pose.pos);
-        // Hands are children of the (scaled) gun, so their camera-space position
-        // is the scaled local offset rotated by the gun quaternion.
-        wristR = p
-          .clone()
-          .add(new THREE.Vector3(...pose.handR).multiplyScalar(pose.scale).applyQuaternion(q));
-        wristL = pose.handL
-          ? p
-              .clone()
-              .add(new THREE.Vector3(...pose.handL).multiplyScalar(pose.scale).applyQuaternion(q))
-          : RELAXED_L.clone();
-      }
-    } else if (this.held) {
-      // The fist sits at the tool's grip point (offset from the tool origin by
-      // the pose + hand offset), so the forearm must end there, not at the
-      // fixed WRIST_TOOL point — otherwise the sleeve stops short of the fist.
-      const id = this.heldId!;
-      const gripZ = TOOL_GRIP[id] ?? 0.12;
-      const pose = TOOL_POSE[id] ?? DEFAULT_TOOL_POSE;
-      const left = id === 'bow';
-      const base = (left ? WRIST_TOOL_L : WRIST_TOOL).clone();
-      base.z += gripZ;
-      if (pose.pos) base.add(new THREE.Vector3(...pose.pos));
-      const q = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
-      );
-      const fistLocal = new THREE.Vector3(0, TOOL_HAND_OFFSET[id] ?? 0, -gripZ);
-      const fistPos = base.add(fistLocal.applyQuaternion(q));
-      if (left) wristL = fistPos;
-      else wristR = fistPos;
-    }
-
-    // Elbows: midpoint pushed down/back (elbows point down, off-screen).
-    const elbowR = wristR
-      .clone()
-      .add(SHOULDER_R)
-      .multiplyScalar(0.5)
-      .add(new THREE.Vector3(0.06 * t, -0.12 * t, 0.05));
-    const elbowL = wristL
-      .clone()
-      .add(SHOULDER_L)
-      .multiplyScalar(0.5)
-      .add(new THREE.Vector3(-0.06 * t, -0.12 * t, 0.05));
-
-    const r1 = 0.04 * t; // upper-arm radius (sleeve, mostly off-screen)
-    const r2 = 0.026 * t; // elbow
-    const r3 = 0.019 * t; // wrist
-    this.limbsR.add(
-      limb(new THREE.Vector3(0, 0, 0), elbowR.clone().sub(SHOULDER_R), r1, r2, SLEEVE),
-      limb(elbowR.clone().sub(SHOULDER_R), wristR.clone().sub(SHOULDER_R), r2, r3, SLEEVE),
-    );
-    this.limbsL.add(
-      limb(new THREE.Vector3(0, 0, 0), elbowL.clone().sub(SHOULDER_L), r1, r2, SLEEVE),
-      limb(elbowL.clone().sub(SHOULDER_L), wristL.clone().sub(SHOULDER_L), r2, r3, SLEEVE),
-    );
-    // Wrist cuffs: short cylinders along the forearm, just before the wrist,
-    // so they read as a sleeve opening rather than a ball on the hand.
-    this.limbsR.add(this.cuff(elbowR, wristR, SHOULDER_R, r3));
-    this.limbsL.add(this.cuff(elbowL, wristL, SHOULDER_L, r3));
-
-    // Relaxed hands when nothing is held.
-    if (!this.held) {
-      const handR = buildHand(1, 'vertical');
-      handR.position.copy(wristR.clone().sub(SHOULDER_R));
-      handR.rotation.x = 0.5;
-      const handL = buildHand(-1, 'vertical');
-      handL.position.copy(wristL.clone().sub(SHOULDER_L));
-      handL.rotation.x = 0.5;
-      this.limbsR.add(handR);
-      this.limbsL.add(handL);
+    // Viewmodel-only fill (layer 1): AAA viewmodels carry their own soft
+    // key/fill so the gun never sinks into the world's shadow side.
+    const fill = new THREE.HemisphereLight(0xdfe6ee, 0x3a3630, 0.55);
+    fill.layers.set(1);
+    const key = new THREE.DirectionalLight(0xfff2e0, 0.5);
+    key.position.set(0.6, 1, 0.4);
+    key.layers.set(1);
+    this.group.add(fill, key, key.target);
+    this.shell = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.0095, 0.06, 8), SHELL_RED);
+    this.shell.visible = false;
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.022, 6), BRASS);
+      m.visible = false;
+      this.group.add(m);
+      this.casings.push({ mesh: m, v: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0 });
     }
   }
 
-  /** Sleeve cuff: a cylinder oriented along the forearm near the wrist. */
-  private cuff(
-    elbow: THREE.Vector3,
-    wrist: THREE.Vector3,
-    shoulder: THREE.Vector3,
-    r3: number,
-  ): THREE.Group {
-    const g = new THREE.Group();
-    const dir = wrist.clone().sub(elbow);
-    // Place the cuff 85% of the way from elbow to wrist.
-    const pos = elbow.clone().add(dir.multiplyScalar(0.85));
-    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r3 * 1.25, r3 * 1.35, 0.045, 10), SLEEVE);
-    cyl.position.copy(pos.sub(shoulder));
-    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-    g.add(cyl);
-    return shadowed(g);
+  /** Legacy alias used by the harnesses: the body root is the arms root. */
+  get armsRoot(): THREE.Object3D | null {
+    return this.body?.root ?? null;
   }
 
-  /**
-   * Orient a tool's hand so it wraps the handle with the back of the hand
-   * facing the camera (the first-person look), instead of an imaginary
-   * vertical grip. The 'vertical' hand wraps a grip along its local +y, but a
-   * tool's handle runs along the tool's -z, so with no rotation the hand
-   * renders as a fist floating beside the handle. Computed in camera-local
-   * space (the viewmodel is static relative to the camera at rest, and the
-   * arm/group rotations are identity there), so no world matrices are needed.
-   * `handleLocal` is the handle direction in the tool's local space.
-   */
-  private orientToolHand(
-    hand: THREE.Group,
-    pose: HeldPose,
-    gripZ: number,
-    wrist: THREE.Vector3,
-    handleLocal: THREE.Vector3,
-  ): void {
-    const qTool = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
-    );
-    // Tool + hand positions in camera-local space.
-    const pTool = wrist.clone();
-    pTool.z += gripZ;
-    if (pose.pos) pTool.add(new THREE.Vector3(...pose.pos));
-    const pHand = pTool
-      .clone()
-      .add(new THREE.Vector3(0, 0, -gripZ).applyQuaternion(qTool));
-    const handleDir = handleLocal.clone().applyQuaternion(qTool).normalize();
-    const toHand = pHand.normalize(); // camera -> hand
-    // Palm faces away from the camera, in the plane perpendicular to the
-    // handle, so the back of the hand reads toward the viewer.
-    const palmDir = toHand
-      .clone()
-      .addScaledVector(handleDir, -toHand.dot(handleDir))
-      .normalize();
-    const handX = new THREE.Vector3().crossVectors(handleDir, palmDir).normalize();
-    const qHandCam = new THREE.Quaternion().setFromRotationMatrix(
-      new THREE.Matrix4().makeBasis(handX, handleDir, palmDir),
-    );
-    hand.quaternion.copy(qTool.clone().invert().multiply(qHandCam));
-  }
+  // ======================================================================
+  // equip
+  // ======================================================================
 
-  /** Show the held item (or hide it). */
   setHeld(id: string | null): void {
     if (id === this.heldId) return;
-    // A swap drops the scope: restore the outgoing rig's materials before the
-    // old held mesh is removed/disposed.
     this.applyVmFade(0);
     this.scopeFade = 0;
     this.vmFade = 0;
     this.scopeAmount = 0;
-    this.heldId = id;
     if (this.held) {
       this.held.parent?.remove(this.held);
-      this.held.traverse((o) => {
-        if (o instanceof THREE.Mesh && !o.geometry.userData.shared) o.geometry.dispose();
-      });
       this.held = null;
     }
-    this.heldIsGun = false;
-    this.adsShift.set(0, 0, 0);
-    // Reset the rig so a swap never inherits recoil/reload offsets.
-    this.rig.position.set(0, 0, 0);
-    this.rig.rotation.set(0, 0, 0);
-    const isGun = !!id && GUNS.has(id);
-    const useArms = isGun && this.armsRoot != null;
-    // Animated arms for guns, procedural arms for everything else.
-    if (this.armsRoot) this.armsRoot.visible = useArms;
-    this.rightArm.visible = !useArms;
-    this.leftArm.visible = !useArms;
-    this.rig.visible = isGun && !useArms;
-    let armedGun = false;
-    if (id) {
-      const m = buildItemMesh(id);
-      if (m) {
-        // The viewmodel is drawn by its own pass (layer 1).
-        m.traverse((o) => o.layers.set(1));
-        this.held = m;
-        if (isGun) {
-          this.heldIsGun = true;
-          if (useArms) {
-            // Parent the gun (real size) into the right hand with the
-            // ADS-tuned local transform: muzzle on the crosshair when aiming,
-            // "slightly below-right" hip look otherwise (the hand carries it).
-            const local = ARM_GUN_LOCAL[id];
-            const hand = this.armsRoot!.getObjectByName('handR');
-            if (hand) {
-              m.position.set(local.pos[0], local.pos[1], local.pos[2]);
-              m.quaternion.set(local.quat[0], local.quat[1], local.quat[2], local.quat[3]);
-              m.scale.setScalar(1.0);
-              hand.add(m);
-              armedGun = true;
+    if (this.mag && this.mag.parent) this.mag.parent.remove(this.mag);
+    this.shell.parent?.remove(this.shell);
+    this.shell.visible = false;
+    this.mag = null;
+    this.magState = 'gun';
+    this.parts = {};
+    this.partRest = {};
+    this.sockets = {};
+    this.bowString = null;
+    this.bowArrow = null;
+    this.cycle = null;
+    this.reloadKeys = null;
+    this.wasReloading = false;
+    this.slideLocked = false;
+    this.kickPos.reset();
+    this.kickRot.reset();
+    this.heldId = id;
+    this.gun = id ? GUN_DEFS[id] ?? null : null;
+    this.tool = id ? TOOL_DEFS[id] ?? null : null;
+    this.kind = null;
+    this.equipT = 0;
+    if (!id) {
+      if (this.body) this.body.root.visible = false;
+      return;
+    }
+    let m: THREE.Object3D | null = null;
+    const modelName = this.gun?.model ?? this.tool?.model ?? (id === 'bow' ? 'bow' : null);
+    const proto = modelName ? this.models[modelName] : undefined;
+    if (proto) {
+      m = proto.clone(true);
+      m.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.castShadow = false;
+          o.frustumCulled = false;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          const cl = mats.map((x) => {
+            const c = x.clone();
+            // The pack's gunmetal is near-black in linear space; lift it so
+            // the viewmodel reads under the game's lighting.
+            const std = c as THREE.MeshStandardMaterial;
+            if (std.color && !std.map) {
+              const l = std.color.r + std.color.g + std.color.b;
+              if (l < 0.3) std.color.multiplyScalar(2.6).addScalar(0.025);
             }
-          } else {
-            // Procedural fallback (no animated arms loaded).
-            const pose = GUN_POSE[id];
-            m.position.set(...pose.pos);
-            m.rotation.set(...pose.rot);
-            m.scale.setScalar(pose.scale);
-            // Hands wrap the grips — children of the gun so they stay put.
-            const handScale = 1 / pose.scale;
-            const handR = buildHand(1, 'vertical');
-            handR.position.set(...pose.handR);
-            handR.scale.setScalar(handScale);
-            m.add(handR);
-            if (pose.handL) {
-              const handL = buildHand(-1, pose.leftHorizontal ? 'horizontal' : 'vertical');
-              handL.position.set(...pose.handL);
-              handL.scale.setScalar(handScale);
-              m.add(handL);
-            }
-            this.rig.add(m);
-            // ADS target: the camera-space muzzle position, so the rig shift
-            // (-x, -y) centres the muzzle on the crosshair when ads = 1.
-            const q = new THREE.Quaternion().setFromEuler(
-              new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
-            );
-            const ml = MUZZLE_LOCAL[id] ?? [0, 0, -0.5];
-            this.v1.set(ml[0], ml[1], ml[2]).multiplyScalar(pose.scale).applyQuaternion(q);
-            this.v2.set(pose.pos[0], pose.pos[1], pose.pos[2]).add(this.v1);
-            this.adsShift.set(-this.v2.x, -this.v2.y, 0);
-          }
+            return c;
+          });
+          o.material = Array.isArray(o.material) ? cl : cl[0];
+        }
+      });
+      // GLB: scene -> model root empty -> body / parts / socket empties.
+      // A multi-material part loads as a Group of meshes, so classify by name.
+      const root = m.getObjectByName(modelName!) ?? m.children[0] ?? m;
+      for (const c of root.children) {
+        if (c.name === 'body') continue;
+        if (PART_NAMES.has(c.name)) {
+          this.parts[c.name] = c;
+          this.partRest[c.name] = { p: c.position.clone(), q: c.quaternion.clone() };
         } else {
-          // Tool/rock: held in the right hand, a child of the right arm so
-          // the harvest swing carries it. The grip point (gripZ ahead of
-          // the handle butt) lands on the wrist; TOOL_POSE then tunes the
-          // hold per item (audit fixes live in that table).
-          const gripZ = TOOL_GRIP[id] ?? 0.12;
-          const pose = TOOL_POSE[id] ?? DEFAULT_TOOL_POSE;
-          // The bow is held in the bow arm (left); everything else in the
-          // right hand. A right-handed archer draws with the right.
-          const left = id === 'bow';
-          const wristLocal = (left ? WRIST_TOOL_L : WRIST_TOOL).clone().sub(
-            left ? SHOULDER_L : SHOULDER_R,
-          );
-          m.position.copy(wristLocal);
-          m.position.z += gripZ;
-          if (pose.pos) m.position.add(new THREE.Vector3(...pose.pos));
-          m.rotation.set(pose.rot[0], pose.rot[1], pose.rot[2]);
-          if (pose.scale) m.scale.setScalar(pose.scale);
-          // Hand is a child of the tool so it is removed with it; its local
-          // offset (-gripZ) lands it back on the wrist. Orient it to wrap the
-          // handle (back of hand toward the camera); the bow's grip already
-          // runs along the hand's local y, so it needs no rotation.
-          const hand = buildHand(left ? -1 : 1, 'vertical');
-          hand.position.set(0, 0, -gripZ);
-          // The fist geometry renders offset from the hand origin (the hand
-          // quaternion swings the palm/fingers mass away from the grip axis),
-          // so each tool gets a small tool-space offset that seats the fist on
-          // the handle. Tuned per item against the held-shots audit.
-          const ho = TOOL_HAND_OFFSET[id];
-          if (ho) hand.position.y += ho;
-          m.add(hand);
-          if (id !== 'bow') {
-            this.orientToolHand(
-              hand, pose, gripZ,
-              left ? WRIST_TOOL_L : WRIST_TOOL,
-              new THREE.Vector3(0, 0, -1),
-            );
-          }
-          (left ? this.leftArm : this.rightArm).add(m);
+          this.sockets[c.name] = c;
         }
       }
+      // Parts/sockets are read in the held root's frame: flatten the model
+      // root (identity in every exported GLB) so held == model root.
+      if (root !== m) {
+        root.updateMatrix();
+        if (!root.matrix.equals(new THREE.Matrix4())) console.warn('fp model root not identity', modelName);
+      }
+      if (this.tool?.headTint && this.parts.head) {
+        const hm = this.parts.head as THREE.Mesh;
+        const mats = Array.isArray(hm.material) ? hm.material : [hm.material];
+        for (const mt of mats) (mt as THREE.MeshStandardMaterial).color?.multiply(new THREE.Color(this.tool.headTint)).multiplyScalar(1.6);
+      }
+    } else {
+      m = buildItemMesh(id);
     }
-    if (armedGun) this.setupArmsForGun(id!);
-    this.rebuildArms();
-  }
-
-  /**
-   * Prepare the animated arms for a gun: pose the arms at the clip's ready
-   * frame and (re)create the fire/reload actions. The previous gun's actions
-   * are hard-cut (weight 0) so the bones never snap back to the bind pose.
-   */
-  private setupArmsForGun(id: string): void {
-    const mixer = this.armsMixer!;
-    const oldFire = this.fireAction;
-    const oldReload = this.reloadAction;
-    this.fireAction = null;
-    this.reloadAction = null;
-    // Tier guns reuse the template's proven clips for their weapon class.
-    const clipId = CLIP_ALIAS[id] ?? id;
-    const fireClip = this.armsClips.get(`${clipId}_fire`);
-    const reloadClip = this.armsClips.get(`${clipId}_reload`);
-    if (fireClip) {
-      const fa = mixer.clipAction(fireClip);
-      fa.setLoop(THREE.LoopOnce, 1);
-      fa.clampWhenFinished = true;
-      fa.reset().play();
-      fa.paused = true;
-      fa.time = 0;
-      fa.setEffectiveWeight(1);
-      this.fireAction = fa;
+    if (!m) {
+      if (this.body) this.body.root.visible = false;
+      return;
     }
-    if (reloadClip) {
-      const ra = mixer.clipAction(reloadClip);
-      ra.setLoop(THREE.LoopOnce, 1);
-      ra.clampWhenFinished = true;
-      ra.setEffectiveWeight(0);
-      this.reloadAction = ra;
+    m.traverse((o) => o.layers.set(1));
+    this.held = m;
+    this.group.add(m);
+    if (this.body) this.body.root.visible = true;
+    if (this.gun) {
+      this.kind = 'gun';
+      this.kickPos.k = this.kickRot.k = this.gun.spring.k;
+      this.kickPos.c = this.kickRot.c = this.gun.spring.c;
+      this.setupMag();
+    } else if (id === 'bow' && proto) {
+      this.kind = 'bow';
+      this.setupBow();
+    } else if (this.tool) {
+      this.kind = 'tool';
+    } else {
+      this.kind = 'item';
     }
-    if (oldFire && oldFire !== this.fireAction) oldFire.setEffectiveWeight(0);
-    if (oldReload && oldReload !== this.reloadAction) oldReload.setEffectiveWeight(0);
-    // Pose the new clip at its ready frame, then solve the hip framing and
-    // the ADS offset that puts this weapon's rear sight on the camera axis.
-    mixer.update(0.0001);
-    this.adsPos.copy(this.solveAdsPos(id));
-    this.hipPos.copy(this.solveHipPos(id));
     this.collectVmMats();
   }
 
-  /** Snapshot every viewmodel material (animated arms + held gun) with its
-   *  resting opacity/transparent flags, so the scope fade can dim the whole
-   *  rig and restore it exactly on release. Re-collected per gun. */
+  /** The gun's magazine: the `mag` part, or a procedural one in the grip. */
+  private setupMag(): void {
+    const g = this.gun!;
+    if (this.parts.mag) {
+      this.mag = this.parts.mag;
+    } else if (g.procMag) {
+      const s = g.procMag.size;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(s[0], s[1], s[2]), MAG_MAT.clone());
+      mesh.position.set(...g.procMag.pos);
+      mesh.layers.set(1);
+      mesh.name = 'mag';
+      mesh.visible = false; // seated inside the grip
+      this.held!.add(mesh);
+      this.mag = mesh;
+      this.parts.mag = mesh;
+      this.partRest.mag = { p: mesh.position.clone(), q: mesh.quaternion.clone() };
+    }
+  }
+
+  private setupBow(): void {
+    const s = this.parts.string;
+    if (s) s.visible = false;
+    const tt = this.sockets.tip_t?.position ?? new THREE.Vector3(0, 0.55, 0.2);
+    const tb = this.sockets.tip_b?.position ?? new THREE.Vector3(0, -0.5, 0.2);
+    const nk = this.sockets.nock?.position ?? new THREE.Vector3(0, 0, 0.22);
+    this.nockLocal.copy(nk);
+    const geo = new THREE.BufferGeometry().setFromPoints([tt.clone(), nk.clone(), tb.clone()]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xe8e2cc }));
+    line.layers.set(1);
+    line.frustumCulled = false;
+    this.held!.add(line);
+    this.bowString = line;
+    const ap = this.models.arrow;
+    if (ap) {
+      const a = ap.clone(true);
+      a.traverse((o) => o.layers.set(1));
+      a.visible = false;
+      this.held!.add(a);
+      this.bowArrow = a;
+    }
+  }
+
   private collectVmMats(): void {
     this.vmMats = [];
     const seen = new Set<THREE.Material>();
-    const grab = (o: THREE.Object3D | null): void => {
-      if (!o) return;
-      o.traverse((c) => {
+    const grab = (o: THREE.Object3D | null | undefined): void => {
+      o?.traverse((c) => {
         if (c instanceof THREE.Mesh || c instanceof THREE.SkinnedMesh) {
           const mats = Array.isArray(c.material) ? c.material : [c.material];
           for (const m of mats) {
@@ -1120,21 +419,11 @@ export class Character {
         }
       });
     };
-    grab(this.armsRoot);
+    grab(this.body?.root);
     grab(this.held);
   }
 
-  /** Dim (or restore) the viewmodel by `f` (0 = fully visible, 1 = hidden).
-   *  Shared materials are visited once; the muzzle flash is left alone so a
-   *  scoped shot still flashes through the lens.
-   *
-   *  Material safety (review high 11, verified v0.42): the viewmodel mats are
-   *  not shared with any world/inventory mesh (scene scan: 0 shared across all
-   *  weapons; the inventory renders baked PNG icons, not 3D meshes), so mutating
-   *  them here cannot bleed into the world. Toggling `transparent`/`opacity`
-   *  needs no `needsUpdate`: three.js reads `material.transparent` fresh each
-   *  frame for opaque/transparent sort order and syncs the `opacity` uniform
-   *  per-frame, so the fade round-trips pixel-perfectly (verified: 0 max diff). */
+  /** Dim (or restore) the viewmodel by f (0 visible .. 1 hidden). */
   private applyVmFade(f: number): void {
     for (const e of this.vmMats) {
       if (f > 0.001) {
@@ -1147,195 +436,118 @@ export class Character {
     }
   }
 
-  /**
-   * ADS offset for a weapon: the arms-root shift that moves the rear sight
-   * onto the camera -Z axis. The sight is the eye's reference point; aligning
-   * it (not the muzzle) is what makes iron sights and optics read true.
-   */
-  private solveAdsPos(id: string): THREE.Vector3 {
-    const out = new THREE.Vector3();
-    const hand = this.armsRoot?.getObjectByName('handR');
-    const local = ARM_GUN_LOCAL[id];
-    const sightLocal = SIGHT_LOCAL[id];
-    if (!hand || !local || !sightLocal) return out;
-    // Hand transform in arms-root space (walk the bone chain; independent of
-    // where the arms root itself is posed).
-    const hm = new THREE.Matrix4();
-    let o: THREE.Object3D | null = hand;
-    while (o && o !== this.armsRoot) {
-      o.updateMatrix();
-      hm.premultiply(o.matrix);
-      o = o.parent;
-    }
-    const gm = new THREE.Matrix4().compose(
-      new THREE.Vector3(...local.pos),
-      new THREE.Quaternion(...local.quat),
-      new THREE.Vector3(1, 1, 1),
-    );
-    const sight = new THREE.Vector3(...sightLocal).applyMatrix4(gm).applyMatrix4(hm);
-    // Eye relief: keep the sight plane at a fixed distance so the gun does
-    // not fill the screen (and the stock clips behind the near plane).
-    const relief = EYE_RELIEF[id] ?? 0.24;
-    // Long sight radii (sniper) would push the arms root behind the camera;
-    // clamp so the hands stay in front of the near plane.
-    const z = Math.max(-0.5, Math.min(0.05, -relief - sight.z));
-    out.set(-sight.x, -sight.y, z);
-    return out;
-  }
+  // ======================================================================
+  // events from Weapon / Game
+  // ======================================================================
 
-  /** A gun-local point in arms-root space at the current ready pose. */
-  private gunPoint(id: string, point: [number, number, number]): THREE.Vector3 | null {
-    const hand = this.armsRoot?.getObjectByName('handR');
-    const local = ARM_GUN_LOCAL[id];
-    if (!hand || !local) return null;
-    const hm = new THREE.Matrix4();
-    let o: THREE.Object3D | null = hand;
-    while (o && o !== this.armsRoot) {
-      o.updateMatrix();
-      hm.premultiply(o.matrix);
-      o = o.parent;
-    }
-    const gm = new THREE.Matrix4().compose(
-      new THREE.Vector3(...local.pos),
-      new THREE.Quaternion(...local.quat),
-      new THREE.Vector3(1, 1, 1),
-    );
-    return new THREE.Vector3(...point).applyMatrix4(gm).applyMatrix4(hm);
-  }
-
-  /** Hip offset: place the muzzle where the class's hip framing expects it. */
-  private solveHipPos(id: string): THREE.Vector3 {
-    const out = new THREE.Vector3();
-    const cls = WEAPON_CLASS[id];
-    const spec = cls ? HIP_MUZZLE[cls] : undefined;
-    const muzzleLocal = MUZZLE_LOCAL[id];
-    if (!spec || !muzzleLocal) return out;
-    const muzzle = this.gunPoint(id, muzzleLocal);
-    if (!muzzle) return out;
-    // The hip pose applies HIP_QUAT to the arms root, so solve
-    // P = target - Q*local (ADS is exact because its quat is identity).
-    muzzle.applyQuaternion(HIP_QUAT);
-    // Screen fraction -> camera-space target at the spec distance.
-    const tan = Math.tan((VM_FOV * Math.PI) / 360);
-    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-    const tx = spec.ndcX * -spec.z * tan * aspect;
-    const ty = spec.ndcY * -spec.z * tan;
-    return out.set(tx - muzzle.x, ty - muzzle.y, spec.z - muzzle.z);
-  }
-
-  /** Play the fire clip (wired to Weapon.onShot). Auto weapons outpace the
-   *  clip, so only restart it once it has finished. */
+  /** A shot left the gun: recoil impulses, camera punch, mechanical cycle, casing. */
   playFire(): void {
-    const fa = this.fireAction;
-    if (!fa || !this.armsRoot?.visible) return;
-    if (!fa.isRunning()) {
-      fa.reset().play();
-      fa.setEffectiveWeight(1);
+    if (this.kind === 'bow') {
+      this.kickRot.v.x += 1.2;
+      this.punch.v.x += 0.25;
+      return;
     }
+    const g = this.gun;
+    if (!g) return;
+    const ads = this.lastAds;
+    const ka = 1 - 0.45 * ads;
+    this.kickPos.v.z += g.kick.back * (1 - 0.3 * ads);
+    this.kickPos.v.x += (Math.random() - 0.5) * 2 * g.kick.side;
+    this.kickRot.v.x += g.kick.up * ka;
+    this.kickRot.v.z += (Math.random() < 0.5 ? -1 : 1) * g.kick.roll * ka;
+    this.kickRot.v.y += (Math.random() - 0.5) * g.kick.roll * 0.6 * ka;
+    this.punch.v.x += g.punch;
+    this.punch.v.z += (Math.random() - 0.5) * g.punch * 0.5;
+    if (g.cycle !== 'none' && CYCLES[g.cycle]) {
+      const c = CYCLES[g.cycle];
+      this.cycle = { keys: c.keys, dur: c.dur, t: 0 };
+    }
+    if (g.cycle === 'slide' || g.cycle === 'none') this.ejectCasing(false);
   }
 
-  /** Play the reload clip, time-scaled to the gameplay reload duration so
-   *  the animation finishes exactly when the authoritative timer does. */
-  playReload(duration?: number): void {
-    const ra = this.reloadAction;
-    if (!ra || !this.armsRoot?.visible) return;
-    ra.reset().play();
-    // Damp the baked clip for classes whose template reload swings the gun
-    // oddly (shotgun/sniper) so the hand-authored pose leads. Counterbalance
-    // with the idle (fire frame 0) action so the blend stays idle<->reload and
-    // never drifts toward the far bind pose.
-    const cls = CLIP_ALIAS[this.heldId ?? ''] ?? this.heldId ?? '';
-    const w = RELOAD_CLIP_WEIGHT[cls] ?? 1;
-    ra.setEffectiveWeight(w);
-    const clipDur = ra.getClip().duration;
-    ra.timeScale = duration && clipDur > 0 ? clipDur / duration : 1;
-    const fa = this.fireAction;
-    if (fa) {
-      // A shot fired just before the reload may have left the fire clip
-      // mid-play; remember where so we can ease it back (review high 9).
-      const midFire = fa.time;
-      // Re-activate the idle carrier AFTER the reload action so the mixer
-      // processes the reload clip first. On the frame the clip finishes, its
-      // 'finished' event then swaps the weights before the idle carrier is
-      // accumulated, keeping the total weight at 1.0 — otherwise the carrier
-      // is processed with its stale reload weight for one frame and the saved
-      // bind pose leaks in (a 1-frame gun flicker at reload end).
-      fa.stop();
-      fa.play();
-      fa.paused = true;
-      if (midFire > 0.01) {
-        // Blend the mid-fire clip back to the ready frame instead of snapping
-        // it to frame 0 (review high 9). The ease runs in the update loop.
-        this.fireSnapFrom = midFire;
-        this.fireSnapT = 1;
-      } else {
-        // Pin the idle carrier to frame 0 so it counterbalances the damped
-        // reload clip (the blend stays idle<->reload, never the bind pose).
-        fa.time = 0;
-      }
-      fa.setEffectiveWeight(1 - w);
-    }
+  /** Reload began (duration is the gameplay timer). The timeline is chosen
+   *  when the weapon's reload state is first seen in update(). */
+  playReload(_duration?: number): void {
+    this.cycle = null;
   }
 
-  /** Fire the muzzle flash (wired to Weapon.onShot for guns). */
   playMuzzleFlash(): void {
+    const g = this.gun;
     this.flashT = FLASH_DUR;
-    const s = 0.12 + Math.abs(MUZZLE_LOCAL[this.heldId ?? '']?.[2] ?? 0.2) * 0.14;
-    this.flashSprite.scale.setScalar(s * (0.85 + Math.random() * 0.3));
+    const s = g?.flash ?? 0.18;
+    this.flashSprite.scale.setScalar(s * (0.8 + Math.random() * 0.4));
     this.flashSprite.material.rotation = Math.random() * Math.PI * 2;
     this.flashSprite.material.opacity = 1;
     this.flashSprite.visible = true;
     this.flashLight.intensity = 3;
   }
 
-  /** Return the arms to the ready (idle) frame. */
-  private setArmsIdle(): void {
-    const fa = this.fireAction;
-    if (!fa) return;
-    fa.reset().play();
-    fa.paused = true;
-    fa.time = 0;
-    fa.setEffectiveWeight(1);
-    if (this.reloadAction) this.reloadAction.setEffectiveWeight(0);
-  }
-
-  /**
-   * World-space muzzle position (guns) — the projectile origin.
-   * The caller must have updated the camera's matrix world first.
-   */
   muzzleWorld(out: THREE.Vector3): boolean {
-    if (!this.heldIsGun || !this.held || !this.heldId) return false;
-    const ml = MUZZLE_LOCAL[this.heldId];
-    if (!ml) return false;
-    this.held.updateWorldMatrix(true, false);
-    out.set(ml[0], ml[1], ml[2]).applyMatrix4(this.held.matrixWorld);
+    if (this.kind !== 'gun' || !this.held) return false;
+    this.held.updateWorldMatrix(true, true);
+    const s = this.sockets.muzzle;
+    if (s) s.getWorldPosition(out);
+    else out.set(0, 0.05, -0.6).applyMatrix4(this.held.matrixWorld);
     return true;
   }
 
-  /**
-   * World-space bow nock position (the arrow origin while drawing).
-   * The nock rests on the string and is pulled back toward the face.
-   */
-  bowNockWorld(out: THREE.Vector3, draw: number): boolean {
-    if (this.heldId !== 'bow' || !this.held) return false;
-    const ud = this.held.userData;
-    if (!ud.bow) return false;
+  bowNockWorld(out: THREE.Vector3, _draw: number): boolean {
+    if (this.kind !== 'bow' || !this.held) return false;
     this.held.updateWorldMatrix(true, false);
-    out.copy(ud.nockRest as THREE.Vector3).lerp(ud.nockDraw as THREE.Vector3, draw);
-    out.applyMatrix4(this.held.matrixWorld);
+    out.copy(this.nockLocal).applyMatrix4(this.held.matrixWorld);
     return true;
   }
 
-  /**
-   * Animate: walk bob, harvest swing, and weapon viewmodel motion
-   * (recoil kick, reload dip, ADS blend, sway, bow draw, melee swing).
-   * @param harvesting true while the player is actively chopping/mining.
-   * @param weapon the held weapon's state machine (null for tools/food).
-   */
-  update(dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null, vm?: { speed: number; dYaw: number; dPitch: number }): void {
+  // ======================================================================
+  // per-frame
+  // ======================================================================
+
+  private lastAds = 0;
+
+  update(
+    dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean },
+  ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
+    this.time += dt;
+    this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
+    const ads = w?.ads ?? 0;
+    const adsE = ads * ads * (3 - 2 * ads);
+    this.lastAds = adsE;
 
-    // ---- muzzle flash: short additive burst at the real muzzle -----------
+    // ---- look sway spring + stride bob (shared) ----------------------------
+    const sw = 13 + 9 * adsE, sz = 0.74 + 0.14 * adsE, sg = 1 - 0.85 * adsE;
+    if (vm) {
+      this.swayVX += -vm.dYaw * 6 * sg;
+      this.swayVY += vm.dPitch * 5 * sg;
+    }
+    const sub = Math.min(8, Math.max(1, Math.ceil(dt / (1 / 240))));
+    const h = dt / sub;
+    for (let i = 0; i < sub; i++) {
+      this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * h;
+      this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * h;
+      this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * h));
+      this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * h));
+    }
+    const spd = vm?.speed ?? (moving ? 4 : 0);
+    const sprintWant = !!vm?.sprinting && moving && adsE < 0.05 && !(w && (w.reloading || w.swinging || w.drawing));
+    const sprintRate = 1 / Math.max(0.08, this.gun?.sprintOut ?? 0.18);
+    this.sprintT += ((sprintWant ? 1 : 0) - this.sprintT) * Math.min(1, dt * sprintRate * 2.2);
+    this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
+    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT);
+    const bobX = 0.011 * bw * Math.sin(this.bobPhase);
+    const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
+    const bobRx = 0.006 * bw * Math.cos(this.bobPhase * 2);
+    const bobRz = 0.014 * bw * Math.sin(this.bobPhase);
+    const breathe = (1 - 0.7 * adsE) * (moving ? 0.3 : 1);
+    const brY = Math.sin(this.time * 1.4) * 0.0022 * breathe;
+    const brRx = Math.sin(this.time * 1.4 + 0.6) * 0.004 * breathe;
+
+    this.kickPos.step(dt);
+    this.kickRot.step(dt);
+    this.punch.step(dt);
+
+    // ---- muzzle flash -------------------------------------------------------
     if (this.flashT > 0) {
       this.flashT = Math.max(0, this.flashT - dt);
       const k = this.flashT / FLASH_DUR;
@@ -1351,271 +563,529 @@ export class Character {
         this.flashLight.intensity = 0;
       }
     }
+    this.updateCasings(dt);
 
-    // ---- viewmodel: recoil + ADS + sway ----------------------------------
-    // Spring sway (look deltas push a damped spring; ADS stiffens it and
-    // scales the response down) and stride-locked bob (phase follows distance
-    // travelled, vertical at twice the horizontal frequency) run for every
-    // held item, so the viewmodel moves with the player whether a gun or a
-    // tool is in hand. The branches below apply the offsets to the right
-    // object.
-    const ads = w?.ads ?? 0;
-    const sw = 13 + 9 * ads;
-    const sz = 0.74 + 0.14 * ads;
-    const sg = 1 - 0.8 * ads;
-    if (vm) {
-      this.swayVX += -vm.dYaw * 6 * sg;
-      this.swayVY += vm.dPitch * 5 * sg;
+    const held = this.held;
+    this.group.updateMatrixWorld(true);
+    this.camToWorld.copy(this.group.matrixWorld);
+    if (!held) {
+      this.scopeAmount = 0;
+      return;
     }
-    // Fixed substeps keep the spring stable and frame-rate independent.
-    const sub = Math.min(8, Math.max(1, Math.ceil(dt / (1 / 240))));
-    const h = dt / sub;
-    for (let i = 0; i < sub; i++) {
-      this.swayVX += (-sw * sw * this.swayX - 2 * sz * sw * this.swayVX) * h;
-      this.swayVY += (-sw * sw * this.swayY - 2 * sz * sw * this.swayVY) * h;
-      this.swayX = Math.max(-0.34, Math.min(0.34, this.swayX + this.swayVX * h));
-      this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * h));
-    }
-    const spd = vm?.speed ?? (moving ? 4 : 0);
-    this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
-    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.8 * ads);
-    const bobX = 0.012 * bw * Math.sin(this.bobPhase);
-    const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
-    const bobRx = 0.004 * bw * Math.cos(this.bobPhase * 2);
-    const bobRz = 0.01 * bw * Math.sin(this.bobPhase);
 
-    if (this.heldIsGun && this.armsRoot && this.armsRoot.visible) {
-      // Animated arms: the scene root carries the hip<->ADS blend (the
-      // template applies it to the root, not the skeleton). Recoil kicks the
-      // root back + up; the fire/reload clips animate the bones on top.
-      const recoil = w?.recoil ?? 0;
-      // Ease a mid-fire clip back to the ready frame (started by playReload).
-      // The carrier stays paused; we drive its time directly so the mixer
-      // evaluates the fire clip at the eased time each frame.
-      if (this.fireSnapT > 0 && this.fireAction) {
-        this.fireSnapT = Math.max(0, this.fireSnapT - dt / FIRE_SNAP_DUR);
-        // u runs 1 -> 0; u^2 eases the clip back fast at first, settling
-        // slowly onto the ready frame (ease-out). Ends exactly at 0.
-        const u = this.fireSnapT;
-        this.fireAction.time = this.fireSnapFrom * u * u;
-      }
-      this.armsMixer!.update(dt);
-      this.v1.lerpVectors(this.hipPos, this.adsPos, ads);
-      this.armsRoot.position.copy(this.v1);
-      this.armsRoot.position.z += recoil * 0.055;
-      this.armsRoot.position.x += bobX + this.swayX * 0.02;
-      this.armsRoot.position.y += bobY + this.swayY * 0.02;
-      this.q1.slerpQuaternions(HIP_QUAT, ADS_QUAT, ads);
-      this.q2.setFromAxisAngle(X_AXIS, recoil * 0.1);
-      this.q1.multiply(this.q2);
-      this.q2.setFromEuler(new THREE.Euler(
-        this.swayY * 0.25 + bobRx, this.swayX * 0.25, this.swayX * 0.3 + bobRz,
-      ));
-      this.armsRoot.quaternion.copy(this.q1).multiply(this.q2);
-      if (w) {
-        w.sway(this.v2);
-        this.armsRoot.position.x += this.v2.x;
-        this.armsRoot.position.y += this.v2.y;
-      }
-      // Hand-authored reload pose: a per-class camera-space offset on the
-      // viewmodel root (drop toward centre + muzzle-down tilt + roll). The
-      // baked clips are near-static for pistol/rifle/smg, so without this the
-      // reload reads as nothing. Composes on top of the hip/ADS blend +
-      // recoil + sway; the mag-swap beat lands on the ammo transfer (0.72).
-      if (w && w.reloading) {
-        const pose = reloadPose(RELOAD_ARC[CLIP_ALIAS[w.id] ?? w.id] ?? RELOAD_ARC.rifle, w.reloadPhase);
-        this.armsRoot.position.x += pose.px;
-        this.armsRoot.position.y += pose.py;
-        this.armsRoot.position.z += pose.pz;
-        if (pose.rx || pose.ry || pose.rz) {
-          this.q2.setFromEuler(new THREE.Euler(pose.rx, pose.ry, pose.rz));
-          this.armsRoot.quaternion.premultiply(this.q2);
+    // Equip raise (ease-out), sprint pose, sway/bob composite.
+    const e = 1 - this.equipT;
+    const raise = e * e;
+    const swayPos = new THREE.Vector3(this.swayX * 0.022 + bobX, this.swayY * 0.022 + bobY + brY - raise * 0.3, raise * 0.05);
+    const swayRot = new THREE.Euler(
+      this.swayY * 0.22 + bobRx + brRx - raise * 0.9,
+      this.swayX * 0.28,
+      this.swayX * 0.32 + bobRz,
+    );
+
+    if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
+    else if (this.kind === 'bow') this.updateBow(w, swayPos, swayRot);
+    else this.updateTool(dt, harvesting, w, swayPos, swayRot);
+
+    this.updateScope(dt, w);
+  }
+
+  // ---------------------------------------------------------------- guns
+
+  private updateGun(dt: number, w: Weapon | null, ads: number, swayPos: THREE.Vector3, swayRot: THREE.Euler): void {
+    const g = this.gun!;
+    const held = this.held!;
+    // ---- reload / cycle timelines --------------------------------------
+    const reloading = !!w?.reloading;
+    if (reloading && !this.wasReloading) {
+      const empty = !!w?.reloadEmpty;
+      const base = g.reload;
+      this.reloadKeys = TIMELINES[empty && TIMELINES[base + 'Empty'] ? base + 'Empty' : base] ?? TIMELINES.mag;
+      this.prevPhase = 0;
+      this.cycle = null;
+    }
+    if (!reloading && this.wasReloading) {
+      // Reload finished (or was cut): make sure the magazine is home.
+      this.seatMag();
+      this.shell.visible = false;
+      this.slideLocked = false;
+      this.reloadKeys = null;
+    }
+    this.wasReloading = reloading;
+    const phase = reloading ? (w?.reloadPhase ?? 0) : 0;
+    let tl: TLKey[] | null = null;
+    let tlT = 0;
+    if (reloading && this.reloadKeys) {
+      tl = this.reloadKeys;
+      tlT = phase;
+      for (const k of tl) if (k.ev && k.t > this.prevPhase && k.t <= phase) this.fire(k.ev);
+      this.prevPhase = phase;
+    } else if (this.cycle) {
+      const prev = this.cycle.t;
+      this.cycle.t += dt / this.cycle.dur;
+      for (const k of this.cycle.keys) if (k.ev && k.t > prev && k.t <= this.cycle.t) this.fire(k.ev);
+      // Eject on the pump stroke / bolt pull.
+      if (prev < 0.4 && this.cycle.t >= 0.4 && (g.cycle === 'pump' || g.cycle === 'bolt')) this.ejectCasing(g.cycle === 'pump');
+      tl = this.cycle.keys;
+      tlT = Math.min(1, this.cycle.t);
+      if (this.cycle.t >= 1) this.cycle = null;
+    }
+    // Pistol slide locks back on the last round.
+    if (g.cycle === 'slide' && w && w.mag === 0 && !reloading && !this.cycle) this.slideLocked = true;
+
+    // ---- gun pose: hip <-> ADS + sprint + reload offset + kicks + sway ---
+    const hipP = new THREE.Vector3(...g.hip.pos);
+    const hipQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(...g.hip.rot));
+    const sight = this.sockets.sight?.position ?? new THREE.Vector3(0, 0.08, -0.05);
+    const adsP = new THREE.Vector3(0, 0, -g.relief).sub(sight);
+    const pos = hipP.lerp(adsP, ads);
+    const quat = hipQ.slerp(new THREE.Quaternion(), ads);
+    // Sprint: gun canted down-in across the chest.
+    const sp = this.sprintT;
+    if (sp > 0.001) {
+      pos.add(new THREE.Vector3(-0.03, -0.045, 0.05).multiplyScalar(sp));
+      quat.multiply(this.q1.setFromEuler(new THREE.Euler(-0.32 * sp, 0.55 * sp, 0.35 * sp)));
+    }
+    const off = tl ? sampleChannel(tl, tlT, 'gun') : null;
+    if (off) {
+      const r = 1 - 0.3 * ads;
+      pos.add(new THREE.Vector3(off[0], off[1], off[2]).multiplyScalar(r));
+      quat.premultiply(this.q1.setFromEuler(new THREE.Euler(off[3] * r, off[4] * r, off[5] * r)));
+    }
+    // Sway + bob: full at the hip, mostly gone in ADS.
+    const sk = 1 - 0.8 * ads;
+    pos.addScaledVector(swayPos, sk);
+    quat.premultiply(this.q1.setFromEuler(new THREE.Euler(swayRot.x * sk, swayRot.y * sk, swayRot.z * sk)));
+    // Recoil: kick back + flip. In ADS the rotation pivots about the sight
+    // so the sight picture stays readable.
+    const kr = this.kickRot.x;
+    const kq = new THREE.Quaternion().setFromEuler(new THREE.Euler(kr.x * 0.06, kr.y * 0.05, kr.z * 0.05));
+    const pivot = sight.clone().applyQuaternion(quat).add(pos);
+    const pivotW = pivot.clone().lerp(pos, 1 - ads);
+    pos.sub(pivotW).applyQuaternion(kq).add(pivotW);
+    quat.premultiply(kq);
+    pos.add(new THREE.Vector3(this.kickPos.x.x * 0.05, this.kickPos.x.y * 0.05, this.kickPos.x.z * 0.06));
+    held.position.copy(pos);
+    held.quaternion.copy(quat);
+
+    // ---- moving parts -----------------------------------------------------
+    let part = tl ? (sampleChannel(tl, tlT, 'part')?.[0] ?? 0) : 0;
+    if (this.slideLocked && !reloading) part = 1;
+    this.posePart(g, part);
+    this.updateMag(dt);
+    held.updateMatrixWorld(true);
+
+    // ---- hands --------------------------------------------------------------
+    const body = this.body;
+    if (!body) return;
+    body.reset();
+    if (this.sprintT > 0.01) body.lean(0.05 * this.sprintT, 0);
+    const lh = tl ? sampleHand(tl, tlT, 'lh') : null;
+    const rh = tl ? sampleHand(tl, tlT, 'rh') : null;
+    const fl = (tl && sampleFingers(tl, tlT, 'fl')) || (g.lh === 'cup' ? 'wrap' : 'foregrip');
+    const fr = (tl && sampleFingers(tl, tlT, 'fr')) || 'trigger';
+    const fk = Math.min(1, dt * 14);
+    body.setFingers('r', fr, fk);
+    body.setFingers('l', fl, fk);
+    const defL: HandTarget = g.lh === 'cup' ? 'cup' : g.lh === 'pump' ? 'pump' : 'grip';
+    this.solveHand('r', rh ?? { a: 'grip', b: 'grip', u: 1 }, 'grip');
+    this.solveHand('l', lh ?? { a: defL, b: defL, u: 1 }, defL);
+    if (this.shell.visible) this.attachShell();
+  }
+
+  /** Resolve a named hand target to a world grip frame. */
+  private handFrame(side: Side, name: HandTarget, out: { p: THREE.Vector3; a: THREE.Vector3; n: THREE.Vector3 }): void {
+    const held = this.held!;
+    const gq = held.getWorldQuaternion(new THREE.Quaternion());
+    const camQ = new THREE.Quaternion().setFromRotationMatrix(this.camToWorld);
+    const local = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyMatrix4(held.matrixWorld);
+    const dirG = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(gq);
+    const dirC = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(camQ);
+    const g = this.gun;
+    const longGrip = g && (g.cls === 'shotgun' || g.cls === 'sniper');
+    switch (name) {
+      case 'grip':
+        if (side === 'r') {
+          out.p.copy(local(0.004, -0.004, 0.004));
+          out.a.copy(longGrip ? dirG(0, 0.75, -0.65) : dirG(0, 0.95, -0.3));
+          out.n.copy(dirG(-1, 0, 0));
+        } else {
+          const s = this.sockets.grip_l;
+          out.p.copy(s ? s.getWorldPosition(new THREE.Vector3()) : local(0, 0.05, -0.3));
+          out.p.add(dirG(0, -0.012, 0));
+          out.a.copy(dirG(0.15, 0, -1));
+          out.n.copy(dirG(0.45, 0.9, 0));
         }
+        return;
+      case 'cup':
+        out.p.copy(local(-0.03, -0.022, 0.004));
+        out.a.copy(dirG(0, 0.95, -0.3));
+        out.n.copy(dirG(1, 0, 0.2));
+        return;
+      case 'pump': {
+        const pp = this.parts.pump;
+        out.p.copy(pp ? pp.getWorldPosition(new THREE.Vector3()) : local(0, 0.03, -0.4));
+        out.p.add(dirG(0, -0.012, 0));
+        out.a.copy(dirG(0.1, 0, -1));
+        out.n.copy(dirG(0.45, 0.9, 0));
+        return;
       }
-      // Keep the (hidden) procedural rig at rest.
-      this.rig.position.multiplyScalar(0.8);
-      this.rig.rotation.x *= 0.8;
-      this.rig.rotation.z *= 0.8;
-    } else if (this.heldIsGun && w) {
-      // Procedural gun (no animated arms): the per-class reload pose.
-      const pose = w.reloading
-        ? reloadPose(RELOAD_ARC[CLIP_ALIAS[w.id] ?? w.id] ?? RELOAD_ARC.rifle, w.reloadPhase)
-        : RELOAD_REST;
-      this.rig.position.set(
-        w.ads * this.adsShift.x + pose.px,
-        w.ads * this.adsShift.y + pose.py,
-        w.recoil * 0.055 + pose.pz,
-      );
-      this.rig.rotation.set(
-        w.recoil * 0.1 + pose.rx,
-        pose.ry,
-        pose.rz,
-      );
-      w.sway(this.v1);
-      this.rig.position.x += this.v1.x;
-      this.rig.position.y += this.v1.y;
-    } else {
-      // Non-gun (melee/bow/tools): sway + bob the rig so the held arm (and the
-      // tool parented to it) moves with head turns and walking, like a gun.
-      // The follow block below carries this to the arms; the rotation offsets
-      // are added after the harvest/melee block so they layer on the swing.
-      this.rig.position.set(this.swayX * 0.02, this.swayY * 0.02, 0);
-      this.rig.position.x += bobX;
-      this.rig.position.y += bobY;
-      this.rig.rotation.x *= 0.8;
-      this.rig.rotation.z *= 0.8;
-    }
-
-    // ---- PiP scope: at full ADS the viewmodel fades out and the scope
-    // overlay (Game's third render pass) fades in. The eyebox offset follows
-    // the look sway, so turning the head darkens the lens edge (scope shadow).
-    // The gun and the lens fade on SEPARATE ramps: the gun finishes earlier
-    // (ads 0.25 -> 0.65) than the lens (ads 0.45 -> 1.0), because the ADS
-    // position solve is only exact at ads 1 — while the lens is still
-    // transparent the gun sits off-centre, and a half-faded gun there reads
-    // as a ghost through the lens (review blocker 5). By the time the lens is
-    // half in (ads ~0.72) the gun's fade target is already 1.
-    {
-      const scoped = !!(w && w.scoped);
-      const lensTarget = scoped ? smooth(0.45, 1.0, w.ads) : 0;
-      const gunTarget = scoped ? smooth(0.25, 0.65, w.ads) : 0;
-      this.scopeFade += (lensTarget - this.scopeFade) * Math.min(1, dt * 18);
-      if (lensTarget === 0 && this.scopeFade < 0.001) this.scopeFade = 0;
-      // The gun lerp runs a touch faster (dt*24) so it reaches its (earlier)
-      // target without lagging the lens: by the time the lens is half in the
-      // gun's fade is ~0.9+, not a half-ghost.
-      this.vmFade += (gunTarget - this.vmFade) * Math.min(1, dt * 24);
-      if (gunTarget === 0 && this.vmFade < 0.001) this.vmFade = 0;
-      // v0.37 release asymmetry: the gun lerp (dt*24) and the lens lerp
-      // (dt*18) run at different rates, so on disengage the gun can become
-      // visible while the lens is still opaque and ghost through it. Cap the
-      // gun's visibility at the lens's transparency (vmFade >= scopeFade): the
-      // gun is never more visible than the lens is clear (review follow-up).
-      if (this.vmFade < this.scopeFade) this.vmFade = this.scopeFade;
-      this.scopeAmount = this.scopeFade;
-      this.applyVmFade(this.vmFade);
-      this.scopeEye.set(this.swayX, this.swayY, 0);
-    }
-
-    // Arms follow the rig with a lag so the hands stay near the grips.
-    const follow = 0.7;
-    // One-shot melee swing arc (also drives the thrust extension below).
-    // Computed here because the arm position write is absolute every frame.
-    let meleeArc: { x: number; z: number; ext: number } | null = null;
-    if (!(harvesting && !this.heldIsGun) && w && w.swingT > 0 && w.kind === 'melee') {
-      meleeArc = meleeArcRot(
-        arcAtContact(MELEE_ARC[w.id] ?? DEFAULT_MELEE_ARC, w.contactTime),
-        w.swingT,
-      );
-    }
-    this.rightArm.position.set(
-      SHOULDER_R.x + this.rig.position.x * follow,
-      SHOULDER_R.y + this.rig.position.y * follow,
-      // Thrust/stab: the ext channel moves the whole arm (and the tool
-      // parented to it) forward along the view axis at the strike — the
-      // spear lunges, the knife jabs (review blocker 2). The motion is along
-      // the crosshair ray, so it never moves the tool off the hit line.
-      SHOULDER_R.z + this.rig.position.z * follow - (meleeArc ? meleeArc.ext : 0),
-    );
-    this.leftArm.position.set(
-      SHOULDER_L.x + this.rig.position.x * follow,
-      SHOULDER_L.y + this.rig.position.y * follow,
-      SHOULDER_L.z + this.rig.position.z * follow,
-    );
-
-    // ---- right arm: harvest swing / melee whiff / bow draw pull ----------
-    if (harvesting && !this.heldIsGun) {
-      // Continuous time-based harvest swing (pacing unchanged).
-      this.swing += dt * 2.2;
-      const s = Math.sin(this.swing * Math.PI);
-      this.rightArm.rotation.x = -0.9 * s;
-      this.rightArm.rotation.z = 0.25 * s;
-    } else if (meleeArc) {
-      // One-shot melee swing (whiff or creature hit): a per-weapon arc
-      // (MELEE_ARC) so chops, slashes, thrusts and smashes read as distinct
-      // silhouettes — fast travel into an early contact, slow recovery. The
-      // contact keyframe is pinned to the weapon's contactTime so the strike
-      // lands on the same beat the creature hit registers (Interact.tickMelee).
-      this.rightArm.rotation.x = meleeArc.x;
-      this.rightArm.rotation.z = meleeArc.z;
-    } else if (w && w.id === 'bow' && w.drawT > 0) {
-      // Draw: the arm pulls the string back slightly.
-      this.rightArm.rotation.x = -0.12 * w.drawT;
-      this.rightArm.rotation.z = 0;
-    } else {
-      this.rightArm.rotation.x *= 0.85;
-      this.rightArm.rotation.z *= 0.85;
-    }
-
-    // ---- bow string + nocked arrow (local to the bow mesh) ---------------
-    if (this.heldId === 'bow' && this.held) {
-      const ud = this.held.userData;
-      if (ud.bow) {
-        const draw = w?.drawT ?? 0;
-        const tips = ud.tips as THREE.Vector3[];
-        const nock = this.v2
-          .copy(ud.nockRest as THREE.Vector3)
-          .lerp(ud.nockDraw as THREE.Vector3, draw);
-        const pos = (ud.string as THREE.Line).geometry.getAttribute(
-          'position',
-        ) as THREE.BufferAttribute;
-        pos.setXYZ(0, tips[0].x, tips[0].y, tips[0].z);
-        pos.setXYZ(1, nock.x, nock.y, nock.z);
-        pos.setXYZ(2, tips[1].x, tips[1].y, tips[1].z);
-        pos.needsUpdate = true;
-        const arrow = ud.arrow as THREE.Group;
-        arrow.visible = draw > 0.02;
-        arrow.position.copy(nock);
+      case 'mag':
+      case 'magOut': {
+        const rest = this.partRest.mag;
+        const base = rest ? rest.p.clone() : new THREE.Vector3(0, -0.06, -0.12);
+        const m = this.mag;
+        let p: THREE.Vector3;
+        if (name === 'mag' && m && this.magState === 'hand') {
+          // Carrying it: aim the hand so the mag lines up under the well.
+          p = local(base.x, base.y - 0.045, base.z);
+        } else if (name === 'mag') {
+          p = local(base.x, base.y - 0.045, base.z);
+        } else {
+          p = local(base.x - 0.01, base.y - 0.12, base.z + 0.03);
+        }
+        out.p.copy(p);
+        out.a.copy(dirG(0, 0, -1));
+        out.n.copy(dirG(0.3, 1, 0));
+        return;
       }
-    }
-
-    // ---- idle breathing (walk bob is stride-locked on the viewmodel) -----
-    if (moving) this.bobT += dt * 7;
-    this.group.position.y = 0;
-    // Subtle idle sway on the left arm (breathing).
-    this.leftArm.rotation.x = Math.sin(this.bobT * 0.5) * 0.008;
-
-    // Non-gun tools: layer the head-turn sway + stride bob rotation on the
-    // held arm, on top of the swing arc (or rest). Guns get this on the
-    // animated arms above; melee/bow/tools are parented to the procedural
-    // arms. The bow is drawn in the left arm, so sway that one too.
-    if (!this.heldIsGun) {
-      // Damp the layered sway near the melee contact beat: the hit is
-      // crosshair-raycast, so at the strike frame the tool must sit where
-      // the arc says. At full look sway the rotation moves the hand ~10 cm,
-      // which read as a whiff (review blocker 4). The weight ramps 0 -> 1
-      // from 0.08 to 0.25 swingT around contactTime.
-      let swayW = 1;
-      if (w && w.kind === 'melee' && w.swingT > 0) {
-        swayW = smooth(0.08, 0.25, Math.abs(w.swingT - w.contactTime));
+      case 'pouch':
+        out.p.copy(new THREE.Vector3(-0.14, -0.46, -0.22).applyMatrix4(this.camToWorld));
+        out.a.copy(dirC(0, 0, -1));
+        out.n.copy(dirC(0.3, 1, 0));
+        return;
+      case 'charge':
+      case 'chargeBack': {
+        const c = g?.charge ?? [0, 0.1, 0];
+        const back = name === 'chargeBack' ? 0.07 : 0;
+        out.p.copy(local(c[0] - 0.012, c[1] + 0.012, c[2] + back));
+        out.a.copy(dirG(0, 0, -1));
+        out.n.copy(dirG(0.6, -0.8, 0));
+        return;
       }
-      // Sway coefficients are identical for tools and guns (0.25 rad/unit
-      // rotation, 0.02 m/unit position) but the PIVOT differs: a tool is
-      // rotated at the SHOULDER with the head far out on the lever, so its tip
-      // swings much further than the grip; a gun is offset at the armsRoot and
-      // was measured near its grip. The reported ~29x tip ratio (fireaxe vs
-      // rifle) is that lever-arm difference, not a coefficient difference
-      // (measured ~2x at the bbox centre: fireaxe 0.061 vs rifle 0.032).
-      // Intentional: the tool needs a visible swing sway, the gun stays tight.
-      // swayW damps it to 0 at the melee contact beat so the crosshair-raycast
-      // strike stays on the arc.
-      const rx = (this.swayY * 0.25 + bobRx) * swayW;
-      const ry = this.swayX * 0.25 * swayW;
-      const rz = (this.swayX * 0.3 + bobRz) * swayW;
-      // x/z are set absolutely by the arc/harvest/breathing writes above, so
-      // the sway layers on top and resets every frame. y has no other writer,
-      // so it must be absolute too — `+=` accumulated the sway into a ~0.95
-      // rad roll over one swing and moved the tool ~0.38 m at contact.
-      this.rightArm.rotation.x += rx;
-      this.rightArm.rotation.y = ry;
-      this.rightArm.rotation.z += rz;
-      if (this.heldId === 'bow') {
-        // Same three channels as the right arm: the left (draw) hand and the
-        // bow must move together or the string desyncs from the draw hand.
-        this.leftArm.rotation.x += rx;
-        this.leftArm.rotation.y = ry;
-        this.leftArm.rotation.z += rz;
+      case 'port': {
+        if (g?.cls === 'sniper') {
+          out.p.copy(local(-0.01, 0.105, -0.11));
+          out.a.copy(dirG(0, 0, -1));
+          out.n.copy(dirG(0.4, -0.9, 0));
+        } else {
+          out.p.copy(local(0, -0.02, -0.12));
+          out.a.copy(dirG(0, 0, -1));
+          out.n.copy(dirG(0, 1, 0));
+        }
+        return;
+      }
+      case 'bolt':
+      case 'boltBack': {
+        const b = this.parts.bolt;
+        out.p.copy(b ? b.getWorldPosition(new THREE.Vector3()) : local(0.02, 0.06, -0.03));
+        out.p.add(dirG(0.022, 0.0, 0.0));
+        out.a.copy(dirG(0, 0.3, -1));
+        out.n.copy(dirG(-0.8, -0.5, 0));
+        return;
       }
     }
   }
+
+  private solveHand(side: Side, seg: { a: HandTarget; b: HandTarget; u: number }, _def: HandTarget): void {
+    const body = this.body!;
+    const A = { p: new THREE.Vector3(), a: new THREE.Vector3(), n: new THREE.Vector3() };
+    this.handFrame(side, seg.a, A);
+    if (seg.a !== seg.b && seg.u < 1) {
+      const B = { p: new THREE.Vector3(), a: new THREE.Vector3(), n: new THREE.Vector3() };
+      this.handFrame(side, seg.b, B);
+      // Arc the travel slightly away from the gun so hands do not cut through it.
+      const lift = Math.sin(seg.u * Math.PI) * 0.04;
+      A.p.lerp(B.p, seg.u).add(new THREE.Vector3(side === 'l' ? -lift : lift, -lift * 0.5, lift * 0.3).applyMatrix4(this.camToWorld).sub(new THREE.Vector3().setFromMatrixPosition(this.camToWorld)));
+      A.a.lerp(B.a, seg.u).normalize();
+      A.n.lerp(B.n, seg.u).normalize();
+    } else if (seg.u >= 1) {
+      this.handFrame(side, seg.b, A);
+    }
+    const pole = (side === 'r' ? new THREE.Vector3(0.55, -0.65, 0.35) : new THREE.Vector3(-0.6, -0.7, 0.25)).applyMatrix4(this.camToWorld);
+    body.solve(side, A.p, A.a, A.n, pole);
+  }
+
+  private posePart(g: GunDef, open: number): void {
+    const apply = (name: string, fn: (o: THREE.Object3D, r: { p: THREE.Vector3; q: THREE.Quaternion }) => void) => {
+      const o = this.parts[name];
+      const r = this.partRest[name];
+      if (o && r) {
+        o.position.copy(r.p);
+        o.quaternion.copy(r.q);
+        fn(o, r);
+      }
+    };
+    if (g.cycle === 'slide') apply('slide', (o) => { o.position.z += 0.024 * Math.min(1.15, open); });
+    if (g.cycle === 'pump') apply('pump', (o) => { o.position.z += 0.085 * open; });
+    if (g.cycle === 'bolt') {
+      apply('bolt', (o) => {
+        const lift = Math.min(1, open * 2);
+        const pull = Math.max(0, open * 2 - 1);
+        o.rotateZ(1.1 * lift);
+        o.position.z += 0.075 * pull;
+      });
+    }
+  }
+
+  // ---- magazine state machine -------------------------------------------
+
+  private fire(ev: ReloadEvent): void {
+    const body = this.body;
+    const m = this.mag;
+    switch (ev) {
+      case 'grab':
+        if (m && body) {
+          m.visible = true;
+          body.handBone('l').attach(m);
+          this.magState = 'hand';
+        }
+        break;
+      case 'drop':
+        if (m) {
+          m.visible = true;
+          this.group.attach(m);
+          this.magState = 'drop';
+          this.magDropT = 0;
+          this.magVel.set(-0.15, -0.6, 0.15);
+        }
+        break;
+      case 'stow':
+        if (m) {
+          m.visible = false;
+          this.magState = 'hidden';
+        }
+        break;
+      case 'new':
+        if (m && body && this.held) {
+          // Fresh mag in the support hand, aligned with the gun so the
+          // insertion path lines up with the magwell.
+          this.group.attach(m);
+          const gq = this.held.getWorldQuaternion(new THREE.Quaternion());
+          const hp = body.gripWorld('l', new THREE.Vector3());
+          m.position.copy(this.group.worldToLocal(hp.add(new THREE.Vector3(0, 0.045, 0).applyQuaternion(gq))));
+          const gl = this.group.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(gq);
+          m.quaternion.copy(gl).multiply(this.partRest.mag?.q ?? new THREE.Quaternion());
+          body.handBone('l').attach(m);
+          m.visible = true;
+          this.magState = 'hand';
+        }
+        break;
+      case 'seat':
+        this.seatMag();
+        this.jolt(0.35);
+        break;
+      case 'shell':
+        this.shell.visible = true;
+        this.attachShell();
+        break;
+      case 'load':
+        this.shell.visible = false;
+        this.shell.parent?.remove(this.shell);
+        break;
+      case 'jolt':
+        this.jolt(0.5);
+        break;
+    }
+  }
+
+  private jolt(s: number): void {
+    this.kickRot.v.x -= 0.9 * s;
+    this.kickPos.v.y -= 0.25 * s;
+    this.kickRot.v.z += (Math.random() - 0.5) * 0.6 * s;
+  }
+
+  private seatMag(): void {
+    const m = this.mag;
+    if (!m || !this.held) return;
+    const r = this.partRest.mag;
+    this.held.add(m);
+    if (r) {
+      m.position.copy(r.p);
+      m.quaternion.copy(r.q);
+    }
+    // A procedural mag lives inside the grip: hide it when seated.
+    m.visible = !!this.parts.mag && !this.gun?.procMag;
+    this.magState = 'gun';
+  }
+
+  private attachShell(): void {
+    const body = this.body;
+    if (!body) return;
+    const hb = body.handBone('l');
+    if (this.shell.parent !== hb) {
+      hb.add(this.shell);
+      this.shell.layers.set(1);
+      this.shell.position.set(0, 0.11, 0.03);
+      this.shell.rotation.set(0, 0, Math.PI / 2);
+      const s = 1 / Math.max(1e-3, hb.getWorldScale(this.v2).x);
+      this.shell.scale.setScalar(s);
+    }
+  }
+
+  private updateMag(dt: number): void {
+    if (this.magState !== 'drop' || !this.mag) return;
+    this.magDropT += dt;
+    this.magVel.y -= 9.8 * dt;
+    this.mag.position.addScaledVector(this.magVel, dt);
+    this.mag.rotation.x += dt * 2.5;
+    if (this.magDropT > 0.7) {
+      this.mag.visible = false;
+      this.magState = 'hidden';
+    }
+  }
+
+  private ejectCasing(shotgun: boolean): void {
+    if (!this.held) return;
+    const c = this.casings[this.casingNext];
+    this.casingNext = (this.casingNext + 1) % this.casings.length;
+    const ej = this.sockets.eject;
+    this.held.updateWorldMatrix(true, true);
+    const wp = ej ? ej.getWorldPosition(this.v1) : this.v1.set(0.01, 0.08, -0.1).applyMatrix4(this.held.matrixWorld);
+    c.mesh.position.copy(this.group.worldToLocal(wp.clone()));
+    c.mesh.material = shotgun ? SHELL_RED : BRASS;
+    c.mesh.scale.setScalar(shotgun ? 2.1 : 1);
+    c.mesh.visible = true;
+    c.mesh.layers.set(1);
+    c.v.set(1.4 + Math.random() * 0.6, 1.1 + Math.random() * 0.5, 0.25 + Math.random() * 0.3);
+    c.spin.set(Math.random() * 20, Math.random() * 20, Math.random() * 20);
+    c.life = 0.55;
+  }
+
+  private updateCasings(dt: number): void {
+    for (const c of this.casings) {
+      if (c.life <= 0) continue;
+      c.life -= dt;
+      c.v.y -= 9.8 * dt;
+      c.mesh.position.addScaledVector(c.v, dt);
+      c.mesh.rotation.x += c.spin.x * dt;
+      c.mesh.rotation.y += c.spin.y * dt;
+      c.mesh.rotation.z += c.spin.z * dt;
+      if (c.life <= 0) c.mesh.visible = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- bow
+
+  private updateBow(w: Weapon | null, swayPos: THREE.Vector3, swayRot: THREE.Euler): void {
+    const held = this.held!;
+    const draw = w?.drawT ?? 0;
+    const d = draw * draw * (3 - 2 * draw);
+    const pos = new THREE.Vector3(...BOW.rest.pos).lerp(new THREE.Vector3(...BOW.drawn.pos), d);
+    const r0 = new THREE.Quaternion().setFromEuler(new THREE.Euler(...BOW.rest.rot));
+    const r1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(...BOW.drawn.rot));
+    const quat = r0.slerp(r1, d);
+    const sk = 1 - 0.6 * d;
+    pos.addScaledVector(swayPos, sk);
+    quat.premultiply(this.q1.setFromEuler(new THREE.Euler(swayRot.x * sk, swayRot.y * sk, swayRot.z * sk)));
+    const kr = this.kickRot.x;
+    quat.premultiply(this.q1.setFromEuler(new THREE.Euler(kr.x * 0.05, 0, 0)));
+    held.position.copy(pos);
+    held.quaternion.copy(quat);
+    // Nock: pulled straight back (bow-local +z) by the draw.
+    const rest = this.sockets.nock?.position ?? new THREE.Vector3(0, 0, 0.22);
+    this.nockLocal.copy(rest).add(new THREE.Vector3(0, 0, BOW.draw * d));
+    if (this.bowString) {
+      const attr = this.bowString.geometry.getAttribute('position') as THREE.BufferAttribute;
+      attr.setXYZ(1, this.nockLocal.x, this.nockLocal.y, this.nockLocal.z);
+      attr.needsUpdate = true;
+    }
+    if (this.bowArrow) {
+      this.bowArrow.visible = draw > 0.02 || (w?.reserve() ?? 0) > 0;
+      // Arrow from the nock forward along bow-local -z, resting on the riser.
+      this.bowArrow.position.copy(this.nockLocal);
+      this.bowArrow.position.x -= 0.012;
+      this.bowArrow.quaternion.identity();
+    }
+    held.updateMatrixWorld(true);
+    const body = this.body;
+    if (!body) return;
+    body.reset();
+    body.setFingers('l', 'wrap', 1);
+    body.setFingers('r', 'draw', 1);
+    const gq = held.getWorldQuaternion(new THREE.Quaternion());
+    const dirG = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(gq);
+    const grip = new THREE.Vector3(0.012, 0, 0.01).applyMatrix4(held.matrixWorld);
+    body.solve('l', grip, dirG(0, 1, 0), dirG(0.35, 0, -1),
+      new THREE.Vector3(-0.6, -0.6, 0.3).applyMatrix4(this.camToWorld));
+    const nockW = this.nockLocal.clone().applyMatrix4(held.matrixWorld);
+    body.solve('r', nockW.add(dirG(0.0, -0.018, 0.035)), dirG(0, 1, 0), dirG(-1, 0, -0.25),
+      new THREE.Vector3(0.7, -0.4, 0.4).applyMatrix4(this.camToWorld));
+  }
+
+  // ---------------------------------------------------------------- tools
+
+  private updateTool(dt: number, harvesting: boolean, w: Weapon | null, swayPos: THREE.Vector3, swayRot: THREE.Euler): void {
+    const held = this.held!;
+    const tool = this.tool;
+    const swing = tool?.swing ?? DEFAULT_SWING;
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    let swayW = 1;
+    if (harvesting) {
+      this.harvestT = (this.harvestT + dt * 1.1) % 1;
+      sampleSwing(swing, this.harvestT, pos, quat);
+    } else if (w && w.kind === 'melee' && w.swingT > 0) {
+      this.harvestT = 0;
+      const s = swingAtContact(swing, w.contactTime);
+      sampleSwing(s, w.swingT, pos, quat);
+      // Sway fades out around the contact beat so the strike lands on the
+      // crosshair ray (the hit is raycast from the eye).
+      swayW = smooth(0.06, 0.22, Math.abs(w.swingT - w.contactTime));
+    } else {
+      this.harvestT = 0;
+      const r = tool?.rest ?? (this.kind === 'item'
+        ? [0, 0.16, -0.2, -0.36, -0.1, 0.5, -0.85, 0, 0.6, 0.4] as ToolKey
+        : swing.keys[0]);
+      pos.set(r[1], r[2], r[3]);
+      toolQuat(new THREE.Vector3(r[4], r[5], r[6]), new THREE.Vector3(r[7], r[8], r[9]), quat);
+    }
+    // Sprint: tool lowered and tucked.
+    if (this.sprintT > 0.001) {
+      pos.add(new THREE.Vector3(0.02, -0.06, 0.05).multiplyScalar(this.sprintT));
+      quat.premultiply(this.q1.setFromEuler(new THREE.Euler(-0.35 * this.sprintT, 0.2 * this.sprintT, 0)));
+    }
+    pos.addScaledVector(swayPos, swayW);
+    quat.premultiply(this.q1.setFromEuler(new THREE.Euler(swayRot.x * swayW, swayRot.y * swayW, swayRot.z * swayW)));
+    held.position.copy(pos);
+    held.quaternion.copy(quat);
+    held.updateMatrixWorld(true);
+    const body = this.body;
+    if (!body) return;
+    body.reset();
+    const gq = held.getWorldQuaternion(new THREE.Quaternion());
+    const dirG = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(gq);
+    body.setFingers('r', tool?.fingers ?? 'wrap', 1);
+    const isItem = this.kind === 'item';
+    body.solve('r', new THREE.Vector3(0, 0, 0).applyMatrix4(held.matrixWorld),
+      isItem ? dirG(0, 0, -1) : dirG(0, 0, -1), isItem ? dirG(-1, 0, 0) : dirG(1, 0, 0),
+      new THREE.Vector3(0.6, -0.6, 0.3).applyMatrix4(this.camToWorld));
+    const gl = this.sockets.grip_l;
+    if (tool?.twoHanded && gl) {
+      body.setFingers('l', 'wrap', 1);
+      body.solve('l', gl.getWorldPosition(new THREE.Vector3()), dirG(0, 0, -1), dirG(-1, 0, 0),
+        new THREE.Vector3(-0.6, -0.7, 0.2).applyMatrix4(this.camToWorld));
+    } else {
+      body.setFingers('l', 'relaxed', 1);
+      body.lower('l', this.camToWorld);
+    }
+  }
+
+  // ---------------------------------------------------------------- scope
+
+  private updateScope(dt: number, w: Weapon | null): void {
+    const scoped = !!(w && w.scoped);
+    const lensTarget = scoped ? smooth(0.45, 1.0, w!.ads) : 0;
+    const gunTarget = scoped ? smooth(0.25, 0.65, w!.ads) : 0;
+    this.scopeFade += (lensTarget - this.scopeFade) * Math.min(1, dt * 18);
+    if (lensTarget === 0 && this.scopeFade < 0.001) this.scopeFade = 0;
+    this.vmFade += (gunTarget - this.vmFade) * Math.min(1, dt * 24);
+    if (gunTarget === 0 && this.vmFade < 0.001) this.vmFade = 0;
+    if (this.vmFade < this.scopeFade) this.vmFade = this.scopeFade;
+    this.scopeAmount = this.scopeFade;
+    this.applyVmFade(this.vmFade);
+    this.scopeEye.set(this.swayX, this.swayY, 0);
+  }
 }
+
+export type { V3 };
