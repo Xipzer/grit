@@ -23,13 +23,15 @@ export type ObjType =
   | 'stone' | 'metal' | 'sulfur' | 'boulder'
   | 'hemp' | 'bush'
   | 'barrel' | 'crate' | 'milcrate' | 'ammo'
-  | 'airdrop';
+  | 'airdrop'
+  | 'raft';
 
 export const OBJ_HP: Record<ObjType, number> = {
   tree_oak: 3, tree_pine: 3, stump: 2,
   stone: 3, metal: 4, sulfur: 3, boulder: 5,
   hemp: 2, bush: 1,
   barrel: 1, crate: 1, milcrate: 1, ammo: 1, airdrop: 1,
+  raft: 40,
 };
 
 export const OBJ_RADIUS: Record<ObjType, number> = {
@@ -37,6 +39,7 @@ export const OBJ_RADIUS: Record<ObjType, number> = {
   stone: 0.75, metal: 0.75, sulfur: 0.65, boulder: 1.15,
   hemp: 0.5, bush: 0.75,
   barrel: 0.55, crate: 0.65, milcrate: 0.65, ammo: 0.5, airdrop: 0.9,
+  raft: 1.6,
 };
 
 /** A generated object before it is bound to render state. */
