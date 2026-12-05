@@ -478,6 +478,7 @@ export class Game {
     );
     this.interact.power = this.power;
     this.scene.add(this.interact.ghost);
+    this.interact.onBuildPreview = (name, valid, reason) => this.hud.setBuildTag(name, valid, reason);
 
     // Harvest/impact feedback: material-colored particle bursts at the hit
     // point, a crosshair pickup label for routine drops, dust/sparks on

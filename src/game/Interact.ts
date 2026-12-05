@@ -166,6 +166,8 @@ export interface TargetInfo {
 export class Interact {
   /** Ghost preview for the selected placeable item (real structure shape). */
   readonly ghost: THREE.Group;
+  /** Build preview state for the HUD tag (wired by Game). */
+  onBuildPreview: ((name: string | null, valid: boolean, reason?: string) => void) | null = null;
 
   /** Harvest hit: impact burst at the hit point (wired by Game). */
   onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
@@ -679,6 +681,7 @@ export class Interact {
       && this.hit.kind !== 'object' && this.hit.kind !== 'creature';
     if (!show || !this.hit || !placeable) {
       this.ghost.visible = false;
+      this.onBuildPreview?.(null, true);
       return;
     }
 
@@ -702,12 +705,14 @@ export class Interact {
       this.ghost.position.set(anchor.x, anchor.y, anchor.z);
       this.ghost.visible = true;
       this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
+      this.onBuildPreview?.(def!.name, valid, valid ? undefined : 'INVALID');
       return;
     }
 
     const cell = this.placeCell(this.hit);
     if (!cell) {
       this.ghost.visible = false;
+      this.onBuildPreview?.(def!.name, false, 'OUT OF RANGE');
       return;
     }
     const ph = this.world.placedHeight(placeable);
@@ -725,6 +730,7 @@ export class Interact {
     this.ghost.visible = true;
     const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
     this.ghostMat.color.setHex(occupied ? 0xff5040 : 0x40ff60);
+    this.onBuildPreview?.(def!.name, !occupied, occupied ? 'BLOCKED' : undefined);
   }
 
   // ------------------------------------------------------------ E interact
