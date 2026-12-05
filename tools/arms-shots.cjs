@@ -131,15 +131,17 @@ const horizon = () => {
       g.weapon.set(''); g.inventory.add(id, 1);
       g.inventory.setSelected(g.inventory.slots.indexOf(id)); steps(1);
     };
+    // Weapons-lane viewmodel: the rigged FP body (armsRoot) stays visible for
+    // every held item (guns, tools, bow), and the held gun is the character's
+    // own object, not a child of a handR bone. Check that contract.
     armIt('pistol');
     const r1 = g.character.armsRoot;
-    const vis1 = r1 && r1.visible;
+    const vis1 = !!r1 && r1.visible;
     armIt('spear');
-    const vis2 = r1 && r1.visible;
+    const vis2 = !!r1 && r1.visible;
     armIt('pistol');
-    const hand = r1.getObjectByName('handR');
-    const gun = hand && hand.children.length > 0;
-    return { ok: !!r1 && vis1 && !vis2 && !!gun, vis1, vis2, gun };
+    const gun = g.character.heldId === 'pistol' && !!g.character.held;
+    return { ok: vis1 && vis2 && gun, vis1, vis2, gun };
   `);
 
   const GUNS = [
@@ -157,6 +159,7 @@ const horizon = () => {
     await shot('arms-' + gun + '-hip', `
       arm(${JSON.stringify(gun)}, ${JSON.stringify(ammo)});
       if (!horizon()) return { ok: false, detail: 'no flat spot' };
+      steps(30); // let the equip raise (EQUIP_DUR 0.32 s) finish before capture
       g.render();
       return { ok: true, ads: +g.weapon.ads.toFixed(3), fov: +g.camera.fov.toFixed(1) };
     `);
