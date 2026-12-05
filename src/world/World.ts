@@ -51,8 +51,12 @@ export interface Placed {
   id: string;
   type: string;
   x: number; // grid cell (integers)
-  y: number; // terrain height at the cell
+  y: number; // base world height of this level
   z: number;
+  /** Storey (0 = ground). Missing on old saves = 0. */
+  level?: number;
+  /** Wall/door edge 0..3 (N, E, S, W). Missing = -1 (full cell). */
+  edge?: number;
   extra?: {
     lit?: number;
     grow?: number;
@@ -705,16 +709,47 @@ export class World {
 
   // ---------------------------------------------------------------- placed
 
-  placedKey(x: number, z: number): string {
-    return `${x}:${z}`;
+  placedKey(x: number, z: number, level = 0, edge = -1): string {
+    // Level 0 full-cell pieces keep the legacy key so old saves load.
+    return level === 0 && edge < 0 ? `${x}:${z}` : `${x}:${z}:${level}:${edge}`;
   }
 
   placedList(): Placed[] {
     return [...this.placed.values()];
   }
 
-  placedAt(x: number, z: number): Placed | undefined {
-    return this.placed.get(this.placedKey(x, z));
+  placedAt(x: number, z: number, level = 0, edge = -1): Placed | undefined {
+    return this.placed.get(this.placedKey(x, z, level, edge));
+  }
+
+  /** Every placed structure in a cell (any level/edge), or one level. */
+  placedInCell(x: number, z: number, level?: number): Placed[] {
+    const out: Placed[] = [];
+    for (const p of this.placed.values()) {
+      if (p.x !== x || p.z !== z) continue;
+      if (level !== undefined && (p.level ?? 0) !== level) continue;
+      out.push(p);
+    }
+    return out;
+  }
+
+  // BuildGrid: anchor-model queries (src/world/building.ts).
+  hasFoundation(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).some((p) => p.type === 'foundation');
+  }
+
+  hasWall(x: number, z: number, level: number, edge?: number): boolean {
+    return this.placedInCell(x, z, level).some(
+      (p) => (p.type === 'wall' || p.type === 'door') && (edge === undefined || (p.edge ?? -1) === edge),
+    );
+  }
+
+  hasRoof(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).some((p) => p.type === 'roof');
+  }
+
+  hasAny(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).length > 0;
   }
 
   setPlaced(p: Placed): void {
@@ -894,7 +929,17 @@ export class World {
       }
     }
 
-    g.position.set(x, p.y, z);
+    // Walls and doors sit on a cell EDGE; foundations/roofs fill the cell.
+    const edge = p.edge ?? -1;
+    let ox = 0;
+    let oz = 0;
+    if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+      if (edge === 0) oz = -0.41;
+      else if (edge === 2) oz = 0.41;
+      else if (edge === 1) { ox = 0.41; g.rotation.y = Math.PI / 2; }
+      else { ox = -0.41; g.rotation.y = Math.PI / 2; }
+    }
+    g.position.set(x + ox, p.y, z + oz);
     g.traverse((o) => {
       if (o instanceof THREE.Mesh && o.name !== 'flame') {
         o.castShadow = true;
@@ -902,6 +947,11 @@ export class World {
       }
     });
     return g;
+  }
+
+  /** A structure's real shape at the cell origin, for the placement ghost. */
+  buildPreview(type: string, edge = -1): THREE.Object3D {
+    return this.buildPlacedMesh({ id: 'preview', type, x: 0, y: 0, z: 0, level: 0, edge });
   }
 
   private placedMatCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -1097,9 +1147,17 @@ export class World {
     // Placed: ray vs AABB.
     for (const p of this.placed.values()) {
       const h = this.placedHeight(p.type);
-      const minx = p.x, maxx = p.x + 1;
+      let minx = p.x, maxx = p.x + 1;
+      let minz = p.z, maxz = p.z + 1;
+      const edge = p.edge ?? -1;
+      // Walls/doors are a thin slab on one cell edge.
+      if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+        if (edge === 0) maxz = p.z + 0.18;
+        else if (edge === 2) minz = p.z + 0.82;
+        else if (edge === 1) maxx = p.x + 0.18;
+        else minx = p.x + 0.82;
+      }
       const miny = p.y, maxy = p.y + h;
-      const minz = p.z, maxz = p.z + 1;
       let tmin = 0.3;
       let tmax = maxDist;
       let hitAxis = -1;

@@ -12,6 +12,9 @@ import {
   GENERATOR_FUEL_MAX, RECYCLER_FUEL_MAX,
 } from './upkeep';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
+import {
+  Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
+} from '../world/building';
 import * as THREE from 'three';
 
 const REACH = 6;
@@ -158,8 +161,8 @@ export interface TargetInfo {
  * right-click placement (buildings, campfire relight), eat/drink.
  */
 export class Interact {
-  /** Ghost preview for the selected placeable item. */
-  readonly ghost: THREE.Mesh;
+  /** Ghost preview for the selected placeable item (real structure shape). */
+  readonly ghost: THREE.Group;
 
   /** Harvest hit: impact burst at the hit point (wired by Game). */
   onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
@@ -187,6 +190,10 @@ export class Interact {
   private eye = new THREE.Vector3();
   private dir = { x: 0, y: 0, z: 0 };
   private hit: ReturnType<World['raycast']> = null;
+  /** Shared translucent material for the ghost preview. */
+  private ghostMat: THREE.MeshBasicMaterial;
+  /** What the current ghost child was built for (type:edge or box:type). */
+  private ghostKey = '';
 
   constructor(
     private world: World,
@@ -196,10 +203,10 @@ export class Interact {
     private survival: Survival,
     private toast: (text: string, opts?: ToastOpts) => void,
   ) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x40ff60, transparent: true, opacity: 0.3, depthWrite: false,
+    this.ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x40ff60, transparent: true, opacity: 0.35, depthWrite: false,
     });
-    this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+    this.ghost = new THREE.Group();
     this.ghost.visible = false;
   }
 
@@ -452,16 +459,24 @@ export class Interact {
       return;
     }
 
+    const sel = this.inventory.selectedId();
+    const def = sel ? ITEMS[sel] : null;
+    const placeable = def?.placeable;
+
     // Base upkeep (roadmap 1.2): repair a damaged structure or refuel a
-    // powered station before falling through to placement.
-    if (h.kind === 'placed' && h.placed) {
+    // powered station. Holding a building item aims THROUGH the structure
+    // instead, so you can stack walls/roofs on it.
+    if (h.kind === 'placed' && h.placed && !(placeable && isBuildKind(placeable))) {
       this.servicePlaced(h.placed);
       return;
     }
 
-    const sel = this.inventory.selectedId();
-    const def = sel ? ITEMS[sel] : null;
     if (!sel || !def?.placeable) return;
+
+    if (isBuildKind(def.placeable)) {
+      this.placeBuilding(sel, def.placeable, h);
+      return;
+    }
 
     const cell = this.placeCell(h);
     if (!cell) return;
@@ -492,6 +507,54 @@ export class Interact {
     });
     if (this.onPlace) this.onPlace(cell.x + 0.5, cell.y + 0.15, cell.z + 0.5, 'dust');
     this.toast(`${def.name} placed`);
+  }
+
+  /** Resolve the anchor a building item would snap to under the crosshair. */
+  private anchorFor(kind: BuildKind, h: NonNullable<ReturnType<World['raycast']>>): Anchor | null {
+    return resolveAnchor(
+      kind,
+      h,
+      { x: this.player.pos.x, z: this.player.pos.z },
+      this.world,
+    );
+  }
+
+  private inBuildRange(a: Anchor): boolean {
+    return Math.hypot(a.x + 0.5 - this.player.pos.x, a.z + 0.5 - this.player.pos.z) <= BUILD_RANGE;
+  }
+
+  /** Place an anchor-model building piece (foundation, wall, roof, door). */
+  private placeBuilding(sel: string, kind: BuildKind, h: NonNullable<ReturnType<World['raycast']>>): void {
+    const anchor = this.anchorFor(kind, h);
+    if (!anchor) return;
+    if (!this.inBuildRange(anchor)) {
+      this.toast('Too far');
+      return;
+    }
+    const v = validateAnchor(kind, anchor, this.world);
+    if (!v.ok) {
+      this.toast(v.reason ?? 'Cannot place');
+      return;
+    }
+    const name = ITEMS[sel]?.name ?? kind;
+    const ph = this.world.placedHeight(kind);
+    if (ph >= 0.5 && this.player.overlapsCell(anchor.x, anchor.y, anchor.z, ph)) {
+      this.toast('Too close');
+      return;
+    }
+    if (this.inventory.remove(sel, 1) < 1) return;
+
+    this.world.setPlaced({
+      id: this.world.placedKey(anchor.x, anchor.z, anchor.level, anchor.edge),
+      type: kind,
+      x: anchor.x,
+      y: anchor.y,
+      z: anchor.z,
+      level: anchor.level,
+      edge: anchor.edge,
+    });
+    if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.toast(`${name} placed`);
   }
 
   /**
@@ -554,22 +617,56 @@ export class Interact {
     const sel = this.inventory.selectedId();
     const def = sel ? ITEMS[sel] : null;
     const placeable = def?.placeable;
-    const show = this.input.locked && !!placeable && !!this.hit && this.hit.kind !== 'object';
+    const show = this.input.locked && !!placeable && !!this.hit
+      && this.hit.kind !== 'object' && this.hit.kind !== 'creature';
     if (!show || !this.hit || !placeable) {
       this.ghost.visible = false;
       return;
     }
+
+    if (isBuildKind(placeable)) {
+      const anchor = this.anchorFor(placeable, this.hit);
+      if (!anchor) {
+        this.ghost.visible = false;
+        return;
+      }
+      const valid = this.inBuildRange(anchor) && validateAnchor(placeable, anchor, this.world).ok;
+      const key = `${placeable}:${anchor.edge}`;
+      if (key !== this.ghostKey) {
+        this.ghost.clear();
+        const inner = this.world.buildPreview(placeable, anchor.edge);
+        inner.traverse((o) => {
+          if (o instanceof THREE.Mesh) o.material = this.ghostMat;
+        });
+        this.ghost.add(inner);
+        this.ghostKey = key;
+      }
+      this.ghost.position.set(anchor.x, anchor.y, anchor.z);
+      this.ghost.visible = true;
+      this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
+      return;
+    }
+
     const cell = this.placeCell(this.hit);
     if (!cell) {
       this.ghost.visible = false;
       return;
     }
     const ph = this.world.placedHeight(placeable);
+    if (this.ghostKey !== `box:${placeable}`) {
+      this.ghost.clear();
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.ghostMat);
+      box.name = 'boxGhost';
+      this.ghost.add(box);
+      this.ghostKey = `box:${placeable}`;
+    }
+    const box = this.ghost.getObjectByName('boxGhost') as THREE.Mesh;
+    box.scale.set(1, ph, 1);
+    box.position.y = ph / 2;
+    this.ghost.position.set(cell.x + 0.5, cell.y, cell.z + 0.5);
     this.ghost.visible = true;
-    this.ghost.position.set(cell.x + 0.5, cell.y + ph / 2, cell.z + 0.5);
-    this.ghost.scale.set(1, ph, 1);
     const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
-    (this.ghost.material as THREE.MeshBasicMaterial).color.setHex(occupied ? 0xff5040 : 0x40ff60);
+    this.ghostMat.color.setHex(occupied ? 0xff5040 : 0x40ff60);
   }
 
   // ------------------------------------------------------------ E interact

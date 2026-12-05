@@ -90,3 +90,29 @@ normally.
 Pads flatten the heightfield inside their radius and blend back over 10 m.
 Loot tier rises with distance from the origin, so the satellite monuments
 pay the best loot.
+
+## Building anchors (Part B)
+
+Source: `src/world/building.ts`. Structures live at `(cell, level)` plus an
+`edge` for walls and doors:
+
+| Piece | Anchor |
+|---|---|
+| Foundation | ground cell at level 0; stacked at level N+1 on a level-N foundation |
+| Wall / door | a cell edge; level 0 on the ground, or level N on a level-N foundation |
+| Roof | level N+1 on top of a level-N wall (or a foundation that already has walls) |
+
+One level is one storey (`STOREY = 2 m`), so a stacked foundation sits a
+storey above the one below it and a roof caps the walls under it. The cell
+key gains the level and edge (`x:z:level:edge`); level-0 full-cell pieces
+keep the legacy `x:z` key so old saves load.
+
+The placement ghost reuses the real structure mesh (transparent, green when
+valid, red when invalid) at the resolved anchor. Anchoring comes from the
+raycast hit: a top face stacks, a side face picks that edge, and the player's
+direction picks the edge when aiming at a foundation top.
+
+The Rust economy is unchanged: one item per placement, `PLACED_HP`, decay
+(`upkeep.ts`), tier gating, and the 8 m build range. Foundations cannot be
+placed in water (ground must be at least `WATER_LEVEL + 0.5`). Right-click
+stays the placement input; E keeps its service actions.

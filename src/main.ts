@@ -9,6 +9,9 @@ import { SPECIES } from './game/creatures';
 import { monumentSites, monumentSiteAt, monumentTier } from './world/terrain';
 import { monumentLayout } from './world/monuments';
 import {
+  resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, STOREY, BUILD_RANGE,
+} from './world/building';
+import {
   generateWorld, worldFor, landMaskAt, isLand, WORLD_EXTENT, MAIN_ISLAND_RADIUS,
 } from './world/worldgen';
 import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
@@ -81,6 +84,10 @@ function build(assets: Assets): void {
   // World generation (finite island world) for headless verification.
   (window as unknown as Record<string, unknown>).__worldgen = {
     generateWorld, worldFor, landMaskAt, isLand, extent: WORLD_EXTENT, mainRadius: MAIN_ISLAND_RADIUS,
+  };
+  // Anchor-model building (Part B) for headless verification.
+  (window as unknown as Record<string, unknown>).__building = {
+    resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, storey: STOREY, range: BUILD_RANGE,
   };
   // Base upkeep (roadmap 1.2) for headless verification.
   (window as unknown as Record<string, unknown>).__upkeep = {
