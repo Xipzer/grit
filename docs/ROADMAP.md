@@ -65,6 +65,10 @@ fragments while fuelled; `tools/verify-upkeep.cjs`.
   through wiring to consumers. Overdraw = brownout (structures go offline).
 - **Why:** power is a core Rust loop and a natural multiplayer sink.
 
+**Status (v0.63–v0.65, done):** wire-linked power grids with generators
+(10 kW), batteries (1000 kJ storage), brownout sharing, powered recycler /
+furnace / workbench effects, and `tools/verify-power.cjs`.
+
 ### 1.4 Livestock & farming (the "Livestock" update)
 - **Cows** (milk → food, hide → leather) and **sheep** (wool → cloth,
   meat). Animals spawn in grassland/forest, wander, and can be bred.
