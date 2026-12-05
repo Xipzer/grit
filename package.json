@@ -8,7 +8,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:all": "node tools/verify-all.cjs",
+    "verify:flake": "node tools/verify-all.cjs --repeat 5"
   },
   "dependencies": {
     "three": "^0.187.0"
