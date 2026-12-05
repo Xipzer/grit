@@ -30,15 +30,34 @@ farm resources → better tools/weapons → expand into biomes.**
 
 Crafting level is enforced: you can only craft a recipe at the level you
 have, and higher levels require a **placed** workbench of that level
-within reach. Loot can skip ahead (a crate can hand you a machete),
-crafting cannot.
+within reach **and** the tier's blueprint book (Blueprint research,
+below). Loot can skip ahead (a crate can hand you a machete, or a whole
+book), crafting cannot — the book is always the gate.
 
 | Level | Unlocked by | Examples |
 |---|---|---|
 | 0 — Hands | always | rock, stone hatchet, stone pickaxe, spear, campfire, torch, sleeping bag, sapling, building items |
-| 1 — Workbench 1 | placed WB1 (500 wood + 100 metal fragments) | metal hatchet, metal pickaxe, machete, bow, pistol |
-| 2 — Workbench 2 | placed WB2 (1000 wood + 1000 metal + 50 scrap) | rifle, shotgun, armor vest |
-| 3 — Workbench 3 | placed WB3 (2000 wood + 2000 metal + 100 scrap) | SMG, sniper, armor plates |
+| 1 — Workbench 1 + Tier 1 book | placed WB1 (500 wood + 100 metal fragments) | metal hatchet, metal pickaxe, machete, combat knife, bow, pistol |
+| 2 — Workbench 2 + Tier 2 book | placed WB2 (1000 wood + 1000 metal + 50 scrap) | fire axe, AK-47, rifle, Uzi |
+| 3 — Workbench 3 + Tier 3 book | placed WB3 (2000 wood + 2000 metal + 100 scrap) | katana, battle axe, sledgehammer, Suomi KP, Luger, M16A2 |
+
+### Blueprint research (roadmap 1.1)
+
+The Rust 2026 "Printed and Polished" progression: a **Fragment → Page →
+Book** research tree, one linear chain (Tier 1 → 2 → 3).
+
+- **Fragment** — research material. Loot (barrels, crates, milcrates,
+  ammo boxes) and higher-tier creatures (wolf, skeleton, dragon).
+- **Page** — researched at any placed workbench: stand next to it, pay
+  the fragment/material cost, wait out the page time. One page at a time;
+  research pauses (no refund) when you walk away or open a menu.
+  - Tier 1: 2 pages × 45 s, cost 8 fragment + 400 wood.
+  - Tier 2: 3 pages × 150 s, cost 20 fragment + 150 metal + 8 scrap. Requires the Tier 1 book.
+  - Tier 3: 4 pages × 360 s, cost 40 fragment + 400 metal + 25 scrap + 2 DNA. Requires the Tier 2 book.
+- **Book** — assemble the full page set at the tier's workbench. The book
+  is a **permanent unlock** (saved separately from inventory): a lost
+  book item never re-locks a tier. Finding a book in loot grants the
+  unlock directly (skip-ahead).
 
 Furnace (200 stone + 100 wood, level 0) smelts: metal ore → metal
 fragment (1:1), sulfur ore → sulfur. Smelting requires standing near a
@@ -75,7 +94,15 @@ placed furnace.
 | Spear | 0 | 10 | — | 300 wood |
 | Bow | 1 | 15 (arrow) | arrows | 300 wood + 300 cloth (WB1) |
 | Pistol | 1 | 14 | 9mm | 1000 wood + 1000 metal + 400 cloth (WB1) |
+| AK-47 | 2 | 26 | 7.62 | 1500 wood + 1500 metal + 400 cloth (WB2) |
 | Rifle | 2 | 22 | 5.56 | 1500 wood + 1500 metal + 500 cloth (WB2) |
+| Uzi | 2 | 10 | 9mm | 1200 wood + 1200 metal + 300 cloth (WB2) |
+| Suomi KP | 3 | 12 | 9mm | 1800 wood + 1800 metal + 60 scrap (WB3) |
+| Luger | 3 | 20 | 9mm | 600 wood + 900 metal + 30 scrap (WB3) |
+| M16A2 | 3 | 24 | 5.56 | 1800 wood + 1800 metal + 50 scrap (WB3) |
+
+Melee tiers: combat knife (1), fire axe (2), katana / battle axe /
+sledgehammer (3). Shotgun and sniper are loot-only for now.
 
 ### Building (level 0)
 Wood foundation (100 wood), wood wall (100 wood), wood roof (100 wood),

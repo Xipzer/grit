@@ -128,7 +128,7 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
     case 'stone_pickaxe': case 'metal_pickaxe': case 'machete':
     case 'spear': case 'bow': case 'pistol': case 'rifle':
     case 'sniper': case 'shotgun':
-    case 'ak47': case 'suomi': case 'luger':
+    case 'ak47': case 'suomi': case 'luger': case 'uzi': case 'm16':
     case 'knife': case 'fireaxe': case 'katana': case 'sledge': case 'battleaxe':
     case 'torch':
       return buildItemMesh(id);

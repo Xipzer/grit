@@ -38,6 +38,7 @@ export const RECIPES: Recipe[] = [
   { id: 'fireaxe', level: 2, cost: { wood: 400, metal_fragment: 250 } },
   { id: 'ak47', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 400 } },
   { id: 'rifle', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 500 } },
+  { id: 'uzi', level: 2, cost: { wood: 1200, metal_fragment: 1200, cloth: 300 } },
   { id: 'workbench3', level: 2, cost: { wood: 2000, metal_fragment: 2000, scrap: 100 } },
   // ---- tier 3 (workbench 3) ----
   { id: 'katana', level: 3, cost: { wood: 300, metal_fragment: 800 } },
@@ -45,6 +46,7 @@ export const RECIPES: Recipe[] = [
   { id: 'sledge', level: 3, cost: { wood: 300, metal_fragment: 700 } },
   { id: 'suomi', level: 3, cost: { wood: 1800, metal_fragment: 1800, scrap: 60 } },
   { id: 'luger', level: 3, cost: { wood: 600, metal_fragment: 900, scrap: 30 } },
+  { id: 'm16', level: 3, cost: { wood: 1800, metal_fragment: 1800, scrap: 50 } },
   // ---- blueprint books (roadmap 1.1: combine researched pages) ----
   // Assembled at the workbench of the tier they unlock. Crafting a book is
   // a normal recipe, but Game.craft() routes it through Research so the

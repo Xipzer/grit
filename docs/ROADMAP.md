@@ -36,6 +36,12 @@ workbench levels. Adopt the three-tier blueprint chain:
   whole progression loop. It reuses the existing tier system; we're adding
   a research layer on top.
 
+**Status (v0.45–v0.49, done):** fragment/page/book data model, workbench
+research mechanic (pause/resume, HUD indicator), book-gated crafting,
+loot drops + book skip-ahead, and the Uzi (tier 2) + M16A2 (tier 3) with
+procedural viewmodels. Shotgun/sniper remain loot-only; monument drops
+arrive with 1.5.
+
 ### 1.2 Base upkeep & decay (the "Breach and Clear" scaling)
 - Placed buildings **decay** over time; repair with wood/metal. Decay rate
   scales with base size (bigger base = more upkeep), so sprawling bases are

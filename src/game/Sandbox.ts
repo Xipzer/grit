@@ -17,7 +17,7 @@ import { ITEMS } from './items';
 const HELD = new Set([
   'pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow',
   'stone_hatchet', 'metal_hatchet', 'stone_pickaxe', 'metal_pickaxe',
-  'machete', 'torch', 'ak47', 'suomi', 'luger',
+  'machete', 'torch', 'ak47', 'suomi', 'luger', 'uzi', 'm16',
   'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
 ]);
 
@@ -25,7 +25,7 @@ const HELD = new Set([
  *  buildings, consumable. */
 const RING: string[] = [
   'pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow',
-  'ak47', 'suomi', 'luger',
+  'ak47', 'suomi', 'luger', 'uzi', 'm16',
   'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
   'rock', 'stone_hatchet', 'metal_hatchet', 'stone_pickaxe', 'metal_pickaxe', 'machete', 'torch',
   'wood', 'stone', 'metal_ore', 'metal_fragment', 'scrap', 'cloth', 'sulfur_ore', 'sulfur',

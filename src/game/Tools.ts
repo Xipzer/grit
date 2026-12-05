@@ -219,6 +219,52 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       g.add(box(0.06, 0.1, 0.2, METAL, 0, 0.02, -0.5));
       return g;
     }
+    // ---- blueprint rework additions (roadmap 1.1): procedural, real-world
+    // scale, grip at origin, barrel along -z (matches Character pose tables).
+    case 'uzi': {
+      const g = new THREE.Group();
+      // Receiver body.
+      g.add(box(0.04, 0.06, 0.16, IRON, 0, 0.06, -0.1));
+      // Short barrel.
+      const barrel = cyl(0.012, 0.1, IRON);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.07, -0.24);
+      g.add(barrel);
+      // Distinctive forward magazine (in front of the grip).
+      g.add(box(0.03, 0.13, 0.05, IRON, 0, 0.01, -0.15));
+      // Trigger grip at the origin.
+      const grip = box(0.035, 0.09, 0.04, WOOD_DARK, 0, -0.04, 0);
+      grip.rotation.x = 0.15;
+      g.add(grip);
+      // Small wire stock at the rear.
+      g.add(box(0.02, 0.05, 0.06, IRON, 0, 0.04, 0.04));
+      return g;
+    }
+    case 'm16': {
+      const g = new THREE.Group();
+      // Receiver.
+      g.add(box(0.05, 0.07, 0.4, IRON, 0, 0.05, -0.25));
+      // Long barrel.
+      const barrel = cyl(0.013, 0.5, IRON);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.06, -0.65);
+      g.add(barrel);
+      // Handguard forward of the receiver.
+      g.add(box(0.055, 0.05, 0.25, WOOD_DARK, 0, 0.05, -0.45));
+      // Curved magazine (approximated) in front of the grip.
+      const mag = box(0.04, 0.15, 0.08, IRON, 0, -0.05, -0.18);
+      mag.rotation.x = 0.2;
+      g.add(mag);
+      // Stock at the rear.
+      g.add(box(0.05, 0.08, 0.22, WOOD_DARK, 0, 0.02, 0.06));
+      // Trigger grip at the origin.
+      const grip = box(0.035, 0.09, 0.04, WOOD_DARK, 0, -0.04, 0);
+      grip.rotation.x = 0.15;
+      g.add(grip);
+      // Front sight post.
+      g.add(box(0.01, 0.04, 0.02, IRON, 0, 0.1, -0.85));
+      return g;
+    }
     case 'torch': {
       const g = new THREE.Group();
       const stick = cyl(0.02, 0.4, WOOD);

@@ -248,9 +248,11 @@ export class Audio {
   /** Gunshot: the sample through a lowpass + decay envelope so all four
    *  guns read as one family. */
   gunshot(weapon: string): void {
+    // Tier guns share their class's sample (roadmap 1.1: uzi/m16, and the
+    // previously silent ak47/suomi/luger).
     const name =
-      weapon === 'pistol' ? 'gun_pistol'
-      : weapon === 'rifle' ? 'gun_rifle'
+      weapon === 'pistol' || weapon === 'luger' || weapon === 'uzi' ? 'gun_pistol'
+      : weapon === 'rifle' || weapon === 'ak47' || weapon === 'suomi' || weapon === 'm16' ? 'gun_rifle'
       : weapon === 'sniper' ? 'gun_sniper'
       : weapon === 'shotgun' ? 'gun_shotgun'
       : null;

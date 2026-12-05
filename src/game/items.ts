@@ -242,6 +242,17 @@ export const ITEMS: Record<string, ItemDef> = {
     desc: 'Workbench 3. 9mm, semi-auto, 8-round mag. R reloads.',
     weapon: { kind: 'gun', auto: false, fireInterval: 0.15, magSize: 8, reloadTime: 1.4, spread: 0.008, speed: 420, range: 140, fullRange: 40, recoil: 0.45, zoom: 1.35, headshot: 1.3 },
   }),
+  // ---- blueprint rework additions (roadmap 1.1): SMG + rifle slots ----
+  uzi: I({
+    id: 'uzi', name: 'Uzi', icon: '🔫', max: 1, kind: 'weapon', rarity: 'rare', damage: 10, ammo: 'ammo_9',
+    desc: 'Workbench 2. 9mm SMG, full auto, 32-round mag. Shreddes at close range. R reloads.',
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.075, magSize: 32, reloadTime: 2.2, spread: 0.02, speed: 450, range: 90, fullRange: 30, recoil: 0.2, zoom: 1.2, headshot: 1.4 },
+  }),
+  m16: I({
+    id: 'm16', name: 'M16A2', icon: '🎯', max: 1, kind: 'weapon', rarity: 'epic', damage: 24, ammo: 'ammo_556',
+    desc: 'Workbench 3. 5.56 rifle, full auto, 30-round mag. Hard-hitting mid-range. R reloads.',
+    weapon: { kind: 'gun', auto: true, fireInterval: 0.1, magSize: 30, reloadTime: 2.7, spread: 0.014, speed: 900, range: 280, fullRange: 70, recoil: 0.4, zoom: 1.7, headshot: 1.5 },
+  }),
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', rarity: 'common', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),

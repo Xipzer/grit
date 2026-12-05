@@ -85,13 +85,15 @@ function arcAtContact(arc: MeleeArc, contactTime: number): MeleeArc {
   return { keys, contact: ci };
 }
 
-const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger']);
+const GUNS = new Set(['pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger', 'uzi', 'm16']);
 
 /** Tier guns borrow the arms template's clips for their weapon class. */
 const CLIP_ALIAS: Record<string, string> = {
   ak47: 'rifle',
   suomi: 'smg',
   luger: 'pistol',
+  uzi: 'smg',
+  m16: 'rifle',
 };
 
 /** Camera-space pose per gun: origin (grip rear-bottom) position + Euler
@@ -158,6 +160,25 @@ const GUN_POSE: Record<string, GunPose> = {
     scale: 0.42,
     handR: [0.0, 0.1, -0.06],
     handL: [0.0, 0.12, -0.55],
+    leftHorizontal: true,
+  },
+  // Blueprint rework additions (roadmap 1.1): procedural guns. The animated
+  // arms path (ARM_GUN_LOCAL) is the one used in-game; these cover the
+  // no-arms fallback. Compact uzi holds like a pistol; the m16 like a rifle.
+  uzi: {
+    pos: [0.09, -0.15, -0.32],
+    rot: [0.25, 0.4, 0],
+    scale: 1.0,
+    handR: [0.0, 0.02, -0.05],
+    handL: null,
+    leftHorizontal: false,
+  },
+  m16: {
+    pos: [0.1443, -0.1963, -0.3708],
+    rot: [0.4, 0.28, 0],
+    scale: 0.5,
+    handR: [0.0, 0.1, -0.09],
+    handL: [0.0, 0.15, -0.5],
     leftHorizontal: true,
   },
 };
@@ -403,6 +424,10 @@ const MUZZLE_LOCAL: Record<string, [number, number, number]> = {  // Muzzle face
   ak47: [-0.0025, 0.2211, -0.8765],
   suomi: [-0.0043, 0.1749, -0.8749],
   luger: [0.0284, 0.1416, -0.2938],
+  // Blueprint rework additions (roadmap 1.1): procedural, grip at origin,
+  // barrel along -z (see buildItemMesh in Tools.ts).
+  uzi: [0, 0.07, -0.28],
+  m16: [0, 0.06, -0.88],
 };
 
 /** Rear-sight (or optic) centre in gun-local space: the point the eye looks
@@ -425,14 +450,15 @@ const VM_FOV = 54;
 /** Weapon id -> framing class. */
 const WEAPON_CLASS: Record<string, string> = {
   pistol: 'pistol', luger: 'pistol',
-  rifle: 'rifle', ak47: 'rifle',
-  sniper: 'sniper', shotgun: 'shotgun', suomi: 'smg',
+  rifle: 'rifle', ak47: 'rifle', m16: 'rifle',
+  sniper: 'sniper', shotgun: 'shotgun', suomi: 'smg', uzi: 'smg',
 };
 
 /** Distance from the camera to the sight plane at full ADS. */
 const EYE_RELIEF: Record<string, number> = {
   pistol: 0.3, rifle: 0.24, sniper: 0.2, shotgun: 0.26,
   ak47: 0.24, suomi: 0.26, luger: 0.3,
+  uzi: 0.26, m16: 0.24,
 };
 
 const SIGHT_LOCAL: Record<string, [number, number, number]> = {
@@ -443,6 +469,10 @@ const SIGHT_LOCAL: Record<string, [number, number, number]> = {
   ak47: [-0.0025, 0.2493, -0.4612],
   suomi: [-0.0043, 0.1966, -0.3992],
   luger: [0.0284, 0.149, -0.0611],
+  // Blueprint rework additions (roadmap 1.1): rear-sight centre in the
+  // procedural guns' local frame (grip at origin, barrel -z).
+  uzi: [0, 0.09, -0.05],
+  m16: [0, 0.09, -0.1],
 };
 
 // ---- Animated arms (Godot FPS template, MIT) --------------------------------
@@ -463,6 +493,10 @@ const ARM_GUN_LOCAL: Record<string, { pos: [number, number, number]; quat: [numb
   ak47: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
   suomi: { pos: [0.0224, -0.0677, -0.0694], quat: [0.7368, 0.0056, 0.0052, 0.6761] },
   luger: { pos: [-0.0002, 0.01, -0.045], quat: [0.7071, 0.0054, 0.0054, 0.7071] },
+  // Blueprint rework additions (roadmap 1.1): procedural guns reuse the
+  // approved hold point of their class (uzi = SMG grip, m16 = rifle grip).
+  uzi: { pos: [0.0224, -0.0677, -0.0694], quat: [0.7368, 0.0056, 0.0052, 0.6761] },
+  m16: { pos: [0.0075, 0.065, -0.0936], quat: [0.7744, -0.0445, -0.0362, 0.6301] },
 };
 const X_AXIS = new THREE.Vector3(1, 0, 0);
 

@@ -19,6 +19,8 @@ const GUNS = [
   ['ak47', 'ammo_762'],
   ['suomi', 'ammo_9'],
   ['luger', 'ammo_9'],
+  ['uzi', 'ammo_9'],
+  ['m16', 'ammo_556'],
 ];
 const MELEE = ['knife', 'fireaxe', 'katana', 'sledge', 'battleaxe'];
 const ALL = [...GUNS.map(([g]) => g), ...MELEE, 'ammo_762'];
