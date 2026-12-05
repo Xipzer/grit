@@ -209,6 +209,9 @@ export class Character {
   private v2 = new THREE.Vector3();
   private q1 = new THREE.Quaternion();
   private camToWorld = new THREE.Matrix4();
+  /** Stable (unanimated) hip/ADS pose of the gun: the projectile origin frame. */
+  private aimPos = new THREE.Vector3(0.13, -0.17, -0.33);
+  private aimQuat = new THREE.Quaternion();
 
   constructor(gender: 'm' | 'f', fp?: { body: THREE.Object3D; models: Record<string, THREE.Object3D> }) {
     this.models = fp?.models ?? {};
@@ -331,9 +334,12 @@ export class Character {
         if (!root.matrix.equals(new THREE.Matrix4())) console.warn('fp model root not identity', modelName);
       }
       if (this.tool?.headTint && this.parts.head) {
-        const hm = this.parts.head as THREE.Mesh;
-        const mats = Array.isArray(hm.material) ? hm.material : [hm.material];
-        for (const mt of mats) (mt as THREE.MeshStandardMaterial).color?.multiply(new THREE.Color(this.tool.headTint)).multiplyScalar(1.6);
+        const tint = new THREE.Color(this.tool.headTint);
+        this.parts.head.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const mt of mats) (mt as THREE.MeshStandardMaterial).color?.multiply(tint).multiplyScalar(1.6);
+        });
       }
     } else {
       m = buildItemMesh(id);
@@ -348,6 +354,8 @@ export class Character {
     if (this.body) this.body.root.visible = true;
     if (this.gun) {
       this.kind = 'gun';
+      this.aimPos.set(...this.gun.hip.pos);
+      this.aimQuat.setFromEuler(new THREE.Euler(...this.gun.hip.rot));
       this.kickPos.k = this.kickRot.k = this.gun.spring.k;
       this.kickPos.c = this.kickRot.c = this.gun.spring.c;
       this.setupMag();
@@ -482,7 +490,24 @@ export class Character {
     this.flashLight.intensity = 3;
   }
 
+  /**
+   * Projectile origin: the muzzle of the gun's STABLE hip/ADS pose (no raise,
+   * sprint, sway, kick or reload offsets), so shots leave from a consistent
+   * point on the aim line while the visible gun animates. The caller must
+   * have updated the camera's matrix world first.
+   */
   muzzleWorld(out: THREE.Vector3): boolean {
+    if (this.kind !== 'gun' || !this.held) return false;
+    const s = this.sockets.muzzle;
+    out.copy(s ? s.position : new THREE.Vector3(0, 0.05, -0.6));
+    out.applyQuaternion(this.aimQuat).add(this.aimPos);
+    this.group.updateWorldMatrix(true, false);
+    out.applyMatrix4(this.group.matrixWorld);
+    return true;
+  }
+
+  /** Muzzle of the animated (visible) gun: where the flash is drawn. */
+  private muzzleVisualWorld(out: THREE.Vector3): boolean {
     if (this.kind !== 'gun' || !this.held) return false;
     this.held.updateWorldMatrix(true, true);
     const s = this.sockets.muzzle;
@@ -553,7 +578,7 @@ export class Character {
       const k = this.flashT / FLASH_DUR;
       this.flashSprite.material.opacity = k;
       this.flashLight.intensity = k * 3;
-      if (this.muzzleWorld(this.v1)) {
+      if (this.muzzleVisualWorld(this.v1)) {
         this.group.worldToLocal(this.v1);
         this.flashSprite.position.copy(this.v1);
         this.flashLight.position.copy(this.v1);
@@ -640,6 +665,8 @@ export class Character {
     const adsP = new THREE.Vector3(0, 0, -g.relief).sub(sight);
     const pos = hipP.lerp(adsP, ads);
     const quat = hipQ.slerp(new THREE.Quaternion(), ads);
+    this.aimPos.copy(pos);
+    this.aimQuat.copy(quat);
     // Sprint: gun canted down-in across the chest.
     const sp = this.sprintT;
     if (sp > 0.001) {

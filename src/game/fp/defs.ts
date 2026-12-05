@@ -40,6 +40,10 @@ export interface GunDef {
   sprintOut: number;
   /** Muzzle flash size (m). */
   flash: number;
+  /** Aim recoil pattern: vertical climb per shot (rad), horizontal wander
+   *  amplitude (rad), pattern phase seed, fraction of the climb that
+   *  recovers after the trigger is released. */
+  pattern: { v: number; h: number; seed: number; recover: number };
 }
 
 export const GUN_DEFS: Record<string, GunDef> = {
@@ -50,7 +54,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     charge: [0, 0.07, 0.01],
     procMag: { pos: [0.0, -0.01, 0.006], size: [0.02, 0.08, 0.028] },
     kick: { back: 0.55, up: 6.5, roll: 1.8, side: 0.05 }, spring: { k: 170, c: 15 },
-    punch: 0.5, sprintOut: 0.12, flash: 0.13,
+    punch: 0.5, sprintOut: 0.12, flash: 0.13, pattern: { v: 0.012, h: 0.004, seed: 0.4, recover: 0.75 },
   },
   luger: {
     model: 'luger', cls: 'pistol',
@@ -59,7 +63,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     charge: [0, 0.075, 0.012],
     procMag: { pos: [0.0, -0.015, 0.004], size: [0.02, 0.085, 0.03] },
     kick: { back: 0.5, up: 5.5, roll: 1.5, side: 0.05 }, spring: { k: 175, c: 15 },
-    punch: 0.45, sprintOut: 0.12, flash: 0.13,
+    punch: 0.45, sprintOut: 0.12, flash: 0.13, pattern: { v: 0.01, h: 0.0035, seed: 1.1, recover: 0.75 },
   },
   uzi: {
     model: 'uzi', cls: 'smg',
@@ -67,7 +71,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.3, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.03, 0.07, -0.06],
     kick: { back: 0.35, up: 1.8, roll: 1.4, side: 0.08 }, spring: { k: 280, c: 22 },
-    punch: 0.25, sprintOut: 0.15, flash: 0.15,
+    punch: 0.25, sprintOut: 0.15, flash: 0.15, pattern: { v: 0.0042, h: 0.0032, seed: 2.0, recover: 0.55 },
   },
   suomi: {
     model: 'suomi', cls: 'smg',
@@ -75,7 +79,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.03, 0.08, -0.06],
     kick: { back: 0.4, up: 1.9, roll: 1.2, side: 0.07 }, spring: { k: 270, c: 22 },
-    punch: 0.25, sprintOut: 0.16, flash: 0.16,
+    punch: 0.25, sprintOut: 0.16, flash: 0.16, pattern: { v: 0.0036, h: 0.0028, seed: 2.7, recover: 0.55 },
   },
   rifle: {
     model: 'rifle', cls: 'rifle',
@@ -83,7 +87,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.028, 0.06, -0.12],
     kick: { back: 0.7, up: 2.8, roll: 1.4, side: 0.08 }, spring: { k: 210, c: 19 },
-    punch: 0.35, sprintOut: 0.2, flash: 0.2,
+    punch: 0.35, sprintOut: 0.2, flash: 0.2, pattern: { v: 0.0062, h: 0.003, seed: 0.0, recover: 0.5 },
   },
   m16: {
     model: 'm16', cls: 'rifle',
@@ -91,7 +95,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.028, 0.07, -0.16],
     kick: { back: 0.6, up: 2.5, roll: 1.2, side: 0.07 }, spring: { k: 215, c: 19 },
-    punch: 0.3, sprintOut: 0.2, flash: 0.2,
+    punch: 0.3, sprintOut: 0.2, flash: 0.2, pattern: { v: 0.0056, h: 0.0026, seed: 0.9, recover: 0.5 },
   },
   ak47: {
     model: 'ak47', cls: 'rifle',
@@ -99,7 +103,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [0.035, 0.08, -0.13],
     kick: { back: 0.8, up: 3.4, roll: 1.8, side: 0.1 }, spring: { k: 195, c: 18 },
-    punch: 0.4, sprintOut: 0.21, flash: 0.22,
+    punch: 0.4, sprintOut: 0.21, flash: 0.22, pattern: { v: 0.0078, h: 0.0045, seed: 1.7, recover: 0.45 },
   },
   shotgun: {
     model: 'shotgun', cls: 'shotgun',
@@ -107,7 +111,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.24, lh: 'pump', reload: 'shells', cycle: 'pump',
     charge: [0, 0.03, -0.1],
     kick: { back: 1.5, up: 8.5, roll: 2.2, side: 0.1 }, spring: { k: 130, c: 13 },
-    punch: 1.3, sprintOut: 0.22, flash: 0.28,
+    punch: 1.3, sprintOut: 0.22, flash: 0.28, pattern: { v: 0.03, h: 0.006, seed: 0.2, recover: 0.8 },
   },
   sniper: {
     model: 'sniper', cls: 'sniper',
@@ -115,7 +119,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
     relief: 0.16, lh: 'grip_l', reload: 'bolt', cycle: 'bolt',
     charge: [0, 0.06, -0.035],
     kick: { back: 1.7, up: 9, roll: 1.6, side: 0.06 }, spring: { k: 120, c: 12 },
-    punch: 1.5, sprintOut: 0.3, flash: 0.26,
+    punch: 1.5, sprintOut: 0.3, flash: 0.26, pattern: { v: 0.036, h: 0.004, seed: 0.6, recover: 0.85 },
   },
 };
 
@@ -145,8 +149,8 @@ const CHOP = (s = 1): ToolDef['swing'] => ({
   keys: [
     K(0, [0.16, -0.14, -0.36], [-0.15, 0.85, -0.5], [-0.1, 0.35, -1]),
     K(0.3, [0.22, -0.08, -0.2], [0.2, 0.85, 0.45 * s], [0.1, 0.45, -1]),
-    K(0.45, [0.09, -0.24, -0.42], [-0.72, 0.55, -0.42], [0.1, -0.15, -1]),
-    K(0.7, [0.03, -0.33, -0.36], [-0.8, -0.05, -0.55], [0, -0.7, -0.7]),
+    K(0.45, [0.1, -0.15, -0.44], [-0.75, 0.5, -0.42], [0.1, -0.15, -1]),
+    K(0.7, [0.03, -0.27, -0.38], [-0.8, -0.1, -0.55], [0, -0.7, -0.7]),
     K(1, [0.16, -0.14, -0.36], [-0.15, 0.85, -0.5], [-0.1, 0.35, -1]),
   ],
 });
@@ -157,7 +161,7 @@ const PICK: ToolDef['swing'] = {
   keys: [
     K(0, [0.16, -0.16, -0.36], [-0.12, 0.9, -0.4], [0, 0.4, -1]),
     K(0.3, [0.2, -0.1, -0.18], [0.05, 0.8, 0.6], [0, 0.6, -0.8]),
-    K(0.48, [0.13, -0.36, -0.42], [-0.15, 0.55, -0.82], [0, -0.85, -0.5]),
+    K(0.48, [0.12, -0.28, -0.44], [-0.12, 0.62, -0.78], [0, -0.8, -0.6]),
     K(0.72, [0.12, -0.42, -0.34], [-0.15, 0.1, -1], [0, -1, 0]),
     K(1, [0.16, -0.16, -0.36], [-0.12, 0.9, -0.4], [0, 0.4, -1]),
   ],
@@ -167,11 +171,11 @@ const PICK: ToolDef['swing'] = {
 const SMASH: ToolDef['swing'] = {
   contact: 2,
   keys: [
-    K(0, [0.1, -0.22, -0.32], [-0.25, 0.8, -0.55], [0, 0.5, -1]),
+    K(0, [0.15, -0.26, -0.34], [-0.12, 0.9, -0.42], [0, 0.4, -1]),
     K(0.32, [0.2, -0.12, -0.12], [0.25, 0.75, 0.6], [0, 0.7, -0.6]),
-    K(0.52, [0.04, -0.34, -0.38], [-0.3, 0.45, -0.85], [0, -0.85, -0.45]),
+    K(0.52, [0.05, -0.24, -0.4], [-0.3, 0.45, -0.85], [0, -0.85, -0.45]),
     K(0.78, [0.02, -0.42, -0.32], [-0.35, -0.1, -0.95], [0, -1, 0.1]),
-    K(1, [0.1, -0.22, -0.32], [-0.25, 0.8, -0.55], [0, 0.5, -1]),
+    K(1, [0.15, -0.26, -0.34], [-0.12, 0.9, -0.42], [0, 0.4, -1]),
   ],
 };
 
@@ -180,8 +184,8 @@ const SLASH = (lift = 0): ToolDef['swing'] => ({
   contact: 2,
   keys: [
     K(0, [0.16, -0.14, -0.36], [-0.2, 0.75, -0.6], [-0.8, 0, -0.6]),
-    K(0.22, [0.27, -0.08 + lift, -0.24], [0.65, 0.6, 0.2], [-0.6, 0.1, -0.8]),
-    K(0.46, [0.04, -0.15, -0.4], [-0.85, 0.2 + lift, -0.45], [-0.3, 0, -1]),
+    K(0.22, [0.27, -0.08, -0.24], [0.65, 0.6, 0.2], [-0.6, 0.1, -0.8]),
+    K(0.46, [0.05, -0.08, -0.42], [-0.85, 0.06 + lift, -0.45], [-0.3, 0, -1]),
     K(0.68, [-0.14, -0.24, -0.33], [-0.75, -0.25, 0.25], [0.3, -0.3, -0.9]),
     K(1, [0.16, -0.14, -0.36], [-0.2, 0.75, -0.6], [-0.8, 0, -0.6]),
   ],
@@ -223,8 +227,8 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   fireaxe: tool('fireaxe', CHOP(1.1)),
   stone_pickaxe: tool('pickaxe', PICK, false, { headTint: 0x8a8174 }),
   metal_pickaxe: tool('pickaxe', PICK),
-  machete: tool('machete', SLASH()),
-  katana: tool('katana', SLASH(0.05), true),
+  machete: tool('machete', SLASH(0.22)),
+  katana: tool('katana', SLASH(0), true),
   knife: tool('knife', STAB),
   sledge: tool('sledge', SMASH, true),
   battleaxe: tool('battleaxe', SMASH, true),

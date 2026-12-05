@@ -271,7 +271,7 @@ export class FPBody {
     const proj = axis.clone().multiplyScalar(r.dot(axis));
     const twist = new THREE.Quaternion(proj.x, proj.y, proj.z, delta.w).normalize();
     if (twist.w < 0) twist.set(-twist.x, -twist.y, -twist.z, -twist.w);
-    const half = new THREE.Quaternion().slerp(twist, 0.5);
+    const half = new THREE.Quaternion().slerp(twist, 0.9);
     rotateBoneWorld(arm.lower, half);
     setBoneWorldQuat(arm.hand, hq);
     this.applyFingers(side);

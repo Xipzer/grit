@@ -535,6 +535,7 @@ export class Game {
       this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
+    this.weapon.aimPitch = () => this.input.pitch;
     this.weapon.onKick = (pitch, yaw) => {
       // Aim punch: the shot pattern moves the actual aim (Rust-style climb).
       this.input.pitch = Math.min(1.55, this.input.pitch + pitch);
