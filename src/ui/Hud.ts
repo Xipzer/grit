@@ -39,6 +39,13 @@ export class Hud {
   private buildName: HTMLElement;
   private buildState: HTMLElement;
   private hitTimer: number | null = null;
+  private lowHp: HTMLElement;
+  private charinfo: HTMLElement;
+  /** Seconds the vitals have been comfortable (drives the idle fade). */
+  private calm = 0;
+  private lastVitals = '';
+  private lastCounts: (number | null)[] = [];
+  private lastSelected = -1;
   private fps = 60;
   private toastTimers: number[] = [];
   private pickupEl: HTMLElement;
@@ -80,6 +87,8 @@ export class Hud {
     this.buildTag = document.getElementById('build-tag')!;
     this.buildName = this.buildTag.querySelector('.bt-name')!;
     this.buildState = this.buildTag.querySelector('.bt-state')!;
+    this.lowHp = document.getElementById('lowhp')!;
+    this.charinfo = document.getElementById('charinfo')!;
 
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < Hud.HOTBAR; i++) {
@@ -140,6 +149,23 @@ export class Hud {
     this.slots.forEach((s, j) => s.classList.toggle('selected', j === i));
   }
 
+  /** Restart a one-shot CSS animation class on an element; the class is
+   *  dropped when the element's own animation ends (fallback timer `ms`). */
+  private replay(el: HTMLElement, cls: string, ms: number): void {
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    const done = (e?: Event): void => {
+      if (e && e.target !== el) return;
+      el.classList.remove(cls);
+      el.removeEventListener('animationend', done);
+    };
+    el.addEventListener('animationend', done);
+    window.setTimeout(() => {
+      if (el.getAnimations().length === 0) done();
+    }, ms);
+  }
+
   renderHotbar(inv: Inventory): void {
     for (let i = 0; i < Hud.HOTBAR; i++) {
       const id = inv.slots[i];
@@ -151,14 +177,23 @@ export class Hud {
         // emoji onerror fallback removes the img, which also triggers a
         // rebuild on the next inventory change).
         const img = icon.querySelector('img');
-        if (!img || img.dataset.item !== id) icon.innerHTML = iconHtml(id);
+        const same = !!img && img.dataset.item === id;
+        if (!same) icon.innerHTML = iconHtml(id);
         count.textContent = inv.counts[i] > 1 ? String(inv.counts[i]) : '';
+        // Same item, more of it: flash the slot (harvest/pickup feedback).
+        const prev = this.lastCounts[i];
+        if (same && prev !== null && prev !== undefined && inv.counts[i] > prev) this.replay(el, 'gain', 650);
+        this.lastCounts[i] = inv.counts[i];
       } else {
         icon.innerHTML = '';
         count.textContent = '';
+        this.lastCounts[i] = null;
       }
     }
-    this.setSelected(inv.selected);
+    if (inv.selected !== this.lastSelected) {
+      this.lastSelected = inv.selected;
+      this.setSelected(inv.selected);
+    }
     // Selected item name above the hotbar, tinted by rarity.
     const sel = inv.selectedId();
     this.hotbarName.textContent = sel ? item(sel).name : '';
@@ -360,6 +395,23 @@ export class Hud {
     // Temperature bar shifts blue (cold) -> white (comfortable) -> red (hot).
     this.bars.temp.style.background = tempColor(stats.temp);
     this.barVals.temp.textContent = `${Math.round(stats.temp)}°`;
+
+    // Critical health: red edge layer ramps in under 35 HP with a heartbeat.
+    const crit = Math.max(0, Math.min(1, (35 - stats.health) / 30));
+    this.lowHp.style.opacity = crit.toFixed(2);
+    this.lowHp.classList.toggle('beat', crit > 0 && stats.health > 0);
+
+    // Idle fade: once every vital is comfortable and unchanged for 4 s the
+    // panel recedes; any change (damage, eating, sprinting) snaps it back.
+    // Hunger/thirst tick down slowly, so only health and stamina count as
+    // "activity"; the hunger/thirst thresholds still wake the panel.
+    const sig = `${Math.round(stats.health)}|${Math.round(stats.stamina)}`;
+    const comfy = stats.health >= 95 && stats.stamina >= 95 && stats.hunger >= 80 &&
+      stats.thirst >= 80 && stats.temp >= 15 && stats.temp <= 38;
+    if (!comfy || sig !== this.lastVitals) this.calm = 0;
+    else this.calm += dt;
+    this.lastVitals = sig;
+    this.charinfo.classList.toggle('idle', this.calm > 4);
 
     if (target) {
       const hp = target.maxHp > 0 ? `  ${target.hp}/${target.maxHp}` : '';

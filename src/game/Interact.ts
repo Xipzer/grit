@@ -166,6 +166,7 @@ export class Interact {
   private ghostGrid: THREE.LineSegments;
   private ghostFoot: THREE.Mesh;
   private ghostPosts: THREE.Mesh[] = [];
+  private ghostTarget = new THREE.Vector3();
 
   /** Harvest hit: impact burst at the hit point (wired by Game). */
   onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
@@ -360,7 +361,7 @@ export class Interact {
 
     this.tickMelee();
     this.tickHarvest(dt);
-    this.updateGhost();
+    this.updateGhost(dt);
   }
 
   /**
@@ -619,7 +620,7 @@ export class Interact {
     return { x, y, z };
   }
 
-  private updateGhost(): void {
+  private updateGhost(dt = 1 / 60): void {
     const sel = this.inventory.selectedId();
     const def = sel ? ITEMS[sel] : null;
     const placeable = def?.placeable;
@@ -636,8 +637,13 @@ export class Interact {
       return;
     }
     const ph = this.world.placedHeight(placeable);
+    const tx = cell.x + 0.5, ty = cell.y + ph / 2 + 0.02, tz = cell.z + 0.5;
+    // Builder-style snap: glide to the new cell instead of teleporting, but
+    // appear in place when the preview first shows or jumps far.
+    const far = Math.hypot(this.ghost.position.x - tx, this.ghost.position.z - tz) > 3;
+    if (!this.ghost.visible || far) this.ghost.position.set(tx, ty, tz);
+    else this.ghost.position.lerp(this.ghostTarget.set(tx, ty, tz), 1 - Math.exp(-dt * 28));
     this.ghost.visible = true;
-    this.ghost.position.set(cell.x + 0.5, cell.y + ph / 2 + 0.02, cell.z + 0.5);
     this.ghost.scale.set(1, ph, 1);
     const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
 
