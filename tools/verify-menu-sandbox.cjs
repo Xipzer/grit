@@ -103,16 +103,23 @@ const stubLock = () => {
     const genM = document.getElementById('gender-m');
     const genF = document.getElementById('gender-f');
     const play = document.getElementById('play-btn');
+    // Play starts disabled and enables when the asset set finishes loading.
+    // Wait for that: with a warm disk cache the load can complete before the
+    // check runs, which used to flake the play.disabled assertion.
+    let enabled = false;
+    for (let i = 0; i < 300 && !enabled; i++) {
+      enabled = !play.disabled;
+      if (!enabled) await new Promise((r) => setTimeout(r, 100));
+    }
     return {
-      ok: !!shell && !!modeS && !!modeX && !!genM && !!genF && !!play &&
+      ok: !!shell && !!modeS && !!modeX && !!genM && !!genF && !!play && enabled &&
         modeX.classList.contains('selected') && !modeS.classList.contains('selected') &&
-        genM.classList.contains('selected') && !genF.classList.contains('selected') &&
-        play.disabled,
+        genM.classList.contains('selected') && !genF.classList.contains('selected'),
       sandboxSelected: modeX.classList.contains('selected'),
       maleSelected: genM.classList.contains('selected'),
-      playDisabled: play.disabled,
+      playEnabled: enabled,
     };
-  `);
+  `, true);
 
   await shot('menu-sandbox-selected', `
     return { phase: 'menu', mode: 'sandbox' };
