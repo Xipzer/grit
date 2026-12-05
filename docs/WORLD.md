@@ -90,6 +90,13 @@ then deep water. No land ever exists outside the mask.
 `grass`, `forest`, `desert`, `snow` and `rock`. The parent island is large
 enough that all five appear, and rivers/lakes add wet lowland variation.
 
+Fragments also carry a **biome theme** (`desert`, `snow` or `forest`):
+`themeWeightAt` is strong across a themed fragment and fades around the
+matching bay on the main island, so the coast near a desert island turns
+arid too. The boundary is dithered with fBm so the transition is organic
+rather than a clean arc. When there are at least two fragments, one is
+desert and one is snow by construction.
+
 ### Spawn
 
 `pickSpawn` scans the main island near the centre and scores candidates by

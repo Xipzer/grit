@@ -6,7 +6,7 @@ import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
-import { monumentSites, monumentSiteAt, monumentTier, biomeAt } from './world/terrain';
+import { monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt } from './world/terrain';
 import { monumentLayout } from './world/monuments';
 import {
   resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, STOREY, BUILD_RANGE,
@@ -84,7 +84,7 @@ function build(assets: Assets): void {
   };
   // World generation (finite island world) for headless verification.
   (window as unknown as Record<string, unknown>).__worldgen = {
-    generateWorld, worldFor, landMaskAt, isLand, wetness, riverStrength, lakeMask, biomeAt,
+    generateWorld, worldFor, landMaskAt, isLand, wetness, riverStrength, lakeMask, biomeAt, themeWeightAt,
     extent: WORLD_EXTENT, mainRadius: MAIN_ISLAND_RADIUS,
   };
   // Anchor-model building (Part B) for headless verification.

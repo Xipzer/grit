@@ -143,6 +143,30 @@ const def = W.worldFor(g.seed);
     return { ok: kinds >= 4 && counts.grass > 0 && counts.forest > 0, kinds, total, counts };
   `);
 
+  await run('biomes: themed islands + blended bay', `
+    const map = { desert: 'desert', snow: 'snow', forest: 'forest' };
+    const themed = def.islands.filter((i) => i.theme && i.theme !== 'temperate');
+    const bad = [];
+    for (const i of themed) {
+      const x = i.x + (i.bx || 0), z = i.z + (i.bz || 0);
+      const b = W.biomeAt(x, z, g.seed);
+      if (b !== map[i.theme]) bad.push({ theme: i.theme, got: b });
+    }
+    const s = themed.find((i) => i.theme === 'desert') || themed[0];
+    let bayTheme = 0, baySamples = 0;
+    if (s) {
+      for (let k = 0; k < 32; k++) {
+        const a = (k / 32) * Math.PI * 2;
+        const x = (s.bx || 0) + Math.cos(a) * (s.br || 0) * 1.2;
+        const z = (s.bz || 0) + Math.sin(a) * (s.br || 0) * 1.2;
+        if (W.landMaskAt(x, z, def) < 0.5) continue;
+        baySamples++;
+        if (W.biomeAt(x, z, g.seed) === map[s.theme]) bayTheme++;
+      }
+    }
+    return { ok: themed.length >= 2 && bad.length === 0 && bayTheme > 0, themed: themed.map((i) => i.theme), bad, bayTheme, baySamples };
+  `);
+
   await run('extent: every island fits inside ±extent', `
     const bad = def.islands.filter((i) =>
       Math.abs(i.x) + Math.abs(i.bx || 0) + i.radius > def.extent ||

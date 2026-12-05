@@ -1,6 +1,6 @@
 import { fbm2, ridged2 } from './noise';
 import {
-  worldFor, landMaskAt, MonumentDef, MAIN_ISLAND_RADIUS,
+  worldFor, landMaskAt, MonumentDef, MAIN_ISLAND_RADIUS, IslandTheme,
 } from './worldgen';
 import { wetness } from './hydro';
 
@@ -205,8 +205,53 @@ export function forestNoise(x: number, z: number, seed: number): number {
   return fbm2(x * 0.004 + 17.1, z * 0.004 + 9.7, (seed ^ 0xf00d) | 0, 3);
 }
 
-/** Biome at (x, z): elevation + slope + low-frequency masks. */
+const THEME_BIOME: Record<IslandTheme, Biome | null> = {
+  temperate: null,
+  desert: 'desert',
+  snow: 'snow',
+  forest: 'forest',
+};
+
+/**
+ * Biome theme influence at (x, z) in [0, 1]: strong on a themed fragment
+ * and around the matching socket on the main island, fading outward. This
+ * is what makes the coast near a desert island turn arid too.
+ */
+export function themeWeightAt(x: number, z: number, seed: number): { biome: Biome; weight: number } | null {
+  const def = worldFor(seed);
+  let best: { biome: Biome; weight: number } | null = null;
+  for (const isl of def.islands) {
+    const biome = THEME_BIOME[isl.theme ?? 'temperate'];
+    if (!biome) continue;
+    const fr = isl.fr ?? isl.radius;
+    const cx = isl.x + (isl.bx ?? 0);
+    const cz = isl.z + (isl.bz ?? 0);
+    const d = Math.hypot(x - cx, z - cz);
+    // The fragment itself: themed almost to its coast.
+    const wIsland = 1 - smoothstep(fr * 0.9, fr * 1.3, d);
+    // The matching bay on the main island: blend the theme into its coast.
+    let wSocket = 0;
+    if (isl.kind === 'satellite') {
+      const ds = Math.hypot(x - (isl.bx ?? 0), z - (isl.bz ?? 0));
+      wSocket = 1 - smoothstep((isl.br ?? 0) * 0.5, (isl.br ?? 0) * 2.4, ds);
+    }
+    const w = Math.max(wIsland, wSocket);
+    if (w > 0 && (!best || w > best.weight)) best = { biome, weight: w };
+  }
+  return best;
+}
+
+/** Biome at (x, z): island theme, then elevation + slope + low-frequency masks. */
 export function biomeAt(x: number, z: number, seed: number): Biome {
+  const def = worldFor(seed);
+  if (landMaskAt(x, z, def) >= 0.5) {
+    const theme = themeWeightAt(x, z, seed);
+    if (theme) {
+      // Dither the boundary so the transition is organic, not a clean arc.
+      const dither = (fbm2(x * 0.012, z * 0.012, (seed ^ 0x7e) | 0, 2) - 0.5) * 0.3;
+      if (theme.weight + dither > 0.55) return theme.biome;
+    }
+  }
   const h = terrainHeight(x, z, seed);
   if (h > 38) return 'snow';
   // Coarse slope: fine ripples must not flip a hillside to rock.

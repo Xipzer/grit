@@ -31,6 +31,9 @@ export const COAST_VARIATION = 0.15;
 
 export type MonumentKind = 'airdrop_pad' | 'oil_rig' | 'space_center';
 
+/** Biome theme of a piece. `temperate` leaves the natural biome mix. */
+export type IslandTheme = 'temperate' | 'desert' | 'snow' | 'forest';
+
 export interface IslandDef {
   kind: 'main' | 'satellite';
   /** World translation of this piece (main = 0). */
@@ -47,6 +50,8 @@ export interface IslandDef {
   br?: number;
   /** Fragment land radius (larger than the socket). */
   fr?: number;
+  /** Biome theme of this piece (fragments are themed, main is temperate). */
+  theme?: IslandTheme;
 }
 
 export interface MonumentDef {
@@ -260,7 +265,7 @@ function pickFragmentSite(isl: IslandDef, seed: number): { x: number; z: number 
 export function generateWorld(seed: number): WorldDef {
   const s = seed | 0;
   const islands: IslandDef[] = [
-    { kind: 'main', x: 0, z: 0, radius: MAIN_ISLAND_RADIUS, salt: 0 },
+    { kind: 'main', x: 0, z: 0, radius: MAIN_ISLAND_RADIUS, salt: 0, theme: 'temperate' },
   ];
 
   // 2-4 fragments bitten out of the parent and pushed outward.
@@ -284,6 +289,8 @@ export function generateWorld(seed: number): WorldDef {
       radius: fr,
       salt: i + 1,
       bx, bz, br, fr,
+      // Guarantee a desert and a snow island when there are two fragments.
+      theme: i === 1 ? 'desert' : i === 2 ? 'snow' : i % 2 === 1 ? 'forest' : 'desert',
     });
   }
 

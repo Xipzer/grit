@@ -56,11 +56,14 @@ const OUT = process.argv[2] || '/tmp/grit-world-map.png';
         const h = g.world.heightAt(x, z);
         let col;
         if (h < 12) col = mask > 0.4 ? 'rgba(40,110,150,0.55)' : null;
-        else if (h < 14.5 && mask < 0.9) col = '#d8c79c'; // beach, near the coast
-        else if (h < 26) col = mask > 0.97 ? '#5d8a42' : '#6a9250';
-        else if (h < 36) col = '#6f7f52';
-        else if (h < 44) col = '#8b8b7d';
-        else col = '#e6e9ee';
+        else {
+          const biome = W.biomeAt(x, z, g.seed);
+          col = {
+            grass: '#5d8a42', forest: '#3f6b34', desert: '#d8c79c',
+            snow: '#eef2f6', rock: '#8b8b7d',
+          }[biome] || '#5d8a42';
+          if (h < 14.5 && mask < 0.9) col = '#d8c79c'; // beach
+        }
         if (!col) continue;
         ctx.fillStyle = col;
         ctx.fillRect(pxx, py, step, step);
