@@ -418,6 +418,14 @@ export class Creature {
           ty = Math.max(ground + hi, gp.y + 4);
         } else if (this.state === 'attack') {
           sp = s.speed * 1.6;
+          if (dist < s.attackRange * 0.7) {
+            // Hover at strike range: lunging through the player parked the
+            // flyer on top of them (its hit sphere ate every shot).
+            sp = 0;
+            tx = gp.x;
+            tz = gp.z;
+            ty = Math.max(ground + lo + 1, gp.y);
+          }
         }
         const tdx = tx - gp.x, tdy = ty - gp.y, tdz = tz - gp.z;
         const td = Math.hypot(tdx, tdy, tdz) || 1;
