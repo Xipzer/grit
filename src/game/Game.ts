@@ -21,6 +21,7 @@ import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
 import { Airdrop } from './Airdrop';
 import { buildSandboxDisplay } from './Sandbox';
+import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
@@ -107,6 +108,8 @@ export class Game {
   readonly research = new Research();
   /** Airdrop supply drops (roadmap 1.5). */
   readonly airdrop: Airdrop;
+  /** Multiplayer session when launched with ?server=ws://... . */
+  multiplayer: Multiplayer | null = null;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -665,7 +668,10 @@ export class Game {
       }
       if (!this.input.locked) return;
       if (e.code === 'KeyF') this.player.flying = !this.player.flying;
-      if (e.code === 'KeyE') this.interact.interact();
+      if (e.code === 'KeyE') {
+        if (this.multiplayer) this.multiplayer.net.sendAction('harvest', {});
+        else this.interact.interact();
+      }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
       const m = /^Digit([1-6])$/.exec(e.code);
       if (m) {
@@ -688,6 +694,29 @@ export class Game {
     }
 
     window.addEventListener('beforeunload', () => this.save());
+
+    // Multiplayer: ?server=ws://host:port[&name=...] joins a dedicated
+    // server. Movement becomes server-authoritative with client prediction;
+    // the rest of the single-player systems keep running locally for now.
+    const params = new URLSearchParams(location.search);
+    const serverUrl = params.get('server');
+    if (serverUrl) {
+      this.multiplayer = new Multiplayer({
+        url: serverUrl,
+        name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
+        world: this.world,
+        scene: this.scene,
+        hooks: {
+          toast: (t, o) => this.hud.toast(t, o),
+          onLocalDamage: () => this.hud.damageFlash(),
+          onSeedMismatch: (serverSeed) => {
+            if (serverSeed !== this.seed) {
+              this.hud.toast(`Seed mismatch: server ${serverSeed}, local ${this.seed}`, { kind: 'damage' });
+            }
+          },
+        },
+      });
+    }
 
     this.start();
   }
@@ -875,9 +904,47 @@ export class Game {
       const sprinting =
         (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight')) &&
         !this.player.inWater && !this.player.flying;
-      this.player.update(dt, this.input, this.survival.stats.stamina);
+      if (this.multiplayer?.net.predictor) {
+        // Server-authoritative movement with client prediction: feed the
+        // local intent, then copy the predicted state into the camera body.
+        const f = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
+        const s = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+        this.multiplayer.net.setInput({
+          forward: f,
+          strafe: s,
+          yaw: this.input.yaw,
+          pitch: this.input.pitch,
+          jump: this.input.keys.has('Space'),
+          sprint: sprinting,
+          fire: this.input.harvestHeld,
+          aim: this.input.aimHeld,
+        });
+        this.multiplayer.update(dt);
+        const st = this.multiplayer.net.predictor.state;
+        this.player.pos.set(st.x, st.y, st.z);
+        this.player.vel.set(st.vx, st.vy, st.vz);
+        this.player.onGround = st.onGround;
+        this.player.inWater = st.inWater;
+        this.player.yaw = this.input.yaw;
+        this.player.pitch = this.input.pitch;
+      } else {
+        this.player.update(dt, this.input, this.survival.stats.stamina);
+      }
       this.interact.update(dt);
-      if (this.input.consumePlace()) this.interact.place();
+      if (this.input.consumePlace()) {
+        if (this.multiplayer) {
+          const type = this.inventory.selectedId();
+          if (type) {
+            this.multiplayer.net.sendAction('place', {
+              type,
+              x: Math.floor(this.player.pos.x - Math.sin(this.player.yaw) * 2),
+              z: Math.floor(this.player.pos.z - Math.cos(this.player.yaw) * 2),
+            });
+          }
+        } else {
+          this.interact.place();
+        }
+      }
       const wheel = this.input.consumeWheel();
       if (wheel !== 0) {
         const n = this.inventory.hotbar;

@@ -23,20 +23,7 @@ export const PLACED_HEIGHT: Record<string, number> = {
   furnace: 1, sapling: 0.7,
 };
 
-/** Wire registry for placed-structure types (entity `aux` field). */
-export const PLACED_TYPE_LIST = [
-  'foundation', 'wall', 'roof', 'door', 'campfire',
-  'workbench1', 'workbench2', 'workbench3', 'furnace', 'sapling',
-];
-
-export function placedTypeIndex(type: string): number {
-  const i = PLACED_TYPE_LIST.indexOf(type);
-  return i < 0 ? 0 : i;
-}
-
-export function placedTypeAt(i: number): string {
-  return PLACED_TYPE_LIST[i] ?? 'foundation';
-}
+export { PLACED_TYPE_LIST, placedTypeIndex, placedTypeAt } from '../placedTypes.ts';
 
 export interface SimPlaced {
   id: number;

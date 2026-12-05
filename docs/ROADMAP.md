@@ -116,6 +116,17 @@ The hard goal: **128 players on a single server, local play, no issues.**
 The architecture is designed so the existing deterministic world gen and
 client-side simulation become the foundation, not a rewrite.
 
+**Status (multiplayer branch, v0.58):** 2.1–2.4 core delivered in the
+`multiplayer` worktree: isomorphic sim core (shared world gen + movement),
+authoritative Node WebSocket server at 20 Hz, client prediction +
+reconciliation, interpolation, chunk-grid interest management, PvP deaths
+and respawns, building/raiding damage, clans, wipe, and a 128-bot load
+harness. Measured: 128 bots at 20 Hz, tick p95 6.8 ms spread / 9.6 ms
+stacked (50 ms budget), input-to-ack p95 53 ms. Protocol in
+`docs/NETWORKING.md`. Remaining: region sharding, snapshot delta
+compression, and moving the rest of the single-player systems (creatures,
+full inventory/crafting UI) under server authority.
+
 ### 2.1 Server-authoritative simulation
 - A **server** (Node.js + a shared simulation core) owns the source of
   truth: player positions, inventories, placed objects, resource nodes,

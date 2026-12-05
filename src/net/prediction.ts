@@ -7,8 +7,10 @@
  * acknowledged. Because server and client run the same movement step, the
  * replay lands on the same trajectory.
  */
-import { InputCmd, BUTTON } from './protocol';
-import { MoveState, MoveWorld, stepMovement } from '../game/movement';
+import { BUTTON } from './protocol.ts';
+import type { InputCmd } from './protocol.ts';
+import { stepMovement } from '../game/movement.ts';
+import type { MoveState, MoveWorld } from '../game/movement.ts';
 
 export interface PendingInput {
   seq: number;
