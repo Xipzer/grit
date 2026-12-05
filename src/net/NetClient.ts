@@ -1,0 +1,251 @@
+/**
+ * Browser/Node WebSocket client.
+ *
+ * Ties the wire protocol to prediction (local player), interpolation
+ * (remote entities) and reliable action resends. No DOM: the browser's
+ * WebSocket and Node's global WebSocket both satisfy the same API.
+ */
+import {
+  OP, PROTOCOL_VERSION, TICK_RATE, TICK_MS, BUTTON, ENTITY_FLAG,
+  ByteReader, ByteWriter,
+  InputCmd, ActionCmd, Snapshot, EventMsg,
+  encodeHello, encodeInput, encodeAction, encodePing,
+  decodeWelcome, decodeSnapshot, decodeEvent, decodePong,
+} from './protocol';
+import { MoveWorld, MoveState } from '../game/movement';
+import { Predictor } from './prediction';
+import { Interpolator } from './interpolation';
+
+export interface ClientInput {
+  forward: number;
+  strafe: number;
+  yaw: number;
+  pitch: number;
+  jump: boolean;
+  sprint: boolean;
+  fire: boolean;
+  aim: boolean;
+  place: boolean;
+}
+
+export interface NetClientOptions {
+  url: string;
+  name: string;
+  authToken?: string;
+  world: MoveWorld;
+  onWelcome?: (playerId: number, seed: number, spawn: { x: number; y: number; z: number }) => void;
+  onSnapshot?: (snap: Snapshot) => void;
+  onEvent?: (e: EventMsg) => void;
+  onClose?: () => void;
+}
+
+interface PendingAction {
+  cmd: ActionCmd;
+  sentAt: number;
+}
+
+/** WebSocket.send wants a real ArrayBuffer in newer TS lib types. */
+function toBuffer(b: Uint8Array): ArrayBuffer {
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+}
+
+export class NetClient {
+  readonly options: NetClientOptions;
+  ws: WebSocket | null = null;
+  playerId = 0;
+  serverTick = 0;
+  seed = 0;
+  rtt = 0;
+  predictor: Predictor | null = null;
+  entities = new Map<number, Interpolator>();
+  lastSnapshot: Snapshot | null = null;
+
+  private inputSeq = 0;
+  private actionSeq = 0;
+  private pendingActions = new Map<number, PendingAction>();
+  private sendAccum = 0;
+  private pingT = 0;
+  private pingSentAt = 0;
+  private entitySeen = new Map<number, number>();
+  private input: ClientInput = {
+    forward: 0, strafe: 0, yaw: 0, pitch: 0,
+    jump: false, sprint: false, fire: false, aim: false, place: false,
+  };
+
+  constructor(opts: NetClientOptions) {
+    this.options = opts;
+  }
+
+  connect(): void {
+    const ws = new WebSocket(this.options.url);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => {
+      const hello = encodeHello(this.options.name, this.options.authToken ?? '');
+      ws.send(toBuffer(hello));
+    };
+    ws.onmessage = (ev: MessageEvent) => {
+      const data = typeof ev.data === 'string'
+        ? new TextEncoder().encode(ev.data)
+        : new Uint8Array(ev.data as ArrayBuffer);
+      this.handle(data);
+    };
+    ws.onclose = () => this.options.onClose?.();
+  }
+
+  close(): void {
+    this.ws?.close();
+    this.ws = null;
+  }
+
+  get connected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  /** Set the current local intent (call every frame with fresh input). */
+  setInput(input: Partial<ClientInput>): void {
+    Object.assign(this.input, input);
+  }
+
+  /**
+   * Frame update: sends inputs on the tick cadence, retries unacked
+   * actions, and measures RTT. Call once per rendered frame.
+   */
+  update(dtSeconds: number, now = performance.now()): void {
+    if (!this.connected || !this.predictor) return;
+    this.sendAccum += dtSeconds * 1000;
+    // Send an input at most once per server tick, carrying the elapsed dt.
+    if (this.sendAccum >= TICK_MS) {
+      const dtMs = Math.min(100, this.sendAccum);
+      this.sendAccum = 0;
+      const i = this.input;
+      let buttons = 0;
+      if (i.jump) buttons |= BUTTON.JUMP;
+      if (i.sprint) buttons |= BUTTON.SPRINT;
+      if (i.fire) buttons |= BUTTON.FIRE;
+      if (i.aim) buttons |= BUTTON.AIM;
+      if (i.place) buttons |= BUTTON.PLACE;
+      const cmd: InputCmd = {
+        seq: ++this.inputSeq,
+        dtMs,
+        forward: i.forward,
+        strafe: i.strafe,
+        yaw: i.yaw,
+        pitch: i.pitch,
+        buttons,
+      };
+      this.predictor.predict(cmd);
+      this.ws!.send(toBuffer(encodeInput(cmd)));
+    }
+    // Reliable actions: resend anything unacked after 1 s.
+    for (const [id, pending] of this.pendingActions) {
+      if (now - pending.sentAt > 1000) {
+        pending.sentAt = now;
+        this.ws!.send(toBuffer(encodeAction(pending.cmd)));
+      } else if (this.lastSnapshot && id <= this.lastSnapshot.ackedAction) {
+        this.pendingActions.delete(id);
+      }
+    }
+    // Keepalive ping every 2 s.
+    if (now - this.pingT > 2000) {
+      this.pingT = now;
+      this.pingSentAt = now;
+      this.ws!.send(toBuffer(encodePing(Math.floor(now) & 0xffffffff)));
+    }
+  }
+
+  /** Send a reliable action; it is resent until the server acks it. */
+  sendAction(type: string, payload: Record<string, unknown> = {}, now = performance.now()): number {
+    if (!this.connected) return 0;
+    const cmd: ActionCmd = { actionId: ++this.actionSeq, type, payload };
+    this.pendingActions.set(cmd.actionId, { cmd, sentAt: now });
+    this.ws!.send(toBuffer(encodeAction(cmd)));
+    return cmd.actionId;
+  }
+
+  /** Interpolated pose of a remote entity at the render time. */
+  sampleEntity(id: number, renderTick?: number): ReturnType<Interpolator['sample']> {
+    const interp = this.entities.get(id);
+    if (!interp) return null;
+    const delayTicks = 2; // ~100 ms interpolation buffer
+    return interp.sample(renderTick ?? this.serverTick - delayTicks);
+  }
+
+  private handle(data: Uint8Array): void {
+    const r = new ByteReader(data);
+    const op = r.u8();
+    switch (op) {
+      case OP.WELCOME: {
+        const w = decodeWelcome(r);
+        this.playerId = w.playerId;
+        this.seed = w.seed;
+        this.serverTick = w.serverTick;
+        this.predictor = new Predictor(w.spawn, this.options.world);
+        this.options.onWelcome?.(w.playerId, w.seed, w.spawn);
+        break;
+      }
+      case OP.SNAPSHOT: {
+        const snap = decodeSnapshot(r);
+        this.serverTick = snap.tick;
+        this.lastSnapshot = snap;
+        this.onSnapshot(snap);
+        break;
+      }
+      case OP.EVENT: {
+        const e = decodeEvent(r);
+        if (e.type === 'action') {
+          const actionId = Number(e.payload.actionId ?? 0);
+          if (actionId) this.pendingActions.delete(actionId);
+        }
+        this.options.onEvent?.(e);
+        break;
+      }
+      case OP.PONG: {
+        decodePong(r);
+        if (this.pingSentAt) this.rtt = performance.now() - this.pingSentAt;
+        break;
+      }
+      default:
+        // Unknown opcode: ignore so old/new peers never crash each other.
+        break;
+    }
+  }
+
+  private onSnapshot(snap: Snapshot): void {
+    const p = this.predictor;
+    if (!p) return;
+    const s = snap.self;
+    const auth: MoveState = {
+      x: s.x, y: s.y, z: s.z,
+      vx: 0, vy: s.vy, vz: 0,
+      onGround: (s.flags & ENTITY_FLAG.ON_GROUND) !== 0,
+      flying: (s.flags & ENTITY_FLAG.FLYING) !== 0,
+      inWater: (s.flags & ENTITY_FLAG.IN_WATER) !== 0,
+    };
+    p.reconcile(auth, snap.ackedSeq);
+    p.stamina = s.stamina;
+
+    const now = snap.tick;
+    for (const e of snap.entities) {
+      this.entitySeen.set(e.id, now);
+      let interp = this.entities.get(e.id);
+      if (!interp) {
+        interp = new Interpolator();
+        this.entities.set(e.id, interp);
+      }
+      interp.push({ tick: snap.tick, x: e.x, y: e.y, z: e.z, yaw: e.yaw });
+    }
+    // Drop entities not seen for 2 s (interest management moved them out).
+    const staleTicks = TICK_RATE * 2;
+    for (const [id, seen] of this.entitySeen) {
+      if (now - seen > staleTicks) {
+        this.entitySeen.delete(id);
+        this.entities.delete(id);
+      }
+    }
+    this.options.onSnapshot?.(snap);
+  }
+}
+
+/** Re-export for callers that build raw frames. */
+export { ByteWriter, ByteReader, PROTOCOL_VERSION };

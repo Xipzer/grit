@@ -1,4 +1,4 @@
-import { fbm2, ridged2, hash2 } from './noise';
+import { fbm2, ridged2, hash2 } from './noise.ts';
 
 export const CHUNK = 64; // meters per chunk
 export const SEG = 32; // segments per chunk (2 m quads)
