@@ -1477,6 +1477,12 @@ export class Character {
       // gun's fade is ~0.9+, not a half-ghost.
       this.vmFade += (gunTarget - this.vmFade) * Math.min(1, dt * 24);
       if (gunTarget === 0 && this.vmFade < 0.001) this.vmFade = 0;
+      // v0.37 release asymmetry: the gun lerp (dt*24) and the lens lerp
+      // (dt*18) run at different rates, so on disengage the gun can become
+      // visible while the lens is still opaque and ghost through it. Cap the
+      // gun's visibility at the lens's transparency (vmFade >= scopeFade): the
+      // gun is never more visible than the lens is clear (review follow-up).
+      if (this.vmFade < this.scopeFade) this.vmFade = this.scopeFade;
       this.scopeAmount = this.scopeFade;
       this.applyVmFade(this.vmFade);
       this.scopeEye.set(this.swayX, this.swayY, 0);
