@@ -138,6 +138,8 @@ export interface TargetInfo {
   name: string;
   hp: number;
   maxHp: number;
+  /** What is under the crosshair, for HUD state styling. */
+  kind: 'creature' | 'object' | 'station';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
 }
@@ -197,18 +199,18 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp };
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
       if (o.hp <= 0) return null;
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
-      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint };
+      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
     if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       return {
         name: item(h.placed.type).name,
-        hp: 0, maxHp: 0,
+        hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
     }

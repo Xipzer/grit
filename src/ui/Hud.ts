@@ -305,9 +305,14 @@ export class Hud {
       const hint = target.hint ? `   ${target.hint}` : '';
       this.target.textContent = `${target.name}${hp}${hint}`;
       this.target.style.display = 'block';
+      this.target.dataset.kind = target.kind;
     } else {
       this.target.style.display = 'none';
+      delete this.target.dataset.kind;
     }
+    // Crosshair state: colour + gap tell you what is under the reticle
+    // before you commit to a swing (harvestable / creature / station).
+    this.crosshair.dataset.state = target ? target.kind : 'idle';
 
     // Harvest progress: Rust-style ring around the crosshair.
     if (harvest > 0) {
