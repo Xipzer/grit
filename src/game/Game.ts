@@ -27,6 +27,8 @@ import { Menus } from '../ui/Menus';
 const RENDER_DIST = 4; // chunks (64 m each)
 /** Chunks around the player that render cheap detail (grass, decoration). */
 const DETAIL_DIST = 2;
+/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
+const GEN_BUDGET_MS = 6;
 const DAY_LENGTH = 600; // seconds per full day/night cycle
 const SAVE_KEY = 'grit-save-v1';
 
@@ -1152,7 +1154,11 @@ export class Game {
       }
     }
     genQueue.sort((a, b) => a.d - b.d);
-    for (let i = 0; i < Math.min(2, genQueue.length); i++) {
+    // Time-budget the build: one chunk is ~8 ms, so a fixed count of 2 can
+    // blow a whole frame. Always build at least one, then stop at the budget.
+    const budgetStart = performance.now();
+    for (let i = 0; i < genQueue.length; i++) {
+      if (i > 0 && performance.now() - budgetStart > GEN_BUDGET_MS) break;
       this.world.ensureChunk(genQueue[i].cx, genQueue[i].cz, this.scene);
     }
 
