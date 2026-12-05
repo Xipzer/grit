@@ -4,7 +4,7 @@ import { loadAssets, Assets } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
-import { LOOT, RARE } from './game/Interact';
+import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
 import { monumentInCell, monumentSiteAt, monumentTier, MONUMENT_CELL } from './world/terrain';
 import { monumentLayout } from './world/monuments';
@@ -70,7 +70,8 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__species = SPECIES;
   // Monuments (roadmap 1.5) for headless verification.
   (window as unknown as Record<string, unknown>).__monuments = {
-    cell: MONUMENT_CELL, inCell: monumentInCell, at: monumentSiteAt, tier: monumentTier, layout: monumentLayout,
+    cell: MONUMENT_CELL, inCell: monumentInCell, at: monumentSiteAt, tier: monumentTier,
+    layout: monumentLayout, lootTable: monumentLootTable,
   };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).

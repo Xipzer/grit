@@ -6,7 +6,7 @@ import { Survival } from './Survival';
 import { ITEMS, item, ToastOpts } from './items';
 import { Weapon } from './Weapon';
 import { bookForItem } from './blueprints';
-import { WATER_LEVEL } from '../world/terrain';
+import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import * as THREE from 'three';
 
 const REACH = 6;
@@ -65,6 +65,45 @@ const PLACED_DROPS: Record<string, [string, number][]> = {
 };
 
 const rand = (a: number, b: number): number => a + Math.floor(Math.random() * (b - a + 1));
+
+/** Bonus loot spec for a monument tier (1..3): guaranteed rolls plus
+ *  skip-ahead chances. Pure so the scaling is verifiable; the rolls happen
+ *  in rollMonumentLoot. Farther monuments (higher tier) pay better. */
+export interface MonumentLootSpec {
+  /** [item, min, max] rolled once each, guaranteed. */
+  guaranteed: [string, number, number][];
+  /** [item, chance] rolled once each. */
+  chances: [string, number][];
+}
+
+export function monumentLootTable(tier: number): MonumentLootSpec {
+  const t = Math.max(1, Math.min(3, tier));
+  return {
+    guaranteed: [
+      // Research material and military supply scale with the tier.
+      ['fragment', 3 + t * 2, 6 + t * 3],
+      [t >= 3 ? 'ammo_556' : 'ammo_9', 5 * t, 10 * t],
+      ...(t >= 2 ? [['metal_fragment', 2 * t, 4 * t] as [string, number, number]] : []),
+      ...(t >= 3 ? [['scrap', 1, 3] as [string, number, number]] : []),
+    ],
+    chances: [
+      // Blueprint skip-ahead: the tier's page, then books (rarer).
+      [['page_1', 'page_2', 'page_3'][t - 1], 0.15 + 0.07 * t],
+      ['book_1', t >= 2 ? 0.02 : 0.05],
+      ['book_2', t >= 3 ? 0.04 : 0.015],
+      ['book_3', 0.02],
+    ],
+  };
+}
+
+/** Roll a monument's bonus loot on top of a container's own table. */
+export function rollMonumentLoot(tier: number): [string, number][] {
+  const spec = monumentLootTable(tier);
+  const out: [string, number][] = [];
+  for (const [it, a, b] of spec.guaranteed) out.push([it, rand(a, b)]);
+  for (const [it, chance] of spec.chances) if (Math.random() < chance) out.push([it, 1]);
+  return out;
+}
 
 function rollLoot(type: string): [string, number][] {
   const out: [string, number][] = [];
@@ -469,6 +508,11 @@ export class Interact {
   /** One full loot roll, then the container is gone (parity with melee). */
   private openContainer(o: WorldObject): void {
     const loot = rollLoot(o.type);
+    // Monument containers pay bonus loot scaled by the monument's tier
+    // (higher tier = farther from spawn): guaranteed supply plus a
+    // blueprint skip-ahead chance.
+    const site = monumentSiteAt(o.x, o.z, this.world.seed);
+    if (site) loot.push(...rollMonumentLoot(monumentTier(site)));
     o.hp = 0;
     this.world.deplete(o);
     this.world.objHp[o.id] = 0;
