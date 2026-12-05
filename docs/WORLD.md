@@ -12,7 +12,7 @@ Source of truth: `src/world/worldgen.ts`.
 ```ts
 interface WorldDef {
   seed: number;
-  extent: number;                 // half-size, metres (7200)
+  extent: number;                 // half-size, metres (7600)
   islands: IslandDef[];           // main + 2-4 broken-off fragments
   monuments: MonumentDef[];       // one per fragment + a main starter pad
   spawn: { x: number; z: number }; // preferred spawn (height from terrain)
@@ -39,7 +39,7 @@ coastline and terrain style.
   some much smaller), sitting just off their bays.
 - Each fragment hosts one monument (`oil_rig`, `space_center` or
   `airdrop_pad`); the main island has a starter airdrop pad at half radius.
-- **World extent**: ±7200 m. Every piece fits inside it. Beyond it is open
+- **World extent**: ±7600 m. Every piece fits inside it. Beyond it is open
   ocean in every direction.
 
 ### Land mask
