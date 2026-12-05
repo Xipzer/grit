@@ -48,7 +48,7 @@ const argValue = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const repeat = Math.max(1, parseInt(argValue('--repeat') || '1', 10) || 1);
-const only = argValue('--only');
+const only = (argValue('--only') || '').split(',').map((s) => s.trim()).filter(Boolean);
 const skipBuild = args.includes('--skip-build');
 const TIMEOUT_MS = 15 * 60 * 1000;
 
