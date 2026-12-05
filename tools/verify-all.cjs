@@ -112,7 +112,10 @@ const runBattery = (name, env) => {
   const port = await freePort();
   const vite = path.join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'vite.cmd' : 'vite');
   console.log(`=== preview: vite preview on :${port} ===`);
-  const preview = spawn(vite, ['preview', '--port', String(port), '--strictPort'], {
+  // --bypass-lock: the durable grit-preview service holds the vite
+  // command lock on :4176; without this the harness preview would
+  // refuse to start while the service is running.
+  const preview = spawn(vite, ['preview', '--port', String(port), '--strictPort', '--bypass-lock'], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
