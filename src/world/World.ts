@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {
   CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
-  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt,
+  monumentSites, monumentSiteAt,
 } from './terrain';
+import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
@@ -408,8 +409,22 @@ export class World {
 
   // ---------------------------------------------------------------- objects
 
+  /** True when a chunk is entirely open ocean (no land touches it). Ocean
+   *  chunks render the flat sea floor only: no objects, grass or decor. */
+  private chunkIsOcean(cx: number, cz: number): boolean {
+    const def = worldFor(this.seed);
+    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    for (let i = 0; i <= 2; i++) {
+      for (let j = 0; j <= 2; j++) {
+        if (landMaskAt(x0 + (i * CHUNK) / 2, z0 + (j * CHUNK) / 2, def) > 0.02) return false;
+      }
+    }
+    return true;
+  }
+
   private generateObjects(cx: number, cz: number): WorldObject[] {
     const objs: WorldObject[] = [];
+    if (this.chunkIsOcean(cx, cz)) return objs;
     const seed = this.seed;
 
     const push = (type: ObjType, x: number, y: number, z: number, scale: number, rot: number, variant?: string): void => {
@@ -529,24 +544,20 @@ export class World {
   private monumentPropsInChunk(cx: number, cz: number): MonumentProp[] {
     const seed = this.seed;
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
-    const margin = 34 + MONUMENT_BLEND + 4; // max pad radius + blend
     const out: MonumentProp[] = [];
-    for (let mx = Math.floor((x0 - margin) / MONUMENT_CELL); mx <= Math.floor((x0 + CHUNK + margin) / MONUMENT_CELL); mx++) {
-      for (let mz = Math.floor((z0 - margin) / MONUMENT_CELL); mz <= Math.floor((z0 + CHUNK + margin) / MONUMENT_CELL); mz++) {
-        const site = monumentInCell(mx, mz, seed);
-        if (!site) continue;
-        for (const p of monumentLayout(site, seed)) {
-          if (p.x < x0 || p.x >= x0 + CHUNK || p.z < z0 || p.z >= z0 + CHUNK) continue;
-          out.push(p);
-        }
+    for (const site of monumentSites(seed)) {
+      for (const p of monumentLayout(site, seed)) {
+        if (p.x < x0 || p.x >= x0 + CHUNK || p.z < z0 || p.z >= z0 + CHUNK) continue;
+        out.push(p);
       }
     }
     return out;
   }
 
   private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const seed = this.seed;
     const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
+    if (this.chunkIsOcean(cx, cz)) return out;
+    const seed = this.seed;
     const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
@@ -594,8 +605,9 @@ export class World {
    * rock in desert/snow/rock, willows at the water's edge.
    */
   private generateDecoration(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const seed = this.seed;
     const lists = new Map<GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]>();
+    if (this.chunkIsOcean(cx, cz)) return [];
+    const seed = this.seed;
     const push = (model: GlbName, x: number, y: number, z: number, scale: number, rot: number): void => {
       let l = lists.get(model);
       if (!l) { l = []; lists.set(model, l); }
@@ -1195,15 +1207,22 @@ export class World {
 
   // ---------------------------------------------------------------- spawn
 
-  /** Find a spawn point near the origin: dry land, gentle slope, not a desert. */
+  /** Resolve the WorldDef spawn: dry land, gentle slope, not a desert. */
   findSpawn(): { x: number; y: number; z: number } {
+    const def = worldFor(this.seed);
+    const sx = Math.round(def.spawn.x);
+    const sz = Math.round(def.spawn.z);
+    const sh = this.heightAt(sx + 0.5, sz + 0.5);
+    if (sh >= WATER_LEVEL + 1.5 && sh <= 30 && this.slopeAt(sx + 0.5, sz + 0.5) <= 0.5) {
+      return { x: sx + 0.5, y: sh + 0.01, z: sz + 0.5 };
+    }
     let fallback: { x: number; y: number; z: number } | null = null;
-    for (let r = 0; r < 64; r += 4) {
+    for (let r = 0; r < 96; r += 4) {
       for (let dx = -r; dx <= r; dx += 4) {
         for (let dz = -r; dz <= r; dz += 4) {
           if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-          const x = 8 + dx;
-          const z = 8 + dz;
+          const x = sx + dx;
+          const z = sz + dz;
           const h = this.heightAt(x, z);
           if (h < WATER_LEVEL + 1.5 || h > 30) continue;
           if (this.slopeAt(x, z) > 0.5) continue;
@@ -1214,7 +1233,7 @@ export class World {
         }
       }
     }
-    return fallback ?? { x: 8.5, y: 20, z: 8.5 };
+    return fallback ?? { x: sx + 0.5, y: this.heightAt(sx + 0.5, sz + 0.5), z: sz + 0.5 };
   }
 
   // The assets reference is set after construction (avoids circular init).

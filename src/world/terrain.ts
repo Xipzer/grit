@@ -1,4 +1,7 @@
-import { fbm2, ridged2, hash2 } from './noise';
+import { fbm2, ridged2 } from './noise';
+import {
+  worldFor, landMaskAt, MonumentDef, MAIN_ISLAND_RADIUS,
+} from './worldgen';
 
 export const CHUNK = 64; // meters per chunk
 export const SEG = 32; // segments per chunk (2 m quads)
@@ -7,14 +10,32 @@ export const MAX_HEIGHT = 56;
 
 export type Biome = 'grass' | 'forest' | 'desert' | 'snow' | 'rock';
 
-/** Raw heightfield: rolling hills from fBm, a low-frequency mountain mask,
- *  ridged detail. `terrainHeight` adds the monument pads on top. */
+function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Raw heightfield: rolling hills from fBm, a low-frequency mountain mask,
+ * ridged detail, blended into the ocean floor outside the island mask.
+ * `terrainHeight` adds the monument pads on top.
+ *
+ * Mountains are confined to the central third of the main island, so peaks
+ * are always inland and the coast stays a lowland beach.
+ */
 function baseHeight(x: number, z: number, seed: number): number {
+  const def = worldFor(seed);
+  const land = landMaskAt(x, z, def);
+
+  // Land height: the original fBm hills.
   let h = 16 + (fbm2(x * 0.008, z * 0.008, seed, 4) - 0.5) * 30;
 
-  // Mountains: only where a low-frequency mask is high.
+  // Mountains: a low-frequency mask, faded out toward the coast so peaks
+  // only rise in the central third of the main island.
+  const dCentre = Math.hypot(x, z);
+  const inland = smoothstep(MAIN_ISLAND_RADIUS * 0.62, MAIN_ISLAND_RADIUS * 0.34, dCentre);
   const mask = fbm2(x * 0.003 + 137.7, z * 0.003 + 91.3, (seed ^ 0x9e3779b9) | 0, 3);
-  if (mask > 0.55) h += (mask - 0.55) * 90;
+  if (mask > 0.55) h += (mask - 0.55) * 90 * inland;
 
   // Small ridged detail so slopes are not perfectly smooth.
   h += ridged2(x * 0.011, z * 0.011, (seed ^ 0x51ab) | 0, 3) * 4;
@@ -23,7 +44,18 @@ function baseHeight(x: number, z: number, seed: number): number {
   h += (fbm2(x * 0.04, z * 0.04, (seed ^ 0x77aa) | 0, 2) - 0.5) * 1.3;
   h += (fbm2(x * 0.11, z * 0.11, (seed ^ 0x77bb) | 0, 2) - 0.5) * 0.4;
 
-  return Math.max(2, Math.min(MAX_HEIGHT, h));
+  // Inland ground stays just above the waterline; only the coastline
+  // blend (below) takes it under. This keeps spawn and monuments dry.
+  h = Math.max(WATER_LEVEL + 1.6, Math.min(MAX_HEIGHT, h));
+
+  // Deep ocean floor with gentle relief. Outside the mask this is the
+  // whole heightfield; across the coast band it blends into the land.
+  const ocean = def.oceanFloor + (fbm2(x * 0.004, z * 0.004, (seed ^ 0x0cea) | 0, 3) - 0.5) * 6;
+
+  // Bias toward land inside the mask so the beach crosses WATER_LEVEL
+  // close to the coastline rather than halfway out to sea.
+  const t = land * land * (3 - 2 * land);
+  return ocean + (h - ocean) * t;
 }
 
 // ------------------------------------------------------------ monuments
@@ -32,11 +64,12 @@ function baseHeight(x: number, z: number, seed: number): number {
 // flattens a pad into the heightfield; layouts and loot live in
 // monuments.ts.
 
-export const MONUMENT_CELL = 512; // world units between monument slots
 export type MonumentType = 'airdrop_pad' | 'oil_rig' | 'space_center';
 
 export interface MonumentSite {
+  /** Monument index in the world definition. */
   mx: number;
+  /** Island index (used only as a cache-key part). */
   mz: number;
   type: MonumentType;
   /** Pad centre (world). */
@@ -48,25 +81,34 @@ export interface MonumentSite {
 
 export const MONUMENT_BLEND = 10;
 
-/** The monument of a cell, ignoring where (x, z) is: 55% of cells have one. */
-export function monumentInCell(mx: number, mz: number, seed: number): MonumentSite | null {
-  if (hash2(mx, mz, seed ^ 0x3d1) >= 0.55) return null;
-  // Centre sits in the middle half of the cell so pads never straddle cells.
-  const x = (mx + 0.25 + 0.5 * hash2(mx, mz, seed ^ 0x3d2)) * MONUMENT_CELL;
-  const z = (mz + 0.25 + 0.5 * hash2(mx, mz, seed ^ 0x3d3)) * MONUMENT_CELL;
-  const tr = hash2(mx, mz, seed ^ 0x3d4);
-  const type: MonumentType = tr < 0.5 ? 'airdrop_pad' : tr < 0.82 ? 'oil_rig' : 'space_center';
-  const radius = type === 'space_center' ? 34 : type === 'oil_rig' ? 26 : 30;
-  return { mx, mz, type, x, z, radius };
+const monumentCache = new Map<number, MonumentSite[]>();
+
+/** Every monument in the world, in world-definition order. */
+export function monumentSites(seed: number): MonumentSite[] {
+  const s = seed | 0;
+  const hit = monumentCache.get(s);
+  if (hit) return hit;
+  const def = worldFor(s);
+  const sites = def.monuments.map((m: MonumentDef, i: number) => ({
+    mx: i,
+    mz: m.island,
+    type: m.kind,
+    x: m.x,
+    z: m.z,
+    radius: m.radius,
+  }));
+  monumentCache.set(s, sites);
+  return sites;
 }
 
 /** The monument whose pad (or blend ring) contains (x, z), or null. */
 export function monumentSiteAt(x: number, z: number, seed: number): MonumentSite | null {
-  const site = monumentInCell(Math.floor(x / MONUMENT_CELL), Math.floor(z / MONUMENT_CELL), seed);
-  if (!site) return null;
-  const dx = x - site.x, dz = z - site.z;
-  const r = site.radius + MONUMENT_BLEND;
-  return dx * dx + dz * dz <= r * r ? site : null;
+  for (const site of monumentSites(seed)) {
+    const dx = x - site.x, dz = z - site.z;
+    const r = site.radius + MONUMENT_BLEND;
+    if (dx * dx + dz * dz <= r * r) return site;
+  }
+  return null;
 }
 
 /** Loot tier of a monument: 1..3, rising with distance from the origin

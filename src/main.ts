@@ -6,8 +6,11 @@ import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
-import { monumentInCell, monumentSiteAt, monumentTier, MONUMENT_CELL } from './world/terrain';
+import { monumentSites, monumentSiteAt, monumentTier } from './world/terrain';
 import { monumentLayout } from './world/monuments';
+import {
+  generateWorld, worldFor, landMaskAt, isLand, WORLD_EXTENT, MAIN_ISLAND_RADIUS,
+} from './world/worldgen';
 import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
 import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
 
@@ -72,8 +75,12 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__species = SPECIES;
   // Monuments (roadmap 1.5) for headless verification.
   (window as unknown as Record<string, unknown>).__monuments = {
-    cell: MONUMENT_CELL, inCell: monumentInCell, at: monumentSiteAt, tier: monumentTier,
+    sites: monumentSites, at: monumentSiteAt, tier: monumentTier,
     layout: monumentLayout, lootTable: monumentLootTable,
+  };
+  // World generation (finite island world) for headless verification.
+  (window as unknown as Record<string, unknown>).__worldgen = {
+    generateWorld, worldFor, landMaskAt, isLand, extent: WORLD_EXTENT, mainRadius: MAIN_ISLAND_RADIUS,
   };
   // Base upkeep (roadmap 1.2) for headless verification.
   (window as unknown as Record<string, unknown>).__upkeep = {

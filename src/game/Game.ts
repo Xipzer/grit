@@ -351,7 +351,10 @@ export class Game {
     this.scene.add(this.moon);
     this.scene.add(this.moon.target);
 
-    const waterGeo = new THREE.PlaneGeometry(600, 600);
+    // Ocean: a wide plane that follows the player. It reaches well past the
+    // fog so the sea reads as open water from any shore; the island world
+    // itself is finite (src/world/worldgen.ts).
+    const waterGeo = new THREE.PlaneGeometry(2000, 2000);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0x1d5f8a,
