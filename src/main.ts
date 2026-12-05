@@ -90,10 +90,10 @@ function build(assets: Assets): void {
   const shell = overlay.querySelector('.menu-shell')!;
   shell.innerHTML = `
     <div class="brand">
-      <h1>GRIT</h1>
-      <div class="tagline">Paused</div>
+      <h1>PAUSED</h1>
+      <div class="tagline">GRIT // Survival sandbox</div>
     </div>
-    <div class="resume-hint">Click anywhere to resume</div>
+    <div class="resume-hint">Click to resume</div>
     ${gridHtml}
   `;
 }

@@ -1,5 +1,5 @@
 import { Inventory } from '../game/Inventory';
-import { item } from '../game/items';
+import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
@@ -203,10 +203,13 @@ export class Menus {
 
   private renderInv(): void {
     const inv = this.inventory;
+    const used = inv.slots.filter(Boolean).length;
     let html = `<div class="menu-head">
       <h2>Inventory</h2>
-      <div class="menu-sub">Click two slots to swap — Tab to close</div>
-    </div><div class="inv-grid">`;
+      <div class="menu-sub">Click two slots to swap -- Tab to close</div>
+    </div>
+    <div class="inv-meta"><span><b>${used}</b> / ${inv.size} slots used</span><span>Hotbar <b>1-6</b></span><span>Backpack <b>7+</b></span></div>
+    <div class="inv-grid">`;
     for (let i = 0; i < inv.size; i++) {
       const id = inv.slots[i];
       const cls = [
@@ -216,11 +219,12 @@ export class Menus {
         i === inv.selected ? 'cur' : '',
       ].join(' ');
       html +=
-        `<div class="${cls}" data-slot="${i}">` +
+        `<div class="${cls}" data-slot="${i}"${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
         (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${inv.counts[i]}</span>` : '') +
         `</div>`;
     }
-    html += '</div>';
+    html += `</div>
+    <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
     this.invEl.querySelector('.menu-body')!.innerHTML = html;
   }
 }
