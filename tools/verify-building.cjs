@@ -1,0 +1,184 @@
+// GRIT building / placement verification — headless puppeteer.
+//
+// Freezes the rAF loop, drives g.update(1/60), and validates:
+//   - real right-click placement: aim at the ground, place a foundation,
+//     the item leaves the bag and the cell is occupied
+//   - placement rules: "Too close" when the cell overlaps the player and
+//     "Cell occupied" on an existing structure
+//   - structure HP: damage survives below max, destroys at 0, and the mesh
+//     is removed (foundation/wall/roof/door differ)
+//   - campfire: lit -> burns down over its 10 min -> relight with wood
+//   - sapling: grows over 3 min into a real tree (extra object)
+//   - placedHeight: walls are tall, foundations/roofs are not
+//
+// Usage: node tools/verify-building.cjs
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
+
+const H = `
+const g = window.__game;
+const T = window.__THREE;
+const DT = 1 / 60;
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const ground = (x, z) => g.world.heightAt(x, z);
+const canvas = document.querySelector('canvas');
+const eye = () => { const v = new T.Vector3(); g.player.eyePosition(v); return v; };
+const aimAt = (tx, ty, tz) => {
+  const e = eye();
+  const dx = tx - e.x, dy = ty - e.y, dz = tz - e.z;
+  const l = Math.hypot(dx, dy, dz);
+  g.input.yaw = Math.atan2(-dx, -dz);
+  g.input.pitch = Math.max(-1.55, Math.min(1.55, Math.asin(dy / l)));
+};
+const aimGround = (x, z) => aimAt(x, ground(x, z) + 0.05, z);
+const rmb = () => canvas.dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+const clearPlaced = () => { for (const p of [...g.world.placedList()]) g.world.removePlaced(p.id); };
+const clearBag = () => { g.inventory.slots.fill(null); g.inventory.counts.fill(0); g.inventory.selected = 0; };
+const select = (id, n = 5) => { clearBag(); g.inventory.add(id, n); g.inventory.setSelected(g.inventory.slots.indexOf(id)); steps(1); };
+const toastText = () => [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ');
+const placedCount = () => g.world.placedList().length;
+const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('return (function () { ' + H + '\n' + body + '\n})();'));
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 300) };
+    }
+    const ok = detail && detail.ok === true;
+    results.push({ name, ok });
+    console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 260));
+    return detail;
+  };
+
+  await run('setup: lock, settle chunks, clean base and bag', `
+    g.input.locked = true;
+    g.creatures.setEnabled(false);
+    for (let i = 0; i < 300; i++) g.update(DT);
+    clearPlaced(); clearBag();
+    return { ok: placedCount() === 0, placed: placedCount() };
+  `);
+
+  await run('placement: right-click places a foundation and spends the item', `
+    select('foundation', 3);
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    // Face +X so the target ground is clear of the player cell.
+    g.input.yaw = -Math.PI / 2;
+    placeAt(px + 3, pz);
+    const list = g.world.placedList();
+    const p = list[0];
+    const inv = g.inventory.count('foundation');
+    return { ok: list.length === 1 && p.type === 'foundation' && inv === 2 && !!g.world.placedAt(p.x, p.z),
+      placed: list.length, type: p ? p.type : null, inv, cell: p ? [p.x, p.z] : null };
+  `);
+
+  await run('placement: "Too close" when the cell overlaps the player', `
+    const before = placedCount();
+    select('wall', 3);
+    // Straight down at the feet: the cell is the player's own cell.
+    g.input.pitch = -1.55; g.input.yaw = 0;
+    steps(1); rmb(); steps(1);
+    const after = placedCount();
+    return { ok: after === before && g.inventory.count('wall') === 3 && toastText().includes('Too close'),
+      before, after, wall: g.inventory.count('wall'), toast: toastText() };
+  `);
+
+  await run('placement: "Cell occupied" on an existing structure', `
+    const p = g.world.placedList()[0];
+    select('wall', 3);
+    aimAt(p.x + 0.5, p.y + 0.2, p.z + 0.5);
+    steps(1); rmb(); steps(1);
+    const same = g.world.placedAt(p.x, p.z);
+    return { ok: placedCount() === 1 && same.type === 'foundation' && g.inventory.count('wall') === 3 && toastText().includes('Cell occupied'),
+      placed: placedCount(), cellType: same.type, wall: g.inventory.count('wall'), toast: toastText() };
+  `);
+
+  await run('structures: HP per type, damage survives then destroys + removes mesh', `
+    clearPlaced();
+    const meshes = () => g.world.placedGroup.children.length;
+    const result = {};
+    let ok = true;
+    for (const [type, max] of [['foundation', 15], ['wall', 15], ['roof', 15], ['door', 10]]) {
+      const p = { id: 'qa:' + type, type, x: 100, y: 30, z: 100 + Object.keys(result).length, extra: {} };
+      g.world.setPlaced(p);
+      const m0 = meshes();
+      const survived = g.world.damagePlaced(p, max - 1) === false;
+      const hp = p.extra.hp;
+      const destroyed = g.world.damagePlaced(p, 1) === true;
+      const gone = !g.world.placedAt(p.x, p.z) && meshes() === m0 - 1;
+      result[type] = { survived, hp, destroyed, gone };
+      if (!survived || hp !== 1 || !destroyed || !gone) ok = false;
+    }
+    return { ok, result };
+  `);
+
+  await run('campfire: lit, burns down over 10 min, relights with 5 wood', `
+    clearPlaced();
+    g.world.setPlaced({ id: g.world.placedKey(10, 10), type: 'campfire', x: 10, y: 30, z: 10, extra: { lit: 1 } });
+    const near0 = g.world.nearLitFire(10.5, 10.5);
+    g.world.updatePlaced(300);
+    const p = g.world.placedAt(10, 10);
+    const half = p.extra.lit;
+    const nearHalf = g.world.nearLitFire(10.5, 10.5);
+    g.world.updatePlaced(400);
+    const out = p.extra.lit;
+    const nearOut = g.world.nearLitFire(10.5, 10.5);
+    g.world.relightCampfire(p.id);
+    const relit = p.extra.lit;
+    return { ok: near0 && Math.abs(half - 0.5) < 0.02 && nearHalf && out === 0 && !nearOut && relit === 1,
+      near0, half: +half.toFixed(3), nearHalf, out, nearOut, relit };
+  `);
+
+  await run('sapling: grows into a real tree after 3 min', `
+    clearPlaced();
+    const extras0 = g.world.extraObjects.length;
+    g.world.setPlaced({ id: g.world.placedKey(20, 20), type: 'sapling', x: 20, y: 30, z: 20, extra: {} });
+    g.world.updatePlaced(90);
+    const grow = g.world.placedAt(20, 20).extra.grow;
+    g.world.updatePlaced(95);
+    const gone = !g.world.placedAt(20, 20);
+    const extras1 = g.world.extraObjects.length;
+    return { ok: Math.abs(grow - 0.5) < 0.01 && gone && extras1 === extras0 + 1, grow: +grow.toFixed(2), gone, extras0, extras1 };
+  `);
+
+  await run('placedHeight: walls are tall, foundations and roofs are not', `
+    const h = { wall: g.world.placedHeight('wall'), foundation: g.world.placedHeight('foundation'), roof: g.world.placedHeight('roof'), door: g.world.placedHeight('door') };
+    return { ok: h.wall >= 1.5 && h.foundation < 0.5 && h.roof < 0.5 && h.door >= 1.5, h };
+  `);
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n=== SUMMARY ===');
+  console.log(results.length + ' checks, ' + failed.length + ' failed');
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  await browser.close();
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});
