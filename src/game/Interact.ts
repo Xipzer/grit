@@ -160,6 +160,12 @@ export interface TargetInfo {
 export class Interact {
   /** Ghost preview for the selected placeable item. */
   readonly ghost: THREE.Mesh;
+  /** Build preview state for the HUD tag (wired by Game). */
+  onBuildPreview: ((name: string | null, valid: boolean, reason?: string) => void) | null = null;
+  private ghostEdges: THREE.LineSegments;
+  private ghostGrid: THREE.LineSegments;
+  private ghostFoot: THREE.Mesh;
+  private ghostPosts: THREE.Mesh[] = [];
 
   /** Harvest hit: impact burst at the hit point (wired by Game). */
   onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
@@ -197,10 +203,73 @@ export class Interact {
     private toast: (text: string, opts?: ToastOpts) => void,
   ) {
     const mat = new THREE.MeshBasicMaterial({
-      color: 0x40ff60, transparent: true, opacity: 0.3, depthWrite: false,
+      color: 0xe8a33d, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide,
     });
     this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
     this.ghost.visible = false;
+
+    // Builder-style preview: bright edge cage + a ground footprint grid, both
+    // children of the ghost so they inherit its position and height scale.
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    this.ghostEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(box),
+      new THREE.LineBasicMaterial({ color: 0xe8a33d, transparent: true, opacity: 0.9, depthTest: false }),
+    );
+    this.ghostEdges.renderOrder = 11;
+    this.ghost.add(this.ghostEdges);
+
+    // Footprint: outer square, midlines and an inner square, drawn just above
+    // the ground plane at the ghost's base (local y = -0.5).
+    const pts: THREE.Vector3[] = [];
+    const y = -0.495;
+    const seg = (x1: number, z1: number, x2: number, z2: number): void => {
+      pts.push(new THREE.Vector3(x1, y, z1), new THREE.Vector3(x2, y, z2));
+    };
+    seg(-0.5, -0.5, 0.5, -0.5); seg(0.5, -0.5, 0.5, 0.5);
+    seg(0.5, 0.5, -0.5, 0.5); seg(-0.5, 0.5, -0.5, -0.5);
+    seg(0, -0.5, 0, 0.5); seg(-0.5, 0, 0.5, 0);
+    for (const s of [-0.25, 0.25]) {
+      seg(-0.25, s, 0.25, s); seg(s, -0.25, s, 0.25);
+    }
+    this.ghostGrid = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: 0xe8a33d, transparent: true, opacity: 0.55, depthTest: false }),
+    );
+    this.ghostGrid.renderOrder = 12;
+    this.ghost.add(this.ghostGrid);
+
+    // Footprint plate: a white grid texture tinted by the material colour, so
+    // the build cell reads even over bright grass (1px lines alone vanish).
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 5; ctx.strokeRect(2.5, 2.5, 123, 123);
+    ctx.globalAlpha = 0.65; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(64, 0); ctx.lineTo(64, 128); ctx.moveTo(0, 64); ctx.lineTo(128, 64); ctx.stroke();
+    ctx.globalAlpha = 0.3; ctx.strokeRect(32, 32, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    this.ghostFoot = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({
+        map: tex, color: 0xe8a33d, transparent: true, opacity: 0.75,
+        depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+      }),
+    );
+    this.ghostFoot.rotation.x = -Math.PI / 2;
+    this.ghostFoot.position.y = -0.5;
+    this.ghostFoot.renderOrder = 10;
+    this.ghost.add(this.ghostFoot);
+
+    // Corner posts make the structure height read at a glance.
+    const postMat = new THREE.MeshBasicMaterial({ color: 0xe8a33d, transparent: true, opacity: 0.85, depthTest: false });
+    for (const [px, pz] of [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.035, 1, 0.035), postMat.clone());
+      post.position.set(px, 0, pz);
+      post.renderOrder = 13;
+      this.ghostPosts.push(post);
+      this.ghost.add(post);
+    }
   }
 
   /** The object currently under the crosshair (for the HUD). */
@@ -557,19 +626,44 @@ export class Interact {
     const show = this.input.locked && !!placeable && !!this.hit && this.hit.kind !== 'object';
     if (!show || !this.hit || !placeable) {
       this.ghost.visible = false;
+      this.onBuildPreview?.(null, true);
       return;
     }
     const cell = this.placeCell(this.hit);
     if (!cell) {
       this.ghost.visible = false;
+      this.onBuildPreview?.(def!.name, false, 'OUT OF RANGE');
       return;
     }
     const ph = this.world.placedHeight(placeable);
     this.ghost.visible = true;
-    this.ghost.position.set(cell.x + 0.5, cell.y + ph / 2, cell.z + 0.5);
+    this.ghost.position.set(cell.x + 0.5, cell.y + ph / 2 + 0.02, cell.z + 0.5);
     this.ghost.scale.set(1, ph, 1);
     const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
-    (this.ghost.material as THREE.MeshBasicMaterial).color.setHex(occupied ? 0xff5040 : 0x40ff60);
+
+    // Valid = amber/cyan cage, invalid = pulsing red. The fill stays faint so
+    // the world reads through the preview.
+    const color = occupied ? 0xe06050 : 0xe8a33d;
+    const t = performance.now() / 1000;
+    const fill = this.ghost.material as THREE.MeshBasicMaterial;
+    const edge = this.ghostEdges.material as THREE.LineBasicMaterial;
+    const grid = this.ghostGrid.material as THREE.LineBasicMaterial;
+    const foot = this.ghostFoot.material as THREE.MeshBasicMaterial;
+    fill.color.setHex(color);
+    edge.color.setHex(color);
+    grid.color.setHex(color);
+    foot.color.setHex(color);
+    fill.opacity = occupied ? 0.26 : 0.16 + 0.05 * (0.5 + 0.5 * Math.sin(t * 3));
+    edge.opacity = occupied ? 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(t * 9)) : 1;
+    grid.opacity = occupied ? 0.4 : 0.65;
+    foot.opacity = occupied ? 0.55 : 0.8;
+    for (const post of this.ghostPosts) {
+      const m = post.material as THREE.MeshBasicMaterial;
+      m.color.setHex(color);
+      m.opacity = occupied ? 0.45 : 0.9;
+    }
+
+    this.onBuildPreview?.(def!.name, !occupied, occupied ? 'BLOCKED' : undefined);
   }
 
   // ------------------------------------------------------------ E interact
