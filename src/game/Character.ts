@@ -73,6 +73,9 @@ function flashTexture(): THREE.CanvasTexture {
 }
 
 const FLASH_DUR = 0.05;
+/** Kick spring -> viewmodel pose gains (rad per unit, m per unit). */
+const KICK_ROT = 0.5;
+const KICK_POS = 0.7;
 const EQUIP_DUR = 0.32;
 
 /** Damped spring, 3 channels. */
@@ -459,8 +462,10 @@ export class Character {
     const g = this.gun;
     if (!g) return;
     const ads = this.lastAds;
-    const ka = 1 - 0.45 * ads;
-    this.kickPos.v.z += g.kick.back * (1 - 0.3 * ads);
+    // Aimed flip is ~a quarter of the hip flip (FP_FRAMING: rifle 2.7 deg
+    // hip vs 0.7 aimed); the push back stays about the same.
+    const ka = 1 - 0.72 * ads;
+    this.kickPos.v.z += g.kick.back * (1 - 0.15 * ads);
     this.kickPos.v.x += (Math.random() - 0.5) * 2 * g.kick.side;
     this.kickRot.v.x += g.kick.up * ka;
     this.kickRot.v.z += (Math.random() < 0.5 ? -1 : 1) * g.kick.roll * ka;
@@ -689,12 +694,14 @@ export class Character {
     // Recoil: kick back + flip. In ADS the rotation pivots about the sight
     // so the sight picture stays readable.
     const kr = this.kickRot.x;
-    const kq = new THREE.Quaternion().setFromEuler(new THREE.Euler(kr.x * 0.06, kr.y * 0.05, kr.z * 0.05));
+    // Spring state -> pose gains: a rifle shot peaks ~2.7 deg flip and ~1.8 cm
+    // push at the hip (review H3; aaa-viewmodel-reference 5).
+    const kq = new THREE.Quaternion().setFromEuler(new THREE.Euler(kr.x * KICK_ROT, kr.y * KICK_ROT * 0.8, kr.z * KICK_ROT * 0.8));
     const pivot = sight.clone().applyQuaternion(quat).add(pos);
     const pivotW = pivot.clone().lerp(pos, 1 - ads);
     pos.sub(pivotW).applyQuaternion(kq).add(pivotW);
     quat.premultiply(kq);
-    pos.add(new THREE.Vector3(this.kickPos.x.x * 0.05, this.kickPos.x.y * 0.05, this.kickPos.x.z * 0.06));
+    pos.add(new THREE.Vector3(this.kickPos.x.x * KICK_POS * 0.7, this.kickPos.x.y * KICK_POS * 0.7, this.kickPos.x.z * KICK_POS));
     held.position.copy(pos);
     held.quaternion.copy(quat);
 

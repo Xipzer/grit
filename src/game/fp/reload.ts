@@ -169,7 +169,7 @@ export const CYCLES: Record<string, { dur: number; keys: TLKey[] }> = {
   pump: {
     dur: 0.62,
     keys: [
-      { t: 0, part: 0, lh: 'pump' },
+      { t: 0, part: 0, lh: 'pump', gun: [0, 0, 0, 0, 0, 0] },
       { t: 0.22, part: 0 },
       { t: 0.45, part: 1, gun: [0, -0.01, 0.01, -0.03, 0, -0.05] },
       { t: 0.46, ev: 'jolt' },
