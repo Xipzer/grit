@@ -698,6 +698,16 @@ export class Character {
       );
       sm.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
       sm.frustumCulled = false;
+      // The GLB ships a single untextured gray material, which renders the
+      // arms as a flat gray blob. Recolor to the sleeve tone used by the
+      // procedural arms so they read as clothing, not a rock. Clone so the
+      // cached source material (shared with the hidden placeholder meshes)
+      // is left untouched.
+      const m = sm.material.clone();
+      if (m.color) m.color.set(0x33372e);
+      m.roughness = 0.9;
+      m.metalness = 0;
+      sm.material = m;
     }
     root.scale.setScalar(this.thin);
     root.visible = false; // shown when a gun is held
