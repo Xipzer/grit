@@ -1,0 +1,104 @@
+# GRIT — Testing
+
+The test suite is a set of headless-puppeteer batteries in `tools/`, driven by
+one runner. Every battery freezes the rAF loop, steps `g.update(1/60)` by hand,
+and exits non-zero on any failed check.
+
+## Run it
+
+```bash
+npm run verify:all        # build dist, serve it, run every battery once
+npm run verify:flake      # flake hunt: every battery 5x, reports FLAKY
+```
+
+`verify:all` runs `npm run build` first, starts `vite preview` on a free port,
+and hands that URL to every harness through `GRIT_URL`
+(`tools/preview-url.cjs`), so a run always tests the build of the checkout
+under test. Useful flags:
+
+```bash
+node tools/verify-all.cjs --only world      # batteries whose name matches
+node tools/verify-all.cjs --repeat 3        # repeat each battery 3x
+node tools/verify-all.cjs --skip-build      # reuse the current dist
+```
+
+A single battery can also be run directly while a preview server is up:
+
+```bash
+npm run build && npm run preview          # :4173 in another terminal
+node tools/verify-world.cjs
+GRIT_URL=http://localhost:4175 node tools/verify-world.cjs
+```
+
+Requirements: `node_modules` installed and the puppeteer Chrome used by the
+other GRIT harnesses
+(`~/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`).
+
+## Coverage matrix
+
+| System | Battery(s) | What is asserted |
+| --- | --- | --- |
+| Production build | `verify-build` | dist boots from the start menu and `?menu=0`, WebGL draw calls/triangles, scene + GLB set populated, HUD, no page errors or 404s, hashed bundle present |
+| World streaming | `verify-world` | the 49-chunk disc loads around the player, chunks unload after a long teleport, regeneration is deterministic |
+| Terrain | `verify-world` | height range, non-negative slope, unit normals, height is a pure function of (x,z,seed) whether or not the chunk is loaded, same-seed reload determinism, different seed differs |
+| World queries | `verify-world`, `mechanics-test` | `objectsNear` radius, `objectById`, terrain/object raycasts, DDA reach |
+| Survival | `verify-survival` | hunger/thirst rates, sprint hunger, temperature targets (day/night/fire/water/weather), stamina, starvation/dehydration/cold damage, regen, eat/drink caps, death + respawn |
+| Inventory | `verify-inventory-crafting` | stacking across slots, overflow leftover, partial remove, atomic pay, swap, hotbar selection bounds, serialize/load clamping |
+| Crafting | `verify-inventory-crafting`, `verify-research` | hands recipe, workbench tier gate, blueprint book gate, furnace smelting, book assembly grants the permanent unlock, disabled rows do nothing, research progress/pause/completion |
+| Building / placement | `verify-building`, `mechanics-test` | right-click placement, Too close / Cell occupied, structure HP + mesh removal, campfire burn-down/relight, sapling growth, placed heights, wall collision |
+| Weapons | `verify-weapons`, `verify-tiers` | magazine drain, semi/auto cadence, pellets, reload timing + reserve, dry click, bow draw, melee swing, projectiles, ADS, every tier gun/melee |
+| Damage model | `damage-test` | distance falloff, headshot multipliers + body-plan regions, sprint-to-fire stagger, sprint spread |
+| Melee contact | `melee-contact-test`, `tool-sway-test` | hits land on the authored contact beat, tool sway/bob |
+| Creatures / fauna | `creature-test`, `verify-flyers` | 21 species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
+| Flyers | `verify-flyers` | terrain-relative spawn altitude (eagle, bat, dragon), home orbit, stoop lunge + pull-away, attackOnce mixer loop state |
+| Swimmers | `verify-flyers` | fish, piranha and whale body centres stay above the river/lake bed |
+| Farming / livestock | `verify-farming` | crops, pens, milk/wool and the farm items |
+| Base upkeep / power | `verify-upkeep` | decay/repair, generator/battery wiring, powered structures |
+| Audio | `verify-audio` | all buffers decode, 9 loops start, day/night/wind/water/fire beds, harvest SFX energy, every one-shot API |
+| HUD | `verify-hud` | dev readout, compass tape math, HP/bars/temperature colour, hotbar, ammo/reload, target + harvest ring, pickup, toast cap, research indicator, scoped crosshair |
+| Menus / sandbox | `verify-menu-sandbox` | start menu layout, pause/resume flow, Q menu over the pause screen, sandbox kit/display/building cluster/frozen stats, survival regression |
+| Save / load | `verify-save-load` | full localStorage round-trip (bag, stats, time, placed, object HP, extra, research), cross-seed rejection, sandbox key isolation, corrupted-save recovery |
+| Monuments / airdrops | `verify-monuments` | deterministic site mask, flattened pads, stamped layouts, tier-scaled loot, airdrop spawn/beacon/loot/expiry |
+| Weather / atmosphere | `verify-atmosphere`, `verify-polish` | sky at four times of day, stars/moon, harvest particles, weather states, rain field, lightning/thunder, biome decoration |
+| Input / movement / collision | `mechanics-test` | key/mouse/wheel mapping, walk/sprint/jump/fall/swim/fly, AABB collisions, step-up, slope walls |
+
+### Diagnostics (not batteries)
+
+These are screenshot tools, not pass/fail batteries, so `verify:all` does not
+run them:
+
+- `verify-icon-ui.cjs` — captures HUD/inventory/crafting screenshots.
+- `verify-weapon-poses.cjs` — captures first-person viewmodel poses.
+
+## Writing a battery
+
+Follow the existing convention (see `tools/verify-world.cjs`):
+
+1. Build the URL with `require('./preview-url.cjs')(query)`.
+2. Shim `requestAnimationFrame` in `evaluateOnNewDocument` so the game loop
+   never runs on its own.
+3. Wait for `window.__game`, then drive `g.update(1/60)` yourself.
+4. Wrap each check in `run(name, body)`; return `{ ok: true, ...detail }`.
+5. Print `PASS`/`FAIL` per check, a `=== SUMMARY ===`, and
+   `process.exit(failed ? 1 : 0)`.
+6. Register the battery in `tools/verify-all.cjs` and in this matrix.
+
+Keep mirrored tables (species, contact times, audio counts) in sync with the
+source and note the source file in a comment.
+
+## Flake policy
+
+`npm run verify:flake` runs every battery five times. A battery that passes
+some runs and fails others is reported `FLAKY` and counts as a failure: fix
+the timing/randomness (seed the world, freeze creature AI, park targets)
+rather than retrying. The world is seeded with `?seed=123` for every battery.
+
+## Known gaps
+
+- No real browser/device matrix (Chrome headless only), no GPU timing budget.
+- Multiplayer, networking and the server simulation (roadmap 2.x) are not
+  implemented yet, so they have no batteries.
+- Visual regressions (viewmodel framing, HUD styling) rely on the screenshot
+  diagnostics plus human review.
+- Save data has no version field; migration behaviour is untested because
+  there is only one save format.

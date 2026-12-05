@@ -11,12 +11,12 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-melee-contact';
 
 // Weapons to verify, with their authored contactTime (must mirror items.ts).
 const WEAPONS = [
-  { id: 'sledge', contact: 0.58, swingTime: 0.85, reach: 2.1 },
+  { id: 'sledge', contact: 0.52, swingTime: 0.85, reach: 2.1 },
   { id: 'stone_hatchet', contact: 0.45, swingTime: 0.55, reach: 2.0 },
   { id: 'knife', contact: 0.42, swingTime: 0.38, reach: 1.7 },
 ];

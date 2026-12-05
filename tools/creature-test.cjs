@@ -21,7 +21,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-creature';
 
 // Shared page-side helpers, prepended to every test body.
@@ -215,14 +215,16 @@ const findCreature = (opts) => {
     const p = g.creatures.protos.get('bat');
     if (!p) return { ok: false, detail: 'bat proto not loaded' };
     let n = 0, opaque = 0;
+    const mats = [];
     p.group.traverse((o) => {
       if (o.isMesh) {
         n++;
         const m = o.material;
+        mats.push({ name: m.name, opacity: m.opacity, transparent: m.transparent, alphaTest: m.alphaTest, colorA: m.color ? m.color.a : null });
         if (!m.transparent && m.opacity >= 0.9) opaque++;
       }
     });
-    return { ok: n > 0 && opaque === n, meshes: n, opaque };
+    return { ok: n > 0 && opaque === n, meshes: n, opaque, mats: opaque === n ? undefined : mats };
   `);
 
   // -------------------------------------------------------------- spawn

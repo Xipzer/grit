@@ -852,7 +852,10 @@ export class Game {
       // granted as permanent unlocks below so every tier is craftable.
       ['fragment', 200], ['page_1', 2], ['page_2', 3], ['page_3', 4],
     ];
-    for (const [id, n] of kit) this.inventory.add(id, n);
+    // One stack per item: the kit has ~50 distinct items and the sandbox bag
+    // is 64 slots, so granting more than a stack each spills the tail of the
+    // kit (foundation, food, pages) out of the bag. Cap at the item's max.
+    for (const [id, n] of kit) this.inventory.add(id, Math.min(n, item(id).max));
     for (const bp of BLUEPRINTS) this.research.grantBook(bp, this.inventory);
     buildSandboxDisplay(this.world, this.assets, this.scene, this.spawnPoint);
     this.hud.toast('Sandbox: full kit granted, all items on display around spawn.');

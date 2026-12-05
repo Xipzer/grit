@@ -10,7 +10,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const BASE = 'http://localhost:4173/?menu=0&fresh=1&seed=123';
+const BASE = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const H = `
@@ -218,8 +218,10 @@ async function run(page, body, ctx, settleMs = 0) {
   console.log('404s: ' + (notFound.length ? JSON.stringify(notFound) : 'none'));
 
   const checks = [
-    ['init: 24 buffers decoded', init.buffers === 24 && init.ready && init.state === 'running'],
-    ['init: 8 loops started', init.loops === 8],
+    // Buffer/loop counts mirror Audio.ts (SFX_NAMES + LOOP_NAMES + the
+    // synthesized rain/thunder/bow_draw buffers) — keep in sync.
+    ['init: 33 buffers decoded', init.buffers === 33 && init.ready && init.state === 'running'],
+    ['init: 9 loops started', init.loops === 9],
     ['noon: day bed ~0.5', noon.day > 0.35 && noon.day < 0.65],
     ['noon: night bed ~0', noon.night < 0.08],
     ['noon: wind bed ~0.28', noon.wind > 0.15 && noon.wind < 0.42],

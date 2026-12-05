@@ -22,7 +22,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-damage';
 
 // Shared page-side helpers, prepended to every test body.
@@ -105,10 +105,16 @@ g.projectiles.onImpact = (hit, shot, stick) => {
   lastShot.gun = shot.gun;
   origImpact(hit, shot, stick);
 };
-/** Park the target creature at a fixed point (frozen for the shot). */
+/** Park the target creature at a fixed point (frozen for the shot) and turn
+ *  it to face the player, matching the live AI (the headshot region for
+ *  front-headed species requires the hit to be forward of centre). */
 const park = (id, home) => {
   const lv = g.creatures.live.get(id);
-  if (lv && home) { lv.c.group.position.x = home.x; lv.c.group.position.z = home.z; }
+  if (lv && home) {
+    lv.c.group.position.x = home.x;
+    lv.c.group.position.z = home.z;
+    lv.c.group.rotation.y = Math.atan2(g.player.pos.x - home.x, g.player.pos.z - home.z);
+  }
 };
 /** Park every creature except targetId far away so a neighbor can't sit on
  *  the aim line. Call before each g.update in a shot loop. */
@@ -130,15 +136,21 @@ const freeze = (id) => {
  *  aim at (the aim's x/z are re-read from the CURRENT ref right before
  *  firing, so a creature that drifted off the verified clear line is re-aimed
  *  onto it instead of the bullet clipping terrain). */
-const shootFrozen = (id, home, dy) => {
+const shootFrozen = (id, home, dy, aimFwd = 0) => {
   const ref0 = g.world.creatures.get(id);
   const hp0 = ref0 ? ref0.hp : 0;
   const c0 = impactCount;
   park(id, home); parkOthers(id);
   steps(1); // settle the ref at the parked position
   const ref = g.world.creatures.get(id);
-  aimAtMuzzle(ref.x, ref.y + dy, ref.z);
+  // aimFwd biases the aim point toward the creature's front, so a high shot
+  // still enters the front of the sphere (the front-headshot region needs
+  // the hit forward of centre, not a graze over the top).
+  aimAtMuzzle(ref.x + (ref.fwdX ?? 0) * aimFwd, ref.y + dy, ref.z + (ref.fwdZ ?? 0) * aimFwd);
   mdown(0);
+  // Re-park (and re-face) on the firing frame: the AI turns the target while
+  // it settles, and the front-headshot region needs it facing the shooter.
+  park(id, home); parkOthers(id);
   steps(1);
   mup(0);
   let guard = 0;
@@ -421,7 +433,7 @@ const despawnTestTargets = () => {
     // The sniper's long barrel sits the muzzle low, so aim a touch higher
     // than the pistol to keep the entry point in the head band.
     const ref = g.world.creatures.get(r.id);
-    const head = shootFrozen(r.id, home, ref.height * 0.35);
+    const head = shootFrozen(r.id, home, ref.height * 0.3, ref.radius * 0.6);
     const headLine = lastShot.cy + lastShot.ch * 0.25;
     const headAbove = lastShot.hy > headLine;
     restoreSpread(); restoreKick();
