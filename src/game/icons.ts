@@ -61,6 +61,14 @@ const M = {
   egg: new THREE.MeshStandardMaterial({ color: 0xf0e8d0, roughness: 0.45 }),
   dna: new THREE.MeshStandardMaterial({ color: 0x5a9ae0, roughness: 0.4 }),
   dna2: new THREE.MeshStandardMaterial({ color: 0x7ad0b0, roughness: 0.4 }),
+  // Blueprint research (roadmap 1.1): fragment shard, paper, tier colours.
+  frag: new THREE.MeshStandardMaterial({ color: 0x38b8c8, roughness: 0.25, metalness: 0.1, emissive: 0x0a3a44 }),
+  fragDark: new THREE.MeshStandardMaterial({ color: 0x1f7a8a, roughness: 0.35, metalness: 0.1 }),
+  paper: new THREE.MeshStandardMaterial({ color: 0xe8e2d0, roughness: 0.9 }),
+  ink: new THREE.MeshStandardMaterial({ color: 0x4a463c, roughness: 0.9 }),
+  tier1: new THREE.MeshStandardMaterial({ color: 0x4f9a2e, roughness: 0.6 }),
+  tier2: new THREE.MeshStandardMaterial({ color: 0x3a6ad0, roughness: 0.6 }),
+  tier3: new THREE.MeshStandardMaterial({ color: 0x8a3ad0, roughness: 0.6 }),
 };
 
 function box(
@@ -390,6 +398,53 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
         rung.position.y = y;
         g.add(rung);
       }
+      break;
+    }
+    case 'fragment': {
+      // Blueprint fragment: a glowing teal crystal shard (two interlocked
+      // elongated octahedra) — reads as "research material" at hotbar size.
+      const s1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), M.frag);
+      s1.scale.set(0.55, 1.25, 0.55);
+      s1.rotation.set(0.2, 0.5, 0.25);
+      g.add(s1);
+      const s2 = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), M.fragDark);
+      s2.scale.set(0.55, 1.3, 0.55);
+      s2.position.set(0.2, -0.12, 0.12);
+      s2.rotation.set(0.5, 0.2, 0.6);
+      g.add(s2);
+      break;
+    }
+    case 'page_1': case 'page_2': case 'page_3': {
+      // Blueprint page: a sheet of paper with faint text lines and a
+      // tier-coloured corner mark (green/blue/purple).
+      const tier = id === 'page_1' ? M.tier1 : id === 'page_2' ? M.tier2 : M.tier3;
+      const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.012, 0.46), M.paper);
+      sheet.rotation.x = -0.35;
+      g.add(sheet);
+      const lines = 5;
+      for (let i = 0; i < lines; i++) {
+        const w = i === lines - 1 ? 0.16 : 0.26;
+        const l = new THREE.Mesh(new THREE.BoxGeometry(w, 0.006, 0.02), M.ink);
+        l.position.set(-0.03 + (i % 2) * 0.01, 0.008, -0.16 + i * 0.075);
+        l.rotation.x = -0.35;
+        g.add(l);
+      }
+      const mark = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.014, 0.09), tier);
+      mark.position.set(0.115, 0.006, 0.155);
+      mark.rotation.x = -0.35;
+      g.add(mark);
+      break;
+    }
+    case 'book_1': case 'book_2': case 'book_3': {
+      // Blueprint book: closed hardcover with a tier-coloured cover, a
+      // white page block inset on the fore-edge, and a darker spine band.
+      const tier = id === 'book_1' ? M.tier1 : id === 'book_2' ? M.tier2 : M.tier3;
+      const cover = box(g, 0.34, 0.09, 0.44, tier, 0, 0, 0);
+      cover.rotation.set(-0.3, 0.35, 0);
+      const pages = box(g, 0.3, 0.07, 0.41, M.paper, 0.02, 0.005, 0.01);
+      pages.rotation.set(-0.3, 0.35, 0);
+      const spine = box(g, 0.05, 0.095, 0.445, M.ink, -0.155, 0, 0);
+      spine.rotation.set(-0.3, 0.35, 0);
       break;
     }
     default:

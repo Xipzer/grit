@@ -14,6 +14,7 @@ import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
 import { item } from './items';
+import { Research } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
@@ -50,6 +51,8 @@ interface SaveData {
   placed: Placed[];
   objHp: Record<string, number>;
   extra: { x: number; y: number; z: number; scale: number; rot: number }[];
+  /** Blueprint research state (roadmap 1.1). */
+  research?: import('./blueprints').ResearchSave;
 }
 
 /**
@@ -99,6 +102,8 @@ export class Game {
   readonly particles: Particles;
   readonly audio = new Audio();
   readonly weather: Weather;
+  /** Blueprint research tree (roadmap 1.1): pages, books, active research. */
+  readonly research = new Research();
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -1068,6 +1073,7 @@ export class Game {
       placed: this.world.savePlaced(),
       objHp: this.world.objHp,
       extra: this.world.saveExtra(),
+      research: this.research.serialize(),
     };
     try {
       localStorage.setItem(this.saveKey, JSON.stringify(data));
@@ -1093,6 +1099,7 @@ export class Game {
       this.inventory.load(data.inventory);
       this.survival.load(data.stats);
       if (typeof data.time === 'number') this.time = data.time;
+      if (data.research) this.research.load(data.research);
     } catch {
       // corrupted save: start fresh
     }

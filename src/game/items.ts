@@ -9,7 +9,7 @@ export type ObjType =
   | 'hemp' | 'bush'
   | 'barrel' | 'crate' | 'milcrate' | 'ammo';
 
-export type ItemKind = 'resource' | 'tool' | 'weapon' | 'building' | 'consumable';
+export type ItemKind = 'resource' | 'tool' | 'weapon' | 'building' | 'consumable' | 'blueprint';
 
 /** Rust-style rarity ladder: drives toast colour-coding. */
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic';
@@ -117,6 +117,15 @@ export const ITEMS: Record<string, ItemDef> = {
   feather: I({ id: 'feather', name: 'Feather', icon: '🪶', max: 50, kind: 'resource', rarity: 'common', desc: 'From birds and chicks.' }),
   egg: I({ id: 'egg', name: 'Egg', icon: '🥚', max: 20, kind: 'resource', rarity: 'uncommon', desc: 'From chicks and birds.' }),
   dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare. The key to the fauna layer.' }),
+
+  // ---- blueprint research (roadmap 1.1: fragment -> page -> book) ----
+  fragment: I({ id: 'fragment', name: 'Blueprint Fragment', icon: '🧩', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Research material. Loot and creatures. Feeds blueprint pages.' }),
+  page_1: I({ id: 'page_1', name: 'Tier 1 Page', icon: '📄', max: 3, kind: 'blueprint', rarity: 'uncommon', desc: 'Blueprint page. Research at a workbench or find in loot. 2 pages make the Tier 1 book.' }),
+  page_2: I({ id: 'page_2', name: 'Tier 2 Page', icon: '📄', max: 4, kind: 'blueprint', rarity: 'rare', desc: 'Blueprint page. 3 pages make the Tier 2 book.' }),
+  page_3: I({ id: 'page_3', name: 'Tier 3 Page', icon: '📄', max: 5, kind: 'blueprint', rarity: 'epic', desc: 'Blueprint page. 4 pages make the Tier 3 book.' }),
+  book_1: I({ id: 'book_1', name: 'Tier 1 Book', icon: '📗', max: 1, kind: 'blueprint', rarity: 'uncommon', desc: 'Unlocks Tier 1 crafting. Combine 2 pages at a workbench — or find one in loot.' }),
+  book_2: I({ id: 'book_2', name: 'Tier 2 Book', icon: '📘', max: 1, kind: 'blueprint', rarity: 'rare', desc: 'Unlocks Tier 2 crafting. Combine 3 pages at a workbench — or find one in loot.' }),
+  book_3: I({ id: 'book_3', name: 'Tier 3 Book', icon: '📙', max: 1, kind: 'blueprint', rarity: 'epic', desc: 'Unlocks Tier 3 crafting. Combine 4 pages at a workbench — or find one in loot.' }),
 
   // ---- tools (every tool also swings at creatures) ----
   rock: I({
