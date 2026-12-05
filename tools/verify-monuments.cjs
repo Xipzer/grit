@@ -1,0 +1,204 @@
+// GRIT monuments + airdrops verification (roadmap 1.5) — headless puppeteer.
+//
+// Checks:
+//   - deterministic site mask (55% of cells, all three types appear)
+//   - flat terrain pad inside a monument's radius
+//   - layout fully stamped into chunks (loot containers + structures),
+//     no vegetation on the plaza
+//   - bonus loot scales with the monument tier (higher = better)
+//   - airdrop spawn / beacon / loot / cleanup / expiry / timer
+//
+// Usage: node tools/verify-monuments.cjs
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+
+const H = `
+const g = window.__game;
+const M = window.__monuments;
+const DT = 1 / 60;
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const nearSite = () => {
+  for (let r = 0; r <= 3; r++) for (let mx = -r; mx <= r; mx++) for (let mz = -r; mz <= r; mz++) {
+    if (Math.max(Math.abs(mx), Math.abs(mz)) !== r) continue;
+    const s = M.inCell(mx, mz, g.seed);
+    if (s) return s;
+  }
+  return null;
+};
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('return (function () { ' + H + '\n' + body + '\n})();'));
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 300) };
+    }
+    const ok = !!(detail && detail.ok);
+    results.push({ name, ok });
+    console.log((ok ? 'OK  ' : 'BAD ') + name + '  ' + JSON.stringify(detail).slice(0, 240));
+    return detail;
+  };
+
+  await run('setup', `
+    g.input.locked = true;
+    for (let i = 0; i < 400; i++) g.update(DT);
+    const site = nearSite();
+    if (!site) return { ok: false, err: 'no monument near origin' };
+    g.player.pos.set(site.x, g.world.heightAt(site.x, site.z) + 1, site.z);
+    g.player.vel.set(0, 0, 0);
+    steps(200);
+    return { ok: true, type: site.type, x: Math.round(site.x), z: Math.round(site.z) };
+  `);
+
+  // ---- site mask ----
+  await run('mask: deterministic + density + all three types', `
+    let ok = true;
+    for (let mx = -20; mx <= 20 && ok; mx++) for (let mz = -20; mz <= 20 && ok; mz++) {
+      const a = M.inCell(mx, mz, g.seed), b = M.inCell(mx, mz, g.seed);
+      if (!!a !== !!b) ok = false;
+      else if (a && (a.x !== b.x || a.type !== b.type)) ok = false;
+    }
+    const types = new Set();
+    let n = 0, total = 0;
+    for (let mx = -30; mx <= 30; mx++) for (let mz = -30; mz <= 30; mz++) {
+      total++;
+      const s = M.inCell(mx, mz, g.seed);
+      if (s) { n++; types.add(s.type); }
+    }
+    const p = n / total;
+    return { ok: ok && p > 0.35 && p < 0.75 && types.size === 3, deterministic: ok, density: +p.toFixed(2), types: [...types] };
+  `);
+
+  // ---- flat pad ----
+  await run('pad: flat inside the radius', `
+    const site = nearSite();
+    const hs = [];
+    for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+      const x = site.x + i * 6, z = site.z + j * 6;
+      if (Math.hypot(x - site.x, z - site.z) > site.radius) continue;
+      hs.push(g.world.heightAt(x, z));
+    }
+    const spread = Math.max(...hs) - Math.min(...hs);
+    return { ok: hs.length > 20 && spread < 0.02, samples: hs.length, spread: +spread.toFixed(4) };
+  `);
+
+  // ---- layout stamped into chunks ----
+  await run('layout: loot + structures stamped, plaza clear', `
+    const site = nearSite();
+    const objs = g.world.objectsNear(site.x, site.z, site.radius);
+    const loot = objs.filter((o) => ['barrel', 'crate', 'milcrate', 'ammo'].includes(o.type));
+    const veg = objs.filter((o) => o.type.startsWith('tree') || o.type === 'stone' || o.type === 'boulder');
+    const layout = M.layout(site, g.seed);
+    const expectedLoot = layout.filter((p) => p.kind === 'loot').length;
+    // Structure instances in the chunks around the site.
+    const models = ['tent', 'fence', 'campfire-pit', 'workbench'];
+    const geos = models.map((m) => g.world.propGeos.get(m));
+    let structs = 0;
+    const ccx = Math.floor(site.x / 64), ccz = Math.floor(site.z / 64);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const c = g.world.getChunk(ccx + dx, ccz + dz);
+      if (!c) continue;
+      for (const child of c.group.children) {
+        if (child.isInstancedMesh && geos.includes(child.geometry)) structs += child.count;
+      }
+    }
+    const expectedStruct = layout.filter((p) => p.kind === 'struct').length;
+    return { ok: loot.length === expectedLoot && structs === expectedStruct && veg.length === 0,
+      loot: loot.length, expectedLoot, structs, expectedStruct, veg: veg.length };
+  `);
+
+  // ---- bonus loot scales with the tier ----
+  await run('loot: tier scaling (pure table)', `
+    const t = [1, 2, 3].map((n) => M.lootTable(n));
+    const max = (spec, id) => (spec.guaranteed.find((e) => e[0] === id) ?? [0, 0, 0])[2];
+    const frag = t.map((s) => max(s, 'fragment'));
+    const ammo = t.map((s) => max(s, 'ammo_9') + max(s, 'ammo_556'));
+    const page = (s, id) => s.chances.some((e) => e[0] === id);
+    const metal = t.map((s) => s.guaranteed.some((e) => e[0] === 'metal_fragment'));
+    const scrap = t.map((s) => s.guaranteed.some((e) => e[0] === 'scrap'));
+    return {
+      ok: frag[0] < frag[1] && frag[1] < frag[2] && ammo[0] < ammo[1] && ammo[1] < ammo[2] &&
+        !metal[0] && metal[1] && metal[2] && !scrap[0] && !scrap[1] && scrap[2] &&
+        page(t[0], 'page_1') && page(t[1], 'page_2') && page(t[2], 'page_3'),
+      frag, ammo, metal, scrap,
+    };
+  `);
+
+  await run('loot: a monument container pays the bonus', `
+    const site = nearSite();
+    const tier = M.tier(site);
+    const objs = g.world.objectsNear(site.x, site.z, site.radius)
+      .filter((o) => ['barrel', 'crate', 'milcrate', 'ammo'].includes(o.type));
+    const inv = g.inventory;
+    inv.slots.fill(null); inv.counts.fill(0);
+    g.interact.openContainer(objs[0]);
+    const frag = inv.count('fragment');
+    return { ok: frag >= 3 + tier * 2, tier, frag, min: 3 + tier * 2 };
+  `);
+
+  // ---- airdrops ----
+  await run('airdrop: spawn, beacon, loot, cleanup, expiry, timer', `
+    const events = [];
+    g.airdrop.onSpawn = () => events.push('spawn');
+    g.airdrop.onLooted = () => events.push('looted');
+    g.airdrop.onExpire = () => events.push('expire');
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    const spawned = g.airdrop.spawn(px, pz);
+    const c = g.airdrop.active;
+    const dist = c ? Math.hypot(c.x - px, c.z - pz) : -1;
+    const beacon = !!g.airdrop.beacon;
+    const inWorld = c ? g.world.objectsNear(c.x, c.z, 2).some((o) => o.id === c.id && o.type === 'airdrop') : false;
+    const inv = g.inventory;
+    inv.slots.fill(null); inv.counts.fill(0);
+    g.interact.openContainer(c);
+    const gained = inv.slots.filter(Boolean).length;
+    g.update(DT);
+    const cleared = g.airdrop.active === null && !g.airdrop.beacon && g.world.objectById(c.id) === undefined;
+    g.airdrop.spawn(px, pz);
+    const c2 = g.airdrop.active;
+    g.airdrop.update(400, px, pz);
+    const expired = g.airdrop.active === null && !g.airdrop.beacon && g.world.objectById(c2.id) === undefined;
+    g.airdrop.update(360, px, pz);
+    const auto = !!g.airdrop.active;
+    return {
+      ok: spawned && dist >= 60 && dist <= 100 && beacon && inWorld && gained > 0 && cleared && expired && auto &&
+        events.join(',') === 'spawn,looted,spawn,expire,spawn',
+      dist: +dist.toFixed(1), beacon, inWorld, gained, cleared, expired, auto, events,
+    };
+  `);
+
+  console.log('\n=== SUMMARY ===');
+  const bad = results.filter((r) => !r.ok);
+  console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  await browser.close();
+  process.exit(bad.length === 0 ? 0 : 1);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});

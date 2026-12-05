@@ -75,6 +75,11 @@ arrive with 1.5.
 - **Airdrops:** periodic supply drops with a beacon; high-risk, high-reward.
 - **Why:** gives the map structure and a reason to travel.
 
+**Status (v0.54–v0.57, done):** monuments on a 512 m grid with flattened
+pads and stamped compounds, bonus loot scaled by tier (1–3 by distance),
+beacon-marked airdrops every 6 min, and `tools/verify-monuments.cjs`.
+Monument guard creatures arrive with the fauna expansion.
+
 ### 1.6 Fauna layer — biome creatures (NMS / Star Citizen)
 GRIT's signature layer, detailed in DESIGN.md §Creatures. Every biome has
 its own species assigned by the biome noise masks; threat tiers match the

@@ -220,6 +220,21 @@ progression activity, not just survival.
 - Placed objects (buildings, workbenches, saplings) persist in
   `localStorage` with inventory and stats (`?fresh=1` resets).
 
+### Monuments & airdrops (roadmap 1.5)
+
+- **Monuments** sit on a 512 m cell grid: 55% of cells hold one (airdrop
+  pad, oil rig or space center). Each flattens a flat pad into the
+  heightfield (smooth blend ring) and stamps a deterministic compound:
+  fence rings, tents, campfires and workbenches around barrels, crates,
+  military crates and ammo boxes. Vegetation stays off the plaza.
+- **Guaranteed loot scales with distance from spawn** (tier 1–3, +1 per
+  400 m): monument containers add fragments and ammo (more per tier),
+  metal fragments from tier 2, scrap at tier 3, and a chance at that
+  tier's blueprint page or a whole book.
+- **Airdrops** drop every 6 minutes 60–100 m from the player, marked by
+  a pulsing red beacon. They pay military-grade loot with two weighted
+  rolls plus rare pages/books. Unlooted drops despawn after 5 minutes.
+
 ## Controls
 
 | Key | Action |
@@ -265,6 +280,5 @@ Haven's tree models are 60–900 MB.
 
 - Animals (deer, chickens, wolves) and predators
 - PvP / other players, raiding, decay & upkeep
-- Biome monuments with guaranteed loot
 - Armor, pain, bleeding, radiation
 - Save to server, wipe cycle
