@@ -67,7 +67,7 @@ const stubLock = () => {
   });
 
   // ================================================================ sandbox
-  await page.goto('http://localhost:4173/?sandbox=1&fresh=1&seed=123', { waitUntil: 'load', timeout: 60000 });
+  await page.goto(require('./preview-url.cjs')('?sandbox=1&fresh=1&seed=123'), { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!document.querySelector(".menu-shell")', { timeout: 30000, polling: 100 });
 
   const results = [];
@@ -234,7 +234,7 @@ const stubLock = () => {
     return {
       ok: g.sandbox === true && g.inventory.size === 64 &&
         JSON.stringify(hot) === JSON.stringify(['pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow']) &&
-        counts.wood === 500 && counts.stone === 500 && counts.ammo_12 === 500 &&
+        counts.wood === 100 && counts.stone === 100 && counts.ammo_12 === 100 &&
         counts.campfire === 5 && counts.foundation === 50 && counts.food === 10,
       hot, counts,
     };
@@ -337,7 +337,7 @@ const stubLock = () => {
     window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
     window.cancelAnimationFrame = () => {};
   });
-  await page2.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page2.goto(require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12'), { waitUntil: 'load', timeout: 60000 });
   await page2.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
 
   let surv;
