@@ -51,6 +51,11 @@ arrive with 1.5.
 - **Why:** gives raiding a reason (destroy upkeep sources) and makes bases
   feel alive.
 
+**Status (v0.58, done):** all placed structures decay, faster as the base
+grows (capped 6x); right-click repairs with wood or metal fragments;
+generators burn wood to halve nearby decay; recyclers turn scrap into
+fragments while fuelled; `tools/verify-upkeep.cjs`.
+
 ### 1.3 Power grid (the "Power Trip" update)
 - **Generator** (fuel → AC power), **battery** (storage), **wiring**
   (connects nodes), and powered structures: **recycler** (items →
@@ -67,6 +72,11 @@ arrive with 1.5.
 - **Farming:** crop plots (wheat, hemp) that grow over time and are
   harvested repeatedly — sustainable resource loops replace one-off loot.
 - **Why:** a sustainable mid-game economy, and a reason to defend a base.
+
+**Status (v0.59, done):** crop plots plant wheat/hemp seeds, grow on the
+world clock and regrow after each harvest; cow/sheep pens produce
+milk/wool while fed and breed up to 4 animals; milk restores thirst,
+hunger and health; `tools/verify-farming.cjs`.
 
 ### 1.5 Monuments with guaranteed loot
 - Procedural **monuments** (airdrop pads, oil rigs, space centers) placed

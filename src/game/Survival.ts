@@ -76,11 +76,11 @@ export class Survival {
     this.stats.health = clamp(this.stats.health - n, 0, 100);
   }
 
-  /** Drink (in water): +60 thirst. */
-  drink(): boolean {
+  /** Drink (in water by default, or milk): restores thirst. */
+  drink(amount = 60): boolean {
     const s = this.stats;
     if (s.thirst >= 99) return false;
-    s.thirst = clamp(s.thirst + 60, 0, 100);
+    s.thirst = clamp(s.thirst + amount, 0, 100);
     return true;
   }
 

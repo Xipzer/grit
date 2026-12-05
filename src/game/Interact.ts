@@ -1,4 +1,4 @@
-import { World, WorldObject, ObjType, Placed } from '../world/World';
+import { World, WorldObject, ObjType, Placed, PLACED_HP } from '../world/World';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
@@ -6,6 +6,11 @@ import { Survival } from './Survival';
 import { ITEMS, item, ToastOpts } from './items';
 import { Weapon } from './Weapon';
 import { bookForItem } from './blueprints';
+import { Farm } from './farm';
+import {
+  repairCost, repairAmount, FUEL_PER_WOOD,
+  GENERATOR_FUEL_MAX, RECYCLER_FUEL_MAX,
+} from './upkeep';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import * as THREE from 'three';
 
@@ -28,8 +33,8 @@ const DROPS: Partial<Record<ObjType, [string, number, number][]>> = {
   boulder: [['stone', 4, 7]],
   metal: [['metal_ore', 1, 2]],
   sulfur: [['sulfur_ore', 1, 2]],
-  hemp: [['cloth', 1, 2]],
-  bush: [['food', 1, 1]],
+  hemp: [['cloth', 1, 2], ['hemp_seed', 1, 1]],
+  bush: [['food', 1, 1], ['wheat_seed', 1, 1]],
 };
 
 /** Loot tables: [weight, item, min, max]. `fragment` (roadmap 1.1) is the
@@ -66,6 +71,12 @@ const PLACED_DROPS: Record<string, [string, number][]> = {
   wall: [['wood', 30]],
   roof: [['wood', 30]],
   door: [['wood', 100]],
+  workbench1: [['wood', 200]],
+  workbench2: [['wood', 300], ['metal_fragment', 100]],
+  workbench3: [['wood', 400], ['metal_fragment', 200]],
+  furnace: [['stone', 80]],
+  generator: [['metal_fragment', 50]],
+  recycler: [['metal_fragment', 40]],
 };
 
 const rand = (a: number, b: number): number => a + Math.floor(Math.random() * (b - a + 1));
@@ -167,6 +178,8 @@ export class Interact {
 
   /** The player's weapon (assigned by Game after construction). */
   weapon: Weapon | null = null;
+  /** Livestock & farming (assigned by Game after construction). */
+  farm: Farm | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -211,6 +224,33 @@ export class Interact {
         hp: 0, maxHp: 0,
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
+    }
+    if (h.kind === 'placed' && h.placed) {
+      const p = h.placed;
+      if (p.type === 'crop_plot') {
+        const grow = p.extra?.grow ?? 0;
+        return {
+          name: item(p.type).name, hp: 0, maxHp: 0,
+          hint: !p.extra?.seed ? 'Press E to plant' : grow >= 1 ? 'Press E to harvest' : `Growing ${Math.floor(grow * 100)}%`,
+        };
+      }
+      if (p.type === 'cow_pen' || p.type === 'sheep_pen') {
+        const stored = Math.floor(p.extra?.produce ?? 0);
+        return {
+          name: item(p.type).name, hp: 0, maxHp: 0,
+          hint: stored > 0 ? 'Press E to collect' : `Press E to feed (${Math.ceil(p.extra?.fed ?? 0)}s)`,
+        };
+      }
+      const max = PLACED_HP[p.type] ?? 0;
+      if (max > 0) {
+        const hp = p.extra?.hp ?? max;
+        const hint = hp < max
+          ? 'Right-click to repair'
+          : p.type === 'generator' || p.type === 'recycler'
+            ? `Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`
+            : undefined;
+        if (hint) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, hint };
+      }
     }
     return null;
   }
@@ -412,6 +452,13 @@ export class Interact {
       return;
     }
 
+    // Base upkeep (roadmap 1.2): repair a damaged structure or refuel a
+    // powered station before falling through to placement.
+    if (h.kind === 'placed' && h.placed) {
+      this.servicePlaced(h.placed);
+      return;
+    }
+
     const sel = this.inventory.selectedId();
     const def = sel ? ITEMS[sel] : null;
     if (!sel || !def?.placeable) return;
@@ -435,10 +482,54 @@ export class Interact {
       x: cell.x,
       y: cell.y,
       z: cell.z,
-      extra: def.placeable === 'campfire' ? { lit: 1 } : undefined,
+      extra: def.placeable === 'campfire'
+        ? { lit: 1 }
+        : def.placeable === 'crop_plot'
+          ? { grow: 0 }
+          : def.placeable === 'cow_pen' || def.placeable === 'sheep_pen'
+            ? { animals: 1, fed: 0, produce: 0, breed: 0 }
+            : undefined,
     });
     if (this.onPlace) this.onPlace(cell.x + 0.5, cell.y + 0.15, cell.z + 0.5, 'dust');
     this.toast(`${def.name} placed`);
+  }
+
+  /**
+   * Right-click service on a placed structure (roadmap 1.2): refuel a
+   * generator/recycler with wood, or repair a damaged piece with its
+   * material (wood for timber, metal fragments for stations).
+   */
+  private servicePlaced(p: Placed): void {
+    const sel = this.inventory.selectedId();
+    const max = PLACED_HP[p.type] ?? 0;
+    const hp = p.extra?.hp ?? max;
+    const fuelMax = p.type === 'generator'
+      ? GENERATOR_FUEL_MAX
+      : p.type === 'recycler' ? RECYCLER_FUEL_MAX : 0;
+
+    if (fuelMax > 0 && sel === 'wood' && (p.extra?.fuel ?? 0) < fuelMax) {
+      if (this.inventory.remove('wood', 1) === 1) {
+        const fuel = Math.min(fuelMax, (p.extra?.fuel ?? 0) + FUEL_PER_WOOD);
+        p.extra = { ...p.extra, fuel };
+        if (this.onPlace) this.onPlace(p.x + 0.5, p.y + 0.5, p.z + 0.5, 'spark');
+        this.toast(`${item(p.type).name} fuelled (${Math.ceil(fuel)}s)`);
+      }
+      return;
+    }
+
+    if (max > 0 && hp < max) {
+      const cost = repairCost(p.type, max - hp);
+      if (this.inventory.pay(cost)) {
+        p.extra = { ...p.extra, hp: Math.min(max, hp + repairAmount(p.type)) };
+        if (this.onPlace) this.onPlace(p.x + 0.5, p.y + 0.5, p.z + 0.5, 'dust');
+        this.toast(`Repaired ${item(p.type).name}`, { item: p.type });
+      } else {
+        const need = Object.entries(cost)
+          .map(([id, n]) => `${n} ${item(id).name}`)
+          .join(' + ');
+        this.toast(`Need ${need} to repair`);
+      }
+    }
   }
 
   /** Target 1x1 cell for placement, snapped to the terrain. */
@@ -499,6 +590,8 @@ export class Interact {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
       return;
     }
+    // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
+    if (h?.kind === 'placed' && h.placed && this.farm?.use(h.placed)) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
@@ -557,6 +650,12 @@ export class Interact {
       if (this.survival.eat(60, 10)) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+      }
+    } else if (sel === 'milk') {
+      if (this.survival.eat(10, 5)) {
+        this.survival.drink(25);
+        this.inventory.remove('milk', 1);
+        this.toast('Drank milk (+25 thirst, +10 hunger, +5 HP)', { item: 'milk' });
       }
     }
   }

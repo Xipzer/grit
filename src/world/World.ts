@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {
   CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
-  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt,
+  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt, Biome,
 } from './terrain';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
@@ -52,7 +52,22 @@ export interface Placed {
   x: number; // grid cell (integers)
   y: number; // terrain height at the cell
   z: number;
-  extra?: { lit?: number; grow?: number; hp?: number };
+  extra?: {
+    lit?: number;
+    grow?: number;
+    hp?: number;
+    /** Fuel seconds left (generator/recycler). */
+    fuel?: number;
+    /** Crop plot: planted crop and harvest count. */
+    seed?: string;
+    harvests?: number;
+    /** Livestock pen: animals, feed seconds and stored produce. */
+    animals?: number;
+    fed?: number;
+    produce?: number;
+    /** Livestock pen: seconds toward the next birth. */
+    breed?: number;
+  };
 }
 
 /** Live creature reference, written by the CreatureManager each frame. */
@@ -109,8 +124,10 @@ const OBJ_HP: Record<ObjType, number> = {
 
 /** Max HP of destructible placed structures (types without an entry are
  *  indestructible for now). */
-const PLACED_HP: Record<string, number> = {
+export const PLACED_HP: Record<string, number> = {
   foundation: 15, wall: 15, roof: 15, door: 10,
+  campfire: 10, workbench1: 30, workbench2: 40, workbench3: 50,
+  furnace: 30, generator: 40, recycler: 30, battery: 25, sleeping_bag: 5,
 };
 
 export const OBJ_RADIUS: Record<ObjType, number> = {
@@ -203,6 +220,10 @@ export class World {
 
   slopeAt(x: number, z: number): number {
     return terrainSlope(x, z, this.seed);
+  }
+
+  biome(x: number, z: number): Biome {
+    return biomeAt(x, z, this.seed);
   }
 
   normalAt(x: number, z: number, out: { x: number; y: number; z: number }): void {
@@ -790,6 +811,47 @@ export class World {
         box(0.9, 1.0, 0.9, rock, 0.5);
         box(0.5, 0.3, 0.05, new THREE.MeshStandardMaterial({ color: 0x1a1a1a }), 0.35);
         break;
+      case 'generator': {
+        box(0.8, 0.55, 0.6, planks, 0.275);
+        const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.5, 10), this.placedMat('rock'));
+        coil.rotation.z = Math.PI / 2;
+        coil.position.set(0, 0.7, 0);
+        g.add(coil);
+        const lamp = new THREE.Mesh(
+          new THREE.SphereGeometry(0.07, 8, 8),
+          new THREE.MeshBasicMaterial({ color: (p.extra?.fuel ?? 0) > 0 ? 0x40ff60 : 0x552222 }),
+        );
+        lamp.position.set(0.3, 0.62, 0.28);
+        lamp.name = 'lamp';
+        g.add(lamp);
+        break;
+      }
+      case 'recycler': {
+        box(0.9, 0.9, 0.9, rock, 0.45);
+        box(0.45, 0.25, 0.05, new THREE.MeshStandardMaterial({ color: 0x101010 }), 0.6);
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.55, 10), this.placedMat('planks'));
+        drum.position.set(-0.25, 0.55, -0.1);
+        g.add(drum);
+        break;
+      }
+      case 'battery': {
+        // Metal cell bank: a housing with four charge cells that glow with
+        // the stored charge (updated by the power tick).
+        box(0.7, 0.5, 0.45, this.placedMat('planks'), 0.25);
+        for (let i = 0; i < 4; i++) {
+          const cell = new THREE.Mesh(
+            new THREE.BoxGeometry(0.11, 0.3, 0.03),
+            new THREE.MeshBasicMaterial({ color: 0x333a20 }),
+          );
+          cell.position.set(-0.24 + i * 0.16, 0.3, 0.24);
+          cell.name = 'cell' + i;
+          g.add(cell);
+        }
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.25, 6), this.placedMat('rock'));
+        post.position.set(0.25, 0.6, -0.1);
+        g.add(post);
+        break;
+      }
       case 'sapling': {
         const trunk = new THREE.Mesh(
           new THREE.CylinderGeometry(0.03, 0.05, 0.5, 5),
@@ -803,6 +865,41 @@ export class World {
         );
         top.position.y = 0.55;
         g.add(top);
+        break;
+      }
+      case 'crop_plot': {
+        // Tilled soil with a small crop whose size follows growth.
+        box(1, 0.12, 1, this.placedMat('dirt'), 0.06);
+        const grow = p.extra?.grow ?? 0;
+        const cropMat = new THREE.MeshStandardMaterial({ color: 0x6fae3a, roughness: 0.95 });
+        const rows = 3;
+        for (let i = 0; i < rows; i++) {
+          const h = 0.12 + grow * 0.5;
+          const stalk = new THREE.Mesh(new THREE.ConeGeometry(0.05, h, 5), cropMat);
+          stalk.position.set(-0.26 + i * 0.26, 0.12 + h / 2, 0);
+          g.add(stalk);
+        }
+        break;
+      }
+      case 'cow_pen':
+      case 'sheep_pen': {
+        const fence = this.terrainAssets!.glb('fence');
+        for (let i = 0; i < 4; i++) {
+          const f = new THREE.Mesh(fence.geo, fence.mat);
+          f.scale.setScalar(0.28);
+          const a = (i / 4) * Math.PI * 2;
+          f.position.set(Math.cos(a) * 0.36, 0, Math.sin(a) * 0.36);
+          f.rotation.y = a + Math.PI / 2;
+          g.add(f);
+        }
+        const trough = box(0.5, 0.16, 0.18, planks, 0.08);
+        trough.position.z = -0.3;
+        const post = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12, 0.5, 0.12),
+          new THREE.MeshStandardMaterial({ color: p.type === 'cow_pen' ? 0xd8c8b0 : 0xf0f0e8 }),
+        );
+        post.position.set(0.3, 0.25, 0.3);
+        g.add(post);
         break;
       }
     }
@@ -1067,6 +1164,14 @@ export class World {
       case 'workbench2':
       case 'workbench3':
       case 'furnace':
+      case 'recycler':
+        return 1.0;
+      case 'generator':
+        return 0.8;
+      case 'crop_plot':
+        return 0.3;
+      case 'cow_pen':
+      case 'sheep_pen':
         return 1.0;
       case 'sapling':
         return 0.7;

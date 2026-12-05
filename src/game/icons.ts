@@ -25,7 +25,7 @@ export const iconUrl = (id: string): string => `assets/icons/${id}.png`;
  * emoji if the file is missing (onerror swaps the img for the glyph).
  */
 export function iconHtml(id: string): string {
-  return `<img class="item-icon" data-item="${id}" src="${iconUrl(id)}" alt="" draggable="false" onerror="this.outerHTML='${ITEMS[id].icon}'">`;
+  return `<img class="item-icon" data-item="${id}" src="${iconUrl(id)}" alt="" draggable="false" onerror="if(this.parentNode)this.outerHTML='${ITEMS[id].icon}'">`;
 }
 
 // ---- studio materials (match the world's look) --------------------------
@@ -58,6 +58,13 @@ const M = {
   slimeShine: new THREE.MeshStandardMaterial({ color: 0xa8e890, roughness: 0.3, transparent: true, opacity: 0.9 }),
   feather: new THREE.MeshStandardMaterial({ color: 0xbcb49c, roughness: 0.9 }),
   featherDark: new THREE.MeshStandardMaterial({ color: 0x8a8272, roughness: 0.9 }),
+  milk: new THREE.MeshStandardMaterial({ color: 0xf2efe4, roughness: 0.35 }),
+  glass: new THREE.MeshStandardMaterial({ color: 0xcfe0e8, roughness: 0.15, transparent: true, opacity: 0.55 }),
+  wool: new THREE.MeshStandardMaterial({ color: 0xe8e2d0, roughness: 1.0 }),
+  wheat: new THREE.MeshStandardMaterial({ color: 0xd8b040, roughness: 0.8 }),
+  soil: new THREE.MeshStandardMaterial({ color: 0x4a3826, roughness: 1.0 }),
+  sprout: new THREE.MeshStandardMaterial({ color: 0x6ab03a, roughness: 0.9 }),
+  vent: new THREE.MeshStandardMaterial({ color: 0x2e3138, roughness: 0.6, metalness: 0.5 }),
   egg: new THREE.MeshStandardMaterial({ color: 0xf0e8d0, roughness: 0.45 }),
   dna: new THREE.MeshStandardMaterial({ color: 0x5a9ae0, roughness: 0.4 }),
   dna2: new THREE.MeshStandardMaterial({ color: 0x7ad0b0, roughness: 0.4 }),
@@ -453,6 +460,137 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       box(grp, 0.22, 0.05, 0.006, M.ink, 0.02, 0.13, 0.052); // title band
       grp.rotation.set(-0.1, 0.32, 0);
       g.add(grp);
+      break;
+    }
+    case 'milk': {
+      // Glass bottle: body, milk fill, neck, metal cap.
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.3, 12), M.glass);
+      body.position.y = -0.05;
+      g.add(body);
+      const fill = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.24, 12), M.milk);
+      fill.position.y = -0.07;
+      g.add(fill);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.09, 0.1, 12), M.glass);
+      neck.position.y = 0.17;
+      g.add(neck);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.05, 12), M.metal);
+      cap.position.y = 0.24;
+      g.add(cap);
+      break;
+    }
+    case 'wool': {
+      // A ball of yarn: sphere with winding bands.
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), M.wool);
+      g.add(ball);
+      for (let i = 0; i < 3; i++) {
+        const band = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.02, 6, 20), M.wool);
+        band.rotation.set(i * 0.9 + 0.4, i * 1.1, 0);
+        g.add(band);
+      }
+      break;
+    }
+    case 'wheat': {
+      // A sheaf of stalks tied mid-way, grain heads at the top.
+      for (let i = 0; i < 5; i++) {
+        const a = (i - 2) * 0.28;
+        const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.5, 6), M.wheat);
+        stalk.position.set(Math.sin(a) * 0.1, 0.05, Math.cos(a) * 0.02);
+        stalk.rotation.z = -a * 0.7;
+        g.add(stalk);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), M.wheat);
+        head.scale.set(0.7, 1.5, 0.7);
+        head.position.set(Math.sin(a) * 0.16, 0.32, 0);
+        g.add(head);
+      }
+      const tie = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.015, 6, 12), M.cloth);
+      tie.rotation.x = Math.PI / 2;
+      tie.position.y = -0.05;
+      g.add(tie);
+      break;
+    }
+    case 'wheat_seed':
+    case 'hemp_seed': {
+      // A small cloth pouch with a few kernels spilling out.
+      const pouch = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), M.cloth);
+      pouch.scale.set(1, 0.85, 0.8);
+      pouch.position.y = -0.04;
+      g.add(pouch);
+      const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.015, 6, 12), M.woodDark);
+      mouth.rotation.x = Math.PI / 2;
+      mouth.position.y = 0.08;
+      g.add(mouth);
+      for (let i = 0; i < 5; i++) {
+        const k = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 5), id === 'wheat_seed' ? M.wheat : M.sprout);
+        k.scale.set(0.7, 1.3, 0.7);
+        k.position.set((i - 2) * 0.035, 0.1 + (i % 2) * 0.03, 0.02 * (i % 3 - 1));
+        g.add(k);
+      }
+      break;
+    }
+    case 'generator': {
+      // Metal box with vent slats and a fuel gauge.
+      box(g, 0.4, 0.44, 0.3, M.iron, 0, 0, 0);
+      for (let i = 0; i < 4; i++) {
+        box(g, 0.24, 0.03, 0.02, M.vent, 0, 0.12 - i * 0.06, 0.16);
+      }
+      box(g, 0.1, 0.08, 0.02, M.dark, -0.12, -0.14, 0.16);
+      box(g, 0.07, 0.05, 0.01, M.glow, -0.12, -0.14, 0.17);
+      break;
+    }
+    case 'recycler': {
+      // Box with a funnel intake and scrap visible at the front.
+      box(g, 0.4, 0.44, 0.3, M.metal, 0, -0.02, 0);
+      const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.07, 0.14, 10, 1, true), M.iron);
+      funnel.position.y = 0.28;
+      g.add(funnel);
+      box(g, 0.1, 0.06, 0.1, M.iron, 0.08, 0.05, 0.16);
+      box(g, 0.08, 0.05, 0.08, M.metal, -0.08, 0.1, 0.16);
+      break;
+    }
+    case 'crop_plot': {
+      // Tilled soil with furrows and young sprouts.
+      box(g, 0.5, 0.1, 0.5, M.soil, 0, 0, 0);
+      for (let i = 0; i < 3; i++) {
+        box(g, 0.44, 0.02, 0.08, M.woodDark, 0, 0.05, -0.14 + i * 0.14);
+      }
+      for (const [x, z] of [[-0.12, -0.14], [0.1, 0], [-0.05, 0.14], [0.14, 0.1]]) {
+        const s = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.1, 5), M.sprout);
+        s.position.set(x, 0.1, z);
+        g.add(s);
+      }
+      break;
+    }
+    case 'cow_pen':
+    case 'sheep_pen': {
+      // A small pen: four posts, rails, and the animal inside.
+      for (const [x, z] of [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]]) {
+        box(g, 0.04, 0.24, 0.04, M.woodDark, x, 0.12, z);
+      }
+      for (const z of [-0.2, 0.2]) {
+        box(g, 0.44, 0.03, 0.03, M.wood, 0, 0.18, z);
+      }
+      for (const x of [-0.2, 0.2]) {
+        box(g, 0.03, 0.03, 0.44, M.wood, x, 0.18, 0);
+      }
+      if (id === 'cow_pen') {
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.14), M.milk);
+        body.position.y = 0.14;
+        g.add(body);
+        const spot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.15), M.iron);
+        spot.position.set(0.04, 0.16, 0);
+        g.add(spot);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.09), M.milk);
+        head.position.set(-0.14, 0.2, 0);
+        g.add(head);
+      } else {
+        const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.13, 0), M.wool);
+        body.scale.set(1.3, 0.9, 1);
+        body.position.y = 0.14;
+        g.add(body);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), M.wool);
+        head.position.set(-0.16, 0.18, 0);
+        g.add(head);
+      }
       break;
     }
     default:

@@ -20,6 +20,10 @@ export const RECIPES: Recipe[] = [
   { id: 'torch', level: 0, cost: { wood: 25, cloth: 5 } },
   { id: 'sleeping_bag', level: 0, cost: { cloth: 30 } },
   { id: 'sapling', level: 0, cost: { wood: 10, cloth: 1 } },
+  // ---- livestock & farming (roadmap 1.4) ----
+  { id: 'crop_plot', level: 0, cost: { wood: 50, stone: 20 } },
+  { id: 'cow_pen', level: 1, cost: { wood: 300, cloth: 30 } },
+  { id: 'sheep_pen', level: 1, cost: { wood: 300, cloth: 30 } },
   { id: 'foundation', level: 0, cost: { wood: 100 } },
   { id: 'wall', level: 0, cost: { wood: 100 } },
   { id: 'roof', level: 0, cost: { wood: 100 } },
@@ -40,6 +44,9 @@ export const RECIPES: Recipe[] = [
   { id: 'rifle', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 500 } },
   { id: 'uzi', level: 2, cost: { wood: 1200, metal_fragment: 1200, cloth: 300 } },
   { id: 'workbench3', level: 2, cost: { wood: 2000, metal_fragment: 2000, scrap: 100 } },
+  // ---- base upkeep (roadmap 1.2) ----
+  { id: 'generator', level: 2, cost: { wood: 400, metal_fragment: 200, scrap: 20 } },
+  { id: 'recycler', level: 2, cost: { wood: 300, metal_fragment: 250, scrap: 30 } },
   // ---- tier 3 (workbench 3) ----
   { id: 'katana', level: 3, cost: { wood: 300, metal_fragment: 800 } },
   { id: 'battleaxe', level: 3, cost: { wood: 400, metal_fragment: 600 } },

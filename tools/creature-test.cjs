@@ -208,6 +208,23 @@ const findCreature = (opts) => {
     })();
   `);
 
+  // The bat GLB ships with baseColorFactor alpha 0 (alphaMode MASK); the loader
+  // turns that into an invisible material. Regression: every bat mesh must be
+  // opaque after the proto material fix.
+  await run('protos: bat material is opaque (alpha-0 GLB fix)', `
+    const p = g.creatures.protos.get('bat');
+    if (!p) return { ok: false, detail: 'bat proto not loaded' };
+    let n = 0, opaque = 0;
+    p.group.traverse((o) => {
+      if (o.isMesh) {
+        n++;
+        const m = o.material;
+        if (!m.transparent && m.opacity >= 0.9) opaque++;
+      }
+    });
+    return { ok: n > 0 && opaque === n, meshes: n, opaque };
+  `);
+
   // -------------------------------------------------------------- spawn
   await run('spawn: creatures appear around the player and animate', `
     let n = 0;
@@ -235,6 +252,22 @@ const findCreature = (opts) => {
     }
     return { ok: alive > 0 && moved >= 1,
       spawned: n, alive, moved, maxDist: Math.round(maxD), states };
+  `);
+
+  // Flyers used to hover at an ABSOLUTE altitude band (eagle 15-25, bat 4-8)
+  // regardless of terrain, so wherever the ground rose above the band they
+  // spawned underground. Regression: no creature's body centre may sit more
+  // than 1.5 m below the terrain at its own x/z (swimmers sit above the bed).
+  await run('spawn: no creature is underground (flyers are terrain-relative)', `
+    let worst = 0, worstName = null, checked = 0;
+    for (const c of g.creatures.list()) {
+      const r = g.world.creatures.get(c.id);
+      if (!r) continue;
+      checked++;
+      const below = ground(r.x, r.z) - r.y;
+      if (below > worst) { worst = below; worstName = r.name; }
+    }
+    return { ok: checked > 0 && worst < 1.5, checked, worstBelow: +worst.toFixed(2), worstName };
   `);
 
   // ----------------------------------------------------------- raycast
