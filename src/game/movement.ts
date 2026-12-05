@@ -42,6 +42,8 @@ export interface MoveWorld {
   objectsNear(x: number, z: number, r: number): MoveObj[];
   placedList(): MovePlaced[];
   placedHeight(type: string): number;
+  /** Optional finite-world bounds (metres). Movement is clamped inside. */
+  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
 /** Feet position + velocity + collision flags. */
@@ -130,6 +132,15 @@ export function stepMovement(
   tryMoveX(s, world, s.vx * dt);
   tryMoveZ(s, world, s.vz * dt);
   s.y += s.vy * dt;
+
+  // Finite world: never walk off the edge (WorldDef.extent).
+  const b = world.bounds;
+  if (b) {
+    if (s.x < b.minX) s.x = b.minX;
+    else if (s.x > b.maxX) s.x = b.maxX;
+    if (s.z < b.minZ) s.z = b.minZ;
+    else if (s.z > b.maxZ) s.z = b.maxZ;
+  }
 
   // Terrain snap.
   const h = world.heightAt(s.x, s.z);

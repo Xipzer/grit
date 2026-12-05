@@ -13,8 +13,25 @@
 // Serves GET /health and GET /stats as JSON. Secrets are never logged.
 
 import http from 'node:http';
+import module from 'node:module';
 import { GameServer } from '../src/net/server/GameServer.ts';
 import { attachWebSocket } from './ws.mjs';
+
+// The world lane writes extensionless relative imports (Vite resolves them,
+// plain Node ESM does not). Resolve those to .ts so the server can load the
+// shared worldgen module directly. Our own imports keep their extensions.
+module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    try {
+      return nextResolve(specifier, context);
+    } catch (err) {
+      if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts')) {
+        return nextResolve(specifier + '.ts', context);
+      }
+      throw err;
+    }
+  },
+});
 
 const PORT = Number(process.env.GRIT_PORT ?? process.env.PORT ?? 8080);
 const SEED = Number(process.env.GRIT_SEED ?? 12345) | 0;
@@ -23,11 +40,25 @@ const MAX_PLAYERS = Number(process.env.GRIT_MAX_PLAYERS ?? 128);
 const SPAWN_SPREAD = Number(process.env.GRIT_SPAWN_SPREAD ?? 0);
 const STATS_MS = Number(process.env.GRIT_STATS_MS ?? 5000);
 
+// World definition: the world lane's generateWorld() is pure and DOM-free,
+// so the server derives the same finite island world as every client. The
+// import is optional so this server still runs on a branch without it.
+let worldDefFor = null;
+try {
+  const wg = await import('../src/world/worldgen.ts');
+  worldDefFor = (seed) => wg.generateWorld(seed);
+} catch {
+  console.log('[grit] worldgen not present: endless test world');
+}
+const worldDef = worldDefFor ? worldDefFor(SEED) : null;
+
 const game = new GameServer({
   seed: SEED,
   adminToken: ADMIN_TOKEN,
   maxPlayers: MAX_PLAYERS,
   spawnSpread: SPAWN_SPREAD,
+  worldDef,
+  worldDefFor,
 });
 
 const httpServer = http.createServer((req, res) => {

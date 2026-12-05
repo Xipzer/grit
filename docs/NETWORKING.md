@@ -143,6 +143,25 @@ Budget is 50 ms per tick; measured p95 stays under 10 ms even in the worst
 case. The stacked case is the bandwidth ceiling (everyone sees everyone);
 spreading players out drops it by ~60×.
 
+## World definition boundary
+
+The world lane's `generateWorld(seed)` (`src/world/worldgen.ts`) is pure and
+DOM-free, so the server runs it **once at init** and treats the resulting
+`WorldDef` as authoritative state:
+
+- `SimWorld` stores the `WorldDef` (structurally: `extent`, `spawn`).
+- Spawn comes from `WorldDef.spawn`; the height is resolved from the same
+  terrain function the client uses.
+- World bounds are `±WorldDef.extent`. Movement is clamped inside them and
+  building placement outside is rejected.
+- A wipe regenerates the `WorldDef` for the new seed (`worldDefFor`).
+- Clients derive the same `WorldDef` from the seed, so nothing about the
+  island layout is sent over the wire.
+
+`server/server.mjs` imports `worldgen.ts` when present (with a small Node
+resolve hook for the world lane's extensionless imports) and falls back to
+an endless test world when the module is absent.
+
 ## Security & limits
 
 - The server owns positions, health, inventory, structures and clans;

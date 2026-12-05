@@ -154,6 +154,31 @@ function near(a, b, eps = 1e-6) {
     check('out-of-order snapshot ignored', interp.latest().tick === 20);
   }
 
+  console.log('world definition boundary');
+  {
+    const def = { extent: 600, spawn: { x: 100, z: -50 } };
+    const w = new SimWorld(12345, def);
+    const sp = w.spawn();
+    check('spawn comes from WorldDef', near(sp.x, 100) && near(sp.z, -50) && Number.isFinite(sp.y));
+    check('bounds come from extent', w.bounds && w.bounds.minX === -600 && w.bounds.maxX === 600);
+    check('outside extent is rejected', !w.contains(700, 0) && w.contains(0, 0));
+    const st = M.createMoveState(595, w.heightAt(595, 0), 0);
+    for (let i = 0; i < 120; i++) {
+      M.stepMovement(st, { yaw: -Math.PI / 2, forward: 1, strafe: 0, jump: false, sprint: false }, w, 1 / 20, 100);
+    }
+    check('movement clamps at the world edge', st.x <= 600 + 1e-6, String(st.x));
+
+    const sim = new Simulation(12345, { spawnSpread: 0, worldDef: def });
+    const p = sim.addPlayer('islander');
+    check('player spawns at WorldDef.spawn', Math.hypot(p.ms.x - 100, p.ms.z + 50) < 1e-6);
+    p.inventory.wall = 1;
+    sim.applyAction(p.id, { actionId: 1, type: 'place', payload: { type: 'wall', x: 1000, z: 0 } });
+    check('building outside the world is rejected', sim.world.placedCount() === 0);
+    const sim2 = new Simulation(12345, { worldDef: def, worldDefFor: () => ({ extent: 700, spawn: { x: 1, z: 2 } }) });
+    sim2.wipe(999);
+    check('wipe regenerates the WorldDef', sim2.world.seed === 999 && sim2.world.worldDef.extent === 700);
+  }
+
   console.log('simulation');
   {
     const sim = new Simulation(12345, { spawnSpread: 0 });

@@ -12,6 +12,7 @@ import {
   encodeWelcome, encodePong, encodeSnapshot, encodeEvent,
 } from '../protocol.ts';
 import { Simulation } from '../sim/Simulation.ts';
+import type { SimWorldDef } from '../sim/SimWorld.ts';
 import type { SimEvent } from '../sim/Simulation.ts';
 import type { SimPlayer } from '../sim/SimPlayer.ts';
 import type { InputCmd } from '../protocol.ts';
@@ -38,6 +39,10 @@ export interface GameServerOptions {
   maxPlayers?: number;
   spawnSpread?: number;
   dropInventoryOnDeath?: boolean;
+  /** Authoritative WorldDef generated once at server init. */
+  worldDef?: SimWorldDef | null;
+  /** Regenerate the WorldDef for a wipe seed. */
+  worldDefFor?: (seed: number) => SimWorldDef | null;
 }
 
 export interface TickStats {
@@ -71,6 +76,8 @@ export class GameServer {
     this.sim = new Simulation(options.seed, {
       spawnSpread: options.spawnSpread,
       dropInventoryOnDeath: options.dropInventoryOnDeath,
+      worldDef: options.worldDef,
+      worldDefFor: options.worldDefFor,
     });
     this.sim.maxPlayers = options.maxPlayers ?? 128;
   }
@@ -285,6 +292,8 @@ export class GameServer {
       uptimeMs: Date.now() - this.startTime,
       seed: this.sim.seed,
       placed: this.sim.world.placedCount(),
+      extent: this.sim.world.worldDef?.extent ?? null,
+      spawn: this.sim.world.worldDef?.spawn ?? null,
     };
   }
 }

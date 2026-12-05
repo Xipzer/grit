@@ -10,6 +10,7 @@ import {
 } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
 import { SimWorld, PLACED_TYPE_LIST, placedTypeIndex } from './SimWorld.ts';
+import type { SimWorldDef } from './SimWorld.ts';
 import {
   createSimPlayer, applyInputStep, playerFlags,
   addItem, removeItem,
@@ -30,6 +31,10 @@ export interface SimEvent {
 export interface SimulationOptions {
   spawnSpread?: number;
   dropInventoryOnDeath?: boolean;
+  /** Authoritative finite-world definition (from the world lane's WorldDef). */
+  worldDef?: SimWorldDef | null;
+  /** Regenerate the WorldDef on wipe (e.g. generateWorld(seed)). */
+  worldDefFor?: (seed: number) => SimWorldDef | null;
 }
 
 /** Max simulated input time the server accepts per player per tick (ms). */
@@ -55,7 +60,7 @@ export class Simulation {
   private nearPlaced = new Set<number>();
 
   constructor(seed: number, opts: SimulationOptions = {}) {
-    this.world = new SimWorld(seed);
+    this.world = new SimWorld(seed, opts.worldDef ?? null);
     this.opts = opts;
   }
 
@@ -96,9 +101,15 @@ export class Simulation {
     if (spread <= 0) return base;
     // Deterministic ring so a load test spreads 128 bots over the map.
     const angle = id * 2.399963;
-    const radius = spread * Math.sqrt((id % 128) / 128);
-    const x = base.x + Math.cos(angle) * radius;
-    const z = base.z + Math.sin(angle) * radius;
+    const maxRadius = this.world.worldDef ? this.world.worldDef.extent * 0.9 : spread;
+    const radius = Math.min(spread, maxRadius) * Math.sqrt((id % 128) / 128);
+    let x = base.x + Math.cos(angle) * radius;
+    let z = base.z + Math.sin(angle) * radius;
+    const b = this.world.bounds;
+    if (b) {
+      x = clamp(x, b.minX + 1, b.maxX - 1);
+      z = clamp(z, b.minZ + 1, b.maxZ - 1);
+    }
     return { x, y: this.world.heightAt(x, z) + 0.01, z };
   }
 
@@ -298,6 +309,7 @@ export class Simulation {
     if ((p.inventory[type] ?? 0) <= 0) return 'none in inventory';
     const cx = Math.floor(x);
     const cz = Math.floor(z);
+    if (!this.world.contains(cx + 0.5, cz + 0.5)) return 'outside the world';
     if (Math.hypot(cx + 0.5 - p.ms.x, cz + 0.5 - p.ms.z) > 8) return 'too far';
     for (const s of this.world.allPlaced()) {
       if (s.x === cx && s.z === cz) return 'cell occupied';
@@ -409,7 +421,8 @@ export class Simulation {
 
   /** Wipe: new seed, no structures, no clans, everyone back to spawn. */
   wipe(seed: number): void {
-    this.world.wipe(seed);
+    const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
+    this.world.wipe(seed, def);
     this.clans.clear();
     this.invites.clear();
     this.placedGrid.clear();

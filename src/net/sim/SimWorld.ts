@@ -36,10 +36,23 @@ export interface SimPlaced {
   ownerId: number;
 }
 
+/**
+ * Structural subset of the world lane's WorldDef (src/world/worldgen.ts).
+ * Declared locally so this lane compiles before/after that module merges;
+ * a real WorldDef is assignable to it. `extent` is the world half-size.
+ */
+export interface SimWorldDef {
+  extent: number;
+  spawn: { x: number; z: number };
+  oceanFloor?: number;
+}
+
 const MAX_CHUNK_CACHE = 8192;
 
 export class SimWorld implements MoveWorld {
   seed: number;
+  /** Authoritative finite-world definition, or null for an endless test world. */
+  worldDef: SimWorldDef | null = null;
   private chunks = new Map<string, RawObject[]>();
   private depleted = new Set<string>();
   private placed = new Map<number, SimPlaced>();
@@ -47,8 +60,26 @@ export class SimWorld implements MoveWorld {
   private placedArray: SimPlaced[] = [];
   private placedDirty = true;
 
-  constructor(seed: number) {
+  constructor(seed: number, worldDef: SimWorldDef | null = null) {
     this.seed = seed;
+    this.setWorldDef(worldDef);
+  }
+
+  /** Install the authoritative WorldDef (server init / wipe). */
+  setWorldDef(def: SimWorldDef | null): void {
+    this.worldDef = def;
+  }
+
+  /** Finite-world bounds from WorldDef.extent, or undefined when endless. */
+  get bounds(): { minX: number; maxX: number; minZ: number; maxZ: number } | undefined {
+    if (!this.worldDef) return undefined;
+    const e = this.worldDef.extent;
+    return { minX: -e, maxX: e, minZ: -e, maxZ: e };
+  }
+
+  contains(x: number, z: number): boolean {
+    if (!this.worldDef) return true;
+    return Math.abs(x) <= this.worldDef.extent && Math.abs(z) <= this.worldDef.extent;
   }
 
   // ---------------------------------------------------------------- terrain
@@ -58,6 +89,10 @@ export class SimWorld implements MoveWorld {
   }
 
   spawn(): { x: number; y: number; z: number } {
+    if (this.worldDef) {
+      const { x, z } = this.worldDef.spawn;
+      return { x, y: this.heightAt(x, z) + 0.01, z };
+    }
     return findSpawn(this.seed);
   }
 
@@ -168,8 +203,9 @@ export class SimWorld implements MoveWorld {
   }
 
   /** Wipe: new seed, no placed structures, no harvested resources. */
-  wipe(seed: number): void {
+  wipe(seed: number, def: SimWorldDef | null = null): void {
     this.seed = seed;
+    this.setWorldDef(def);
     this.chunks.clear();
     this.depleted.clear();
     this.placed.clear();
