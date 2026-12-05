@@ -134,8 +134,9 @@ export class Creature {
     }
     this.playStateClip('idle');
     this.mixer.addEventListener('finished', () => {
-      // One-shot attack clips (bat/dragon): settle back to the idle frame.
-      if (this.state === 'attack' && this.species.attackOnce) this.playStateClip('idle');
+      // One-shot attack clips (bat/dragon) clamp on their last frame while
+      // the pull-away plays out; the held idle pose is only for real idling.
+      if (this.state === 'idle' && this.species.attackOnce) this.playStateClip('idle');
     });
   }
 
@@ -230,6 +231,15 @@ export class Creature {
     }
 
     if (name === this.current) {
+      // Same clip for the new state (common for attackOnce species whose
+      // attack/fly/idle share one animation): re-arm the loop mode instead of
+      // staying clamped on the finished one-shot.
+      const once = (this.species.attackOnce && state === 'attack') || state === 'dead';
+      a.paused = false;
+      a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+      a.clampWhenFinished = once;
+      if (once && a.time >= a.getClip().duration) a.reset();
+      a.play();
       a.setEffectiveTimeScale(this.timeScaleFor(state));
       return;
     }
