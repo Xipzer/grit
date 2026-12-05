@@ -57,6 +57,8 @@ export interface MoveState {
   onGround: boolean;
   flying: boolean;
   inWater: boolean;
+  /** True while actually sprinting this frame (ground movement only). */
+  sprinting: boolean;
 }
 
 /** One tick of intent. `forward`/`strafe` are -1..1 (already normalised
@@ -72,7 +74,7 @@ export interface MoveInput {
 }
 
 export function createMoveState(x: number, y: number, z: number): MoveState {
-  return { x, y, z, vx: 0, vy: 0, vz: 0, onGround: false, flying: false, inWater: false };
+  return { x, y, z, vx: 0, vy: 0, vz: 0, onGround: false, flying: false, inWater: false, sprinting: false };
 }
 
 /**
@@ -105,12 +107,14 @@ export function stepMovement(
   s.inWater = !s.flying && s.y < WATER_LEVEL + 0.4;
 
   if (s.flying) {
+    s.sprinting = false;
     const speed = sprint ? FLY_SPRINT : FLY_SPEED;
     s.vx = mx * speed;
     s.vz = mz * speed;
     const up = (input.jump ? 1 : 0) - (sprint ? 1 : 0);
     s.vy = up * speed * 0.8;
   } else if (s.inWater) {
+    s.sprinting = false;
     const speed = (sprint && stamina > 0 ? SPRINT_SPEED : WALK_SPEED) * 0.55;
     s.vx = mx * speed;
     s.vz = mz * speed;
@@ -120,6 +124,7 @@ export function stepMovement(
   } else {
     // ADS / firing cancels the sprint (Game sets noSprint from the weapon).
     const canSprint = sprint && stamina > 0 && moving && !input.noSprint;
+    s.sprinting = canSprint;
     const speed = canSprint ? SPRINT_SPEED : WALK_SPEED;
     s.vx = mx * speed;
     s.vz = mz * speed;

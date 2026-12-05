@@ -221,6 +221,7 @@ export class NetClient {
       onGround: (s.flags & ENTITY_FLAG.ON_GROUND) !== 0,
       flying: (s.flags & ENTITY_FLAG.FLYING) !== 0,
       inWater: (s.flags & ENTITY_FLAG.IN_WATER) !== 0,
+      sprinting: (s.flags & ENTITY_FLAG.SPRINTING) !== 0,
     };
     p.reconcile(auth, snap.ackedSeq);
     p.stamina = s.stamina;

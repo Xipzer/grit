@@ -29,7 +29,7 @@ export class Predictor {
     this.state = {
       x: spawn.x, y: spawn.y, z: spawn.z,
       vx: 0, vy: 0, vz: 0,
-      onGround: false, flying: false, inWater: false,
+      onGround: false, flying: false, inWater: false, sprinting: false,
     };
     this.world = world;
     this.stamina = stamina;

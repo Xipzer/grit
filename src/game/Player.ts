@@ -29,7 +29,7 @@ export class Player {
 
   private ms: MoveState = {
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
-    onGround: false, flying: false, inWater: false,
+    onGround: false, flying: false, inWater: false, sprinting: false,
   };
 
   constructor(private world: World) {}
@@ -93,5 +93,6 @@ export class Player {
     this.onGround = ms.onGround;
     this.flying = ms.flying;
     this.inWater = ms.inWater;
+    this.sprinting = ms.sprinting;
   }
 }

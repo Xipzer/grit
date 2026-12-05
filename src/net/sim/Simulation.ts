@@ -449,7 +449,7 @@ export class Simulation {
       entities.push({
         id: other.id,
         kind: ENTITY_KIND.PLAYER,
-        flags: playerFlags(other),
+        flags: playerFlags(other, other.ms.sprinting),
         x: other.ms.x, y: other.ms.y, z: other.ms.z,
         yaw: other.yaw, hp: other.health, aux: 0,
       });
@@ -476,7 +476,7 @@ export class Simulation {
         x: p.ms.x, y: p.ms.y, z: p.ms.z,
         vy: p.ms.vy,
         yaw: p.yaw,
-        flags: playerFlags(p) | (p.dead ? ENTITY_FLAG.DEAD : 0),
+        flags: playerFlags(p, p.ms.sprinting) | (p.dead ? ENTITY_FLAG.DEAD : 0),
         health: p.health,
         stamina: p.stamina,
       },
