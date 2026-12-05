@@ -55,6 +55,8 @@ export function buildTreeInstances(
     const gm = catalog[variant];
     if (!gm) continue;
     const im = new THREE.InstancedMesh(gm.geo, gm.mat, idxs.length);
+    im.userData.kind = 'tree';
+    im.userData.model = variant;
     im.castShadow = true;
     im.receiveShadow = true;
     idxs.forEach((ti, i) => {
