@@ -49,7 +49,11 @@ other GRIT harnesses
 | Weapons | `verify-weapons`, `verify-tiers` | magazine drain, semi/auto cadence, pellets, reload timing + reserve, dry click, bow draw, melee swing, projectiles, ADS, every tier gun/melee |
 | Damage model | `damage-test` | distance falloff, headshot multipliers + body-plan regions, sprint-to-fire stagger, sprint spread |
 | Melee contact | `melee-contact-test`, `tool-sway-test` | hits land on the authored contact beat, tool sway/bob |
-| Creatures / fauna | `creature-test` | 21 species load, chunk-scoped spawns, animation, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
+| Creatures / fauna | `creature-test`, `verify-flyers` | 21 species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
+| Flyers | `verify-flyers` | terrain-relative spawn altitude (eagle, bat, dragon), home orbit, stoop lunge + pull-away, attackOnce mixer loop state |
+| Swimmers | `verify-flyers` | fish, piranha and whale body centres stay above the river/lake bed |
+| Farming / livestock | `verify-farming` | crops, pens, milk/wool and the farm items |
+| Base upkeep / power | `verify-upkeep` | decay/repair, generator/battery wiring, powered structures |
 | Audio | `verify-audio` | all buffers decode, 9 loops start, day/night/wind/water/fire beds, harvest SFX energy, every one-shot API |
 | HUD | `verify-hud` | dev readout, compass tape math, HP/bars/temperature colour, hotbar, ammo/reload, target + harvest ring, pickup, toast cap, research indicator, scoped crosshair |
 | Menus / sandbox | `verify-menu-sandbox` | start menu layout, pause/resume flow, Q menu over the pause screen, sandbox kit/display/building cluster/frozen stats, survival regression |

@@ -215,14 +215,16 @@ const findCreature = (opts) => {
     const p = g.creatures.protos.get('bat');
     if (!p) return { ok: false, detail: 'bat proto not loaded' };
     let n = 0, opaque = 0;
+    const mats = [];
     p.group.traverse((o) => {
       if (o.isMesh) {
         n++;
         const m = o.material;
+        mats.push({ name: m.name, opacity: m.opacity, transparent: m.transparent, alphaTest: m.alphaTest, colorA: m.color ? m.color.a : null });
         if (!m.transparent && m.opacity >= 0.9) opaque++;
       }
     });
-    return { ok: n > 0 && opaque === n, meshes: n, opaque };
+    return { ok: n > 0 && opaque === n, meshes: n, opaque, mats: opaque === n ? undefined : mats };
   `);
 
   // -------------------------------------------------------------- spawn
