@@ -239,10 +239,12 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
 /** Fallback swing for melee items with no entry (rock, food...). */
 export const DEFAULT_SWING = CHOP();
 
-/** Bow: left-hand rest / drawn poses of the grip (camera space), Euler XYZ. */
+/** Bow: left-hand rest / drawn poses of the grip (camera space), Euler XYZ.
+ *  Roll (z) is negative: the top limb cants toward the right (draw) hand,
+ *  per a right-handed archer (aaa-viewmodel-reference 3.6). */
 export const BOW = {
-  rest: { pos: [-0.1, -0.2, -0.5] as V3, rot: [0.12, 0.2, 0.5] as V3 },
-  drawn: { pos: [-0.035, -0.03, -0.62] as V3, rot: [0.0, 0.06, 0.28] as V3 },
+  rest: { pos: [-0.1, -0.2, -0.5] as V3, rot: [0.12, 0.2, -0.5] as V3 },
+  drawn: { pos: [-0.035, -0.03, -0.62] as V3, rot: [0.0, 0.06, -0.28] as V3 },
   /** Draw distance (m) the nock travels back toward the anchor. */
   draw: 0.36,
 };
