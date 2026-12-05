@@ -180,6 +180,25 @@ const TOOL_GRIP: Record<string, number> = {
   battleaxe: 0.12,
 };
 
+/** Per-item tool-space +y offset (m) that seats the procedural fist on the
+ *  handle. The fist renders offset from the hand origin (its quaternion swings
+ *  the palm/fingers mass off the grip axis), so a small offset recentres it.
+ *  Tuned per item against the held-shots audit; the bow needs none. */
+const TOOL_HAND_OFFSET: Record<string, number> = {
+  stone_hatchet: 0.12,
+  metal_hatchet: 0.12,
+  stone_pickaxe: 0.12,
+  metal_pickaxe: 0.12,
+  machete: 0.12,
+  spear: 0.12,
+  rock: 0.12,
+  knife: 0.12,
+  fireaxe: 0.12,
+  katana: 0.12,
+  sledge: 0.12,
+  battleaxe: 0.12,
+};
+
 /** Per-item held pose (applied on top of the wrist placement). One entry per
  *  item so the audit fixes are data, not scattered code: position offset in
  *  camera space (m), Euler rotation (rad) replacing the old flat tilt, and an
@@ -703,8 +722,8 @@ export class Character {
       // procedural arms so they read as clothing, not a rock. Clone so the
       // cached source material (shared with the hidden placeholder meshes)
       // is left untouched.
-      const m = sm.material.clone();
-      if (m.color) m.color.set(0x33372e);
+      const m = (sm.material as THREE.MeshStandardMaterial).clone();
+      m.color.set(0x33372e);
       m.roughness = 0.9;
       m.metalness = 0;
       sm.material = m;
@@ -751,7 +770,23 @@ export class Character {
           : RELAXED_L.clone();
       }
     } else if (this.held) {
-      wristR = WRIST_TOOL.clone();
+      // The fist sits at the tool's grip point (offset from the tool origin by
+      // the pose + hand offset), so the forearm must end there, not at the
+      // fixed WRIST_TOOL point — otherwise the sleeve stops short of the fist.
+      const id = this.heldId!;
+      const gripZ = TOOL_GRIP[id] ?? 0.12;
+      const pose = TOOL_POSE[id] ?? DEFAULT_TOOL_POSE;
+      const left = id === 'bow';
+      const base = (left ? WRIST_TOOL_L : WRIST_TOOL).clone();
+      base.z += gripZ;
+      if (pose.pos) base.add(new THREE.Vector3(...pose.pos));
+      const q = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
+      );
+      const fistLocal = new THREE.Vector3(0, TOOL_HAND_OFFSET[id] ?? 0, -gripZ);
+      const fistPos = base.add(fistLocal.applyQuaternion(q));
+      if (left) wristL = fistPos;
+      else wristR = fistPos;
     }
 
     // Elbows: midpoint pushed down/back (elbows point down, off-screen).
@@ -811,6 +846,48 @@ export class Character {
     cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
     g.add(cyl);
     return shadowed(g);
+  }
+
+  /**
+   * Orient a tool's hand so it wraps the handle with the back of the hand
+   * facing the camera (the first-person look), instead of an imaginary
+   * vertical grip. The 'vertical' hand wraps a grip along its local +y, but a
+   * tool's handle runs along the tool's -z, so with no rotation the hand
+   * renders as a fist floating beside the handle. Computed in camera-local
+   * space (the viewmodel is static relative to the camera at rest, and the
+   * arm/group rotations are identity there), so no world matrices are needed.
+   * `handleLocal` is the handle direction in the tool's local space.
+   */
+  private orientToolHand(
+    hand: THREE.Group,
+    pose: HeldPose,
+    gripZ: number,
+    wrist: THREE.Vector3,
+    handleLocal: THREE.Vector3,
+  ): void {
+    const qTool = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(pose.rot[0], pose.rot[1], pose.rot[2]),
+    );
+    // Tool + hand positions in camera-local space.
+    const pTool = wrist.clone();
+    pTool.z += gripZ;
+    if (pose.pos) pTool.add(new THREE.Vector3(...pose.pos));
+    const pHand = pTool
+      .clone()
+      .add(new THREE.Vector3(0, 0, -gripZ).applyQuaternion(qTool));
+    const handleDir = handleLocal.clone().applyQuaternion(qTool).normalize();
+    const toHand = pHand.normalize(); // camera -> hand
+    // Palm faces away from the camera, in the plane perpendicular to the
+    // handle, so the back of the hand reads toward the viewer.
+    const palmDir = toHand
+      .clone()
+      .addScaledVector(handleDir, -toHand.dot(handleDir))
+      .normalize();
+    const handX = new THREE.Vector3().crossVectors(handleDir, palmDir).normalize();
+    const qHandCam = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(handX, handleDir, palmDir),
+    );
+    hand.quaternion.copy(qTool.clone().invert().multiply(qHandCam));
   }
 
   /** Show the held item (or hide it). */
@@ -912,10 +989,25 @@ export class Character {
           m.rotation.set(pose.rot[0], pose.rot[1], pose.rot[2]);
           if (pose.scale) m.scale.setScalar(pose.scale);
           // Hand is a child of the tool so it is removed with it; its local
-          // offset (-gripZ) lands it back on the wrist.
+          // offset (-gripZ) lands it back on the wrist. Orient it to wrap the
+          // handle (back of hand toward the camera); the bow's grip already
+          // runs along the hand's local y, so it needs no rotation.
           const hand = buildHand(left ? -1 : 1, 'vertical');
           hand.position.set(0, 0, -gripZ);
+          // The fist geometry renders offset from the hand origin (the hand
+          // quaternion swings the palm/fingers mass away from the grip axis),
+          // so each tool gets a small tool-space offset that seats the fist on
+          // the handle. Tuned per item against the held-shots audit.
+          const ho = TOOL_HAND_OFFSET[id];
+          if (ho) hand.position.y += ho;
           m.add(hand);
+          if (id !== 'bow') {
+            this.orientToolHand(
+              hand, pose, gripZ,
+              left ? WRIST_TOOL_L : WRIST_TOOL,
+              new THREE.Vector3(0, 0, -1),
+            );
+          }
           (left ? this.leftArm : this.rightArm).add(m);
         }
       }
