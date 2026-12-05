@@ -18,7 +18,7 @@ import { wetness } from './hydro';
  */
 
 /** Half-size of the world (playable + ocean), metres. */
-export const WORLD_EXTENT = 8000;
+export const WORLD_EXTENT = 9500;
 /** Nominal land radius of the parent island (~4.6 km across). */
 export const MAIN_ISLAND_RADIUS = 2300;
 /** Width of the coastline blend from land to ocean floor. */
@@ -274,7 +274,8 @@ export function generateWorld(seed: number): WorldDef {
   for (let i = 0; i < count; i++) {
     const a = baseAngle + (i / count) * Math.PI * 2 + (hash2(i, 17, s) - 0.5) * 0.6;
     const br = 350 + hash2(i, 29, s) * 300; // socket radius
-    const fr = 800 + hash2(i, 37, s) * 1000; // fragment radius: 800-1800 (variable)
+    // Fragment radius: 1000-2250 (variable, order preserved by the hash).
+    const fr = (800 + hash2(i, 37, s) * 1000) * 1.25;
     const bc = 1900 + hash2(i, 31, s) * 200; // socket breaches the coast (a bay)
     const bx = Math.cos(a) * bc;
     const bz = Math.sin(a) * bc;

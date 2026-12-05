@@ -12,7 +12,7 @@ Source of truth: `src/world/worldgen.ts`.
 ```ts
 interface WorldDef {
   seed: number;
-  extent: number;                 // half-size, metres (8000)
+  extent: number;                 // half-size, metres (9500)
   islands: IslandDef[];           // main + 2-4 broken-off fragments
   monuments: MonumentDef[];       // one per fragment + a main starter pad
   spawn: { x: number; z: number }; // preferred spawn (height from terrain)
@@ -29,17 +29,17 @@ the DOM, so the multiplayer lane can run it on a server.
 The world is not a primary island with unrelated satellites. A single
 large **parent island** is generated first (nominal radius 2300 m, ~4.6 km
 across), then **2-4 bites** are taken out of its coast. Each fragment is a
-much larger disc of the parent land (800-1800 m radius, variable) centred on
+much larger disc of the parent land (1000-2250 m radius, variable) centred on
 its bite, translated just offshore by `socket + fragment + gap`. The main
 island keeps the matching bay and each fragment carries the parent
 coastline and terrain style.
 
 - **Main island**: the parent minus every socket.
-- **2-4 fragments**: 800-1800 m land radius (some almost main-island size,
+- **2-4 fragments**: 1000-2250 m land radius (some almost main-island size,
   some much smaller), sitting just off their bays.
 - Each fragment hosts one monument (`oil_rig`, `space_center` or
   `airdrop_pad`); the main island has a starter airdrop pad at half radius.
-- **World extent**: ±8000 m. Every piece fits inside it. Beyond it is open
+- **World extent**: ±9500 m. Every piece fits inside it. Beyond it is open
   ocean in every direction.
 
 ### Land mask
