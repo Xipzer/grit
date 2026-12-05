@@ -1,0 +1,120 @@
+import { World, Placed, PLACED_HP } from '../world/World';
+import { Inventory } from './Inventory';
+
+/**
+ * Base upkeep & decay (roadmap 1.2, the "Breach and Clear" scaling).
+ *
+ * Every placed structure slowly decays. The rate scales with the size of
+ * the base (number of decaying structures), so a sprawling base is a real
+ * upkeep commitment. Wooden pieces are repaired with wood, metal stations
+ * with metal fragments.
+ *
+ * Powered structures need fuel:
+ *  - generator: burns wood; while fuelled it halves decay within its radius
+ *  - recycler: burns fuel to turn scrap into metal fragments
+ */
+
+/** Structures that decay. Campfires burn out on their own; saplings grow. */
+export const DECAY_TYPES: ReadonlySet<string> = new Set([
+  'foundation', 'wall', 'roof', 'door',
+  'workbench1', 'workbench2', 'workbench3', 'furnace',
+  'generator', 'recycler', 'sleeping_bag',
+]);
+
+/** Metal stations repair with fragments instead of wood. */
+const METAL_TYPES: ReadonlySet<string> = new Set([
+  'workbench1', 'workbench2', 'workbench3', 'furnace', 'generator', 'recycler',
+]);
+
+export const GENERATOR_RADIUS = 18;
+export const GENERATOR_FUEL_MAX = 600; // seconds of fuel
+export const RECYCLER_FUEL_MAX = 300;
+export const RECYCLER_INTERVAL = 5; // seconds per scrap -> fragment
+export const FUEL_PER_WOOD = 60; // seconds added per wood
+
+/** hp per second lost by a lone structure. */
+const DECAY_BASE = 0.006;
+/** Extra decay per additional structure (a bigger base costs more). */
+const DECAY_STEP = 0.08;
+const DECAY_MAX = 6;
+
+/** Decay multiplier from base size: 1 for a hut, capped at 6. */
+export function decayScale(structureCount: number): number {
+  return Math.min(DECAY_MAX, 1 + Math.max(0, structureCount - 1) * DECAY_STEP);
+}
+
+/** hp lost per second by every decaying structure in a base of `n`. */
+export function decayPerSecond(structureCount: number): number {
+  return DECAY_BASE * decayScale(structureCount);
+}
+
+/** hp restored by one repair action (a quarter of the structure's max). */
+export function repairAmount(type: string): number {
+  return (PLACED_HP[type] ?? 0) * 0.25;
+}
+
+/** Materials one repair action costs: wood for timber, fragments for metal. */
+export function repairCost(type: string, missingHp: number): Record<string, number> {
+  const units = Math.max(1, Math.ceil(missingHp / 5));
+  return METAL_TYPES.has(type) ? { metal_fragment: units } : { wood: units * 2 };
+}
+
+export class Upkeep {
+  /** A structure decayed to nothing (already removed from the world). */
+  onDestroyed: (p: Placed) => void = () => {};
+  /** A powered station produced an item. */
+  onProduce: (id: string, n: number, p: Placed) => void = () => {};
+
+  private recycleTimer = new Map<string, number>();
+
+  constructor(
+    private world: World,
+    private inventory: Inventory,
+    private playerPos: () => { x: number; z: number },
+  ) {}
+
+  update(dt: number): void {
+    const list = this.world.placedList();
+    const decaying = list.filter((p) => DECAY_TYPES.has(p.type));
+    const n = decaying.length;
+
+    // Fuelled generators slow decay around them.
+    const gens = list.filter((p) => p.type === 'generator' && (p.extra?.fuel ?? 0) > 0);
+
+    for (const p of decaying) {
+      const max = PLACED_HP[p.type] ?? 0;
+      if (max <= 0) continue;
+      let mult = 1;
+      for (const g of gens) {
+        if (Math.hypot(g.x - p.x, g.z - p.z) <= GENERATOR_RADIUS) { mult = 0.5; break; }
+      }
+      if (this.world.damagePlaced(p, decayPerSecond(n) * mult * dt)) this.onDestroyed(p);
+    }
+
+    for (const p of list) {
+      const extra = p.extra;
+      if (!extra) continue;
+      if (p.type === 'generator' && (extra.fuel ?? 0) > 0) {
+        extra.fuel = Math.max(0, (extra.fuel ?? 0) - dt);
+      }
+      if (p.type === 'recycler' && (extra.fuel ?? 0) >= RECYCLER_INTERVAL) {
+        const pos = this.playerPos();
+        const near = Math.hypot(pos.x - p.x, pos.z - p.z) <= 8;
+        if (!near || !this.inventory.has('scrap', 1)) {
+          this.recycleTimer.set(p.id, 0);
+          continue;
+        }
+        const t = (this.recycleTimer.get(p.id) ?? 0) + dt;
+        if (t >= RECYCLER_INTERVAL) {
+          this.recycleTimer.set(p.id, t - RECYCLER_INTERVAL);
+          if (this.inventory.remove('scrap', 1) === 1) {
+            extra.fuel = Math.max(0, (extra.fuel ?? 0) - RECYCLER_INTERVAL);
+            this.onProduce('metal_fragment', 1, p);
+          }
+        } else {
+          this.recycleTimer.set(p.id, t);
+        }
+      }
+    }
+  }
+}

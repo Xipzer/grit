@@ -40,6 +40,9 @@ export const RECIPES: Recipe[] = [
   { id: 'rifle', level: 2, cost: { wood: 1500, metal_fragment: 1500, cloth: 500 } },
   { id: 'uzi', level: 2, cost: { wood: 1200, metal_fragment: 1200, cloth: 300 } },
   { id: 'workbench3', level: 2, cost: { wood: 2000, metal_fragment: 2000, scrap: 100 } },
+  // ---- base upkeep (roadmap 1.2) ----
+  { id: 'generator', level: 2, cost: { wood: 400, metal_fragment: 200, scrap: 20 } },
+  { id: 'recycler', level: 2, cost: { wood: 300, metal_fragment: 250, scrap: 30 } },
   // ---- tier 3 (workbench 3) ----
   { id: 'katana', level: 3, cost: { wood: 300, metal_fragment: 800 } },
   { id: 'battleaxe', level: 3, cost: { wood: 400, metal_fragment: 600 } },

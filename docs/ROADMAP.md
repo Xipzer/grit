@@ -51,6 +51,11 @@ arrive with 1.5.
 - **Why:** gives raiding a reason (destroy upkeep sources) and makes bases
   feel alive.
 
+**Status (v0.58, done):** all placed structures decay, faster as the base
+grows (capped 6x); right-click repairs with wood or metal fragments;
+generators burn wood to halve nearby decay; recyclers turn scrap into
+fragments while fuelled; `tools/verify-upkeep.cjs`.
+
 ### 1.3 Power grid (the "Power Trip" update)
 - **Generator** (fuel → AC power), **battery** (storage), **wiring**
   (connects nodes), and powered structures: **recycler** (items →

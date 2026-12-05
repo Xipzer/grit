@@ -259,6 +259,8 @@ export const ITEMS: Record<string, ItemDef> = {
   workbench2: I({ id: 'workbench2', name: 'Workbench 2', icon: '🛠️', max: 3, kind: 'building', rarity: 'rare', placeable: 'workbench2', desc: '1000 wood + 1000 metal + 50 scrap. Unlocks tier 2.' }),
   workbench3: I({ id: 'workbench3', name: 'Workbench 3', icon: '🛠️', max: 3, kind: 'building', rarity: 'epic', placeable: 'workbench3', desc: '2000 wood + 2000 metal + 100 scrap. Unlocks tier 3.' }),
   furnace: I({ id: 'furnace', name: 'Furnace', icon: '♨️', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'furnace', desc: '200 stone + 100 wood. Smelts ore.' }),
+  generator: I({ id: 'generator', name: 'Generator', icon: '⚡', max: 3, kind: 'building', rarity: 'rare', placeable: 'generator', desc: 'Workbench 2. Burns wood to halve base decay nearby. Right-click with wood to refuel.' }),
+  recycler: I({ id: 'recycler', name: 'Recycler', icon: '♻️', max: 3, kind: 'building', rarity: 'rare', placeable: 'recycler', desc: 'Workbench 2. Turns scrap into metal fragments while fuelled. Right-click with wood to refuel.' }),
   foundation: I({ id: 'foundation', name: 'Wood Foundation', icon: '🟫', max: 50, kind: 'building', rarity: 'common', placeable: 'foundation', desc: '100 wood. Base building.' }),
   wall: I({ id: 'wall', name: 'Wood Wall', icon: '🧱', max: 50, kind: 'building', rarity: 'common', placeable: 'wall', desc: '100 wood. Base building.' }),
   roof: I({ id: 'roof', name: 'Wood Roof', icon: '📐', max: 50, kind: 'building', rarity: 'common', placeable: 'roof', desc: '100 wood. Base building.' }),

@@ -52,7 +52,20 @@ export interface Placed {
   x: number; // grid cell (integers)
   y: number; // terrain height at the cell
   z: number;
-  extra?: { lit?: number; grow?: number; hp?: number };
+  extra?: {
+    lit?: number;
+    grow?: number;
+    hp?: number;
+    /** Fuel seconds left (generator/recycler). */
+    fuel?: number;
+    /** Crop plot: planted crop and harvest count. */
+    seed?: string;
+    harvests?: number;
+    /** Livestock pen: animals, feed seconds and stored produce. */
+    animals?: number;
+    fed?: number;
+    produce?: number;
+  };
 }
 
 /** Live creature reference, written by the CreatureManager each frame. */
@@ -109,8 +122,10 @@ const OBJ_HP: Record<ObjType, number> = {
 
 /** Max HP of destructible placed structures (types without an entry are
  *  indestructible for now). */
-const PLACED_HP: Record<string, number> = {
+export const PLACED_HP: Record<string, number> = {
   foundation: 15, wall: 15, roof: 15, door: 10,
+  campfire: 10, workbench1: 30, workbench2: 40, workbench3: 50,
+  furnace: 30, generator: 40, recycler: 30, sleeping_bag: 5,
 };
 
 export const OBJ_RADIUS: Record<ObjType, number> = {
@@ -790,6 +805,29 @@ export class World {
         box(0.9, 1.0, 0.9, rock, 0.5);
         box(0.5, 0.3, 0.05, new THREE.MeshStandardMaterial({ color: 0x1a1a1a }), 0.35);
         break;
+      case 'generator': {
+        box(0.8, 0.55, 0.6, planks, 0.275);
+        const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.5, 10), this.placedMat('rock'));
+        coil.rotation.z = Math.PI / 2;
+        coil.position.set(0, 0.7, 0);
+        g.add(coil);
+        const lamp = new THREE.Mesh(
+          new THREE.SphereGeometry(0.07, 8, 8),
+          new THREE.MeshBasicMaterial({ color: (p.extra?.fuel ?? 0) > 0 ? 0x40ff60 : 0x552222 }),
+        );
+        lamp.position.set(0.3, 0.62, 0.28);
+        lamp.name = 'lamp';
+        g.add(lamp);
+        break;
+      }
+      case 'recycler': {
+        box(0.9, 0.9, 0.9, rock, 0.45);
+        box(0.45, 0.25, 0.05, new THREE.MeshStandardMaterial({ color: 0x101010 }), 0.6);
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.55, 10), this.placedMat('planks'));
+        drum.position.set(-0.25, 0.55, -0.1);
+        g.add(drum);
+        break;
+      }
       case 'sapling': {
         const trunk = new THREE.Mesh(
           new THREE.CylinderGeometry(0.03, 0.05, 0.5, 5),
@@ -1067,7 +1105,10 @@ export class World {
       case 'workbench2':
       case 'workbench3':
       case 'furnace':
+      case 'recycler':
         return 1.0;
+      case 'generator':
+        return 0.8;
       case 'sapling':
         return 0.7;
       default:

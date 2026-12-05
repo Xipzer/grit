@@ -8,6 +8,7 @@ import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
 import { monumentInCell, monumentSiteAt, monumentTier, MONUMENT_CELL } from './world/terrain';
 import { monumentLayout } from './world/monuments';
+import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -72,6 +73,10 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__monuments = {
     cell: MONUMENT_CELL, inCell: monumentInCell, at: monumentSiteAt, tier: monumentTier,
     layout: monumentLayout, lootTable: monumentLootTable,
+  };
+  // Base upkeep (roadmap 1.2) for headless verification.
+  (window as unknown as Record<string, unknown>).__upkeep = {
+    decayScale, decayPerSecond, repairCost, repairAmount,
   };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
