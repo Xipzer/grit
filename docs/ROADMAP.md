@@ -122,6 +122,10 @@ feed crafting and blueprint research (1.1).
 - **Why:** biome diversity + a predator threat is a signature Rust/ARK
   feature and tests the instancing/vegetation pipeline at higher density.
 
+**Status (v0.60, done):** humidity-masked jungle biome with denser
+trees/undergrowth/ferns, canopy shade and closed-in fog, jungle fauna
+entries, and the boomerang + silent blowpipe (darts); `tools/verify-jungle.cjs`.
+
 ---
 
 ## Phase 2 — Multiplayer (128 players, one server)

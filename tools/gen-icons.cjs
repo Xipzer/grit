@@ -5,14 +5,15 @@
 // (see src/game/icons.ts) and bakes PNGs to public/assets/icons/<id>.png.
 // The HUD/menus reference those static files with an emoji fallback.
 //
-// Usage: node tools/gen-icons.cjs
-// Requires: npm run build && npm run preview (port 4173) running.
+// Usage: node tools/gen-icons.cjs [id ...]
+// Requires: npm run build && npm run preview (see GRIT_URL).
 
 const fs = require('fs');
 const path = require('path');
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
 const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
+const ONLY = process.argv.slice(2);
 const OUT = path.join(__dirname, '..', 'public', 'assets', 'icons');
 const SIZE = 512;
 
@@ -32,10 +33,11 @@ const SIZE = 512;
   await page.waitForFunction('!!window.__game && !!window.__renderIcon', { polling: 100, timeout: 120000 });
 
   const ids = await page.evaluate(() => window.__iconList);
-  console.log(`rendering ${ids.length} icons at ${SIZE}px...`);
+  const wanted = ONLY.length ? ids.filter((id) => ONLY.includes(id)) : ids;
+  console.log(`rendering ${wanted.length} icons at ${SIZE}px...`);
 
   const missing = [];
-  for (const id of ids) {
+  for (const id of wanted) {
     const dataUrl = await page.evaluate((id, size) => window.__renderIcon(id, size), id, SIZE);
     if (!dataUrl) {
       missing.push(id);

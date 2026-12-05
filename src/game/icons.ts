@@ -137,7 +137,7 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
     case 'sniper': case 'shotgun':
     case 'ak47': case 'suomi': case 'luger': case 'uzi': case 'm16':
     case 'knife': case 'fireaxe': case 'katana': case 'sledge': case 'battleaxe':
-    case 'torch': case 'wire':
+    case 'boomerang': case 'blowpipe': case 'torch': case 'wire':
       return buildItemMesh(id);
   }
 
@@ -244,6 +244,20 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
         b.rotation.y = (i - (shells - 1) / 2) * 0.18;
         g.add(b);
       }
+      break;
+    }
+    case 'dart': {
+      // Slim dart: wooden shaft, iron tip and a cloth fletch, tip along -z.
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.36, 6), M.wood);
+      shaft.rotation.x = Math.PI / 2;
+      g.add(shaft);
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.1, 6), M.iron);
+      tip.rotation.x = -Math.PI / 2;
+      tip.position.z = -0.23;
+      g.add(tip);
+      const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.008, 0.08), M.cloth);
+      fletch.position.z = 0.15;
+      g.add(fletch);
       break;
     }
     case 'arrow': {

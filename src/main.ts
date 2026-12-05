@@ -102,6 +102,8 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__farm = {
     crops: CROPS, pens: PENS, cropGrowth, penCap: PEN_CAP, maxFeed: MAX_FEED,
   };
+  // Jungle biome (roadmap 1.7) for headless verification.
+  (window as unknown as Record<string, unknown>).__terrain = { biomeAt };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
   const grid = overlay.querySelector('.controls-grid');

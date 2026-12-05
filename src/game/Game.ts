@@ -42,6 +42,8 @@ const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
 // briefly brightens it.
 const GREY_HOR = new THREE.Color(0.42, 0.45, 0.50);
 const FLASH_HOR = new THREE.Color(0.72, 0.78, 0.95);
+// Jungle canopy shade: greenish horizon + dimmer light (roadmap 1.7).
+const JUNGLE_HOR = new THREE.Color(0.10, 0.20, 0.12);
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -525,10 +527,14 @@ export class Game {
       const id = this.weapon.ammoId();
       if (id) this.inventory.remove(id, n);
     };
-    this.weapon.muzzleWorld = (out) =>
-      this.weapon.id === 'bow'
-        ? this.character.bowNockWorld(out, this.weapon.drawT)
-        : this.character.muzzleWorld(out);
+    this.weapon.muzzleWorld = (out) => {
+      if (this.weapon.id === 'bow') return this.character.bowNockWorld(out, this.weapon.drawT);
+      if (this.weapon.id === 'blowpipe') {
+        this.player.eyePosition(out);
+        return true;
+      }
+      return this.character.muzzleWorld(out);
+    };
     this.weapon.viewDir = (out) => {
       this.input.viewDirection(out);
       return out;
@@ -539,8 +545,11 @@ export class Game {
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
       if (this.weapon.kind === 'gun') this.character.playMuzzleFlash();
-      // Gunshots are loud: creatures within 40 m hear it.
-      this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+      // Gunshots are loud: creatures within 40 m hear it. The blowpipe is
+      // silent (roadmap 1.7), so it never spooks the jungle.
+      if (this.weapon.id !== 'blowpipe') {
+        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+      }
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
     this.weapon.onKick = (pitch, yaw) => {
@@ -824,6 +833,8 @@ export class Game {
     const kit: [string, number][] = [
       // hotbar 0-5: weapons, first-person inspectable
       ['pistol', 1], ['rifle', 1], ['sniper', 1], ['shotgun', 1], ['spear', 1], ['bow', 1],
+      // jungle tools (roadmap 1.7)
+      ['boomerang', 1], ['blowpipe', 1], ['dart', 100],
       // tier weapons + melee
       ['ak47', 1], ['suomi', 1], ['luger', 1],
       ['knife', 1], ['fireaxe', 1], ['katana', 1], ['sledge', 1], ['battleaxe', 1],
@@ -981,7 +992,7 @@ export class Game {
           this.stepAcc = 0;
           const biome = biomeAt(this.player.pos.x, this.player.pos.z, this.seed);
           const surface: 'grass' | 'dirt' | 'stone' =
-            biome === 'forest' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
+            biome === 'forest' || biome === 'jungle' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
           this.audio.footstep(surface, (biome === 'snow' ? 0.45 : 1) * (hSpeed > 7 ? 1.3 : 1));
         }
       } else {
@@ -1115,12 +1126,16 @@ export class Game {
     this.audio.setFire(this.world.nearLitFire(px, pz, 20));
     this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain);
 
+    // Jungle (roadmap 1.7): the canopy dims the light and closes the fog in.
+    const inJungle = biomeAt(px, pz, this.seed) === 'jungle';
+    const shade = inJungle ? 0.6 : 1;
+
     // Cloud cover dims the sun and the sky/ground bounce.
-    this.sun.intensity = 1.7 * day * (1 - wp.darken * 0.7);
+    this.sun.intensity = 1.7 * day * (1 - wp.darken * 0.7) * shade;
     const warmth = 1 - Math.max(0, Math.min(1, sunY * 3));
     this.sun.color.setRGB(1, 1 - 0.45 * warmth, 1 - 0.75 * warmth);
-    this.moon.intensity = 0.4 * night;
-    this.hemi.intensity = (0.16 + 0.5 * day) * (1 - wp.darken * 0.5);
+    this.moon.intensity = 0.4 * night * shade;
+    this.hemi.intensity = (0.16 + 0.5 * day) * (1 - wp.darken * 0.5) * (inJungle ? 0.75 : 1);
     // Lightning flash: the dedicated light, aimed at the player.
     this.lightning.intensity = this.weather.lightning * 2.5;
     this.lightning.position.set(px + 60, 120, pz + 40);
@@ -1146,9 +1161,13 @@ export class Game {
     const hor = this.tmpColor.copy(NIGHT_HOR).lerp(DAY_HOR, fogDay);
     // Weather: cloud cover greys the horizon, a strike brightens it.
     if (wp.darken > 0) hor.lerp(GREY_HOR, wp.darken * 0.7);
+    if (inJungle) hor.lerp(JUNGLE_HOR, 0.2);
     if (this.weather.lightning > 0.01) hor.lerp(FLASH_HOR, this.weather.lightning * 0.5);
     (this.scene.background as THREE.Color).copy(hor);
-    (this.scene.fog as THREE.Fog).color.copy(hor);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.color.copy(hor);
+    fog.near = inJungle ? 40 : 100;
+    fog.far = inJungle ? 170 : RENDER_DIST * CHUNK - 8;
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
 
     // Ocean surface follows the same light: fresnel sky tint, sun glint.

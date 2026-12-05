@@ -283,8 +283,38 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       g.add(box(0.01, 0.04, 0.02, IRON, 0, 0.1, -0.85));
       return g;
     }
-    case 'torch': {
+    case 'boomerang': {
+      // Bent V throwing stick: two flattened arms swept forward.
       const g = new THREE.Group();
+      const arm = (rot: number): THREE.Mesh => {
+        const m = box(0.05, 0.03, 0.3, WOOD, 0, 0, -0.15);
+        m.rotation.y = rot;
+        return m;
+      };
+      g.add(arm(0.35));
+      g.add(arm(-0.35));
+      const grip = box(0.045, 0.06, 0.08, WOOD_DARK, 0, 0, 0);
+      g.add(grip);
+      return g;
+    }
+    case 'blowpipe': {
+      // Long hollow tube with a mouthpiece; dart leaves the far end (-z).
+      const g = new THREE.Group();
+      const tube = cyl(0.018, 0.9, WOOD);
+      tube.rotation.x = Math.PI / 2;
+      tube.position.z = -0.45;
+      g.add(tube);
+      const mouth = cyl(0.028, 0.08, WOOD_DARK);
+      mouth.rotation.x = Math.PI / 2;
+      mouth.position.z = -0.04;
+      g.add(mouth);
+      const band = cyl(0.022, 0.05, WOOD_DARK);
+      band.rotation.x = Math.PI / 2;
+      band.position.z = -0.8;
+      g.add(band);
+      return g;
+    }
+    case 'torch': {      const g = new THREE.Group();
       const stick = cyl(0.02, 0.4, WOOD);
       stick.rotation.x = Math.PI / 2;
       stick.position.z = -0.2;
