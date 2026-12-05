@@ -75,7 +75,7 @@ export const GUN_DEFS: Record<string, GunDef> = {
   },
   suomi: {
     model: 'suomi', cls: 'smg',
-    hip: { pos: [0.13, -0.17, -0.34], rot: [0.02, 0.055, 0.035] },
+    hip: { pos: [0.14, -0.19, -0.4], rot: [0.02, 0.055, 0.035] },
     relief: 0.26, lh: 'grip_l', reload: 'mag', cycle: 'none',
     charge: [-0.03, 0.08, -0.06],
     kick: { back: 0.4, up: 1.9, roll: 1.2, side: 0.07 }, spring: { k: 270, c: 22 },
@@ -241,8 +241,8 @@ export const DEFAULT_SWING = CHOP();
 
 /** Bow: left-hand rest / drawn poses of the grip (camera space), Euler XYZ. */
 export const BOW = {
-  rest: { pos: [-0.12, -0.16, -0.5] as V3, rot: [0.1, 0.55, 0.45] as V3 },
-  drawn: { pos: [-0.06, -0.06, -0.58] as V3, rot: [0.02, 0.4, 0.3] as V3 },
+  rest: { pos: [-0.1, -0.2, -0.5] as V3, rot: [0.12, 0.2, 0.5] as V3 },
+  drawn: { pos: [-0.035, -0.03, -0.62] as V3, rot: [0.0, 0.06, 0.28] as V3 },
   /** Draw distance (m) the nock travels back toward the anchor. */
-  draw: 0.42,
+  draw: 0.36,
 };

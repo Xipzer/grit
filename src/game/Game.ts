@@ -581,6 +581,7 @@ export class Game {
       if (hit.creature) {
         if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
+          this.hud.hitmarker(headshot);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -601,6 +602,7 @@ export class Game {
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
+      this.hud.hitmarker(false);
       if (this.creatures.damage(id, dmg, x, y, z)) {
         this.particles.burst(x, y, z, 'blood');
       }
