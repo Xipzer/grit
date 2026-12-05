@@ -92,6 +92,22 @@ export class CreatureManager {
         .loadAsync(`assets/models/creatures/${s.id}.glb`)
         .then((gltf) => {
           const g = gltf.scene;
+          // Some creature GLBs ship with baseColorFactor alpha 0 (alphaMode
+          // MASK) which the loader turns into an invisible material (the bat).
+          // Creatures are opaque: force any near-zero-alpha material visible.
+          g.traverse((o) => {
+            if (o instanceof THREE.Mesh) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              for (const m of mats) {
+                if (m && (m.opacity as number) < 0.5) {
+                  m.transparent = false;
+                  m.opacity = 1;
+                  if ('alphaTest' in m) (m as THREE.Material).alphaTest = 0;
+                  m.needsUpdate = true;
+                }
+              }
+            }
+          });
           g.updateMatrixWorld(true);
           const bb = new THREE.Box3().setFromObject(g);
           const sz = bb.getSize(new THREE.Vector3());

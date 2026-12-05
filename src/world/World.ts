@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {
   CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
-  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt,
+  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt, Biome,
 } from './terrain';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
@@ -127,7 +127,7 @@ const OBJ_HP: Record<ObjType, number> = {
 export const PLACED_HP: Record<string, number> = {
   foundation: 15, wall: 15, roof: 15, door: 10,
   campfire: 10, workbench1: 30, workbench2: 40, workbench3: 50,
-  furnace: 30, generator: 40, recycler: 30, sleeping_bag: 5,
+  furnace: 30, generator: 40, recycler: 30, battery: 25, sleeping_bag: 5,
 };
 
 export const OBJ_RADIUS: Record<ObjType, number> = {
@@ -220,6 +220,10 @@ export class World {
 
   slopeAt(x: number, z: number): number {
     return terrainSlope(x, z, this.seed);
+  }
+
+  biome(x: number, z: number): Biome {
+    return biomeAt(x, z, this.seed);
   }
 
   normalAt(x: number, z: number, out: { x: number; y: number; z: number }): void {
@@ -828,6 +832,24 @@ export class World {
         const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.55, 10), this.placedMat('planks'));
         drum.position.set(-0.25, 0.55, -0.1);
         g.add(drum);
+        break;
+      }
+      case 'battery': {
+        // Metal cell bank: a housing with four charge cells that glow with
+        // the stored charge (updated by the power tick).
+        box(0.7, 0.5, 0.45, this.placedMat('planks'), 0.25);
+        for (let i = 0; i < 4; i++) {
+          const cell = new THREE.Mesh(
+            new THREE.BoxGeometry(0.11, 0.3, 0.03),
+            new THREE.MeshBasicMaterial({ color: 0x333a20 }),
+          );
+          cell.position.set(-0.24 + i * 0.16, 0.3, 0.24);
+          cell.name = 'cell' + i;
+          g.add(cell);
+        }
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.25, 6), this.placedMat('rock'));
+        post.position.set(0.25, 0.6, -0.1);
+        g.add(post);
         break;
       }
       case 'sapling': {

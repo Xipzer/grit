@@ -58,6 +58,8 @@ export class Creature {
   private moveDir = new THREE.Vector3(0, 0, 1);
   private orbitA: number;
   private orbitR: number;
+  private homeX: number; // flyers circle their spawn point, not the player
+  private homeZ: number;
   private y: number; // feet y (ground) or body y (flyers/water)
   private attackT = 0;
   private hitDealt = false;
@@ -102,10 +104,15 @@ export class Creature {
 
     this.orbitA = (x * 0.37 + z * 0.71) % (Math.PI * 2);
     this.orbitR = 6 + Math.abs((x * 13 + z * 7) % 10);
+    this.homeX = x;
+    this.homeZ = z;
 
     if (species.fly) {
+      // Altitude is RELATIVE to the local terrain: an absolute band put
+      // high-fliers underground wherever the ground rose above it.
       const [lo, hi] = species.altitude ?? [15, 25];
-      this.y = lo + ((x * 31 + z * 17) % 100) / 100 * (hi - lo);
+      const ground = terrainHeight(x, z, seed);
+      this.y = ground + lo + ((x * 31 + z * 17) % 100) / 100 * (hi - lo);
       g.position.set(x, this.y - proto.centerOff, z);
     } else if (species.water) {
       const [lo, hi] = species.altitude ?? [0.4, 0.8];
@@ -333,7 +340,12 @@ export class Creature {
           this.onHit(s.damage, gp.x, gp.y + 1, gp.z);
         }
       }
-      if (this.attackT >= s.attackInterval) {
+      if (s.fly) {
+        // Fliers stay in attack through the pull-away (hard timeout after).
+        if (dist > s.attackRange * 2.5 || this.attackT >= s.attackInterval * 3) {
+          this.setState(dist < s.aggro ? 'pursue' : 'idle');
+        }
+      } else if (this.attackT >= s.attackInterval) {
         this.setState(dist < s.aggro ? 'pursue' : 'idle');
       }
     } else if (this.state === 'flee') {
@@ -371,31 +383,50 @@ export class Creature {
     else if (this.state === 'attack') speed = s.speed * 0.3; // lunge in place
 
     if (s.fly) {
-      // Orbit the player's area at altitude; pursue = dive; flee = climb.
+      // Raptor stoop: idle/wander = lazy circle around the HOME point at
+      // terrain-relative altitude (circling the player made them permanently
+      // inside their own sight radius); pursue = dive at the player; attack =
+      // lunge, then pull away on a personal arc so a pack doesn't stack on
+      // the player; flee = climb.
       const [lo, hi] = s.altitude ?? [15, 25];
+      const ground = terrainHeight(gp.x, gp.z, this.seed);
       if (this.state === 'pursue' || this.state === 'attack') {
-        const d = Math.hypot(player.pos.x - gp.x, player.pos.y - gp.y, player.pos.z - gp.z) || 1;
-        const sp = s.speed * (this.state === 'attack' ? 1.6 : 2);
-        gp.x += ((player.pos.x - gp.x) / d) * sp * dt;
-        gp.y += ((player.pos.y - gp.y) / d) * sp * dt;
-        gp.z += ((player.pos.z - gp.z) / d) * sp * dt;
-        this.group.rotation.y = Math.atan2(player.pos.x - gp.x, player.pos.z - gp.z);
+        let tx = player.pos.x, ty = player.pos.y, tz = player.pos.z;
+        let sp = s.speed * 2;
+        if (this.state === 'attack' && this.hitDealt) {
+          // Pull away: away from the player, offset on a personal lateral
+          // arc, climbing back toward hover altitude.
+          sp = s.speed * 1.2;
+          const d = dist || 1;
+          const ax = (gp.x - player.pos.x) / d, az = (gp.z - player.pos.z) / d;
+          tx = gp.x + ax * 12 + Math.cos(this.orbitA) * 6;
+          tz = gp.z + az * 12 + Math.sin(this.orbitA) * 6;
+          ty = Math.max(ground + hi, gp.y + 4);
+        } else if (this.state === 'attack') {
+          sp = s.speed * 1.6;
+        }
+        const tdx = tx - gp.x, tdy = ty - gp.y, tdz = tz - gp.z;
+        const td = Math.hypot(tdx, tdy, tdz) || 1;
+        gp.x += (tdx / td) * sp * dt;
+        gp.y += (tdy / td) * sp * dt;
+        gp.z += (tdz / td) * sp * dt;
+        this.group.rotation.y = Math.atan2(tdx, tdz);
         return;
       }
       if (this.state === 'flee') {
         this.orbitA += dt * 1.2;
         gp.x = player.pos.x + Math.sin(this.orbitA) * (this.orbitR + 10);
         gp.z = player.pos.z + Math.cos(this.orbitA) * (this.orbitR + 10);
-        gp.y = Math.min(hi + 6, gp.y + s.speed * 0.5 * dt);
+        gp.y = Math.min(ground + hi + 6, gp.y + s.speed * 0.5 * dt);
         this.group.rotation.y = Math.atan2(Math.cos(this.orbitA), -Math.sin(this.orbitA));
         return;
       }
-      // idle/wander: lazy circle.
+      // idle/wander: lazy circle around the home point.
       this.orbitA += dt * (this.state === 'wander' ? 0.5 : 0.25);
       const r = this.state === 'wander' ? this.orbitR : this.orbitR * 0.5;
-      gp.x = player.pos.x + Math.sin(this.orbitA) * r;
-      gp.z = player.pos.z + Math.cos(this.orbitA) * r;
-      gp.y += (lo + (hi - lo) * 0.5 - gp.y) * Math.min(1, dt * 0.4);
+      gp.x = this.homeX + Math.sin(this.orbitA) * r;
+      gp.z = this.homeZ + Math.cos(this.orbitA) * r;
+      gp.y += (ground + lo + (hi - lo) * 0.5 - gp.y) * Math.min(1, dt * 0.4);
       this.group.rotation.y = Math.atan2(Math.cos(this.orbitA), -Math.sin(this.orbitA));
       return;
     }
