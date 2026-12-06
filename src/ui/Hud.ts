@@ -29,6 +29,7 @@ export class Hud {
   private compassTape: HTMLElement;
   private compassHalf = 310;
   private hpVal: HTMLElement;
+  private bleedingEl = document.getElementById('ci-bleeding')!;
   private hpEl: HTMLElement;
   private bars: Record<string, HTMLElement> = {};
   private barVals: Record<string, HTMLElement> = {};
@@ -378,6 +379,7 @@ export class Hud {
 
     // Character info (bottom-right).
     this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));
+    this.bleedingEl.hidden = !stats.bleeding;
     this.hpEl.classList.toggle('low', stats.health < 30);
     const set = (id: string, v: number, max: number): void => {
       const pct = Math.max(0, Math.min(100, (v / max) * 100));

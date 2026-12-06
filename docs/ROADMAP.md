@@ -130,6 +130,9 @@ feeding blueprint research. Covered by `tools/creature-test.cjs`.
 **Status (v0.60, done):** humidity-masked jungle biome with denser
 trees/undergrowth/ferns, canopy shade and closed-in fog, jungle fauna
 entries, and the boomerang + silent blowpipe (darts); `tools/verify-jungle.cjs`.
+v0.63: the jungle is now one Valheim-style zone on the finite island (a
+sector of the main island's lowland ring facing away from the fragment
+bays) instead of scattered patches; see docs/WORLD.md.
 
 ---
 
@@ -206,6 +209,9 @@ full inventory/crafting UI) under server authority.
 ## Phase 3 — Polish & unique direction
 
 - **Armor, pain, bleeding, radiation** (the full Rust survival stat set).
+  Bleeding is playable: a creature hit of 10 HP or more starts a single
+  wound (0.5 HP/s). The HP readout shows **BLEEDING**. Hand-craft a cloth
+  bandage (4 cloth), equip it and press E to stop the loss. Respawn clears it.
 - **Vehicles** (the "Naval Update"): boats, then land vehicles; deep-sea
   areas.
 - **Sound:** ambient biome audio, weapon/impact SFX, wind.

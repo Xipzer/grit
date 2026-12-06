@@ -762,6 +762,7 @@ export class Interact {
       this.vehicles.tryExit();
       return;
     }
+    if (this.useBandage()) return;
     const h = this.hit;
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
@@ -792,6 +793,18 @@ export class Interact {
       return;
     }
     this.eat();
+  }
+
+  /** A selected bandage treats the player rather than the crosshair target. */
+  useBandage(): boolean {
+    if (this.inventory.selectedId() !== 'bandage') return false;
+    if (!this.survival.stats.bleeding) {
+      this.toast('Not bleeding');
+    } else if (this.inventory.remove('bandage', 1) === 1) {
+      this.survival.stopBleeding();
+      this.toast('Bleeding stopped', { item: 'bandage' });
+    }
+    return true;
   }
 
   /** One full loot roll, then the container is gone (parity with melee). */
