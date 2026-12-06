@@ -129,7 +129,7 @@ const def = W.worldFor(g.seed);
   `);
 
   await run('biomes: diverse across the island', `
-    const counts = { grass: 0, forest: 0, desert: 0, snow: 0, rock: 0 };
+    const counts = { grass: 0, forest: 0, desert: 0, snow: 0, rock: 0, jungle: 0 };
     let total = 0;
     for (let x = -2200; x <= 2200; x += 60) {
       for (let z = -2200; z <= 2200; z += 60) {
@@ -165,6 +165,28 @@ const def = W.worldFor(g.seed);
       }
     }
     return { ok: themed.length >= 2 && bad.length === 0 && bayTheme > 0, themed: themed.map((i) => i.theme), bad, bayTheme, baySamples };
+  `);
+
+  await run('coast: wide beaches, not cliffs', `
+    let beach = 0;
+    for (let d = 1500; d <= 3000; d += 5) {
+      const h = g.world.heightAt(d, 0);
+      if (h >= 12 && h <= 14.5) beach += 5;
+    }
+    return { ok: beach > 40, beachWidth: beach };
+  `);
+
+  await run('connectivity: sandbars reach every fragment', `
+    let bad = 0, samples = 0;
+    for (const b of def.bridges) {
+      for (let t = 0; t <= 1; t += 0.1) {
+        const x = b.ax + (b.bx - b.ax) * t;
+        const z = b.az + (b.bz - b.az) * t;
+        samples++;
+        if (g.world.heightAt(x, z) < 12) bad++;
+      }
+    }
+    return { ok: def.bridges.length === def.islands.length - 1 && bad === 0, bridges: def.bridges.length, samples, bad };
   `);
 
   await run('extent: every island fits inside ±extent', `

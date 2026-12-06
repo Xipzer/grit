@@ -83,6 +83,8 @@ export class MenuScene {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
+  private frustum = new THREE.Frustum();
+  private viewProj = new THREE.Matrix4();
   private world: World;
   private weather: Weather;
   private skyMat: THREE.ShaderMaterial;
@@ -336,6 +338,9 @@ export class MenuScene {
       const dx = c.cx - pcx, dz = c.cz - pcz;
       if (dx * dx + dz * dz > maxD) this.world.removeChunk(c.cx, c.cz, this.scene);
     }
+    this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProj);
+    this.world.updateBatches(pcx, pcz, 2, 2, this.frustum);
   }
 
   private updateRain(dt: number): void {

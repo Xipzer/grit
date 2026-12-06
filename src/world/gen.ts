@@ -11,7 +11,7 @@
  */
 import {
   CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, biomeAt, onRoad,
-  monumentSites, monumentSiteAt,
+  monumentSites, monumentSiteAt, shoreSandAt,
 } from './terrain.ts';
 import { worldFor, landMaskAt } from './worldgen.ts';
 import { hash2 } from './noise.ts';
@@ -118,7 +118,7 @@ export function generateChunkObjects(
       const site = monumentSiteAt(wx, wz, seed);
       if (site && Math.hypot(wx - site.x, wz - site.z) <= site.radius + 2) continue;
       const h = terrainHeight(wx, wz, seed);
-      if (h < WATER_LEVEL + 0.5) continue;
+      if (h < WATER_LEVEL + 0.5 || shoreSandAt(wx, wz, seed) > 0.5) continue;
       const biome = biomeAt(wx, wz, seed);
       const slope = terrainSlope(wx, wz, seed);
 

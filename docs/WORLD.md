@@ -165,3 +165,32 @@ day/night cycle and the weather system, all advancing faster than gameplay
 so the scene visibly changes while you choose a mode. The HUD is hidden and
 the overlay is translucent; pressing Play tears the menu scene down and
 starts the Game on the same seed.
+
+## Coasts, beaches and connectivity
+
+The coastline blends over a wide band and flattens into a beach shelf, so
+islands rise out of the sea gradually instead of ending in cliffs. Sand
+texture follows the shore band, and vegetation stays off the sand. Every
+fragment is connected to the main island by a walkable sandbar across its
+bay gap, so no island is unreachable on foot. Terrain uses matching normal
+maps for real surface relief.
+
+## Terrain and props (realistic assets)
+
+Terrain is splat-mapped from eight Poly Haven ground textures (CC0) packed
+into 2D array textures (`public/assets/terrain`, fetched by
+`tools/fetch-terrain-textures.py`): grass, forest floor, mud, rock, gravel,
+sand, snow and dry grass. Each vertex carries eight weights from biome,
+slope, shore and altitude rules (`splatWeights` in `meshing.ts`). The shader
+samples in world space at two rotated scales (no tiling grid, no seams),
+uses triplanar projection on rock, and applies the matching normal maps.
+
+Rocks, stumps, logs, ground cover, desert plants and loot containers are
+Poly Haven photoscans (`tools/fetch-polyhaven-models.py`). Rocks and wood
+are decimated at load with meshoptimizer to a game triangle budget; alpha
+foliage keeps its source mesh and is only drawn within two chunks of the
+viewer through `World.updateBatches`, shared with the menu flyover.
+
+Asset provenance: the fetch scripts above list each original Poly Haven ID.
+The source page for each is `https://polyhaven.com/a/<id>`; both texture and
+model sets use [Poly Haven's CC0 licence](https://polyhaven.com/license).

@@ -1,3 +1,4 @@
+import { generationVersion, generationKey } from './generation.ts';
 import { fbm2, ridged2 } from './noise';
 import {
   worldFor, landMaskAt, MAIN_ISLAND_RADIUS, type MonumentDef, type IslandTheme,
@@ -5,7 +6,7 @@ import {
 import { wetness } from './hydro';
 
 export const CHUNK = 64; // meters per chunk
-export const SEG = 40; // segments per chunk (1.6 m quads)
+export const SEG = 64; // segments per chunk (1 m quads)
 export const WATER_LEVEL = 12;
 export const MAX_HEIGHT = 56;
 
@@ -53,7 +54,7 @@ function baseHeight(x: number, z: number, seed: number): number {
   // plane fills them. `land` keeps the carve on the islands.
   const wet = wetness(x, z, seed) * Math.min(1, land * 1.4);
   if (wet > 0.001) {
-    const bed = WATER_LEVEL - 1.4 - wet * 2.2;
+    const bed = generationVersion === 1 ? WATER_LEVEL - 1.4 - wet * 2.2 : WATER_LEVEL - 0.6 - wet * 1.4;
     h = h * (1 - wet) + Math.min(h, bed) * wet;
   }
 
@@ -64,7 +65,34 @@ function baseHeight(x: number, z: number, seed: number): number {
   // Bias toward land inside the mask so the beach crosses WATER_LEVEL
   // close to the coastline rather than halfway out to sea.
   const t = land * land * (3 - 2 * land);
-  return ocean + (h - ocean) * t;
+  let out = ocean + (h - ocean) * t;
+
+  if (generationVersion === 1) return out;
+
+  // Beach plateau: a broad, gentle sand shelf where the coast would
+  // otherwise drop straight into the sea. It stops short of fully inland
+  // so rivers and lakes are untouched.
+  const shoreW = smoothstep(0.6, 0.78, land) * (1 - smoothstep(0.965, 0.995, land));
+  if (shoreW > 0) {
+    // Blend toward a flat beach shelf: this both fills the shallow water
+    // edge and lowers the first rise inland, so the coast is a beach.
+    out += (WATER_LEVEL + 0.8 - out) * shoreW;
+  }
+
+  // Sandbars: a walkable strip across the gap between every fragment and
+  // the main island, so the pieces are always reachable on foot.
+  for (const b of def.bridges) {
+    const vx = b.bx - b.ax;
+    const vz = b.bz - b.az;
+    const len2 = vx * vx + vz * vz || 1;
+    const wx = x - b.ax;
+    const wz = z - b.az;
+    const s = Math.max(0, Math.min(1, (wx * vx + wz * vz) / len2));
+    const d = Math.hypot(x - (b.ax + vx * s), z - (b.az + vz * s));
+    const w = 1 - smoothstep(b.width * 0.5, b.width * 0.5 + 28, d);
+    if (w > 0) out += (Math.max(out, WATER_LEVEL + 0.9) - out) * w;
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ monuments
@@ -95,7 +123,7 @@ const monumentCache = new Map<number, MonumentSite[]>();
 /** Every monument in the world, in world-definition order. */
 export function monumentSites(seed: number): MonumentSite[] {
   const s = seed | 0;
-  const hit = monumentCache.get(s);
+  const hit = monumentCache.get(generationKey(s));
   if (hit) return hit;
   const def = worldFor(s);
   const sites = def.monuments.map((m: MonumentDef, i: number) => ({
@@ -106,7 +134,7 @@ export function monumentSites(seed: number): MonumentSite[] {
     z: m.z,
     radius: m.radius,
   }));
-  monumentCache.set(s, sites);
+  monumentCache.set(generationKey(s), sites);
   return sites;
 }
 
@@ -133,7 +161,7 @@ const padHeights = new Map<string, number>();
 /** Terrain height at a monument's centre (the flat pad height), or null
  *  when the site would sit in the water. */
 export function monumentPadHeight(site: MonumentSite, seed: number): number | null {
-  const key = `${seed}:${site.mx}:${site.mz}`;
+  const key = `${generationKey(seed)}:${site.mx}:${site.mz}`;
   let h = padHeights.get(key);
   if (h === undefined) {
     h = baseHeight(site.x, site.z, seed);
@@ -200,6 +228,13 @@ export function terrainNormal(
   out.z = -dz * inv;
 }
 
+/** 1 on the coastal beach shelf, 0 inland or offshore: drives sand texture. */
+export function shoreSandAt(x: number, z: number, seed: number): number {
+  if (generationVersion === 1) return 0;
+  const land = landMaskAt(x, z, worldFor(seed));
+  return smoothstep(0.55, 0.72, land) * (1 - smoothstep(0.88, 0.98, land));
+}
+
 /** Forest density noise in [0, 1) — shared by biomeAt and terrain blending. */
 export function forestNoise(x: number, z: number, seed: number): number {
   return fbm2(x * 0.004 + 17.1, z * 0.004 + 9.7, (seed ^ 0xf00d) | 0, 3);
@@ -259,7 +294,7 @@ const jungleAngles = new Map<number, number>();
  * a themed (desert/snow/forest) coast. Pure function of the WorldDef.
  */
 export function jungleZoneAngle(seed: number): number {
-  let a = jungleAngles.get(seed);
+  let a = jungleAngles.get(generationKey(seed));
   if (a !== undefined) return a;
   const bays = worldFor(seed).islands
     .filter((i) => i.kind === 'satellite')
@@ -276,7 +311,7 @@ export function jungleZoneAngle(seed: number): number {
     if (gap > bestGap + 1e-9) { bestGap = gap; best = t; }
   }
   a = best;
-  jungleAngles.set(seed, a);
+  jungleAngles.set(generationKey(seed), a);
   return a;
 }
 

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { NetClient } from '../net/NetClient';
 import { ENTITY_KIND } from '../net/protocol';
-import type { Snapshot, EventMsg } from '../net/protocol';
+import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
 import type { MoveWorld } from './movement';
 import { Vehicle, type SeaFrame } from './Vehicle';
@@ -10,10 +10,10 @@ import type { Assets } from '../world/assets';
 export interface MultiplayerHooks {
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
-  onSeedMismatch?(serverSeed: number): void;
 }
 
 export interface MultiplayerOptions {
+  identity: WorldIdentity;
   url: string;
   name: string;
   world: MoveWorld;
@@ -50,18 +50,18 @@ export class Multiplayer {
     this.hooks = opts.hooks;
     this.net = new NetClient({
       url: opts.url,
+      identity: opts.identity,
       name: opts.name,
       world: opts.world,
-      onWelcome: (playerId, seed) => {
+      onWelcome: (playerId) => {
         this.hooks.toast(`Connected as #${playerId}`);
-        if (seed !== undefined) this.hooks.onSeedMismatch?.(seed);
       },
       onSnapshot: (s) => this.onSnapshot(s),
       onEvent: (e) => this.onEvent(e),
-      onClose: () => {
+      onClose: (reason) => {
         for (const hull of this.hulls.values()) this.group.remove(hull.group);
         this.hulls.clear();
-        this.hooks.toast('Disconnected from server', { kind: 'damage' });
+        this.hooks.toast(reason || 'Disconnected from server', { kind: 'damage' });
       },
     });
     opts.scene.add(this.group);
@@ -224,7 +224,10 @@ export class Multiplayer {
         this.hooks.toast(`${e.payload.name}: ${e.payload.text}`);
         break;
       case 'wipe':
-        this.hooks.toast('Server wiped — fresh world');
+        // A live Game and its meshes belong to one generator and seed.
+        // Rediscover both before constructing the replacement world.
+        this.net.close();
+        location.reload();
         break;
       case 'clan':
         if (e.payload.clan) this.hooks.toast(`Clan: ${e.payload.clan}`, { kind: 'good' });

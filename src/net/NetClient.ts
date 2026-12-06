@@ -8,7 +8,7 @@
 import {
   OP, PROTOCOL_VERSION, TICK_RATE, TICK_MS, BUTTON, ENTITY_FLAG,
   ByteReader, ByteWriter,
-  InputCmd, ActionCmd, Snapshot, EventMsg,
+  InputCmd, ActionCmd, Snapshot, EventMsg, type WorldIdentity, sameWorld,
   encodeHello, encodeInput, encodeAction, encodePing,
   decodeWelcome, decodeSnapshot, decodeEvent, decodePong,
 } from './protocol';
@@ -30,6 +30,7 @@ export interface ClientInput {
 }
 
 export interface NetClientOptions {
+  identity: WorldIdentity;
   url: string;
   name: string;
   authToken?: string;
@@ -37,7 +38,7 @@ export interface NetClientOptions {
   onWelcome?: (playerId: number, seed: number, spawn: { x: number; y: number; z: number }) => void;
   onSnapshot?: (snap: Snapshot) => void;
   onEvent?: (e: EventMsg) => void;
-  onClose?: () => void;
+  onClose?: (reason: string) => void;
 }
 
 /** Remote entities are rendered this many ticks in the past (~100 ms). */
@@ -87,21 +88,22 @@ export class NetClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => {
-      const hello = encodeHello(this.options.name, this.options.authToken ?? '');
+      const hello = encodeHello(this.options.name, this.options.identity, this.options.authToken ?? '');
       ws.send(toBuffer(hello));
     };
     ws.onmessage = (ev: MessageEvent) => {
       const data = typeof ev.data === 'string'
         ? new TextEncoder().encode(ev.data)
         : new Uint8Array(ev.data as ArrayBuffer);
-      this.handle(data);
+      try { this.handle(data); }
+      catch { ws.close(4002, 'Incompatible server response; reload to rejoin'); }
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       this.lastSnapshot = null;
       this.raftId = 0;
       this.predictor = null;
       this.pendingActions.clear();
-      this.options.onClose?.();
+      this.options.onClose?.(event.reason);
     };
   }
 
@@ -212,6 +214,10 @@ export class NetClient {
     switch (op) {
       case OP.WELCOME: {
         const w = decodeWelcome(r);
+        if (!sameWorld(w, this.options.identity)) {
+          this.ws?.close(4008, 'World changed since discovery; reload to rejoin');
+          return;
+        }
         this.playerId = w.playerId;
         this.seed = w.seed;
         this.serverTick = w.serverTick;

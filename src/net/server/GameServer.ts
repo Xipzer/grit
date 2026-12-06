@@ -9,7 +9,7 @@ import {
   OP, PROTOCOL_VERSION, TICK_RATE,
   ByteReader,
   decodeHello, decodeInput, decodeAction, decodePing,
-  encodeWelcome, encodePong, encodeEvent, SnapshotEncoder,
+  encodeWorld, sameWorld, encodeWelcome, encodePong, encodeEvent, SnapshotEncoder,
 } from '../protocol.ts';
 import { Simulation } from '../sim/Simulation.ts';
 import type { SimWorldDef } from '../sim/SimWorld.ts';
@@ -134,6 +134,10 @@ export class GameServer {
       r = new ByteReader(data);
       const op = r.u8();
       switch (op) {
+        case OP.DESCRIBE:
+          if (c.playerId !== null || r.u16() !== PROTOCOL_VERSION || r.remaining) return false;
+          this.send(c, encodeWorld(this.sim.world));
+          break;
         case OP.HELLO:
           this.hello(c, r);
           break;
@@ -173,6 +177,11 @@ export class GameServer {
       return;
     }
     const name = (h.name || 'survivor').slice(0, 32);
+    if (!sameWorld(h, this.sim.world)) {
+      c.transport.close(1008, 'World changed since discovery; reload to rejoin');
+      c.closed = true;
+      return;
+    }
     const admin = !!this.options.adminToken && h.authToken === this.options.adminToken;
     const p = this.sim.addPlayer(name, admin);
     if (!p) {
@@ -186,6 +195,7 @@ export class GameServer {
     this.send(c, encodeWelcome({
       playerId: p.id,
       seed: this.sim.seed,
+      generationVersion: this.sim.world.generationVersion,
       tickRate: TICK_RATE,
       serverTick: this.sim.tick,
       spawn,
@@ -293,6 +303,7 @@ export class GameServer {
       events: s.events,
       uptimeMs: Date.now() - this.startTime,
       seed: this.sim.seed,
+      generationVersion: this.sim.world.generationVersion,
       placed: this.sim.world.placedCount(),
       extent: this.sim.world.worldDef?.extent ?? null,
       spawn: this.sim.world.worldDef?.spawn ?? null,

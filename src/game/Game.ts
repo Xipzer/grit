@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
@@ -67,6 +68,7 @@ function smoothstep(a: number, b: number, x: number): number {
 
 interface SaveData {
   seed: number;
+  generationVersion?: GenerationVersion;
   vehicles?: FleetSave;
   inventory: ReturnType<Inventory['serialize']>;
   stats: Parameters<Survival['load']>[0];
@@ -747,7 +749,7 @@ export class Game {
     const serverUrl = params.get('server');
     // A network session has no local fleet. Its autosave must never replace
     // a solo world's fleet with an empty one.
-    if (serverUrl) this.saveKey += '-network';
+    if (serverUrl) this.saveKey += generationVersion === 1 ? '-network' : `-network-g${generationVersion}`;
     const fleet = this.load();
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
@@ -840,17 +842,13 @@ export class Game {
       this.multiplayer = new Multiplayer({
         assets: this.assets,
         url: serverUrl,
+        identity: { seed: this.seed, generationVersion },
         name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
         world: this.world,
         scene: this.scene,
         hooks: {
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
-          onSeedMismatch: (serverSeed) => {
-            if (serverSeed !== this.seed) {
-              this.hud.toast(`Seed mismatch: server ${serverSeed}, local ${this.seed}`, { kind: 'damage' });
-            }
-          },
         },
       });
     }
@@ -1315,6 +1313,7 @@ export class Game {
     // Water plane follows the player so its edges are never visible.
     this.water.position.x = Math.round(this.player.pos.x);
     this.water.position.z = Math.round(this.player.pos.z);
+    this.updateDayNight();
 
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
@@ -1592,6 +1591,7 @@ export class Game {
 
   private save(): void {
     const data: SaveData = {
+      generationVersion,
       seed: this.seed,
       inventory: this.inventory.serialize(),
       stats: this.survival.serialize(),
@@ -1621,6 +1621,7 @@ export class Game {
     try {
       const data = JSON.parse(raw) as SaveData;
       if (data.seed !== this.seed) return; // different world
+      if ((data.generationVersion ?? 1) !== generationVersion) return;
       this.world.objHp = data.objHp ?? {};
       this.world.loadPlaced(data.placed ?? []);
       this.world.loadExtra(data.extra ?? []);

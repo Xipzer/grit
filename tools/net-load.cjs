@@ -98,6 +98,8 @@ async function main() {
   }
 
   const statsPoll = [];
+  const { discoverServerWorld } = await import(path.join(ROOT, 'src/net/worldIdentity.ts'));
+  const identity = await discoverServerWorld(URL);
   let poller = null;
   if (server) {
     poller = setInterval(async () => {
@@ -126,7 +128,7 @@ async function main() {
 
     ws.addEventListener('open', () => {
       connectTimes.push(Date.now() - t0);
-      ws.send(encodeHello(`bot-${i}`));
+      ws.send(encodeHello(`bot-${i}`, identity));
     });
 
     ws.addEventListener('message', (ev) => {

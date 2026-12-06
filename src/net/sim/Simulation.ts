@@ -19,6 +19,7 @@ import {
 import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
+import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
@@ -606,6 +607,7 @@ export class Simulation {
 
   /** Wipe: new seed, no structures, no clans, everyone back to spawn. */
   wipe(seed: number): void {
+    selectGeneration(CURRENT_GENERATION);
     const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
     this.world.wipe(seed, def);
     this.rafts = new RaftFleet(seed);
@@ -623,7 +625,7 @@ export class Simulation {
       p.deaths = 0;
       this.respawn(p);
     }
-    this.events.push({ type: 'wipe', payload: { seed }, to: 'all' });
+    this.events.push({ type: 'wipe', payload: { seed, generationVersion: this.world.generationVersion }, to: 'all' });
   }
 
   // ------------------------------------------------------------- snapshots
