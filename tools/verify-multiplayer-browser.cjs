@@ -63,11 +63,11 @@ async function waitFor(port, route, label) {
   if (!process.env.GRIT_WS_PORT) WS_PORT = await freePort();
   const server = spawn(process.execPath, ['server/server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, GRIT_PORT: String(WS_PORT), GRIT_SEED: String(SEED), GRIT_STATS_MS: '0', GRIT_SAVE: '' },
+    env: { ...process.env, GRIT_HOST: '127.0.0.1', GRIT_PORT: String(WS_PORT), GRIT_SEED: String(SEED), GRIT_STATS_MS: '0', GRIT_SAVE: '' },
     stdio: ['ignore', 'ignore', 'inherit'],
     detached: true,
   });
-  const preview = spawn(path.join(ROOT, 'node_modules', '.bin', 'vite'), ['preview', '--port', String(WEB_PORT), '--strictPort'], {
+  const preview = spawn(path.join(ROOT, 'node_modules', '.bin', 'vite'), ['preview', '--host', '127.0.0.1', '--port', String(WEB_PORT), '--strictPort'], {
     cwd: ROOT,
     stdio: ['ignore', 'ignore', 'inherit'],
     detached: true,
@@ -112,6 +112,24 @@ async function waitFor(port, route, label) {
       console.error(`[verify] ${name} joined`);
     }
 
+    // Idle join, then leave Bob in a menu. Confirm neutral input on a live
+    // frame before simulating Chrome suspending rAF for a background tab.
+    const bobPage = clients[1].page;
+    await bobPage.evaluate(() => {
+      const g = window.__game;
+      g.menus.toggle('inv');
+      g.input.keys.add('KeyW');
+      g.multiplayer.net.setInput({ forward: 1, fire: true, jump: true });
+    });
+    await bobPage.waitForFunction(() => {
+      const n = window.__game.multiplayer.net;
+      return n.lastSnapshot?.ackedSeq > 0 && n.input.forward === 0 && !n.input.fire && !n.input.jump;
+    }, { polling: 100 });
+    const idle = await bobPage.evaluate(() => {
+      window.requestAnimationFrame = () => 0;
+      const n = window.__game.multiplayer.net;
+      return { id: n.playerId, tick: n.serverTick, seq: n.inputSeq };
+    });
     await clients[0].page.bringToFront();
     await sleep(1200);
     const before = await clients[0].page.evaluate(() => {
@@ -147,11 +165,18 @@ async function waitFor(port, route, label) {
       if (Math.hypot(p.x - before.x, p.z - before.z) > 5) break;
     }
 
+    await clients[0].page.evaluate(() => window.__game.input.keys.delete('KeyW'));
+    // Longer than both the old 600-tick input timeout and the first native
+    // ping's pong deadline. A cached avatar alone cannot pass this check.
+    await bobPage.waitForFunction(t => {
+      const n = window.__game.multiplayer.net;
+      return n.connected && n.serverTick > t + 840;
+    }, { polling: 250, timeout: 120000 }, idle.tick);
     const alice = await clients[0].page.evaluate(() => {
       const g = window.__game;
       const net = g.multiplayer.net;
       return {
-        id: net.playerId, x: net.predictor.state.x, z: net.predictor.state.z,
+        id: net.playerId, connected: net.connected, x: net.predictor.state.x, z: net.predictor.state.z,
         pending: net.predictor.pending.length,
         correction: net.predictor.lastCorrection,
         entities: net.entities.size, avatars: g.multiplayer.avatars.size,
@@ -160,13 +185,23 @@ async function waitFor(port, route, label) {
     const bob = await clients[1].page.evaluate(() => {
       const g = window.__game;
       const net = g.multiplayer.net;
-      return { id: net.playerId, entities: net.entities.size, avatars: g.multiplayer.avatars.size };
+      return { id: net.playerId, connected: net.connected, tick: net.serverTick, seq: net.inputSeq,
+        entities: net.entities.size, avatars: g.multiplayer.avatars.size };
     });
     const errors = clients.flatMap((c) => c.errors);
     const moved = Math.hypot(alice.x - before.x, alice.z - before.z);
     console.log(JSON.stringify({ before, alice, bob, moved, errors }, null, 2));
-    const ok = moved > 1 && alice.entities >= 1 && bob.entities >= 1
+    const ok = moved > 1 && alice.connected && bob.connected && bob.id === idle.id && bob.seq <= idle.seq + 1
+      && alice.entities >= 1 && bob.entities >= 1
       && alice.avatars >= 1 && bob.avatars >= 1 && errors.length === 0;
+    // A real close must remove both the server slot and each presentation's ghosts.
+    await bobPage.evaluate(() => window.__game.multiplayer.net.close());
+    await Promise.all(clients.map(({page}) => page.waitForFunction(() => {
+      const m = window.__game.multiplayer;
+      return !m.net.entities.size && !m.avatars.size;
+    }, { polling: 100, timeout: 10000 })));
+    if (JSON.parse(await get(WS_PORT, '/health')).players !== 1) throw Error('slot not released');
+    console.log(`Idle ${bob.tick - idle.tick} ticks, ${bob.seq - idle.seq} extra inputs; explicit disconnect cleaned both views`);
     console.log(ok
       ? `PASS: alice moved ${moved.toFixed(1)} m with prediction (correction ${alice.correction.toFixed(2)} m), both clients see each other`
       : 'FAIL');

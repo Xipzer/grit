@@ -144,7 +144,7 @@ if (STATS_MS > 0) {
   }, STATS_MS);
 }
 
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, process.env.GRIT_HOST, () => {
   console.log(`[grit] multiplayer server on :${PORT} seed ${WORLD_SEED} maxPlayers ${MAX_PLAYERS}`);
 });
 

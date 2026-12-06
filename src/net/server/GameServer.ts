@@ -56,7 +56,6 @@ export interface TickStats {
 }
 
 const MAX_MSG_PER_SEC = 400;
-const INPUT_TIMEOUT_TICKS = TICK_RATE * 30;
 
 export class GameServer {
   readonly sim: Simulation;
@@ -221,18 +220,6 @@ export class GameServer {
       if (!p) continue;
       bytesOut += this.send(c, this.sim.encodeSnapshotInto(p, this.snapEnc));
       snapshots++;
-    }
-
-    // Input timeout.
-    for (const p of this.sim.timedOut(INPUT_TIMEOUT_TICKS)) {
-      for (const c of this.clients.values()) {
-        if (c.playerId === p.id) {
-          c.transport.close(1000, 'input timeout');
-          this.removeClient(c.id);
-          break;
-        }
-      }
-      this.sim.removePlayer(p.id);
     }
 
     this.lastStats = {

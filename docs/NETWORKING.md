@@ -230,7 +230,9 @@ an endless test world when the module is absent.
   clients only send intent.
 - Inputs are dt-clamped (1–100 ms, 100 ms simulated per tick) so a client
   cannot speed-hack by lying about frame time.
-- 400 messages/s per connection, 1 MiB max frame, 30 s input timeout.
+- 400 messages/s per connection, 1 MiB max frame. Socket liveness uses
+  WebSocket control pings every 10 s with a 30 s pong deadline. Idle,
+  menu and background clients do not need movement input to keep their slot.
 - HELLO names are truncated to 32 chars. Admin actions require the HELLO
   token to match `GRIT_ADMIN_TOKEN`.
 - Friendly fire inside a clan is rejected server-side.
