@@ -10,6 +10,7 @@ import { Input } from './Input';
 import { Character } from './Character';
 import { Interact } from './Interact';
 import { Inventory } from './Inventory';
+import { planSmelt } from './smelting';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
@@ -925,24 +926,14 @@ export class Game {
       this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
       return;
     }
-    const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
-    if (batch && r.smelt) {
-      // Model successive single smelts. Paying can free a slot, but partial
-      // output from the first unit that won't fit must never reach the player.
-      const trial = new Inventory(this.inventory.size);
-      trial.load(this.inventory.serialize());
-      let accepted;
-      let units = 0;
-      for (; units < SMELT_BATCH_LIMIT && trial.pay(r.cost); units++) {
-        if (trial.add(r.id, smeltN) !== 0) break;
-        accepted = trial.serialize();
-      }
-      if (accepted) {
-        this.inventory.load(accepted); // one inventory/HUD change for the entire batch
-        this.hud.toast(`Smelted ${units * smeltN} ${item(r.id).name}${smeltN === 2 ? ' (powered furnace)' : ''}`);
-      } else {
-        this.hud.toast(Object.entries(r.cost).every(([id, n]) => this.inventory.has(id, n)) ? 'Inventory full' : 'Not enough materials');
-      }
+    if (r.smelt) {
+      const yieldPerUnit = this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
+      const plan = planSmelt(this.inventory.serialize(), r, batch ? SMELT_BATCH_LIMIT : 1, yieldPerUnit);
+      if (plan.reason !== null) { this.hud.toast(plan.reason); return; }
+      this.inventory.load(plan.nextBag);
+      const name = item(r.id).name;
+      const text = batch ? `Smelted ${plan.produced} ${name}` : `Crafted ${name}`;
+      this.hud.toast(text + (yieldPerUnit === 2 ? (batch ? ' (powered furnace)' : ' ×2 (powered furnace)') : ''));
       return;
     }
     // Payment can free the last slot. If the result still doesn't fit,
@@ -952,12 +943,12 @@ export class Game {
       this.hud.toast('Not enough materials');
       return;
     }
-    if (this.inventory.add(r.id, smeltN) > 0) {
+    if (this.inventory.add(r.id, 1) > 0) {
       this.inventory.load(before);
       this.hud.toast('Inventory full');
       return;
     }
-    this.hud.toast(`Crafted ${item(r.id).name}${smeltN > 1 ? ' ×2 (powered furnace)' : ''}`);
+    this.hud.toast(`Crafted ${item(r.id).name}`);
   }
 
   /** True when the nearest station of one of `types` within reach is powered. */

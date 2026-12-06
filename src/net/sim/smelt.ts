@@ -1,5 +1,6 @@
 import { recipeById, SMELT_BATCH_LIMIT } from '../../game/recipes.ts';
-import { ITEMS } from '../../game/items.ts';
+import { Inventory } from '../../game/Inventory.ts';
+import { planSmelt } from '../../game/smelting.ts';
 import type { SimPlayer } from './SimPlayer.ts';
 import type { SimPlaced, SimWorld } from './SimWorld.ts';
 
@@ -21,23 +22,19 @@ export function smelt(p: SimPlayer, world: SimWorld, recipeId: unknown, batches:
     if (distance <= reach) { nearest = f; reach = distance; }
   }
   if (!nearest) return { reason: 'Stand next to a furnace', produced: 0 };
-  const costs = Object.entries(recipe.cost);
-  const yieldPerUnit = nearest.powered === true ? 2 : 1;
-  let accepted = p.inventory, units = 0, reason = 'Not enough ore';
-  for (; units < batches; units++) {
-    if (costs.some(([id, n]) => (accepted[id] ?? 0) < n)) break;
-    const next = { ...accepted };
-    for (const [id, n] of costs) {
-      next[id] -= n;
-      if (!next[id]) delete next[id];
-    }
-    next[recipe.id] = (next[recipe.id] ?? 0) + yieldPerUnit;
-    const slots = Object.entries(next).reduce((used, [id, n]) => used + Math.ceil(n / ITEMS[id].max), 0);
-    if (!(slots <= 24)) { reason = 'Inventory full'; break; }
-    accepted = next;
+  // Dedicated inventories are counts. Pack the server's own counts into
+  // survival slots; refuse an overfull bag rather than silently truncating it.
+  const bag = new Inventory(24);
+  for (const [id, n] of Object.entries(p.inventory)) {
+    if (bag.add(id, n) !== 0) return { reason: 'Inventory full', produced: 0 };
   }
-  if (!units) return { reason, produced: 0 };
-  p.inventory = accepted;
+  const plan = planSmelt(bag.serialize(), recipe, batches, nearest.powered === true ? 2 : 1);
+  if (plan.reason !== null) return { reason: plan.reason, produced: 0 };
+  const counts: Record<string, number> = {};
+  plan.nextBag.slots.forEach((id, i) => {
+    if (id !== null) counts[id] = (counts[id] ?? 0) + plan.nextBag.counts[i];
+  });
+  p.inventory = counts;
   p.inventoryRevision++;
-  return { reason: null, produced: units * yieldPerUnit };
+  return { reason: null, produced: plan.produced };
 }
