@@ -831,7 +831,8 @@ export class Game {
     }
 
     if (!serverUrl) {
-      // Network hulls arrive in interest-filtered snapshots instead.
+      // Until the server owns hulls and seats, don't introduce local-only
+      // colliders or offer a boarding prompt in a network session.
       this.vehicles.spawnWorld();
       this.interact.vehicles = this.vehicles;
     }
