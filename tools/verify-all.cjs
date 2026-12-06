@@ -35,6 +35,7 @@ const BATTERIES = [
   'verify-jungle',
   'building-test',
   'worldgen-test',
+  'island-save-test',
   'verify-net',
   'verify-multiplayer-browser',
   'verify-raft-multiplayer',
