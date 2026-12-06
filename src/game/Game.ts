@@ -559,7 +559,6 @@ export class Game {
       this.player.sprinting = false;
       this.audio.splash();
       this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
-      this.hud.toast('Boarded the raft — W/S paddle, A/D steer, E to exit');
     };
     this.vehicles.onLocalExit = (v) => {
       // Drop over the side into the swim state, carrying the boat's
@@ -1275,6 +1274,9 @@ export class Game {
     this.water.position.z = Math.round(this.player.pos.z);
 
     this.updateChunks();
+    const helm = playing && !this.multiplayer && !!this.vehicles.boarded && !this.survival.dead;
+    this.hud.setRaftHelm(helm);
+    const target = this.interact.target;
     this.hud.updateAmmo(this.weapon);
     this.hud.update(
       dt,
@@ -1283,7 +1285,7 @@ export class Game {
       this.timeOfDay,
       this.seed,
       this.survival.stats,
-      this.interact.target,
+      !playing || (helm && target?.hint?.startsWith('Press E')) ? null : target,
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
       this.character.scopeAmount,
