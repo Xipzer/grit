@@ -54,6 +54,7 @@ function near(a, b, eps = 1e-6) {
 
     const snap = {
       tick: 1234, ackedSeq: 55, ackedAction: 7,
+      rafts: [],
       self: { x: 10.5, y: 20.25, z: -30.125, vy: -1.5, yaw: 2.5, flags: 3, health: 77, stamina: 42 },
       entities: [
         { id: 5, kind: P.ENTITY_KIND.PLAYER, flags: 1, x: 11, y: 21, z: -31, yaw: 0.5, hp: 90, aux: 0 },

@@ -8,7 +8,7 @@
  * Layout convention: every message starts with a u8 opcode.
  */
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const TICK_RATE = 20;
 export const TICK_MS = 1000 / TICK_RATE;
 /** Interest radius in chunks (matches the client's RENDER_DIST). */
@@ -198,6 +198,8 @@ export interface InputCmd {
   /** Server tick the client is rendering remote entities at (lag
    *  compensation). 0 = unknown, no rewind. */
   renderTick?: number;
+  /** Seat this input was sampled for. Zero denotes on foot. */
+  raftId?: number;
 }
 
 export function encodeInput(cmd: InputCmd): Uint8Array {
@@ -211,6 +213,7 @@ export function encodeInput(cmd: InputCmd): Uint8Array {
     .i16(Math.round(cmd.pitch * 10000))
     .u16(cmd.buttons)
     .u32(cmd.renderTick ?? 0)
+    .u8(cmd.raftId ?? 0)
     .finish();
 }
 
@@ -223,7 +226,8 @@ export function decodeInput(r: ByteReader): InputCmd {
     yaw: dangle(r.u16()),
     pitch: r.i16() / 10000,
     buttons: r.u16(),
-    renderTick: r.remaining >= 4 ? r.u32() : 0,
+    renderTick: r.u32(),
+    raftId: r.u8(),
   };
 }
 
@@ -338,6 +342,24 @@ export interface Snapshot {
   ackedAction: number;
   self: SelfState;
   entities: EntityState[];
+  rafts: RaftPose[];
+}
+
+/** A separate id space from players, structures and loot bags. */
+export interface RaftPose {
+  id: number; driver: number; grounded: boolean;
+  x: number; y: number; z: number; heading: number;
+}
+
+const RAFT_BYTES = 18;
+function writeRaft(v: DataView, o: number, r: RaftPose): void {
+  v.setUint8(o, r.id);
+  v.setUint16(o + 1, r.driver, true);
+  v.setUint8(o + 3, +r.grounded);
+  v.setInt32(o + 4, qpos(r.x), true);
+  v.setInt32(o + 8, qpos(r.y), true);
+  v.setInt32(o + 12, qpos(r.z), true);
+  v.setUint16(o + 16, qangle(r.heading), true);
 }
 
 export function encodeSnapshot(s: Snapshot): Uint8Array {
@@ -367,6 +389,13 @@ export function encodeSnapshot(s: Snapshot): Uint8Array {
       .u8(qangle8(e.yaw))
       .u8(Math.max(0, Math.min(255, Math.round(e.hp))))
       .u8(e.aux & 0xff);
+  }
+  const rafts = s.rafts;
+  w.u8(rafts.length);
+  for (const raft of rafts) {
+    const bytes = new Uint8Array(RAFT_BYTES);
+    writeRaft(new DataView(bytes.buffer), 0, raft);
+    w.bytes(bytes);
   }
   return w.finish();
 }
@@ -439,8 +468,14 @@ export class SnapshotEncoder {
     this.count++;
   }
 
-  finish(): Uint8Array {
+  finish(rafts: RaftPose[]): Uint8Array {
     this.view.setUint16(this.countAt, this.count, true);
+    this.ensure(1 + RAFT_BYTES * rafts.length);
+    this.view.setUint8(this.pos++, rafts.length);
+    for (const raft of rafts) {
+      writeRaft(this.view, this.pos, raft);
+      this.pos += RAFT_BYTES;
+    }
     return this.buf.subarray(0, this.pos);
   }
 }
@@ -475,7 +510,13 @@ export function decodeSnapshot(r: ByteReader): Snapshot {
       aux: r.u8(),
     });
   }
-  return { tick, ackedSeq, ackedAction, self, entities };
+  const rafts: RaftPose[] = [];
+  const count = r.u8();
+  for (let i = 0; i < count; i++) rafts.push({
+    id: r.u8(), driver: r.u16(), grounded: !!r.u8(),
+    x: dpos(r.i32()), y: dpos(r.i32()), z: dpos(r.i32()), heading: dangle(r.u16()),
+  });
+  return { tick, ackedSeq, ackedAction, self, entities, rafts };
 }
 
 export interface EventMsg {

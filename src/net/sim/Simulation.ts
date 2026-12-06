@@ -18,6 +18,7 @@ import {
 } from './SimPlayer.ts';
 import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
+import { RaftFleet } from './RaftFleet.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
@@ -74,6 +75,7 @@ const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(
 
 export class Simulation {
   readonly world: SimWorld;
+  private rafts: RaftFleet;
   readonly players = new Map<number, SimPlayer>();
   readonly clans = new Map<string, Set<number>>();
   readonly invites = new Map<number, string>();
@@ -94,6 +96,7 @@ export class Simulation {
 
   constructor(seed: number, opts: SimulationOptions = {}) {
     this.world = new SimWorld(seed, opts.worldDef ?? null);
+    this.rafts = new RaftFleet(seed);
     this.opts = opts;
   }
 
@@ -123,6 +126,7 @@ export class Simulation {
     const p = this.players.get(id);
     if (!p) return;
     if (p.clan) this.leaveClan(p);
+    this.rafts.release(p);
     this.players.delete(id);
     this.playerGrid.delete(id);
     this.events.push({ type: 'leave', payload: { id, name: p.name }, to: 'all' });
@@ -166,7 +170,7 @@ export class Simulation {
 
   queueInput(id: number, cmd: InputCmd): void {
     const p = this.players.get(id);
-    if (!p) return;
+    if (!p || cmd.seq <= (p.inputQueue.at(-1)?.seq ?? p.ackedSeq)) return;
     p.inputQueue.push(cmd);
     if (p.inputQueue.length > MAX_INPUT_QUEUE) p.inputQueue.shift();
     p.lastInputTick = this.tick;
@@ -182,8 +186,21 @@ export class Simulation {
         else continue;
       }
       let budget = INPUT_BUDGET_MS;
+      if (p.raftId) {
+        // Latest input wins. More frames cannot advance hull time.
+        const cmd = p.inputQueue.at(-1);
+        p.inputQueue.length = 0;
+        if (cmd) {
+          p.ackedSeq = cmd.seq;
+          p.yaw = cmd.yaw;
+          p.pitch = cmd.pitch;
+          this.rafts.paddle(p, cmd, this.tick);
+        }
+        continue;
+      }
       while (p.inputQueue.length > 0 && budget > 0) {
         const cmd = p.inputQueue.shift()!;
+        if (cmd.raftId) { p.ackedSeq = cmd.seq; continue; } // stale paddle after exit
         budget -= cmd.dtMs;
         applyInputStep(p, cmd, this.world);
         if (cmd.buttons & BUTTON.FIRE) this.tryShoot(p);
@@ -192,7 +209,11 @@ export class Simulation {
       this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       // Idle timeout is enforced by the server transport layer.
     }
-    for (const p of this.players.values()) recordHistory(p, this.tick);
+    this.rafts.step(this.world, this.players, this.tick);
+    for (const p of this.players.values()) {
+      if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
+      recordHistory(p, this.tick);
+    }
     for (const b of this.bags.values()) {
       if (this.tick >= b.expiresTick) this.removeBag(b.id);
     }
@@ -269,7 +290,7 @@ export class Simulation {
 
   applyAction(id: number, cmd: ActionCmd): void {
     const p = this.players.get(id);
-    if (!p) return;
+    if (!p || cmd.actionId <= p.ackedAction) return; // ordered WS; retries already acked
     p.ackedAction = cmd.actionId;
     const ok = (reason?: string): void => {
       this.events.push({
@@ -279,6 +300,8 @@ export class Simulation {
       });
     };
     switch (cmd.type) {
+      case 'boardRaft': ok(this.rafts.board(p, cmd.payload?.raftId)); break;
+      case 'exitRaft': ok(this.rafts.exit(p, cmd.payload?.raftId, this.world)); break;
       case 'select': {
         const held = String(cmd.payload.weapon ?? '');
         if (ITEMS[held]) p.inventory[held] = p.inventory[held] ?? 0;
@@ -411,6 +434,7 @@ export class Simulation {
   }
 
   private kill(victim: SimPlayer, killer: SimPlayer): void {
+    this.rafts.release(victim);
     victim.dead = true;
     victim.health = 0;
     victim.deaths++;
@@ -584,6 +608,7 @@ export class Simulation {
   wipe(seed: number): void {
     const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
     this.world.wipe(seed, def);
+    this.rafts = new RaftFleet(seed);
     this.clans.clear();
     this.invites.clear();
     this.placedGrid.clear();
@@ -591,6 +616,8 @@ export class Simulation {
     this.bagGrid.clear();
     for (const p of this.players.values()) {
       p.dead = false;
+      p.raftId = 0;
+      p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;
       p.deaths = 0;
@@ -654,6 +681,7 @@ export class Simulation {
         stamina: p.stamina,
       },
       entities,
+      rafts: this.rafts.visible(p.ms.x, p.ms.z),
     };
   }
 
@@ -691,7 +719,7 @@ export class Simulation {
       if (!b) continue;
       enc.entity(b.id, ENTITY_KIND.RESOURCE, 0, qpos(b.x), qpos(b.y), qpos(b.z), 0, 0, 0);
     }
-    return enc.finish();
+    return enc.finish(this.rafts.visible(p.ms.x, p.ms.z));
   }
 
   /** Players whose input went silent (server kicks them after a timeout). */

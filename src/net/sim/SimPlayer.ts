@@ -7,6 +7,7 @@ import { SimWorld } from './SimWorld.ts';
 
 export interface SimPlayer {
   id: number;
+  raftId: number;
   name: string;
   clan: string | null;
   admin: boolean;
@@ -64,6 +65,7 @@ export function createSimPlayer(
 ): SimPlayer {
   return {
     id,
+    raftId: 0,
     name,
     clan: null,
     admin,
