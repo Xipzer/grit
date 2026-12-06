@@ -25,6 +25,7 @@ import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
+import type { FleetSave } from './Vehicle';
 import { VehicleInput } from './vehicles';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -64,6 +65,7 @@ function smoothstep(a: number, b: number, x: number): number {
 
 interface SaveData {
   seed: number;
+  vehicles?: FleetSave;
   inventory: { slots: (string | null)[]; counts: number[]; selected: number };
   stats: { health: number; hunger: number; thirst: number; temp: number; stamina: number };
   time: number;
@@ -726,7 +728,12 @@ export class Game {
       if (this.menus.open) this.menus.refresh();
     };
 
-    this.load();
+    const params = new URLSearchParams(location.search);
+    const serverUrl = params.get('server');
+    // A network session has no local fleet. Its autosave must never replace
+    // a solo world's fleet with an empty one.
+    if (serverUrl) this.saveKey += '-network';
+    const fleet = this.load();
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
     this.hud.renderHotbar(this.inventory);
@@ -807,8 +814,6 @@ export class Game {
     // Multiplayer: ?server=ws://host:port[&name=...] joins a dedicated
     // server. Movement becomes server-authoritative with client prediction;
     // the rest of the single-player systems keep running locally for now.
-    const params = new URLSearchParams(location.search);
-    const serverUrl = params.get('server');
     if (serverUrl) {
       this.multiplayer = new Multiplayer({
         url: serverUrl,
@@ -830,7 +835,12 @@ export class Game {
     if (!serverUrl) {
       // Until the server owns hulls and seats, don't introduce local-only
       // colliders or offer a boarding prompt in a network session.
-      this.vehicles.spawnWorld();
+      this.vehicles.restore(fleet);
+      const aboard = this.vehicles.boarded;
+      if (aboard) {
+        aboard.seatPosition(this.player.pos);
+        this.player.yaw = this.input.yaw = aboard.state.heading;
+      }
       this.interact.vehicles = this.vehicles;
     }
     this.start();
@@ -1503,6 +1513,7 @@ export class Game {
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
       power: this.power.serialize(),
+      vehicles: this.multiplayer ? undefined : this.vehicles.serialize(),
     };
     try {
       localStorage.setItem(this.saveKey, JSON.stringify(data));
@@ -1511,7 +1522,7 @@ export class Game {
     }
   }
 
-  private load(): void {
+  private load(): FleetSave | undefined {
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(this.saveKey);
@@ -1530,6 +1541,7 @@ export class Game {
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
       this.power.load(data.power);
+      return data.vehicles;
     } catch {
       // corrupted save: start fresh
     }

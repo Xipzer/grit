@@ -44,6 +44,32 @@ export interface SeaFrame {
   t: number;
 }
 
+/** Complete single-player fleet for the enclosing save's seed. An absent
+ * hull (including an empty fleet) stays gone. nextId includes retired IDs. */
+export interface FleetSave {
+  version: 1;
+  nextId: number;
+  hulls: { id: string; hp: number; state: VehicleState }[];
+}
+
+function validFleet(f: FleetSave): boolean {
+  if (f.version !== 1 || !Number.isSafeInteger(f.nextId) || f.nextId < 0 || !Array.isArray(f.hulls)) return false;
+  const ids = new Set<string>();
+  let occupied = false;
+  return f.hulls.every((h) => {
+    if (!h || typeof h.id !== 'string' || !/^raft:(0|[1-9]\d*)$/.test(h.id) ||
+        Number(h.id.slice(5)) >= f.nextId || ids.has(h.id)) return false;
+    ids.add(h.id);
+    const s = h.state;
+    if (!s || s.kind !== 'raft' || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
+        h.hp <= 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
+    if (!s.occupants.length) return true;
+    if (occupied || s.occupants.length !== 1 || s.occupants[0] !== 'local') return false;
+    occupied = true;
+    return true;
+  });
+}
+
 export class Vehicle {
   readonly id: string;
   readonly kind = 'raft';
@@ -82,7 +108,9 @@ export class Vehicle {
   /** One sim step + render sync. `input` is the occupant's paddle intent
    *  (idle when unoccupied: a moored raft stays put and coasts to rest). */
   update(dt: number, input: VehicleInput, sea: SeaFrame): void {
-    stepVehicle(this.state, input, this.world, dt);
+    // The renderer's first frame has dt=0: sync the visual without
+    // reprojecting a just-restored velocity or changing the grounded flag.
+    if (dt > 0) stepVehicle(this.state, input, this.world, dt);
     this.sync(sea);
   }
 
@@ -163,20 +191,55 @@ export class Vehicles {
 
   /** Spawn the deterministic world rafts (Naval Update increment 1). */
   spawnWorld(): void {
-    for (const site of raftSites(this.seed)) this.spawnRaft(site.x, site.z, site.heading);
+    for (const site of raftSites(this.seed)) {
+      const id = `raft:${this.seq++}`;
+      // Pre-fleet saves can still have a destruction mark from damageObject.
+      const hp = this.world.objHp[id] ?? RAFT_HP;
+      if (hp > 0) this.addHull(id, createVehicleState('raft', site.x, site.z, site.heading), hp);
+    }
+  }
+
+  serialize(): FleetSave {
+    const hulls: FleetSave['hulls'] = [];
+    for (const v of this.list) {
+      const hull = this.world.objectById(v.id);
+      // Damage can remove the WorldObject before our next simulation tick.
+      if (hull && hull.hp > 0) hulls.push({ id: v.id, hp: hull.hp,
+        state: { ...v.state, occupants: [...v.state.occupants] } });
+    }
+    return { version: 1, nextId: this.seq, hulls };
+  }
+
+  /** Initialise once on startup. Validate before adding any meshes. */
+  restore(saved?: FleetSave): void {
+    if (!saved || !validFleet(saved)) { this.spawnWorld(); return; }
+    this.seq = saved.nextId;
+    for (const { id, hp, state } of saved.hulls) {
+      const v = this.addHull(id, state, hp);
+      if (state.occupants.includes('local')) {
+        this.boarded = v;
+        this.world.raycastIgnore = id;
+      }
+    }
   }
 
   /** Spawn a raft at (x, z) on the sea surface (also used by headless
    *  tooling). */
   spawnRaft(x: number, z: number, heading = 0): Vehicle {
-    const v = new Vehicle(`raft:${this.seq++}`, x, z, heading, this.assets, this.world);
+    return this.addHull(`raft:${this.seq++}`, createVehicleState('raft', x, z, heading), RAFT_HP);
+  }
+
+  private addHull(id: string, state: VehicleState, hp: number): Vehicle {
+    const { x, z, heading } = state;
+    const v = new Vehicle(id, x, z, heading, this.assets, this.world);
+    Object.assign(v.state, state, { occupants: [...state.occupants] });
     this.list.push(v);
     // Hull collision for swimmers + crosshair target: a WorldObject that
     // the movement push-out and the raycast both see (like the airdrop
     // crate). addExtraObject parents the hull group into the scene.
     const obj: WorldObject = {
       id: v.id, type: 'raft', x, y: v.state.y, z,
-      radius: RAFT_RADIUS, hp: RAFT_HP, maxHp: RAFT_HP,
+      radius: RAFT_RADIUS, hp, maxHp: RAFT_HP,
       scale: 1, rot: heading, inst: -1,
     };
     this.world.addExtraObject(obj, v.group);
