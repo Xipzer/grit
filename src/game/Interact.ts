@@ -762,7 +762,7 @@ export class Interact {
       this.vehicles.tryExit();
       return;
     }
-    if (this.useVest() || this.useBandage()) return;
+    if (this.useBandage()) return;
     const h = this.hit;
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
@@ -781,6 +781,7 @@ export class Interact {
     // A raft within boarding range (crosshair off it, e.g. swimming
     // alongside): board it before falling through to cook/eat.
     if (this.vehicles?.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
+    if (this.useVest()) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
