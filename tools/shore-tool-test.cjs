@@ -43,9 +43,12 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
       check(tree.hp < 8, 'no harvest tick');
       const before = c.held.position.clone();
       window.dispatchEvent(new MouseEvent('mouseup', { button: 0 })); tick();
-      return { swimDrop: idle.y - swimY, hp: tree.hp, releaseJump: before.distanceTo(c.held.position) };
+      const releaseJump = before.distanceTo(c.held.position);
+      for (let i = 0; i < 20; i++) tick();
+      return { swimDrop: idle.y - swimY, hp: tree.hp, releaseJump, idleError: idle.distanceTo(c.held.position) };
     });
     console.log(r);
     if (r.swimDrop < 0.035) throw Error('swimmer is carrying the hatchet at walking height');
+    if (r.releaseJump > 0.025 || r.idleError > 0.009) throw Error('harvest release snapped or did not settle');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
