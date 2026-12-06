@@ -14,6 +14,7 @@ export const SMELT_BATCH_LIMIT = 10; // input units per button press on the curr
 
 export const RECIPES: Recipe[] = [
   // ---- tier 0 (hands) ----
+  { id: 'skiff_kit', level: 0, cost: { wood: 100, metal_fragment: 50, scrap: 10 } },
   { id: 'bandage', level: 0, cost: { cloth: 4 } },
   { id: 'hide_vest', level: 0, cost: { hide: 4, cloth: 8 } },
   { id: 'stone_hatchet', level: 0, cost: { wood: 200, stone: 100 } },
