@@ -25,6 +25,7 @@ import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
+import type { FleetSave } from './Vehicle';
 import { VehicleInput } from './vehicles';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -65,8 +66,9 @@ function smoothstep(a: number, b: number, x: number): number {
 
 interface SaveData {
   seed: number;
+  vehicles?: FleetSave;
   inventory: { slots: (string | null)[]; counts: number[]; selected: number };
-  stats: { health: number; hunger: number; thirst: number; temp: number; stamina: number };
+  stats: Parameters<Survival['load']>[0];
   time: number;
   placed: Placed[];
   objHp: Record<string, number>;
@@ -559,7 +561,6 @@ export class Game {
       this.player.sprinting = false;
       this.audio.splash();
       this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
-      this.hud.toast('Boarded the raft — W/S paddle, A/D steer, E to exit');
     };
     this.vehicles.onLocalExit = (v) => {
       // Drop over the side into the swim state, carrying the boat's
@@ -734,7 +735,12 @@ export class Game {
       if (this.menus.open) this.menus.refresh();
     };
 
-    this.load();
+    const params = new URLSearchParams(location.search);
+    const serverUrl = params.get('server');
+    // A network session has no local fleet. Its autosave must never replace
+    // a solo world's fleet with an empty one.
+    if (serverUrl) this.saveKey += '-network';
+    const fleet = this.load();
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
     this.hud.renderHotbar(this.inventory);
@@ -781,12 +787,18 @@ export class Game {
       }
       if (!this.input.locked) return;
       // Fly is a sandbox-only dev tool: it must not leak into survival runs.
-      if (e.code === 'KeyF' && this.sandbox) {
+      if (e.code === 'KeyF' && this.sandbox && !this.multiplayer) {
         this.player.flying = !this.player.flying;
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
       if (e.code === 'KeyE') {
-        if (this.multiplayer) this.multiplayer.net.sendAction('harvest', {});
+        if (this.multiplayer) {
+          const net = this.multiplayer.net;
+          if (!e.repeat) {
+            if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
+            else if (!this.interact.useBandage() && !net.useRaft()) net.sendAction('harvest', {});
+          }
+        }
         else this.interact.interact();
       }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
@@ -815,10 +827,9 @@ export class Game {
     // Multiplayer: ?server=ws://host:port[&name=...] joins a dedicated
     // server. Movement becomes server-authoritative with client prediction;
     // the rest of the single-player systems keep running locally for now.
-    const params = new URLSearchParams(location.search);
-    const serverUrl = params.get('server');
     if (serverUrl) {
       this.multiplayer = new Multiplayer({
+        assets: this.assets,
         url: serverUrl,
         name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
         world: this.world,
@@ -836,9 +847,13 @@ export class Game {
     }
 
     if (!serverUrl) {
-      // Until the server owns hulls and seats, don't introduce local-only
-      // colliders or offer a boarding prompt in a network session.
-      this.vehicles.spawnWorld();
+      // Network hulls and seats come from snapshots, never the solo save.
+      this.vehicles.restore(fleet);
+      const aboard = this.vehicles.boarded;
+      if (aboard) {
+        aboard.seatPosition(this.player.pos);
+        this.player.yaw = this.input.yaw = aboard.state.heading;
+      }
       this.interact.vehicles = this.vehicles;
     }
     this.start();
@@ -891,13 +906,20 @@ export class Game {
       this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
       return;
     }
+    // Payment can free the last slot. If the result still doesn't fit,
+    // restore the inputs rather than spending cloth on a missing bandage.
+    const before = this.inventory.serialize();
     if (!this.inventory.pay(r.cost)) {
       this.hud.toast('Not enough materials');
       return;
     }
     // Power grid (roadmap 1.3): a powered furnace doubles smelting.
     const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
-    this.inventory.add(r.id, smeltN);
+    if (this.inventory.add(r.id, smeltN) > 0) {
+      this.inventory.load(before);
+      this.hud.toast('Inventory full');
+      return;
+    }
     this.hud.toast(`Crafted ${item(r.id).name}${smeltN > 1 ? ' ×2 (powered furnace)' : ''}`);
   }
 
@@ -1038,14 +1060,24 @@ export class Game {
     // drift while menus are open), then ride the boarded one. Aboard, the
     // player body IS the raft's deck: W/S paddle, A/D steer, and the
     // camera follows the boat this frame (no teleport pop).
-    if (this.vehicles.boarded && playing) {
+    const ridingRaft = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
+    if (ridingRaft && playing) {
       this.paddle.throttle = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
       this.paddle.steer = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
     }
     this.vehicles.sea.ox = this.water.position.x;
     this.vehicles.sea.oz = this.water.position.z;
     this.vehicles.sea.t = this.time;
+    // A menu/blur must stop the paddle without freezing snapshots or leaving
+    // a held input on the server. Network hulls never run the local raft step.
+    if (!playing && this.multiplayer) {
+      this.multiplayer.net.setInput({ forward: 0, strafe: 0, jump: false, sprint: false, fire: false, aim: false });
+      this.multiplayer.update(dt, this.vehicles.sea);
+      const state = this.multiplayer.net.predictor?.state;
+      if (state) this.player.pos.set(state.x, state.y, state.z);
+    }
     this.vehicles.update(dt, this.paddle);
+    const raftThrottle = this.paddle.throttle;
     this.paddle.throttle = 0;
     this.paddle.steer = 0;
     if (this.vehicles.boarded) {
@@ -1103,11 +1135,14 @@ export class Game {
           fire: this.input.harvestHeld,
           aim: this.input.aimHeld,
         });
-        this.multiplayer.update(dt);
+        this.multiplayer.update(dt, this.vehicles.sea);
         const st = this.multiplayer.net.predictor.state;
         this.player.pos.set(st.x, st.y, st.z);
+        const hull = this.multiplayer.hulls.get(this.multiplayer.net.raftId);
+        if (hull) hull.seatPosition(this.player.pos); // swell is cosmetic
         this.player.vel.set(st.vx, st.vy, st.vz);
         this.player.onGround = st.onGround;
+        this.player.flying = false;
         this.player.inWater = st.inWater;
         this.player.yaw = this.input.yaw;
         this.player.pitch = this.input.pitch;
@@ -1150,6 +1185,8 @@ export class Game {
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
+        raftThrottle: ridingRaft ? raftThrottle : undefined,
+        usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's
       // per-frame change in pitch/yaw is applied to the real aim, so it kicks
@@ -1252,12 +1289,29 @@ export class Game {
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
     }
 
+    // Respawn can release the mount late. Menus can change the held item
+    // while aboard; let a paused stroke settle or yield before rendering.
+    const atHelm = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
+    if (this.character.paddle.root.visible && (!playing || !atHelm)) {
+      this.character.update(playing ? 0 : dt, false, false, this.weapon, {
+        speed: 0, dYaw: 0, dPitch: 0, raftThrottle: atHelm ? 0 : undefined,
+      });
+    }
+
     // Water plane follows the player so its edges are never visible.
     this.water.position.x = Math.round(this.player.pos.x);
     this.water.position.z = Math.round(this.player.pos.z);
     this.updateDayNight();
 
     this.updateChunks();
+    const helm = playing && atHelm && !this.survival.dead;
+    this.hud.setRaftHelm(helm);
+    let target = this.interact.target;
+    if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
+      const networkHull = this.multiplayer?.net.nearestRaft();
+      if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
+        hint: networkHull.driver ? 'Occupied' : 'E · Board' };
+    }
     this.hud.updateAmmo(this.weapon);
     this.hud.update(
       dt,
@@ -1266,7 +1320,7 @@ export class Game {
       this.timeOfDay,
       this.seed,
       this.survival.stats,
-      this.interact.target,
+      !playing || (helm && target?.hint?.startsWith('Press E')) ? null : target,
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
       this.character.scopeAmount,
@@ -1315,11 +1369,12 @@ export class Game {
     // (20 m earshot, vs 5 m for the survival warmth bonus), rain.
     const px = this.player.pos.x;
     const pz = this.player.pos.z;
+    const biome = biomeAt(px, pz, this.seed);
     this.audio.setFire(this.world.nearLitFire(px, pz, 20));
-    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain);
+    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain, wp.wind, biome);
 
     // Jungle (roadmap 1.7): the canopy dims the light and closes the fog in.
-    const inJungle = biomeAt(px, pz, this.seed) === 'jungle';
+    const inJungle = biome === 'jungle';
     const shade = inJungle ? 0.6 : 1;
 
     // Cloud cover dims the sun and the sky/ground bounce.
@@ -1521,6 +1576,7 @@ export class Game {
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
       power: this.power.serialize(),
+      vehicles: this.multiplayer ? undefined : this.vehicles.serialize(),
     };
     try {
       localStorage.setItem(this.saveKey, JSON.stringify(data));
@@ -1529,7 +1585,7 @@ export class Game {
     }
   }
 
-  private load(): void {
+  private load(): FleetSave | undefined {
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(this.saveKey);
@@ -1548,6 +1604,7 @@ export class Game {
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
       this.power.load(data.power);
+      return data.vehicles;
     } catch {
       // corrupted save: start fresh
     }

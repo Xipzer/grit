@@ -7,7 +7,9 @@ import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
-import { monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt } from './world/terrain';
+import {
+  monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt, jungleZoneAt, jungleZoneAngle,
+} from './world/terrain';
 import { monumentLayout } from './world/monuments';
 import {
   resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, STOREY, BUILD_RANGE,
@@ -32,8 +34,9 @@ const params = new URLSearchParams(location.search);
 // ?fresh=1 wipes the saves before the game reads them.
 if (params.get('fresh') === '1') {
   try {
-    localStorage.removeItem('grit-save-v1');
-    localStorage.removeItem('grit-save-v1-sandbox');
+    const suffix = params.get('server') ? '-network' : '';
+    localStorage.removeItem('grit-save-v1' + suffix);
+    localStorage.removeItem('grit-save-v1-sandbox' + suffix);
   } catch {
     // ignore
   }
@@ -67,6 +70,16 @@ const loadBar = document.getElementById('load-bar')!;
 const loadText = document.getElementById('load-text')!;
 
 function build(assets: Assets): void {
+  // Pin a randomly generated solo world (and the menu's selected mode) in
+  // this play URL. Reload then selects the same save slot and island chain.
+  if (!params.get('server')) {
+    const url = new URL(location.href);
+    url.searchParams.set('seed', String(seed));
+    if (mode === 'sandbox') url.searchParams.set('sandbox', '1');
+    else url.searchParams.delete('sandbox');
+    url.searchParams.delete('fresh'); // a reset is a one-off launch action
+    history.replaceState(null, '', url);
+  }
   overlay.classList.add('hidden');
   hud.style.display = '';
   const canvas = document.createElement('canvas');
@@ -106,7 +119,9 @@ function build(assets: Assets): void {
     crops: CROPS, pens: PENS, cropGrowth, penCap: PEN_CAP, maxFeed: MAX_FEED,
   };
   // Jungle biome (roadmap 1.7) for headless verification.
-  (window as unknown as Record<string, unknown>).__terrain = { biomeAt };
+  (window as unknown as Record<string, unknown>).__terrain = {
+    biomeAt, jungleZoneAt, jungleZoneAngle, mainRadius: MAIN_ISLAND_RADIUS,
+  };
   // Vehicles (Naval Update) for headless verification: the isomorphic sim
   // (stepVehicle, raftSites, tuning) and the sea surface height.
   (window as unknown as Record<string, unknown>).__vehicles = { ...vehicleSim, WATER_LEVEL };

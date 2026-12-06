@@ -4,6 +4,8 @@ import { ENTITY_KIND } from '../net/protocol';
 import type { Snapshot, EventMsg } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
 import type { MoveWorld } from './movement';
+import { Vehicle, type SeaFrame } from './Vehicle';
+import type { Assets } from '../world/assets';
 
 export interface MultiplayerHooks {
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
@@ -15,6 +17,7 @@ export interface MultiplayerOptions {
   url: string;
   name: string;
   world: MoveWorld;
+  assets: Assets;
   scene: THREE.Scene;
   hooks: MultiplayerHooks;
 }
@@ -22,6 +25,8 @@ export interface MultiplayerOptions {
 const BODY_GEO = new THREE.CapsuleGeometry(0.32, 0.8, 4, 10);
 const HEAD_GEO = new THREE.SphereGeometry(0.24, 12, 10);
 const PLACED_GEO = new THREE.BoxGeometry(1, 1, 1);
+const BAG_GEO = new THREE.BoxGeometry(0.5, 0.35, 0.4);
+const BAG_MAT = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
 
 /**
  * Browser-side multiplayer presentation: remote avatars, placed structures
@@ -33,12 +38,15 @@ export class Multiplayer {
   readonly group = new THREE.Group();
   private avatars = new Map<number, { group: THREE.Group; label: THREE.Sprite; name: string }>();
   private placed = new Map<number, THREE.Mesh>();
+  private bags = new Map<number, THREE.Mesh>();
+  // Presentation only. Network hulls never enter Vehicles.list or a local save.
+  readonly hulls = new Map<number, Vehicle>();
   private names = new Map<number, string>();
   private hooks: MultiplayerHooks;
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
   private placedMats = new Map<string, THREE.MeshStandardMaterial>();
 
-  constructor(opts: MultiplayerOptions) {
+  constructor(private opts: MultiplayerOptions) {
     this.hooks = opts.hooks;
     this.net = new NetClient({
       url: opts.url,
@@ -50,14 +58,19 @@ export class Multiplayer {
       },
       onSnapshot: (s) => this.onSnapshot(s),
       onEvent: (e) => this.onEvent(e),
-      onClose: () => this.hooks.toast('Disconnected from server', { kind: 'damage' }),
+      onClose: () => {
+        for (const hull of this.hulls.values()) this.group.remove(hull.group);
+        this.hulls.clear();
+        this.hooks.toast('Disconnected from server', { kind: 'damage' });
+      },
     });
     opts.scene.add(this.group);
     this.net.connect();
   }
 
-  update(dt: number): void {
+  update(dt: number, sea: SeaFrame): void {
     this.net.update(dt);
+    for (const hull of this.hulls.values()) hull.sync(sea);
     for (const [id, a] of this.avatars) {
       if (id === this.net.playerId) continue;
       const pose = this.net.sampleEntity(id);
@@ -68,7 +81,24 @@ export class Multiplayer {
   }
 
   private onSnapshot(snap: Snapshot): void {
+    for (const r of snap.rafts) {
+      let hull = this.hulls.get(r.id);
+      if (!hull) {
+        hull = new Vehicle(`net:raft:${r.id}`, r.x, r.z, r.heading, this.opts.assets, this.opts.world);
+        this.hulls.set(r.id, hull);
+        this.group.add(hull.group);
+      }
+      Object.assign(hull.state, { x: r.x, y: r.y, z: r.z, heading: r.heading,
+        grounded: r.grounded, occupants: r.driver ? [String(r.driver)] : [] });
+    }
+    for (const [id, hull] of this.hulls) {
+      if (!snap.rafts.some((r) => r.id === id)) {
+        this.group.remove(hull.group);
+        this.hulls.delete(id);
+      }
+    }
     const seenPlaced = new Set<number>();
+    const seenBags = new Set<number>();
     for (const e of snap.entities) {
       if (e.kind === ENTITY_KIND.PLAYER) {
         if (e.id === this.net.playerId) continue;
@@ -76,6 +106,17 @@ export class Multiplayer {
       } else if (e.kind === ENTITY_KIND.PLACED) {
         seenPlaced.add(e.id);
         this.ensurePlaced(e.id, e.aux, e.x, e.y, e.z, e.hp);
+      } else if (e.kind === ENTITY_KIND.RESOURCE) {
+        // Loot bag dropped on death (aux 0). Press E next to it to loot.
+        seenBags.add(e.id);
+        let bag = this.bags.get(e.id);
+        if (!bag) {
+          bag = new THREE.Mesh(BAG_GEO, BAG_MAT);
+          bag.castShadow = true;
+          this.group.add(bag);
+          this.bags.set(e.id, bag);
+        }
+        bag.position.set(e.x, e.y + 0.18, e.z);
       }
     }
     // Interest management: structures outside the radius are hidden until
@@ -84,6 +125,12 @@ export class Multiplayer {
       if (!seenPlaced.has(id)) {
         this.group.remove(mesh);
         this.placed.delete(id);
+      }
+    }
+    for (const [id, mesh] of this.bags) {
+      if (!seenBags.has(id)) {
+        this.group.remove(mesh);
+        this.bags.delete(id);
       }
     }
   }
@@ -170,6 +217,9 @@ export class Multiplayer {
       case 'death':
         this.hooks.toast(`${e.payload.name} was killed by ${e.payload.byName}`);
         break;
+      case 'looted':
+        if (Number(e.payload.by) === this.net.playerId) this.hooks.toast('Looted a bag', { kind: 'good' });
+        break;
       case 'chat':
         this.hooks.toast(`${e.payload.name}: ${e.payload.text}`);
         break;
@@ -181,6 +231,8 @@ export class Multiplayer {
         break;
       case 'action':
         if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
+        else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
+        else if (e.payload.action === 'exitRaft') this.hooks.toast('Left raft');
         break;
       default:
         break;

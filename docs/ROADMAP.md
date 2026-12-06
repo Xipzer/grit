@@ -130,6 +130,9 @@ feeding blueprint research. Covered by `tools/creature-test.cjs`.
 **Status (v0.60, done):** humidity-masked jungle biome with denser
 trees/undergrowth/ferns, canopy shade and closed-in fog, jungle fauna
 entries, and the boomerang + silent blowpipe (darts); `tools/verify-jungle.cjs`.
+v0.63: the jungle is now one Valheim-style zone on the finite island (a
+sector of the main island's lowland ring facing away from the fragment
+bays) instead of scattered patches; see docs/WORLD.md.
 
 ---
 
@@ -146,9 +149,19 @@ reconciliation, interpolation, chunk-grid interest management, PvP deaths
 and respawns, building/raiding damage, clans, wipe, and a 128-bot load
 harness. Measured: 128 bots at 20 Hz, tick p95 6.8 ms spread / 9.6 ms
 stacked (50 ms budget), input-to-ack p95 53 ms. Protocol in
-`docs/NETWORKING.md`. Remaining: region sharding, snapshot delta
-compression, and moving the rest of the single-player systems (creatures,
-full inventory/crafting UI) under server authority.
+`docs/NETWORKING.md`.
+
+**Status (multiplayer branch, after v0.62):** WorldDef boundary (spawn and
+bounds from the finite island), protocol v3 with 12-byte relative entity
+records (stacked bandwidth 56 → 31 KB/s per client), allocation-free
+snapshot encoder, budgeted chunk pregeneration, lag-compensated hitscan
+(250 ms cap), death loot bags, server-side recipe payment on build, and
+world persistence across restarts. Fixed on the way: the server could not
+boot on master (Vite-style imports in shared modules; now a Node load hook)
+and actions arriving between ticks lost their ack/chat events. Measured on
+the island world: 128 bots, tick p95 18.7 ms spread / 11.7 ms stacked, ack
+p95 ≤ 58 ms. Remaining: region sharding, creatures and the full
+inventory/crafting UI under server authority.
 
 ### 2.1 Server-authoritative simulation
 - A **server** (Node.js + a shared simulation core) owns the source of
@@ -206,6 +219,9 @@ full inventory/crafting UI) under server authority.
 ## Phase 3 — Polish & unique direction
 
 - **Armor, pain, bleeding, radiation** (the full Rust survival stat set).
+  Bleeding is playable: a creature hit of 10 HP or more starts a single
+  wound (0.5 HP/s). The HP readout shows **BLEEDING**. Hand-craft a cloth
+  bandage (4 cloth), equip it and press E to stop the loss. Respawn clears it.
 - **Vehicles** (the "Naval Update"): boats, then land vehicles; deep-sea
   areas.
 - **Sound:** ambient biome audio, weapon/impact SFX, wind.

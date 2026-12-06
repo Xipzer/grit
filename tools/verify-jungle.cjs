@@ -9,25 +9,33 @@
 //     blowpipe does not spook creatures
 //
 // Usage: node tools/verify-jungle.cjs
-// Requires: npm run build && npm run preview (see GRIT_URL).
+// Requires: npm run build && npm run preview (see GRIT_URL). SEED=<n> picks the world.
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
+const URL = require('./preview-url.cjs')(`?menu=0&fresh=1&seed=${process.env.SEED || 123}&time=12`);
 
 const H = `
 const g = window.__game;
 const T = window.__terrain;
 const DT = 1 / 60;
-const findBiome = (target, step = 8, max = 900) => {
-  for (let r = 0; r <= max; r += step) {
-    for (let dx = -r; dx <= r; dx += step) for (let dz = -r; dz <= r; dz += step) {
+/** A land point inside the jungle zone (walk out along its bearing). */
+const findBiome = (target) => {
+  if (target === 'jungle') {
+    const t = T.jungleZoneAngle(g.seed);
+    for (let f = 0.45; f <= 1.05; f += 0.01) for (const da of [0, 0.15, -0.15, 0.3, -0.3]) {
+      const x = Math.cos(t + da) * T.mainRadius * f, z = Math.sin(t + da) * T.mainRadius * f;
+      if (T.biomeAt(x, z, g.seed) === 'jungle') return { x, z };
+    }
+    return null;
+  }
+  for (let r = 0; r <= 900; r += 8) {
+    for (let dx = -r; dx <= r; dx += 8) for (let dz = -r; dz <= r; dz += 8) {
       if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
       const x = 8 + dx, z = 8 + dz;
       if (g.world.heightAt(x, z) < 13) continue;
       if (T.biomeAt(x, z, g.seed) === target) return { x, z };
     }
-    if (r === 0) continue;
   }
   return null;
 };
@@ -40,18 +48,32 @@ const chunkVeg = (cx, cz) => {
   const variants = [...new Set(objs.filter((o) => o.type.startsWith('tree')).map((o) => o.variant))];
   return { trees, under, grass, decor, variants };
 };
-/** First chunk whose sampled cells are mostly \`target\` biome. */
+const chunkShare = (cx, cz, target) => {
+  let hit = 0, total = 0;
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    total++;
+    if (T.biomeAt(cx * 64 + i * 8 + 4, cz * 64 + j * 8 + 4, g.seed) === target) hit++;
+  }
+  return hit / total;
+};
+/** First chunk whose sampled cells are mostly \`target\` biome. Jungle
+ *  chunks are searched along the zone bearing; others spiral from spawn. */
 const findChunk = (target, share = 0.7) => {
+  if (target === 'jungle') {
+    const t = T.jungleZoneAngle(g.seed);
+    for (let f = 0.45; f <= 1.05; f += 0.02) for (const da of [0, 0.2, -0.2, 0.4, -0.4]) {
+      const cx = Math.floor(Math.cos(t + da) * T.mainRadius * f / 64);
+      const cz = Math.floor(Math.sin(t + da) * T.mainRadius * f / 64);
+      const s = chunkShare(cx, cz, target);
+      if (s >= share) return { cx, cz, share: s };
+    }
+    return null;
+  }
   for (let r = 0; r <= 16; r++) {
     for (let cx = -r; cx <= r; cx++) for (let cz = -r; cz <= r; cz++) {
       if (Math.max(Math.abs(cx), Math.abs(cz)) !== r) continue;
-      let hit = 0, total = 0;
-      for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
-        const x = cx * 64 + i * 8 + 4, z = cz * 64 + j * 8 + 4;
-        total++;
-        if (T.biomeAt(x, z, g.seed) === target) hit++;
-      }
-      if (hit / total >= share) return { cx, cz, share: hit / total };
+      const s = chunkShare(cx, cz, target);
+      if (s >= share) return { cx, cz, share: s };
     }
   }
   return null;
@@ -99,16 +121,55 @@ const clearInv = () => { g.inventory.slots.fill(null); g.inventory.counts.fill(0
     return { ok: true };
   `);
 
-  await run('biome: deterministic and present', `
-    let same = true, n = 0, total = 0;
-    for (let x = -400; x <= 400; x += 16) for (let z = -400; z <= 400; z += 16) {
-      const a = T.biomeAt(x, z, g.seed), b = T.biomeAt(x, z, g.seed);
-      if (a !== b) same = false;
-      total++; if (a === 'jungle') n++;
+  await run('zone: deterministic bearing, clear of the fragment bays', `
+    const t = T.jungleZoneAngle(g.seed);
+    const same = t === T.jungleZoneAngle(g.seed);
+    const def = window.__worldgen ? window.__worldgen.worldFor(g.seed) : null;
+    const bays = (def ? def.islands : []).filter((i) => i.kind === 'satellite')
+      .map((i) => Math.atan2(i.bz || 0, i.bx || 0));
+    let gap = Math.PI;
+    for (const b of bays) gap = Math.min(gap, Math.abs(Math.atan2(Math.sin(t - b), Math.cos(t - b))));
+    return { ok: same && bays.length >= 2 && gap >= Math.PI / bays.length - Math.PI / 36, // pigeonhole bound minus one 5° search step
+      angleDeg: Math.round(t * 180 / Math.PI), bays: bays.length, gapDeg: Math.round(gap * 180 / Math.PI) };
+  `);
+
+  await run('zone: jungle is one contiguous sector of the main island', `
+    // Polar sample of the main island: jungle only where the zone weight
+    // is set, and the zone core is mostly jungle (a zone, not patches).
+    const R = T.mainRadius;
+    let stray = 0, core = 0, coreJ = 0, jungle = 0, land = 0;
+    for (let f = 0.05; f <= 1.15; f += 0.025) for (let k = 0; k < 144; k++) {
+      const a = (k / 144) * Math.PI * 2;
+      const x = Math.cos(a) * R * f, z = Math.sin(a) * R * f;
+      const h = g.world.heightAt(x, z);
+      if (h <= 12) continue;
+      land++;
+      const w = T.jungleZoneAt(x, z, g.seed);
+      const b = T.biomeAt(x, z, g.seed);
+      if (b === 'jungle') { jungle++; if (w < 0.2) stray++; }
+      if (w > 0.9 && h < 34) { core++; if (b === 'jungle') coreJ++; }
     }
-    const spot = findBiome('jungle');
-    return { ok: same && n > 0 && !!spot, same, jungleCells: n, sampled: total,
-      share: +(n / total).toFixed(3), spot };
+    const coreShare = core ? coreJ / core : 0;
+    return { ok: stray === 0 && jungle > 0 && coreShare > 0.6,
+      stray, jungle, land, share: +(jungle / land).toFixed(3), coreShare: +coreShare.toFixed(2) };
+  `);
+
+  await run('zone: no jungle on the fragments or the ocean', `
+    const def = window.__worldgen.worldFor(g.seed);
+    let onFrag = 0, wet = 0, n = 0;
+    for (const isl of def.islands) {
+      if (isl.kind !== 'satellite') continue;
+      const fr = isl.fr || isl.radius;
+      for (let f = 0; f <= 1; f += 0.1) for (let k = 0; k < 36; k++) {
+        const a = (k / 36) * Math.PI * 2;
+        const x = isl.x + (isl.bx || 0) + Math.cos(a) * fr * f;
+        const z = isl.z + (isl.bz || 0) + Math.sin(a) * fr * f;
+        n++;
+        const b = T.biomeAt(x, z, g.seed);
+        if (b === 'jungle') { if (g.world.heightAt(x, z) <= 12) wet++; else onFrag++; }
+      }
+    }
+    return { ok: n > 0 && onFrag === 0 && wet === 0, sampled: n, onFrag, wet };
   `);
 
   await run('vegetation: jungle is denser than grass', `

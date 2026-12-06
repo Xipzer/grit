@@ -37,6 +37,7 @@ const BATTERIES = [
   'worldgen-test',
   'verify-net',
   'verify-multiplayer-browser',
+  'verify-raft-multiplayer',
   'mechanics-test',
   'verify-weapons',
   'verify-tiers',
@@ -51,7 +52,11 @@ const BATTERIES = [
   'verify-atmosphere',
   'verify-polish',
   'vehicle-test',
+  'paddle-pose-test',
   'raft-dismount-test',
+  'raft-hud-test',
+  'raft-save-journey-test',
+  'raft-save-test',
 ];
 
 const args = process.argv.slice(2);

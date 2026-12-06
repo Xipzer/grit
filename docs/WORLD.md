@@ -97,6 +97,17 @@ arid too. The boundary is dithered with fBm so the transition is organic
 rather than a clean arc. When there are at least two fragments, one is
 desert and one is snow by construction.
 
+**Jungle zone (roadmap 1.7).** The main island carries one Valheim-style
+jungle zone instead of scattered patches. `jungleZoneAngle(seed)` picks
+the bearing farthest from every fragment bay (so it never meets a themed
+coast), and `jungleZoneAt(x, z, seed)` is a sector of
+`±JUNGLE_HALF_ANGLE` (0.75 rad) across the radial band
+`JUNGLE_R_IN..JUNGLE_R_OUT` (0.42R to 1.1R: mountain foothills out to the
+beach). `biomeAt` returns `jungle` inside it on dry lowland
+(`WATER_LEVEL < h < 34`, slope < 0.7), dithered at the edge by
+`humidityAt`. Themes, snow and rock still win; fragments and ocean are
+never jungle. Typically 12-16% of main-island land.
+
 ### Spawn
 
 `pickSpawn` scans the main island near the centre and scores candidates by

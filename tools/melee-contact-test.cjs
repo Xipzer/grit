@@ -107,9 +107,6 @@ const findCreature = (opts) => {
     window.cancelAnimationFrame = () => {};
   });
 
-  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
-  await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
-
   const run = async (name, body) => {
     let detail;
     try {
@@ -121,26 +118,27 @@ const findCreature = (opts) => {
     return detail;
   };
 
-  // setup: lock + build chunks
-  await run('setup', `
+  const results = [];
+  for (const w of WEAPONS) {
+    // Each scenario parks every non-target creature out of the world and
+    // may kill the target. Never inherit that fixture for the next weapon.
+    await page.goto(URL, { waitUntil: 'load', timeout: 120000 });
+    await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
+    await run('setup', `
     g.input.locked = true;
     let n = 0;
     for (let i = 0; i < 400; i++) { g.update(DT); n = 0; for (const c of g.world.entries()) n++; if (n >= 49) break; }
     return { ok: n >= 49, chunks: n };
   `);
-  // let creatures spawn
-  await run('spawn', `
+    await run('spawn', `
     let n = 0;
     for (let i = 0; i < 600 && n === 0; i++) { g.update(DT); n = g.creatures.list().length; }
     return { ok: n > 0, spawned: n };
   `);
 
-  const results = [];
-  for (const w of WEAPONS) {
     const detail = await run('contact-' + w.id, `
       arm(${JSON.stringify(w.id)});
-      // Re-settle so creatures respawn/settle after the previous weapon's kill,
-      // then find a target, retrying a few standoff distances.
+      // Settle this fresh world, then find a target at a verified standoff.
       steps(90);
       let r = null;
       for (const so of [1.6, 1.3, 2.0, 1.1]) {

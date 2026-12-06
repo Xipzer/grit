@@ -49,6 +49,14 @@ export interface SimWorldDef {
 
 const MAX_CHUNK_CACHE = 8192;
 
+export interface SimWorldSave {
+  version: 1;
+  seed: number;
+  nextPlacedId: number;
+  placed: SimPlaced[];
+  depleted: string[];
+}
+
 export class SimWorld implements MoveWorld {
   seed: number;
   /** Authoritative finite-world definition, or null for an endless test world. */
@@ -123,14 +131,58 @@ export class SimWorld implements MoveWorld {
     return list;
   }
 
+  hasChunk(cx: number, cz: number): boolean {
+    return this.chunks.has(this.chunkKey(cx, cz));
+  }
+
+  /**
+   * Generate missing chunks around the given points, nearest first, until
+   * the time budget runs out. Keeps chunk generation (tens of ms per chunk
+   * on the island terrain) off the movement path: a player's own and
+   * neighbouring chunks are ready before they need them for collision.
+   * Returns the number of chunks generated.
+   */
+  pregenerate(points: Iterable<{ x: number; z: number }>, ring: number, budgetMs: number): number {
+    const want: { cx: number; cz: number; d: number }[] = [];
+    const seen = new Set<string>();
+    for (const pt of points) {
+      const pcx = Math.floor(pt.x / CHUNK);
+      const pcz = Math.floor(pt.z / CHUNK);
+      for (let dx = -ring; dx <= ring; dx++) {
+        for (let dz = -ring; dz <= ring; dz++) {
+          const cx = pcx + dx;
+          const cz = pcz + dz;
+          const k = this.chunkKey(cx, cz);
+          if (seen.has(k) || this.chunks.has(k)) continue;
+          if (!this.contains(cx * CHUNK + CHUNK / 2, cz * CHUNK + CHUNK / 2)) continue;
+          seen.add(k);
+          want.push({ cx, cz, d: Math.max(Math.abs(dx), Math.abs(dz)) });
+        }
+      }
+    }
+    if (want.length === 0) return 0;
+    want.sort((a, b) => a.d - b.d);
+    const t0 = performance.now();
+    let n = 0;
+    for (const c of want) {
+      this.chunkObjects(c.cx, c.cz);
+      n++;
+      if (performance.now() - t0 >= budgetMs) break;
+    }
+    return n;
+  }
+
   objectsNear(x: number, z: number, r: number): MoveObj[] {
     const out: MoveObj[] = [];
-    const ccx = Math.floor(x / CHUNK);
-    const ccz = Math.floor(z / CHUNK);
-    const span = Math.max(1, Math.ceil(r / CHUNK));
-    for (let dx = -span; dx <= span; dx++) {
-      for (let dz = -span; dz <= span; dz++) {
-        for (const o of this.chunkObjects(ccx + dx, ccz + dz)) {
+    // Only the chunks the query circle actually overlaps (objects never
+    // straddle chunks: each belongs to the chunk holding its centre).
+    const x0 = Math.floor((x - r) / CHUNK);
+    const x1 = Math.floor((x + r) / CHUNK);
+    const z0 = Math.floor((z - r) / CHUNK);
+    const z1 = Math.floor((z + r) / CHUNK);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        for (const o of this.chunkObjects(cx, cz)) {
           if (this.depleted.has(o.id)) continue;
           const ox = o.x - x;
           const oz = o.z - z;
@@ -200,6 +252,33 @@ export class SimWorld implements MoveWorld {
       return true;
     }
     return false;
+  }
+
+  /** Durable state for a server restart (world gen itself is never saved). */
+  serialize(): SimWorldSave {
+    return {
+      version: 1,
+      seed: this.seed,
+      nextPlacedId: this.nextPlacedId,
+      placed: [...this.placed.values()].map((p) => ({ ...p })),
+      depleted: [...this.depleted],
+    };
+  }
+
+  /** Restore a save; returns false (and changes nothing) on a seed mismatch. */
+  load(save: SimWorldSave): boolean {
+    if (!save || save.version !== 1 || save.seed !== this.seed) return false;
+    this.placed.clear();
+    for (const p of save.placed ?? []) {
+      if (typeof p.id !== 'number' || typeof p.type !== 'string') continue;
+      this.placed.set(p.id, { ...p });
+    }
+    this.depleted = new Set(save.depleted ?? []);
+    let next = Math.max(1000, save.nextPlacedId ?? 1000);
+    for (const k of this.placed.keys()) if (k + 1 > next) next = k + 1;
+    this.nextPlacedId = next;
+    this.placedDirty = true;
+    return true;
   }
 
   /** Wipe: new seed, no placed structures, no harvested resources. */

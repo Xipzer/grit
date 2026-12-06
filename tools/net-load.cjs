@@ -11,6 +11,7 @@
 
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+require('../server/resolve-ts.cjs');
 const http = require('node:http');
 
 const args = process.argv.slice(2);
@@ -20,7 +21,8 @@ function arg(name, def) {
 }
 const BOTS = Number(arg('bots', 128));
 const DURATION = Number(arg('duration', 15));
-const PORT = Number(arg('port', 8099));
+let PORT = Number(arg('port', 8099));
+const RAFT = args.includes('--raft');
 const SEED = Number(arg('seed', 12345));
 const SPAWN_SPREAD = Number(arg('spread', 2000));
 let URL = arg('url', '');
@@ -64,11 +66,12 @@ function mean(values) {
 async function main() {
   const protocol = await import(path.join(ROOT, 'src/net/protocol.ts'));
   const {
-    encodeHello, encodeInput, encodePing, decodeWelcome, decodeSnapshot,
+    encodeHello, encodeInput, encodePing, encodeAction, decodeWelcome, decodeSnapshot,
     decodeEvent, decodePong, ByteReader, OP, BUTTON,
   } = protocol;
 
   let server = null;
+  if (RAFT && URL) throw new Error('--raft requires its own loopback fixture');
   if (!URL) {
     const env = {
       ...process.env,
@@ -76,10 +79,17 @@ async function main() {
       GRIT_SEED: String(SEED),
       GRIT_SPAWN_SPREAD: String(SPAWN_SPREAD),
       GRIT_STATS_MS: '0',
+      GRIT_SAVE: '',
     };
-    server = spawn(process.execPath, ['server/server.mjs'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    server = spawn(process.execPath, [RAFT ? 'tools/raft-test-server.cjs' : 'server/server.mjs'],
+      { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    process.once('exit', () => server.kill('SIGTERM'));
     server.stdout.on('data', (d) => process.stderr.write('[server] ' + d));
     server.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
+    if (RAFT) PORT = await new Promise((resolve, reject) => {
+      server.once('message', m => resolve(m.port));
+      server.once('exit', () => reject(new Error('raft server exited')));
+    });
     // Wait for the health endpoint.
     for (let i = 0; i < 100; i++) {
       try { await getJson(PORT, '/health'); break; } catch { await sleep(100); }
@@ -128,6 +138,7 @@ async function main() {
         const w = decodeWelcome(r);
         bot.playerId = w.playerId;
         bot.spawn = w.spawn;
+        if (RAFT) ws.send(encodeAction({ actionId: 1, type: 'boardRaft', payload: { raftId: 1 } }));
         // Input loop at 20 Hz.
         bot.interval = setInterval(() => {
           if (bot.closed || ws.readyState !== 1) return;
@@ -138,7 +149,8 @@ async function main() {
           const yaw = (i * 0.7 + t * 0.0003) % (Math.PI * 2);
           const buttons = BUTTON.SPRINT | (seq % 97 === 0 ? BUTTON.JUMP : 0);
           ws.send(encodeInput({
-            seq, dtMs: 50, forward: 1, strafe: Math.sin(t * 0.001 + i) * 0.4,
+            seq, dtMs: 50, forward: bot.raftId ? -1 : 1, strafe: Math.sin(t * 0.001 + i) * 0.4,
+            raftId: bot.raftId || 0,
             yaw, pitch: 0, buttons,
           }));
         }, 50);
@@ -149,6 +161,10 @@ async function main() {
         }, 1000);
       } else if (op === OP.SNAPSHOT) {
         const snap = decodeSnapshot(r);
+        if (RAFT) {
+          bot.raftId = snap.rafts.find(h => h.driver === bot.playerId)?.id ?? 0;
+          bot.seesDriver = snap.rafts.some(h => h.id === 1 && h.driver !== 0);
+        }
         bot.snapshots++;
         bot.entities = snap.entities.length;
         const t = Date.now();
@@ -189,8 +205,13 @@ async function main() {
   await sleep(1500);
 
   const statsStart = server ? await getJson(PORT, '/health') : null;
+  // Exclude connection ramp/warmup from both numerators and denominators.
+  for (const bot of bots) bot.snapshots = bot.bytes = 0;
+  ackLatencies.length = rtts.length = statsPoll.length = 0;
+  const startTime = performance.now();
   await sleep(DURATION * 1000);
   const statsEnd = server ? await getJson(PORT, '/health') : null;
+  const secs = (performance.now() - startTime) / 1000;
 
   for (const bot of bots) {
     snapshotsPerBot.push(bot.snapshots);
@@ -205,12 +226,13 @@ async function main() {
 
   const totalSnapshots = snapshotsPerBot.reduce((a, b) => a + b, 0);
   const totalBytes = bytesPerBot.reduce((a, b) => a + b, 0);
-  const secs = DURATION + 1.5;
-  const tickTimes = statsPoll.map((s) => s.tickMs).filter((v) => typeof v === 'number');
+  const tickTimes = RAFT ? statsEnd.tickTimes.slice(-Math.max(1, statsEnd.tick - statsStart.tick))
+    : statsPoll.map((s) => s.tickMs).filter((v) => typeof v === 'number');
   const playersSeen = statsPoll.map((s) => s.players);
 
   const result = {
     bots: BOTS,
+    ...(RAFT ? { drivers: bots.filter(b => b.raftId).length, seeOccupiedHull: bots.filter(b => b.seesDriver).length } : {}),
     durationSec: DURATION,
     connected: connectTimes.length,
     errors: errors.slice(0, 10),
@@ -234,6 +256,10 @@ async function main() {
   const budget = 1000 / 20;
   const ok = result.connected === BOTS
     && errors.length === 0
+    && bots.every(b => b.playerId && b.snapshots > 0 && b.lastAck > 0)
+    && (!server || (statsStart.players === BOTS && statsEnd.players === BOTS))
+    && (!RAFT || (result.drivers === 1 && result.seeOccupiedHull === BOTS))
+    && result.snapshotRatePerBot >= 19 && ackLatencies.length > 0
     && result.serverTickMs.p95 < budget * 0.5
     && result.inputToAckMs.p95 < 100;
   console.log(ok

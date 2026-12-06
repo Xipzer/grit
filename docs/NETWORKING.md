@@ -8,7 +8,7 @@ exactly.
 ## Running
 
 ```bash
-# server (Node 24+; TypeScript is stripped natively, no build step)
+# server (Node 24+, no build step; server/resolve-ts.cjs compiles src/ TS on load)
 node server/server.mjs
 
 # env
@@ -18,6 +18,8 @@ GRIT_ADMIN_TOKEN=...    # HELLO token that grants admin actions (never logged)
 GRIT_MAX_PLAYERS=128
 GRIT_SPAWN_SPREAD=0     # ring radius in metres (load tests spread bots)
 GRIT_STATS_MS=5000      # stats log interval, 0 to silence
+GRIT_SAVE=data/grit-world.json  # world save ('' disables); its seed wins over GRIT_SEED
+GRIT_SAVE_MS=60000      # autosave interval (also saved on SIGINT/SIGTERM)
 
 # health / stats
 curl http://127.0.0.1:8080/health
@@ -29,7 +31,9 @@ via `src/net/NetClient.ts`.
 Verification and load:
 
 ```bash
-node tools/verify-net.cjs                     # 29 checks: protocol, movement, prediction, interest, sim
+node tools/verify-net.cjs                     # protocol, movement, prediction, interest, sim, raft authority,
+                                              # WorldDef, lag compensation, loot bags, persistence, sessions
+node tools/verify-multiplayer-browser.cjs     # two headless Chrome clients (needs npm run build)
 node tools/net-load.cjs --bots 128 --duration 15            # spread over 2 km
 node tools/net-load.cjs --bots 128 --duration 12 --spread 0 # worst case: everyone in one spot
 ```
@@ -86,21 +90,48 @@ quantised at 1/64 m (`int32`), angles as `u16` over 0..2π, unit axes as
 | Op | Dir | Message | Body |
 | --- | --- | --- | --- |
 | `0x01` | C→S | HELLO | `u16 version, str name, str authToken` |
-| `0x02` | C→S | INPUT | `u32 seq, u8 dtMs, i8 strafe, i8 forward, u16 yaw, i16 pitch(×10⁴), u16 buttons` |
+| `0x02` | C→S | INPUT | `u32 seq, u8 dtMs, i8 strafe, i8 forward, u16 yaw, i16 pitch(×10⁴), u16 buttons, u32 renderTick, u8 raftId` |
 | `0x03` | C→S | ACTION | `u32 actionId, str type, str json payload` |
 | `0x04` | C→S | PING | `u32 t` |
 | `0x81` | S→C | WELCOME | `u16 version, u16 playerId, i32 seed, u8 tickRate, u32 tick, 3×i32 spawn, u16 maxPlayers` |
-| `0x82` | S→C | SNAPSHOT | `u32 tick, u32 ackedSeq, u32 ackedAction, self(3×i32, i16 vy, u16 yaw, u8 flags, u8 hp, u8 stamina), u16 n, n×entity` |
+| `0x82` | S→C | SNAPSHOT | `u32 tick, u32 ackedSeq, u32 ackedAction, self(3×i32, i16 vy, u16 yaw, u8 flags, u8 hp, u8 stamina), u16 n, n×entity, u8 raftCount, raftCount×raft` |
 | `0x83` | S→C | EVENT | `u32 eventId, str type, str json payload` |
 | `0x84` | S→C | PONG | `u32 t, u32 serverTimeMs` |
 
-Entity record: `u16 id, u8 kind, u8 flags, 3×i32 pos, u16 yaw, u16 hp, u16 aux`.
-`kind`: 0 player, 1 placed, 2 resource, 3 creature. `aux` is the placed-type
-index for structures.
+Protocol version **4**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
+3×i16 pos (offset from the viewer's own position, 1/64 m), u8 yaw (256 bins),
+u8 hp, u8 aux`. Offsets fit because interest management bounds every
+entity to ~362 m (i16 covers ±512 m). `kind`: 0 player, 1 placed,
+2 resource (aux 0 = loot bag), 3 creature. `aux` is the placed-type index
+for structures. v1 used 20-byte absolute records; v2→v3 added `renderTick`.
 
 Buttons: jump `1`, sprint `2`, fire `4`, aim `8`, reload `16`, use `32`,
 place `64`. Entity flags: on-ground `1`, in-water `2`, flying `4`, dead `8`,
 sprinting `16`, firing `32`.
+
+### Rafts
+
+Each snapshot carries the complete visible raft list within the normal chunk
+interest radius. Each 18-byte record is `u8 raftId, u16 driver, u8 grounded,
+3×i32 absolute position (1/64 m), u16 heading`. Hull IDs start at 1 in
+`raftSites(seed)` order; driver 0 means empty. The world clock advances each
+shared `VehicleState` once per tick using `stepVehicle`, even when coasting.
+
+E sends a reliable `boardRaft` or `exitRaft` action with `{raftId}`. The server
+checks the live player's horizontal/vertical reach and grants a single seat
+in arrival order. Only the confirmed driver's matching INPUT axes steer it;
+four ticks without paddle input return it to neutral. The client suspends
+walking prediction aboard. Exit places the player to starboard. Death,
+disconnect, timeout and wipe release seats before an ID can be reused.
+Hulls are session state. The network renderer never inserts them in the solo
+fleet, and the wire protocol never reads or writes a local vehicle save.
+
+The fixture spawns clients beside a real seeded hull on loopback:
+
+```sh
+node tools/verify-raft-multiplayer.cjs        # after build: two Chrome tabs, same-tick agreement
+node tools/net-load.cjs --raft --bots 128 --duration 15
+```
 
 ### Reliability split
 
@@ -125,6 +156,28 @@ Remote entities are rendered ~100 ms in the past through `Interpolator`:
 blend between the two snapshots bracketing the render tick, extrapolate at
 most two tick intervals when the buffer runs dry.
 
+## Lag compensation
+
+Each INPUT carries `renderTick`: the server tick the client is drawing
+remote players at (its interpolation delay, 2 ticks ≈ 100 ms behind). The
+server keeps a 32-tick (1.6 s) position ring per player and tests hitscan
+shots against the targets **where the shooter saw them**. The rewind is
+clamped to 5 ticks (250 ms) so a client cannot claim an old world; with no
+`renderTick` the live positions are used.
+
+## Death, loot bags, persistence
+
+- PvP death drops the victim's whole inventory into a **loot bag** at the
+  body (kind 2 in snapshots). `E` (harvest) next to a bag loots it; bags
+  expire after 5 minutes. Respawn after 3 s with a rock.
+- Building with no crafted item pays the hand recipe from `recipes.ts`
+  on the spot (wall/foundation 100 wood), server-side.
+- The server saves placed structures and harvested nodes to `GRIT_SAVE`
+  every minute and on shutdown (write to `.tmp`, then rename, so a crash
+  never leaves half a file). On boot the save's seed is the live wipe's
+  seed; delete the file (or admin-wipe) to start over. Players and clans
+  are session state and are not saved.
+
 ## Interest management
 
 `SpatialGrid` buckets entities into 64 m chunks. Each snapshot includes only
@@ -132,12 +185,21 @@ entities within `INTEREST_CHUNKS = 4` chunks (~256 m, the client's
 `RENDER_DIST`) of the viewer, so per-client bandwidth and per-tick work are
 bounded by the local neighbourhood instead of the player count.
 
-Measured on a laptop (128 bots, 12–15 s, Node 24):
+Measured (128 bots, 20 s, Node 24, island world seed 12345, host shared
+with other jobs at load average ~40 on 32 cores):
 
 | Scenario | tick p50 | tick p95 | ack p95 | RTT p95 | down per client |
 | --- | --- | --- | --- | --- | --- |
-| 128 spread over 2 km | 2.8 ms | 6.8 ms | 53 ms | 1 ms | 0.9 KB/s |
-| 128 stacked at spawn (worst case) | 5.1 ms | 9.6 ms | 53 ms | 4 ms | 56 KB/s |
+| 128 spread over 1.5 km, sprinting | 12.0 ms | 18.7 ms | 58 ms | 12 ms | 1.5 KB/s |
+| 128 stacked at spawn (worst case) | 4.7 ms | 11.7 ms | 51 ms | 3 ms | 30.9 KB/s |
+
+The spread p50 includes up to 8 ms/tick of budgeted chunk pregeneration
+(players sprinting into new chunks). On the island terrain one chunk of
+resources costs ~2 ms to generate, up to ~40 ms on busy chunks, so
+`SimWorld.pregenerate` builds a 2-chunk ring around every player in the
+background within that budget, and movement collision only touches the
+1–4 chunks its query circle overlaps. The stacked worst case halved from
+56 KB/s after the v2/v3 compact entity records.
 
 Budget is 50 ms per tick; measured p95 stays under 10 ms even in the worst
 case. The stacked case is the bandwidth ceiling (everyone sees everyone);

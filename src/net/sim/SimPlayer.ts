@@ -7,6 +7,7 @@ import { SimWorld } from './SimWorld.ts';
 
 export interface SimPlayer {
   id: number;
+  raftId: number;
   name: string;
   clan: string | null;
   admin: boolean;
@@ -26,6 +27,32 @@ export interface SimPlayer {
   fireCooldown: number;
   kills: number;
   deaths: number;
+  /** Last render tick the client reported (lag compensation). */
+  renderTick: number;
+  /** Position history ring for lag compensation: [x, y, z] per slot. */
+  hist: Float64Array;
+  histTick: Int32Array;
+}
+
+/** History slots: 32 ticks = 1.6 s at 20 Hz. */
+export const HISTORY = 32;
+
+export function recordHistory(p: SimPlayer, tick: number): void {
+  const i = tick % HISTORY;
+  p.hist[i * 3] = p.ms.x;
+  p.hist[i * 3 + 1] = p.ms.y;
+  p.hist[i * 3 + 2] = p.ms.z;
+  p.histTick[i] = tick;
+}
+
+/** Position of a player at a past tick, or null if not in the ring. */
+export function positionAt(p: SimPlayer, tick: number, out: { x: number; y: number; z: number }): boolean {
+  const i = ((tick % HISTORY) + HISTORY) % HISTORY;
+  if (p.histTick[i] !== tick) return false;
+  out.x = p.hist[i * 3];
+  out.y = p.hist[i * 3 + 1];
+  out.z = p.hist[i * 3 + 2];
+  return true;
 }
 
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
@@ -38,6 +65,7 @@ export function createSimPlayer(
 ): SimPlayer {
   return {
     id,
+    raftId: 0,
     name,
     clan: null,
     admin,
@@ -56,6 +84,9 @@ export function createSimPlayer(
     fireCooldown: 0,
     kills: 0,
     deaths: 0,
+    renderTick: 0,
+    hist: new Float64Array(HISTORY * 3),
+    histTick: new Int32Array(HISTORY).fill(-1),
   };
 }
 
@@ -81,6 +112,7 @@ export function applyInputStep(p: SimPlayer, cmd: InputCmd, world: SimWorld): vo
 
   p.fireCooldown = Math.max(0, p.fireCooldown - dt);
   p.ackedSeq = cmd.seq;
+  if (cmd.renderTick) p.renderTick = cmd.renderTick;
 }
 
 export function playerFlags(p: SimPlayer, sprinting = false): number {

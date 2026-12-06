@@ -8,7 +8,7 @@
  * Layout convention: every message starts with a u8 opcode.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 4;
 export const TICK_RATE = 20;
 export const TICK_MS = 1000 / TICK_RATE;
 /** Interest radius in chunks (matches the client's RENDER_DIST). */
@@ -74,6 +74,14 @@ export function qangle(a: number): number {
 }
 export function dangle(q: number): number {
   return (q / 65535) * TAU;
+}
+/** 8-bit angle: 256 uniform bins (1.4 deg). */
+export function qangle8(a: number): number {
+  const t = ((a % TAU) + TAU) % TAU;
+  return Math.round((t / TAU) * 256) & 0xff;
+}
+export function dangle8(q: number): number {
+  return (q / 256) * TAU;
 }
 export function qunit(v: number): number {
   return Math.max(-127, Math.min(127, Math.round(v * 127)));
@@ -172,6 +180,10 @@ export class ByteReader {
   }
 }
 
+function clampI16(v: number): number {
+  return v < -32768 ? -32768 : v > 32767 ? 32767 : v;
+}
+
 // ---------------------------------------------------------------- messages
 
 export interface InputCmd {
@@ -183,6 +195,11 @@ export interface InputCmd {
   yaw: number;
   pitch: number;
   buttons: number;
+  /** Server tick the client is rendering remote entities at (lag
+   *  compensation). 0 = unknown, no rewind. */
+  renderTick?: number;
+  /** Seat this input was sampled for. Zero denotes on foot. */
+  raftId?: number;
 }
 
 export function encodeInput(cmd: InputCmd): Uint8Array {
@@ -195,6 +212,8 @@ export function encodeInput(cmd: InputCmd): Uint8Array {
     .u16(qangle(cmd.yaw))
     .i16(Math.round(cmd.pitch * 10000))
     .u16(cmd.buttons)
+    .u32(cmd.renderTick ?? 0)
+    .u8(cmd.raftId ?? 0)
     .finish();
 }
 
@@ -207,6 +226,8 @@ export function decodeInput(r: ByteReader): InputCmd {
     yaw: dangle(r.u16()),
     pitch: r.i16() / 10000,
     buttons: r.u16(),
+    renderTick: r.u32(),
+    raftId: r.u8(),
   };
 }
 
@@ -321,6 +342,24 @@ export interface Snapshot {
   ackedAction: number;
   self: SelfState;
   entities: EntityState[];
+  rafts: RaftPose[];
+}
+
+/** A separate id space from players, structures and loot bags. */
+export interface RaftPose {
+  id: number; driver: number; grounded: boolean;
+  x: number; y: number; z: number; heading: number;
+}
+
+const RAFT_BYTES = 18;
+function writeRaft(v: DataView, o: number, r: RaftPose): void {
+  v.setUint8(o, r.id);
+  v.setUint16(o + 1, r.driver, true);
+  v.setUint8(o + 3, +r.grounded);
+  v.setInt32(o + 4, qpos(r.x), true);
+  v.setInt32(o + 8, qpos(r.y), true);
+  v.setInt32(o + 12, qpos(r.z), true);
+  v.setUint16(o + 16, qangle(r.heading), true);
 }
 
 export function encodeSnapshot(s: Snapshot): Uint8Array {
@@ -336,16 +375,109 @@ export function encodeSnapshot(s: Snapshot): Uint8Array {
     .u8(Math.max(0, Math.min(255, Math.round(s.self.health))))
     .u8(Math.max(0, Math.min(255, Math.round(s.self.stamina))))
     .u16(s.entities.length);
+  // Entities are encoded as i16 offsets from the viewer's own position:
+  // interest management bounds them to ~362 m, well inside i16 at 1/64 m.
+  const sx = qpos(s.self.x);
+  const sy = qpos(s.self.y);
+  const sz = qpos(s.self.z);
   for (const e of s.entities) {
     w.u16(e.id)
-      .u8(e.kind)
-      .u8(e.flags)
-      .i32(qpos(e.x)).i32(qpos(e.y)).i32(qpos(e.z))
-      .u16(qangle(e.yaw))
-      .u16(Math.max(0, Math.min(65535, Math.round(e.hp))))
-      .u16(e.aux);
+      .u8((e.kind & 0x03) | ((e.flags & 0x3f) << 2))
+      .i16(clampI16(qpos(e.x) - sx))
+      .i16(clampI16(qpos(e.y) - sy))
+      .i16(clampI16(qpos(e.z) - sz))
+      .u8(qangle8(e.yaw))
+      .u8(Math.max(0, Math.min(255, Math.round(e.hp))))
+      .u8(e.aux & 0xff);
+  }
+  const rafts = s.rafts;
+  w.u8(rafts.length);
+  for (const raft of rafts) {
+    const bytes = new Uint8Array(RAFT_BYTES);
+    writeRaft(new DataView(bytes.buffer), 0, raft);
+    w.bytes(bytes);
   }
   return w.finish();
+}
+
+/**
+ * Allocation-free snapshot encoder for the server's hot path. One instance
+ * is reused for every viewer every tick; `finish()` returns a view into the
+ * shared buffer, so the transport must copy it before the next `begin()`
+ * (server/ws.mjs does: it concatenates the frame header synchronously).
+ * Produces exactly the bytes encodeSnapshot() would.
+ */
+export class SnapshotEncoder {
+  private buf = new Uint8Array(4096);
+  private view = new DataView(this.buf.buffer);
+  private pos = 0;
+  private countAt = 0;
+  private count = 0;
+  private sx = 0;
+  private sy = 0;
+  private sz = 0;
+
+  private ensure(n: number): void {
+    if (this.pos + n <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.pos + n) size *= 2;
+    const next = new Uint8Array(size);
+    next.set(this.buf.subarray(0, this.pos));
+    this.buf = next;
+    this.view = new DataView(next.buffer);
+  }
+
+  begin(tick: number, ackedSeq: number, ackedAction: number, self: SelfState): void {
+    this.pos = 0;
+    this.count = 0;
+    this.ensure(40);
+    const v = this.view;
+    this.sx = qpos(self.x);
+    this.sy = qpos(self.y);
+    this.sz = qpos(self.z);
+    v.setUint8(0, OP.SNAPSHOT);
+    v.setUint32(1, tick >>> 0, true);
+    v.setUint32(5, ackedSeq >>> 0, true);
+    v.setUint32(9, ackedAction >>> 0, true);
+    v.setInt32(13, this.sx, true);
+    v.setInt32(17, this.sy, true);
+    v.setInt32(21, this.sz, true);
+    v.setInt16(25, Math.round(self.vy * 100), true);
+    v.setUint16(27, qangle(self.yaw), true);
+    v.setUint8(29, self.flags & 0xff);
+    v.setUint8(30, Math.max(0, Math.min(255, Math.round(self.health))));
+    v.setUint8(31, Math.max(0, Math.min(255, Math.round(self.stamina))));
+    this.countAt = 32;
+    this.pos = 34;
+  }
+
+  /** Append one entity; q* are already-quantised absolute positions. */
+  entity(id: number, kind: number, flags: number, qx: number, qy: number, qz: number, yaw8: number, hp: number, aux: number): void {
+    this.ensure(12);
+    const v = this.view;
+    const o = this.pos;
+    v.setUint16(o, id, true);
+    v.setUint8(o + 2, (kind & 0x03) | ((flags & 0x3f) << 2));
+    v.setInt16(o + 3, clampI16(qx - this.sx), true);
+    v.setInt16(o + 5, clampI16(qy - this.sy), true);
+    v.setInt16(o + 7, clampI16(qz - this.sz), true);
+    v.setUint8(o + 9, yaw8);
+    v.setUint8(o + 10, hp < 0 ? 0 : hp > 255 ? 255 : Math.round(hp));
+    v.setUint8(o + 11, aux & 0xff);
+    this.pos = o + 12;
+    this.count++;
+  }
+
+  finish(rafts: RaftPose[]): Uint8Array {
+    this.view.setUint16(this.countAt, this.count, true);
+    this.ensure(1 + RAFT_BYTES * rafts.length);
+    this.view.setUint8(this.pos++, rafts.length);
+    for (const raft of rafts) {
+      writeRaft(this.view, this.pos, raft);
+      this.pos += RAFT_BYTES;
+    }
+    return this.buf.subarray(0, this.pos);
+  }
 }
 
 export function decodeSnapshot(r: ByteReader): Snapshot {
@@ -362,18 +494,29 @@ export function decodeSnapshot(r: ByteReader): Snapshot {
   };
   const n = r.u16();
   const entities: EntityState[] = [];
+  const sx = qpos(self.x);
+  const sy = qpos(self.y);
+  const sz = qpos(self.z);
   for (let i = 0; i < n; i++) {
+    const id = r.u16();
+    const kindFlags = r.u8();
     entities.push({
-      id: r.u16(),
-      kind: r.u8() as EntityKind,
-      flags: r.u8(),
-      x: dpos(r.i32()), y: dpos(r.i32()), z: dpos(r.i32()),
-      yaw: dangle(r.u16()),
-      hp: r.u16(),
-      aux: r.u16(),
+      id,
+      kind: (kindFlags & 0x03) as EntityKind,
+      flags: kindFlags >> 2,
+      x: dpos(sx + r.i16()), y: dpos(sy + r.i16()), z: dpos(sz + r.i16()),
+      yaw: dangle8(r.u8()),
+      hp: r.u8(),
+      aux: r.u8(),
     });
   }
-  return { tick, ackedSeq, ackedAction, self, entities };
+  const rafts: RaftPose[] = [];
+  const count = r.u8();
+  for (let i = 0; i < count; i++) rafts.push({
+    id: r.u8(), driver: r.u16(), grounded: !!r.u8(),
+    x: dpos(r.i32()), y: dpos(r.i32()), z: dpos(r.i32()), heading: dangle(r.u16()),
+  });
+  return { tick, ackedSeq, ackedAction, self, entities, rafts };
 }
 
 export interface EventMsg {

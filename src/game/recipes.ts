@@ -12,6 +12,7 @@ export interface Recipe {
 
 export const RECIPES: Recipe[] = [
   // ---- tier 0 (hands) ----
+  { id: 'bandage', level: 0, cost: { cloth: 4 } },
   { id: 'stone_hatchet', level: 0, cost: { wood: 200, stone: 100 } },
   { id: 'stone_pickaxe', level: 0, cost: { wood: 200, stone: 100 } },
   { id: 'spear', level: 0, cost: { wood: 300 } },

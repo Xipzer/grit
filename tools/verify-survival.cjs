@@ -151,6 +151,61 @@ const reset = () => { s.respawn(); };
     return { ok: hurt === 70 && dead && s.stats.health === 100 && !s.dead, hurt, dead, after: s.stats.health };
   `);
 
+  await run('wound: hard creature hit bleeds without stacking or passive regen', `
+    reset();
+    const hit = n => g.creatures.onPlayerHit(n, 0, 0, 0);
+    hit(9);
+    const minor = !s.stats.bleeding;
+    hit(10); hit(10);
+    tick(6);
+    return { ok: minor && s.stats.bleeding && Math.abs(s.stats.health - 68) < 0.001, hp: s.stats.health };
+  `);
+
+  await run('bandage: hand-craft spends exactly 4 cloth; no output space refunds inputs', `
+    const inv = g.inventory;
+    inv.slots.fill('rock'); inv.counts.fill(1);
+    inv.slots[0] = 'cloth'; inv.counts[0] = 5;
+    g.menus.toggle('craft');
+    const craft = () => document.querySelector('button[data-recipe="bandage"]');
+    craft().click();
+    const refunded = inv.count('cloth') === 5 && inv.count('bandage') === 0;
+    inv.remove('cloth', 2);
+    const short = craft().disabled;
+    craft().click();
+    const untouched = inv.count('cloth') === 3 && inv.count('bandage') === 0;
+    inv.add('cloth', 1);
+    craft().click();
+    g.menus.close();
+    return { ok: refunded && short && untouched && inv.count('cloth') === 0 && inv.count('bandage') === 1 };
+  `);
+
+  await run('treatment: E spends one bandage, clears HUD signal, no free healing or waste', `
+    const inv = g.inventory;
+    inv.setSelected(inv.slots.indexOf('bandage'));
+    inv.add('bandage', 1);
+    steps(1);
+    const badge = document.querySelector('#ci-bleeding');
+    const visible = !badge.hidden && badge.textContent.includes('BLEEDING');
+    const hp = s.stats.health;
+    const use = () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
+    use(); use();
+    const treated = !s.stats.bleeding && s.stats.health === hp && inv.count('bandage') === 1;
+    steps(1);
+    return { ok: visible && treated && badge.hidden && s.stats.health > hp, treated, visible };
+  `);
+
+  await run('save: active wound persists, legacy stats and respawn clear it', `
+    s.damage(10);
+    const saved = JSON.parse(JSON.stringify(s.serialize()));
+    reset();
+    const clean = !s.stats.bleeding;
+    s.load(saved);
+    const restored = s.stats.bleeding && s.stats.health === saved.health;
+    delete saved.bleeding;
+    s.load(saved);
+    return { ok: clean && restored && !s.stats.bleeding && s.stats.health === saved.health };
+  `);
+
   await run('integration: starving player loses health through g.update', `
     reset();
     s.stats.hunger = 0; s.stats.thirst = 0; s.stats.health = 100;

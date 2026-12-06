@@ -82,6 +82,20 @@ export const RAFT_SHALLOW = 0.6;
 /** Water depth (m) under which the hull is aground and cannot advance. */
 export const RAFT_AGROUND = 0.15;
 
+/** Gameplay distances shared by the local interaction and the server. */
+export const BOARD_RANGE = 4.5;
+export const RAFT_SEAT = -0.45;
+export const RAFT_RADIUS = 1.6;
+
+export function withinBoardReach(hull: { x: number; y: number; z: number }, feet: { x: number; y: number; z: number }): boolean {
+  return Math.abs(feet.y - hull.y) <= 2.5 && Math.hypot(feet.x - hull.x, feet.z - hull.z) <= BOARD_RANGE;
+}
+
+export function raftExit(s: VehicleState) {
+  const off = RAFT_RADIUS + 0.4;
+  return { x: s.x + Math.cos(s.heading) * off, y: s.y - 0.2, z: s.z - Math.sin(s.heading) * off };
+}
+
 export function createVehicleState(
   kind: VehicleKind,
   x: number,
