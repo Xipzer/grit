@@ -212,6 +212,10 @@ full inventory/crafting UI) under server authority.
   Bleeding is playable: a creature hit of 10 HP or more starts a single
   wound (0.5 HP/s). The HP readout shows **BLEEDING**. Hand-craft a cloth
   bandage (4 cloth), equip it and press E to stop the loss. Respawn clears it.
+  The hide vest costs 4 hide and 8 cloth to hand-craft. Select it and press E
+  to wear or remove it; protection persists when switching tools. It blocks
+  1 HP per full 4 points of creature damage. The 10 HP bleeding threshold
+  uses the remaining damage; equipping a vest cannot stop an existing wound.
 - **Vehicles** (the "Naval Update"): boats, then land vehicles; deep-sea
   areas.
 - **Sound:** ambient biome audio, weapon/impact SFX, wind.

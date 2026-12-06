@@ -359,6 +359,13 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       g.add(knob);
       break;
     }
+    case 'hide_vest': {
+      box(g, 0.42, 0.32, 0.16, M.hide, 0, -0.05, 0);
+      for (const side of [-1, 1]) box(g, 0.10, 0.19, 0.14, M.hideDark, side * 0.14, 0.17, 0);
+      box(g, 0.43, 0.05, 0.17, M.hideDark, 0, -0.13, 0);
+      for (const y of [-0.03, 0.04]) box(g, 0.075, 0.018, 0.02, M.cloth, 0, y, 0.08);
+      break;
+    }
     case 'hide': {
       // Flat, squashed pelt with a darker patch.
       const pelt = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), M.hide);

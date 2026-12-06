@@ -206,6 +206,44 @@ const reset = () => { s.respawn(); };
     return { ok: clean && restored && !s.stats.bleeding && s.stats.health === saved.health };
   `);
 
+  await run('armour: craft with hide and cloth, equip, compare identical creature hits', `
+    reset();
+    const inv = g.inventory;
+    inv.slots.fill(null); inv.counts.fill(0); inv.setSelected(0);
+    inv.add('hide', 3); inv.add('cloth', 8);
+    g.menus.toggle('craft');
+    const craft = () => document.querySelector('button[data-recipe="hide_vest"]');
+    const short = craft().disabled;
+    inv.add('hide', 1); craft().click(); g.menus.close();
+    const paid = inv.count('hide') === 0 && inv.count('cloth') === 0 && inv.count('hide_vest') === 1;
+    const hit = n => g.creatures.onPlayerHit(n, 0, 0, 0);
+    const use = () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
+    hit(12);
+    const bare = s.stats.health === 88 && s.stats.bleeding;
+    use();
+    const existingWound = s.stats.bleeding;
+    reset(); inv.setSelected(1); hit(12);
+    const worn = s.stats.health === 91 && !s.stats.bleeding;
+    hit(13);
+    const threshold = s.stats.health === 81 && s.stats.bleeding;
+    inv.setSelected(0); use(); reset(); hit(12);
+    return { ok: short && paid && bare && existingWound && worn && threshold && s.stats.health === 88 && !inv.equippedArmour,
+      short, paid, bare, existingWound, worn, threshold };
+  `);
+
+  await run('armour: save round trip, legacy default, no protection without item', `
+    const inv = g.inventory;
+    inv.toggleVest();
+    const saved = JSON.parse(JSON.stringify(inv.serialize()));
+    inv.remove('hide_vest', 1);
+    const lost = !inv.equippedArmour;
+    const empty = inv.serialize(); inv.load({ ...empty, equippedArmour: 'hide_vest' });
+    const noGhost = !inv.equippedArmour;
+    inv.load(saved); const restored = inv.equippedArmour === 'hide_vest';
+    delete saved.equippedArmour; inv.load(saved);
+    return { ok: lost && noGhost && restored && !inv.equippedArmour && inv.count('hide_vest') === 1 };
+  `);
+
   await run('integration: starving player loses health through g.update', `
     reset();
     s.stats.hunger = 0; s.stats.thirst = 0; s.stats.health = 100;

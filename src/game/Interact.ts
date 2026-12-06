@@ -762,7 +762,7 @@ export class Interact {
       this.vehicles.tryExit();
       return;
     }
-    if (this.useBandage()) return;
+    if (this.useVest() || this.useBandage()) return;
     const h = this.hit;
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
@@ -793,6 +793,13 @@ export class Interact {
       return;
     }
     this.eat();
+  }
+
+  useVest(): boolean {
+    if (this.inventory.selectedId() !== 'hide_vest') return false;
+    this.inventory.toggleVest();
+    this.toast(this.inventory.equippedArmour ? 'Hide vest equipped' : 'Hide vest removed', { item: 'hide_vest' });
+    return true;
   }
 
   /** A selected bandage treats the player rather than the crosshair target. */
