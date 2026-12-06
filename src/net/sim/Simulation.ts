@@ -19,6 +19,7 @@ import {
 import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
+import { smelt } from './smelt.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
@@ -26,6 +27,8 @@ import { ITEMS } from '../../game/items.ts';
 import { recipeById } from '../../game/recipes.ts';
 
 export interface SimEvent {
+  /** Prevent delivery of private transactions to a reused numeric player ID. */
+  recipient?: SimPlayer;
   type: string;
   payload: Record<string, unknown>;
   to: number | 'all' | 'others';
@@ -163,6 +166,7 @@ export class Simulation {
     p.stamina = 100;
     p.dead = false;
     p.inventory = { rock: 1 };
+    p.inventoryRevision++;
     this.playerGrid.set(p.id, spawn.x, spawn.z);
     this.events.push({ type: 'respawn', payload: { id: p.id }, to: 'all' });
   }
@@ -301,6 +305,15 @@ export class Simulation {
       });
     };
     switch (cmd.type) {
+      case 'smelt': {
+        const { recipeId, batches } = cmd.payload ?? {};
+        const result = smelt(p, this.world, recipeId, batches);
+        this.events.push({ type: 'action', to: id, recipient: p, payload: {
+          action: 'smelt', actionId: cmd.actionId, recipeId: typeof recipeId === 'string' ? recipeId.slice(0, 32) : '',
+          ok: !result.reason, ...result, inventory: { ...p.inventory },
+        } });
+        break;
+      }
       case 'boardRaft': ok(this.rafts.board(p, cmd.payload?.raftId)); break;
       case 'exitRaft': ok(this.rafts.exit(p, cmd.payload?.raftId, this.world)); break;
       case 'select': {
@@ -442,7 +455,7 @@ export class Simulation {
     killer.kills++;
     victim.respawnTick = this.tick + RESPAWN_SECONDS * TICK_RATE;
     const dropped = this.opts.dropInventoryOnDeath === false ? {} : victim.inventory;
-    if (this.opts.dropInventoryOnDeath !== false) victim.inventory = {};
+    if (this.opts.dropInventoryOnDeath !== false) { victim.inventory = {}; victim.inventoryRevision++; }
     const bag = this.dropBag(victim, dropped);
     this.events.push({
       type: 'death',

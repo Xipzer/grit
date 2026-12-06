@@ -21,6 +21,7 @@ export class Menus {
     private opts: {
       craftLevel: () => number;
       nearFurnace: () => boolean;
+      smeltCounts?: () => Record<string, number> | undefined;
       onCraft: (r: Recipe) => void;
       research: Research;
       nearWorkbench: () => boolean;
@@ -137,13 +138,15 @@ export class Menus {
     const inv = this.inventory;
     const research = this.opts.research;
 
+    const serverCounts = this.opts.smeltCounts?.();
+    const count = (r: Recipe, id: string) => r.smelt && serverCounts ? serverCounts[id] ?? 0 : inv.count(id);
     const canAfford = (r: Recipe): boolean =>
-      Object.entries(r.cost).every(([id, n]) => inv.has(id, n));
+      Object.entries(r.cost).every(([id, n]) => count(r, id) >= n);
 
     const costHtml = (r: Recipe): string =>
       Object.entries(r.cost)
         .map(([id, n]) => {
-          const ok = inv.has(id, n);
+          const ok = count(r, id) >= n;
           return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
         })
         .join(' ');
@@ -162,7 +165,7 @@ export class Menus {
       return (
         `<div class="recipe ${cls}" data-item="${r.id}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
-        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${gateTag ? ` <em>${gateTag}</em>` : ''}</span>` +
+        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${count(r, r.id)}` : ''}${gateTag ? ` <em>${gateTag}</em>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         `</div>`

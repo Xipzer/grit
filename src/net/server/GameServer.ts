@@ -31,6 +31,7 @@ export interface ClientConn {
   bytesOut: number;
   messagesIn: number;
   windowStart: number;
+  inventoryRevision: number;
 }
 
 export interface GameServerOptions {
@@ -93,6 +94,7 @@ export class GameServer {
       bytesOut: 0,
       messagesIn: 0,
       windowStart: Date.now(),
+      inventoryRevision: -1,
     };
     this.clients.set(c.id, c);
     return c;
@@ -228,6 +230,11 @@ export class GameServer {
       if (c.closed || c.playerId === null) continue;
       const p = this.sim.players.get(c.playerId);
       if (!p) continue;
+      if (p.inventoryRevision !== c.inventoryRevision) {
+        this.send(c, encodeEvent({ type: 'inventory', eventId: this.eventSeq++,
+          payload: { counts: p.inventory } }));
+        c.inventoryRevision = p.inventoryRevision;
+      }
       bytesOut += this.send(c, this.sim.encodeSnapshotInto(p, this.snapEnc));
       snapshots++;
     }
@@ -245,6 +252,7 @@ export class GameServer {
   }
 
   private routeEvent(e: SimEvent): void {
+    if (e.recipient && this.sim.players.get(e.recipient.id) !== e.recipient) return;
     const msg = encodeEvent({ eventId: this.eventSeq++, type: e.type, payload: e.payload });
     if (e.to === 'all') {
       for (const c of this.clients.values()) this.send(c, msg);

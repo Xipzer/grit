@@ -16,6 +16,8 @@ import { MoveWorld, MoveState } from '../game/movement';
 import { Predictor } from './prediction';
 import { Interpolator } from './interpolation';
 import { withinBoardReach } from '../game/vehicles';
+import { placedTypeAt } from './placedTypes';
+import { ENTITY_KIND } from './protocol';
 
 export interface ClientInput {
   forward: number;
@@ -64,6 +66,8 @@ export class NetClient {
   predictor: Predictor | null = null;
   entities = new Map<number, Interpolator>();
   lastSnapshot: Snapshot | null = null;
+  /** Private count mirror. Never used to authorise a server transaction. */
+  inventory: Record<string, number> = {};
   /** Confirmed by a snapshot, never set optimistically on E. */
   raftId = 0;
 
@@ -100,6 +104,7 @@ export class NetClient {
     };
     ws.onclose = (event) => {
       this.lastSnapshot = null;
+      this.inventory = {};
       this.raftId = 0;
       this.predictor = null;
       this.playerId = 0;
@@ -134,6 +139,16 @@ export class NetClient {
       if (d < distance && withinBoardReach(raft, feet)) { nearest = raft; distance = d; }
     }
     return nearest;
+  }
+
+  nearFurnace(): boolean {
+    const snap = this.lastSnapshot;
+    return !!snap?.entities.some(e => e.kind === ENTITY_KIND.PLACED && placedTypeAt(e.aux) === 'furnace'
+      && Math.hypot(e.x - snap.self.x, e.y - snap.self.y, e.z - snap.self.z) <= 8);
+  }
+
+  smelt(recipeId: string, batches = 1): number {
+    return this.sendAction('smelt', { recipeId, batches });
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */
@@ -237,7 +252,9 @@ export class NetClient {
       }
       case OP.EVENT: {
         const e = decodeEvent(r);
+        if (e.type === 'inventory') this.inventory = e.payload.counts as Record<string, number>;
         if (e.type === 'action') {
+          if (e.payload.action === 'smelt') this.inventory = e.payload.inventory as Record<string, number>;
           const actionId = Number(e.payload.actionId ?? 0);
           if (actionId) this.pendingActions.delete(actionId);
         }

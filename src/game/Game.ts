@@ -439,7 +439,8 @@ export class Game {
     this.hud = new Hud();
     this.menus = new Menus(this.inventory, {
       craftLevel: () => workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
-      nearFurnace: () => furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
+      nearFurnace: () => this.multiplayer ? this.multiplayer.net.nearFurnace() : furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
+      smeltCounts: () => this.multiplayer?.net.inventory,
       onCraft: (r) => this.craft(r),
       research: this.research,
       nearWorkbench: () =>
@@ -847,6 +848,7 @@ export class Game {
         world: this.world,
         scene: this.scene,
         hooks: {
+          onInventory: () => { if (this.menus.open === 'craft') this.menus.refresh(); },
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
         },
@@ -876,6 +878,10 @@ export class Game {
   }
 
   private craft(r: Recipe): void {
+    if (r.smelt && this.multiplayer) {
+      if (!this.multiplayer.net.smelt(r.id)) this.hud.toast('Not connected');
+      return;
+    }
     const placed = this.world.placedList();
     const x = this.player.pos.x;
     const z = this.player.pos.z;

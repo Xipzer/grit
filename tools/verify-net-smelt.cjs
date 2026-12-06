@@ -1,0 +1,65 @@
+// Two production NetClients over loopback WS. Only the fixture seeds ore;
+// no production message can supply an inventory, yield or furnace position.
+require('../server/resolve-ts.cjs');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(fn) {
+  const end = Date.now() + 4000;
+  while (!fn()) { if (Date.now() > end) throw Error('Timed out: ' + fn); await delay(5); }
+}
+
+(async () => {
+  const { GameServer } = await import('../src/net/server/GameServer.ts');
+  const { NetClient } = await import('../src/net/NetClient.ts');
+  const { attachWebSocket } = await import('../server/ws.mjs');
+  const { addItem } = await import('../src/net/sim/SimPlayer.ts');
+  const game = new GameServer({seed:123});
+  const server = http.createServer();
+  attachWebSocket(server, { onConnection(socket) {
+    const c = game.addClient(socket);
+    socket.onMessage = b => { if (!game.handleMessage(c.id,b)) socket.close(1002,'bad message'); };
+    socket.onClose = () => game.removeClient(c.id);
+  }});
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const clock = setInterval(() => game.tick(),50);
+  const clients = [];
+  try {
+    async function join(name) {
+      const events = [];
+      const net = new NetClient({url:`ws://127.0.0.1:${server.address().port}`,name,
+        world:game.sim.world,identity:{seed:123,generationVersion:2},onEvent:e=>events.push(e)});
+      clients.push(net); net.connect();
+      await until(() => net.playerId && net.lastSnapshot);
+      return { net, events, p:game.sim.players.get(net.playerId) };
+    }
+    const a = await join('Alice'), b = await join('Bob');
+    for (const c of [a,b]) addItem(c.p,'metal_ore',3);
+    const x = Math.floor(a.p.ms.x) + 1, z = Math.floor(a.p.ms.z);
+    addItem(a.p,'furnace',1);
+    a.net.sendAction('place',{type:'furnace',x,z});
+    await until(() => a.net.nearFurnace() && b.net.nearFurnace());
+    const result = async (client,id) => {
+      const find = () => client.events.find(e => e.type === 'action' && e.payload.actionId === id);
+      await until(find); return find().payload;
+    };
+    const id = a.net.smelt('metal_fragment',2);
+    const ok = await result(a,id);
+    assert(ok.ok); assert.equal(ok.produced,2); assert.equal(a.net.inventory.metal_ore,1);
+    assert.equal(a.p.inventory.metal_fragment,2); assert.equal(b.net.inventory.metal_ore,3);
+    assert(!b.events.some(e => e.payload.action === 'smelt'));
+    b.p.ms.y += 20; // same horizontal cell, wrong vertical level
+    const denied = await result(b,b.net.sendAction('smelt',{recipeId:'metal_fragment',batches:1,
+      x,y:a.p.ms.y,z,powered:true,produced:999}));
+    assert.equal(denied.ok,false); assert.equal(denied.produced,0); assert.equal(b.p.inventory.metal_ore,3);
+    assert.equal(b.p.inventory.metal_fragment,undefined);
+    const dup = (await import('../src/net/protocol.ts')).encodeAction({actionId:id,type:'smelt',payload:{recipeId:'metal_fragment',batches:1}});
+    a.net.ws.send(dup);
+    await result(a,a.net.smelt('pistol',1)); // barrier after duplicate
+    assert.equal(a.p.inventory.metal_fragment,2);
+    console.log('PASS: two WS clients see one furnace; Alice paid 2 ore for 2 fragments; Bob received no private ack, and his out-of-range request paid nothing; retry did not reapply.');
+  } finally {
+    for (const net of clients) net.close();
+    clearInterval(clock); server.close();
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});

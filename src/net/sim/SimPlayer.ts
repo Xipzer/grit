@@ -17,6 +17,7 @@ export interface SimPlayer {
   health: number;
   stamina: number;
   inventory: Record<string, number>;
+  inventoryRevision: number;
   dead: boolean;
   /** Server tick at which a dead player respawns. */
   respawnTick: number;
@@ -75,6 +76,7 @@ export function createSimPlayer(
     health: 100,
     stamina: 100,
     inventory: { pistol: 1, ammo_9: 40, wood: 100, stone: 100 },
+    inventoryRevision: 0,
     dead: false,
     respawnTick: 0,
     inputQueue: [],
@@ -126,12 +128,14 @@ export function playerFlags(p: SimPlayer, sprinting = false): number {
 }
 
 export function addItem(p: SimPlayer, id: string, n: number): void {
+  p.inventoryRevision++;
   p.inventory[id] = (p.inventory[id] ?? 0) + n;
   if (p.inventory[id] <= 0) delete p.inventory[id];
 }
 
 export function removeItem(p: SimPlayer, id: string, n: number): boolean {
   if ((p.inventory[id] ?? 0) < n) return false;
+  p.inventoryRevision++;
   p.inventory[id] -= n;
   if (p.inventory[id] <= 0) delete p.inventory[id];
   return true;

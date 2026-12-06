@@ -8,6 +8,7 @@ import { Vehicle, type SeaFrame } from './Vehicle';
 import type { Assets } from '../world/assets';
 
 export interface MultiplayerHooks {
+  onInventory?(): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -248,9 +249,11 @@ export class Multiplayer {
         break;
       case 'action':
         if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
+        else if (e.payload.action === 'smelt') this.hooks.toast(`Smelted ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
         else if (e.payload.action === 'exitRaft') this.hooks.toast('Left raft');
         break;
+      case 'inventory': this.hooks.onInventory?.(); break;
       default:
         break;
     }
