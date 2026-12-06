@@ -318,6 +318,33 @@ function near(a, b, eps = 1e-6) {
 
   console.log('server sessions');
   {
+    const { raftSites } = await import('../src/game/vehicles.ts');
+    const { WATER_LEVEL } = await import('../src/world/terrain.ts');
+    const sim = new Simulation(12345), [site] = raftSites(sim.seed);
+    const p = sim.addPlayer('driver'), q = sim.addPlayer('swimmer');
+    const use = (who, actionId, type) => sim.applyAction(who.id, { actionId, type, payload: { raftId: 1 } });
+    Object.assign(p.ms, { x: site.x, y: WATER_LEVEL + 3, z: site.z });
+    use(p, 1, 'boardRaft');
+    check('cliff-top boarding rejected', !p.raftId);
+    Object.assign(q.ms, { x: site.x + 12, y: WATER_LEVEL, z: site.z });
+    use(q, 1, 'boardRaft');
+    check('out-of-reach boarding rejected', !q.raftId);
+    p.ms.y = WATER_LEVEL;
+    use(p, 2, 'boardRaft');
+    use(q, 2, 'exitRaft');
+    const snap = sim.buildSnapshot(p), r = snap.rafts.find(r => r.id === 1);
+    check('only occupant can release seat', r.driver === p.id);
+    check('raft present in both snapshot encoders', Buffer.from(sim.encodeSnapshotInto(p, new P.SnapshotEncoder())).equals(Buffer.from(P.encodeSnapshot(snap))));
+    for (let i = 1; i <= 5; i++) {
+      sim.queueInput(q.id, { seq: i, dtMs: 100, forward: -1, strafe: 1, yaw: 0, pitch: 0, buttons: 0, raftId: 1 });
+      sim.step();
+    }
+    const still = sim.buildSnapshot(p).rafts.find(r => r.id === 1);
+    check('non-driver paddle cannot move or steer hull', still.x === r.x && still.z === r.z && still.heading === r.heading);
+    use(p, 3, 'exitRaft'); use(p, 2, 'boardRaft');
+    check('old board retry cannot reclaim a released seat', !p.raftId);
+  }
+  {
     const gs = new GameServer({ seed: 12345 });
     const sent = [];
     const c = gs.addClient({ send: (b) => sent.push(new Uint8Array(b)), close: () => {} });
