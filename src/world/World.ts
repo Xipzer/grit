@@ -130,6 +130,8 @@ interface Chunk {
   objects: Map<string, WorldObject>;
   /** Cheap detail meshes (grass, decoration) hidden beyond the detail radius. */
   detail: THREE.InstancedMesh[];
+  /** Shadow casters (trees, props) disabled beyond the shadow radius. */
+  casters: THREE.InstancedMesh[];
   dirty: boolean;
 }
 
@@ -271,6 +273,19 @@ export class World {
     }
   }
 
+  /**
+   * Only near chunks cast shadows. The shadow pass ignores the camera
+   * direction, so every caster in the light's box is drawn even when it is
+   * behind the player; this trims it to the chunks that matter.
+   */
+  updateShadowLOD(pcx: number, pcz: number, radius: number): void {
+    const r2 = radius * radius;
+    for (const c of this.chunks.values()) {
+      const on = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz) <= r2;
+      for (const m of c.casters) m.castShadow = on;
+    }
+  }
+
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
   }
@@ -281,7 +296,7 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], casters: [], dirty: false };
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
@@ -300,6 +315,7 @@ export class World {
     }));
     const treeData = buildTreeInstances(trees, this.terrainAssets!.glbs);
     for (const m of treeData.meshes) c.group.add(m);
+    c.casters.push(...treeData.meshes);
     treeObjs.forEach((o, i) => {
       o.hide = treeData.hide(i);
     });
@@ -342,6 +358,7 @@ export class World {
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
       c.group.add(im);
+      c.casters.push(im);
     }
 
     // Grass + ferns: dense 2 m grid, instanced.
