@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType } from '../world/World';
 import { Assets } from '../world/assets';
-import { makeWaterSurface, WaterUniforms } from '../world/water';
+import { makeWaterSurface, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
@@ -24,6 +24,8 @@ import { Airdrop } from './Airdrop';
 import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
+import { Vehicles } from './Vehicle';
+import { VehicleInput } from './vehicles';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
@@ -127,6 +129,8 @@ export class Game {
   readonly upkeep: Upkeep;
   /** Livestock & farming (roadmap 1.4). */
   readonly farm: Farm;
+  /** Vehicles (Naval Update): rafts, boarding and the paddle sim. */
+  readonly vehicles: Vehicles;
   /** Multiplayer session when launched with ?server=ws://... . */
   multiplayer: Multiplayer | null = null;
 
@@ -141,6 +145,9 @@ export class Game {
   private stepAcc = 0;
   private wasInWater = false;
   private eye = new THREE.Vector3();
+  /** Scratch vectors: raft seat / exit point and paddle intent. */
+  private seat = new THREE.Vector3();
+  private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private overlay: HTMLElement;
 
   constructor(
@@ -375,7 +382,7 @@ export class Game {
     const water = makeWaterSurface(900, 160);
     this.water = water.mesh;
     this.waterUniforms = water.uniforms;
-    this.water.position.y = WATER_LEVEL + 0.35;
+    this.water.position.y = WATER_LEVEL + WATER_SURFACE_OFFSET;
     this.scene.add(this.water);
 
     // Rain: a 70 m box of short streaks that follows the player (like the
@@ -519,6 +526,36 @@ export class Game {
       if (bp && this.research.grantBook(bp, this.inventory)) {
         this.hud.toast(`${item(bookId).name} found — tier unlocked`, { item: bookId });
       }
+    };
+
+    // Vehicles (Naval Update): rafts on the sea near the shore. Boarding
+    // snaps the camera body onto the raft's deck; exiting drops the player
+    // into the water beside the hull. Deterministic sites from the seed.
+    this.vehicles = new Vehicles(this.world, this.assets, this.seed);
+    this.vehicles.onLocalBoard = (v) => {
+      this.player.vel.set(0, 0, 0);
+      this.player.sprinting = false;
+      this.audio.splash();
+      this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
+      this.hud.toast('Boarded the raft — W/S paddle, A/D steer, E to exit');
+    };
+    this.vehicles.onLocalExit = (v) => {
+      // Drop over the side into the swim state, carrying the boat's
+      // momentum so the exit does not stop dead.
+      v.exitPosition(this.seat);
+      this.player.pos.copy(this.seat);
+      this.player.vel.set(v.state.vx, 0, v.state.vz);
+      this.player.inWater = true;
+      this.player.onGround = false;
+      this.audio.splash();
+      this.particles.burst(this.seat.x, v.state.y + 0.1, this.seat.z, 'splash');
+    };
+    this.vehicles.onDestroyed = (v, wasAboard) => {
+      if (!wasAboard) return;
+      this.player.pos.set(v.state.x, v.state.y - 0.3, v.state.z);
+      this.player.vel.set(0, 0, 0);
+      this.player.inWater = true;
+      this.hud.toast('Your raft was destroyed');
     };
 
     // Weapon state machine + pooled projectiles. Ammo is owned by the
@@ -774,6 +811,12 @@ export class Game {
       });
     }
 
+    if (!serverUrl) {
+      // Until the server owns hulls and seats, don't introduce local-only
+      // colliders or offer a boarding prompt in a network session.
+      this.vehicles.spawnWorld();
+      this.interact.vehicles = this.vehicles;
+    }
     this.start();
   }
 
@@ -965,6 +1008,34 @@ export class Game {
     this.updateRain(dt);
     if (this.weather.lightningEdge) this.audio.thunder();
 
+    const playing = this.input.locked && !this.menus.open;
+
+    // Vehicles (Naval Update): step the rafts on the world clock (they
+    // drift while menus are open), then ride the boarded one. Aboard, the
+    // player body IS the raft's deck: W/S paddle, A/D steer, and the
+    // camera follows the boat this frame (no teleport pop).
+    if (this.vehicles.boarded && playing) {
+      this.paddle.throttle = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
+      this.paddle.steer = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+    }
+    this.vehicles.sea.ox = this.water.position.x;
+    this.vehicles.sea.oz = this.water.position.z;
+    this.vehicles.sea.t = this.time;
+    this.vehicles.update(dt, this.paddle);
+    this.paddle.throttle = 0;
+    this.paddle.steer = 0;
+    if (this.vehicles.boarded) {
+      const v = this.vehicles.boarded;
+      this.vehicles.occupantFeet(this.seat);
+      this.player.pos.copy(this.seat);
+      this.player.vel.set(v.state.vx, 0, v.state.vz);
+      this.player.inWater = false;
+      this.player.onGround = false;
+      // Mouse look keeps working aboard (player.update is skipped below).
+      this.player.yaw = this.input.yaw;
+      this.player.pitch = this.input.pitch;
+    }
+
     // Camera follows the eye. This runs before the weapon update so the
     // muzzle/nock world transforms see this frame's view.
     this.player.eyePosition(this.eye);
@@ -982,7 +1053,6 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
 
-    const playing = this.input.locked && !this.menus.open;
     if (playing) {
       const sprinting =
         (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight')) &&
@@ -991,7 +1061,9 @@ export class Game {
       // (the weapon then takes its sprint-out time before the first shot).
       const ranged = this.weapon.kind === 'gun' || this.weapon.kind === 'bow';
       this.player.noSprint = ranged && (this.input.aimHeld || this.input.harvestHeld);
-      if (this.multiplayer?.net.predictor) {
+      if (this.vehicles.boarded) {
+        // Aboard a raft: the vehicle sim drives the body (handled above).
+      } else if (this.multiplayer?.net.predictor) {
         // Server-authoritative movement with client prediction: feed the
         // local intent, then copy the predicted state into the camera body.
         const f = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
@@ -1096,6 +1168,7 @@ export class Game {
 
         if (this.survival.dead) {
           this.survival.respawn();
+          this.vehicles.release();
           this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
           this.hud.toast('You died. Respawning at spawn.');
         }
@@ -1140,6 +1213,7 @@ export class Game {
 
     // Void safety.
     if (this.player.pos.y < -12) {
+      this.vehicles.release();
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
     }
 

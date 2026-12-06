@@ -18,6 +18,8 @@ import {
 import { wetness, riverStrength, lakeMask } from './world/hydro';
 import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
 import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
+import * as vehicleSim from './game/vehicles';
+import { WATER_LEVEL } from './world/terrain';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -104,6 +106,9 @@ function build(assets: Assets): void {
   };
   // Jungle biome (roadmap 1.7) for headless verification.
   (window as unknown as Record<string, unknown>).__terrain = { biomeAt };
+  // Vehicles (Naval Update) for headless verification: the isomorphic sim
+  // (stepVehicle, raftSites, tuning) and the sea surface height.
+  (window as unknown as Record<string, unknown>).__vehicles = { ...vehicleSim, WATER_LEVEL };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
   const grid = overlay.querySelector('.controls-grid');

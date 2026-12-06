@@ -62,6 +62,30 @@ void main() {
 }
 `;
 
+/** The rendered sea plane sits this far above WATER_LEVEL (Game, MenuScene). */
+export const WATER_SURFACE_OFFSET = 0.35;
+
+/**
+ * CPU mirror of the VERT swell: height offset and gradient at plane-local
+ * (lx, lz) and shader time t. Floating things (rafts) ride the exact waves
+ * the player sees. The plane follows the player, so callers pass
+ * world - plane.position.
+ */
+export function seaSwell(
+  lx: number,
+  lz: number,
+  t: number,
+  out: { h: number; dx: number; dz: number },
+): { h: number; dx: number; dz: number } {
+  const a = lx * 0.11 + t * 1.1;
+  const b = lz * 0.09 - t * 0.9;
+  const c = (lx + lz) * 0.05 + t * 0.6;
+  out.h = Math.sin(a) * 0.22 + Math.sin(b) * 0.18 + Math.sin(c) * 0.26;
+  out.dx = Math.cos(a) * 0.11 * 0.22 + Math.cos(c) * 0.05 * 0.26;
+  out.dz = Math.cos(b) * 0.09 * 0.18 + Math.cos(c) * 0.05 * 0.26;
+  return out;
+}
+
 export interface WaterUniforms {
   uTime: { value: number };
   uSunDir: { value: THREE.Vector3 };

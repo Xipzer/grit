@@ -13,7 +13,7 @@ import * as THREE from 'three';
 
 export type ParticleKind =
   | 'wood' | 'leaf' | 'stone' | 'metal' | 'sulfur'
-  | 'cloth' | 'berry' | 'spark' | 'dust' | 'blood';
+  | 'cloth' | 'berry' | 'spark' | 'dust' | 'blood' | 'splash';
 
 const MAX = 512;
 const PARK_Y = -9999;
@@ -41,6 +41,7 @@ const KINDS: Record<ParticleKind, KindDef> = {
   spark:  { colors: [0xffd98a, 0xffb347, 0xfff0c0], count: [10, 16], size: [2.5, 5], speed: 2.2, up: 2.6, life: [0.3, 0.55], gravity: 5,   fade: 1.2 },
   dust:   { colors: [0xb8b0a4, 0x9a9288, 0xd0c8bc], count: [8, 12],  size: [5, 9],   speed: 1.3, up: 0.8, life: [0.5, 0.9],  gravity: 2.5, fade: 0.7 },
   blood:  { colors: [0x9e1b2e, 0x7a1020, 0xc03048], count: [7, 12],  size: [4, 8],   speed: 2.0, up: 1.4, life: [0.4, 0.7],  gravity: 10,  fade: 0.9 },
+  splash: { colors: [0xd8ecf6, 0xa9d2e8, 0xffffff], count: [14, 20], size: [4, 9],   speed: 2.2, up: 2.4, life: [0.45, 0.8], gravity: 12,  fade: 0.8 },
 };
 
 export class Particles {

@@ -1,0 +1,286 @@
+import * as THREE from 'three';
+import { World, WorldObject } from '../world/World';
+import { Assets } from '../world/assets';
+import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
+import {
+  VehicleState, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
+} from './vehicles';
+
+/**
+ * A boat in the world (Naval Update): the isomorphic VehicleState plus its
+ * rendered hull.
+ *
+ * The sim (vehicles.ts) floats on the logical sea level WATER_LEVEL. The
+ * hull is drawn on the rendered sea: WATER_SURFACE_OFFSET higher, riding
+ * the exact swell of the water shader (heave + pitch + roll). That motion
+ * is presentation only, so the multiplayer lane never has to agree on the
+ * waves.
+ */
+
+/** Hull bottom below the rendered waterline (the raft floats this deep). */
+export const RAFT_DRAFT = 0.3;
+/** Occupant feet relative to the rendered waterline: kneeling in the hull,
+ *  so the eye sits ~1.1 m above the water (paddling posture). */
+export const RAFT_SEAT = -0.45;
+/** Collision radius of the hull (movement push-out + raycast). */
+export const RAFT_RADIUS = 1.6;
+/** Raft hull HP (projectiles chip it; no drops). */
+export const RAFT_HP = 40;
+/** Horizontal range to board with E. */
+export const BOARD_RANGE = 4.5;
+/** Seconds the camera body eases between the water and the deck. */
+export const BOARD_EASE = 0.35;
+/** The hull spans several metres, so it averages the swell: heave and tilt
+ *  are damped versions of the surface at its centre. */
+const HEAVE = 0.6;
+const TILT = 2.2;
+
+const IDLE: VehicleInput = { throttle: 0, steer: 0 };
+
+/** Rendered-sea frame the hulls ride: the water plane's origin + clock. */
+export interface SeaFrame {
+  ox: number;
+  oz: number;
+  t: number;
+}
+
+export class Vehicle {
+  readonly id: string;
+  readonly kind = 'raft';
+  readonly state: VehicleState;
+  readonly group: THREE.Group;
+  /** Display name (HUD target readout). */
+  readonly name = 'Raft';
+  /** Current rendered heave (m) above the logical waterline, swell and the
+   *  sea plane offset included — the seat rides it. */
+  heave = WATER_SURFACE_OFFSET;
+
+  private sw = { h: 0, dx: 0, dz: 0 };
+
+  constructor(
+    id: string,
+    x: number,
+    z: number,
+    heading: number,
+    assets: Assets,
+    private world: VehicleWorld,
+  ) {
+    this.id = id;
+    this.state = createVehicleState('raft', x, z, heading);
+
+    const gm = assets.glb('raft');
+    const hull = new THREE.Mesh(gm.geo, gm.mat);
+    hull.position.y = -RAFT_DRAFT;
+    hull.castShadow = true;
+    hull.receiveShadow = true;
+    this.group = new THREE.Group();
+    this.group.rotation.order = 'YXZ';
+    this.group.add(hull);
+    this.sync({ ox: 0, oz: 0, t: 0 });
+  }
+
+  /** One sim step + render sync. `input` is the occupant's paddle intent
+   *  (idle when unoccupied: a moored raft stays put and coasts to rest). */
+  update(dt: number, input: VehicleInput, sea: SeaFrame): void {
+    stepVehicle(this.state, input, this.world, dt);
+    this.sync(sea);
+  }
+
+  /** Live ref for the world's vehicle map (multiplayer-shaped). */
+  ref(): { id: string; name: string; x: number; y: number; z: number; radius: number; heading: number } {
+    const s = this.state;
+    return { id: this.id, name: this.name, x: s.x, y: s.y, z: s.z, radius: RAFT_RADIUS, heading: s.heading };
+  }
+
+  /** Feet position of an occupant: kneeling in the hull, riding the heave. */
+  seatPosition(out: THREE.Vector3): THREE.Vector3 {
+    const s = this.state;
+    out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
+    return out;
+  }
+
+  /** Where an exiting player drops into the water: just off the starboard
+   *  side (right of the heading), feet a little under the surface so the
+   *  swim branch takes over. */
+  exitPosition(out: THREE.Vector3): THREE.Vector3 {
+    const s = this.state;
+    const rx = Math.cos(s.heading);
+    const rz = -Math.sin(s.heading);
+    const off = RAFT_RADIUS + 0.4;
+    out.set(s.x + rx * off, s.y - 0.2, s.z + rz * off);
+    return out;
+  }
+
+  /** Place the hull on the rendered sea: heave with the swell, pitch and
+   *  roll with its slope along / across the heading. */
+  private sync(sea: SeaFrame): void {
+    const s = this.state;
+    const w = seaSwell(s.x - sea.ox, s.z - sea.oz, sea.t, this.sw);
+    this.heave = WATER_SURFACE_OFFSET + w.h * HEAVE;
+    // Surface slope along the nose (forward = (-sin, -cos)) and across it.
+    const fx = -Math.sin(s.heading);
+    const fz = -Math.cos(s.heading);
+    const along = w.dx * fx + w.dz * fz;
+    const across = w.dx * -fz + w.dz * fx;
+    this.group.position.set(s.x, s.y + this.heave, s.z);
+    // YXZ: yaw, then pitch (nose up when the sea rises ahead), then roll.
+    this.group.rotation.set(Math.atan(along) * TILT, s.heading, -Math.atan(across) * TILT);
+  }
+}
+
+/**
+ * The vehicle layer: owns the world's rafts, steps them, and mediates
+ * boarding. World rafts come from raftSites(seed) — the same deterministic
+ * sites the multiplayer server will derive.
+ */
+export class Vehicles {
+  readonly list: Vehicle[] = [];
+  /** The local player's current vehicle (null when on foot). */
+  boarded: Vehicle | null = null;
+  /** 0..1 board ease: the body glides from where it stood onto the deck. */
+  boardT = 1;
+  /** Feet position the board ease starts from. */
+  readonly boardFrom = new THREE.Vector3();
+
+  /** Local player boarded a vehicle. */
+  onLocalBoard: ((v: Vehicle) => void) | null = null;
+  /** Local player exited (Game drops them into the swim state). */
+  onLocalExit: ((v: Vehicle) => void) | null = null;
+  /** A hull was destroyed; `wasAboard` when the local player rode it. */
+  onDestroyed: ((v: Vehicle, wasAboard: boolean) => void) | null = null;
+
+  /** The rendered sea frame (Game writes the water plane's origin + clock
+   *  each frame) so hulls ride the waves the player sees. */
+  readonly sea: SeaFrame = { ox: 0, oz: 0, t: 0 };
+
+  private seq = 0;
+
+  constructor(
+    private world: World,
+    private assets: Assets,
+    private seed: number,
+  ) {}
+
+  /** Spawn the deterministic world rafts (Naval Update increment 1). */
+  spawnWorld(): void {
+    for (const site of raftSites(this.seed)) this.spawnRaft(site.x, site.z, site.heading);
+  }
+
+  /** Spawn a raft at (x, z) on the sea surface (also used by headless
+   *  tooling). */
+  spawnRaft(x: number, z: number, heading = 0): Vehicle {
+    const v = new Vehicle(`raft:${this.seq++}`, x, z, heading, this.assets, this.world);
+    this.list.push(v);
+    // Hull collision for swimmers + crosshair target: a WorldObject that
+    // the movement push-out and the raycast both see (like the airdrop
+    // crate). addExtraObject parents the hull group into the scene.
+    const obj: WorldObject = {
+      id: v.id, type: 'raft', x, y: v.state.y, z,
+      radius: RAFT_RADIUS, hp: RAFT_HP, maxHp: RAFT_HP,
+      scale: 1, rot: heading, inst: -1,
+    };
+    this.world.addExtraObject(obj, v.group);
+    this.world.vehicles.set(v.id, v.ref());
+    return v;
+  }
+
+  /** Step every raft. `input` is the local player's paddle intent, applied
+   *  to the boarded raft only. Runs on the world clock (like airdrops). */
+  update(dt: number, input: VehicleInput): void {
+    if (this.boardT < 1) this.boardT = Math.min(1, this.boardT + dt / BOARD_EASE);
+    for (const v of [...this.list]) {
+      const o = this.world.objectById(v.id);
+      // A depleted hull (shot to pieces) is gone: remove the vehicle.
+      if (!o || o.hp <= 0) {
+        const wasAboard = this.boarded === v;
+        this.remove(v);
+        this.onDestroyed?.(v, wasAboard);
+        continue;
+      }
+      v.update(dt, v === this.boarded ? input : IDLE, this.sea);
+      // Keep the WorldObject (collision + raycast) on the live state.
+      o.x = v.state.x;
+      o.y = v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
+      o.z = v.state.z;
+      o.rot = v.state.heading;
+      this.world.vehicles.set(v.id, v.ref());
+    }
+  }
+
+  /** Nearest raft within BOARD_RANGE of (x, z) whose deck is within a
+   *  step/climb of the player's feet. */
+  nearestBoardable(x: number, z: number, feetY: number): Vehicle | null {
+    let best: Vehicle | null = null;
+    let bestD = BOARD_RANGE;
+    for (const v of this.list) {
+      const s = v.state;
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d > bestD) continue;
+      if (Math.abs(feetY - s.y) > 2.5) continue; // cliff top / sea floor
+      best = v;
+      bestD = d;
+    }
+    return best;
+  }
+
+  /** E near a raft: board it. Returns true when a board happened. */
+  tryBoard(x: number, z: number, feetY: number): boolean {
+    if (this.boarded) return false;
+    const v = this.nearestBoardable(x, z, feetY);
+    if (!v) return false;
+    this.boarded = v;
+    this.boardFrom.set(x, feetY, z);
+    this.boardT = 0;
+    v.state.occupants.push('local');
+    this.world.raycastIgnore = v.id;
+    this.onLocalBoard?.(v);
+    return true;
+  }
+
+  /** E while aboard: exit. Returns the exited vehicle (null when on foot). */
+  tryExit(): Vehicle | null {
+    const v = this.boarded;
+    if (!v) return null;
+    this.release();
+    this.onLocalExit?.(v);
+    return v;
+  }
+
+  /** Drop the local occupant without the exit placement (death, respawn). */
+  release(): void {
+    const v = this.boarded;
+    if (!v) return;
+    v.state.occupants = v.state.occupants.filter((p) => p !== 'local');
+    this.boarded = null;
+    this.boardT = 1;
+    this.world.raycastIgnore = null;
+  }
+
+  /**
+   * Feet position for the boarded occupant this frame: the deck, eased in
+   * from where the player stood over BOARD_EASE (smoothstep), so boarding
+   * glides instead of popping.
+   */
+  occupantFeet(out: THREE.Vector3): THREE.Vector3 {
+    const v = this.boarded;
+    if (!v) return out;
+    v.seatPosition(out);
+    if (this.boardT < 1) {
+      const t = this.boardT * this.boardT * (3 - 2 * this.boardT);
+      out.lerpVectors(this.boardFrom, out, t);
+    }
+    return out;
+  }
+
+  /** Remove a vehicle (hull destroyed). */
+  private remove(v: Vehicle): void {
+    const i = this.list.indexOf(v);
+    if (i < 0) return;
+    this.list.splice(i, 1);
+    if (this.boarded === v) this.release();
+    this.world.vehicles.delete(v.id);
+    // The hull group lives in the world's extra group: removeObject detaches
+    // it (deplete has already run on the killing blow; this is a no-op then).
+    this.world.removeObject(v.id);
+  }
+}
