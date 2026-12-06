@@ -132,7 +132,18 @@ async function replay(beachStart) {
   check(g.survival.stats.health>=98 && w.nearLitFire(p.x,p.z),'camp did not restore health');
   progress.fireWaitSeconds=waited*.05;
   harvest('metal_ore',['metal'],99);harvest('wood',['tree_pine','tree_oak'],500);
-  check(walk(base,2),'could not return with bench materials');craft('metal_fragment',99);craft('workbench1');
+  check(walk(base,2),'could not return with bench materials');
+  // The first single smelt is above. Finish the bench order with the real
+  // batch action; each click must credit exactly the ore it spent.
+  tap('KeyQ'); progress.smeltClicks=1;
+  while(inv.count('metal_fragment')<100) {
+    const ore=inv.count('metal_ore'), fragments=inv.count('metal_fragment');
+    const n=Math.min(10,ore), b=document.querySelector('button[data-smelt-batch="metal_fragment"]');
+    check(n>0 && b && !b.disabled,'batch smelt unavailable at crafted furnace');
+    b.click(); progress.smeltClicks++; progress.crafts++;
+    check(inv.count('metal_ore')===ore-n && inv.count('metal_fragment')===fragments+n,'batch ore/fragment balance');
+  }
+  tap('KeyQ'); check(progress.smeltClicks===11,'unexpected click count for first bench');craft('workbench1');
   const ws=clearCell(), bench=build('workbench1',ws.x,ground(ws.x,ws.z),ws.z);mark('workbench');
   aim(bench.x+.5,bench.y+.6,bench.z+.5);tick();tap('KeyE');
   check(g.menus.open==='craft' && /Level 1.*at workbench/.test(document.querySelector('#menu-craft .menu-sub')?.textContent),'E on built bench did not expose tier 1');
