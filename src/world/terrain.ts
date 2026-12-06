@@ -1,6 +1,6 @@
 import { fbm2, ridged2 } from './noise';
 import {
-  worldFor, landMaskAt, MonumentDef, MAIN_ISLAND_RADIUS, IslandTheme,
+  worldFor, landMaskAt, MAIN_ISLAND_RADIUS, type MonumentDef, type IslandTheme,
 } from './worldgen';
 import { wetness } from './hydro';
 

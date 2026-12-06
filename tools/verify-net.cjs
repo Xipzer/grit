@@ -8,7 +8,23 @@
 // entity interpolation, and the simulation's combat/clans/building/wipe.
 
 const path = require('node:path');
+const nodeModule = require('node:module');
 const ROOT = path.resolve(__dirname, '..');
+
+// The world lane writes extensionless relative imports (Vite resolves them,
+// plain Node ESM does not). This battery imports the TS modules directly.
+nodeModule.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    try {
+      return nextResolve(specifier, context);
+    } catch (err) {
+      if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts')) {
+        return nextResolve(specifier + '.ts', context);
+      }
+      throw err;
+    }
+  },
+});
 
 let passed = 0;
 let failed = 0;

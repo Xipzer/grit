@@ -30,6 +30,12 @@ const BATTERIES = [
   'verify-flyers',
   'verify-farming',
   'verify-upkeep',
+  'verify-power',
+  'verify-jungle',
+  'building-test',
+  'worldgen-test',
+  'verify-net',
+  'verify-multiplayer-browser',
   'mechanics-test',
   'verify-weapons',
   'verify-tiers',
@@ -44,6 +50,7 @@ const BATTERIES = [
   'verify-atmosphere',
   'verify-polish',
   'vehicle-test',
+  'raft-dismount-test',
 ];
 
 const args = process.argv.slice(2);
