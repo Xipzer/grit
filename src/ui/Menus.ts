@@ -15,6 +15,7 @@ export class Menus {
   private craftEl: HTMLElement;
   private invEl: HTMLElement;
   private invSel = -1;
+  private inspectedRecipe: string | null = null;
 
   constructor(
     private inventory: Inventory,
@@ -97,16 +98,22 @@ export class Menus {
       : `<span class="id-empty">Empty slot ${i + 1}</span>`;
   }
 
+  private recipeStock(id: string, recipe?: Recipe): number {
+    const counts = recipe?.smelt ? this.opts.smeltCounts?.() : undefined;
+    return counts ? counts[id] ?? 0 : this.inventory.count(id);
+  }
+
   private showCraftDetail(id: string): void {
     const box = this.craftEl.querySelector('.item-detail');
     if (!box) return;
     const r = RECIPES.find((x) => x.id === id);
+    this.inspectedRecipe = id;
     const meta = r
       ? Object.entries(r.cost)
-          .map(([cid, n]) => `${item(cid).name} x${n}`)
+          .map(([cid, n]) => `${item(cid).name} ${this.recipeStock(cid, r)}/${n}`)
           .join('<br>')
       : '';
-    box.innerHTML = this.detailHtml(id, meta);
+    box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
   toggle(which: 'craft' | 'inv'): void {
@@ -140,15 +147,15 @@ export class Menus {
     const research = this.opts.research;
 
     const serverCounts = this.opts.smeltCounts?.();
-    const count = (r: Recipe, id: string) => r.smelt && serverCounts ? serverCounts[id] ?? 0 : inv.count(id);
     const canAfford = (r: Recipe): boolean =>
-      Object.entries(r.cost).every(([id, n]) => count(r, id) >= n);
+      Object.entries(r.cost).every(([id, n]) => this.recipeStock(id, r) >= n);
 
-    const costHtml = (r: Recipe): string =>
-      Object.entries(r.cost)
+    const costHtml = (cost: Record<string, number>, r?: Recipe): string =>
+      Object.entries(cost)
         .map(([id, n]) => {
-          const ok = count(r, id) >= n;
-          return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
+          const owned = this.recipeStock(id, r);
+          const label = `${item(id).name}: ${owned} owned, ${n} required`;
+          return `<span class="cost ${owned >= n ? '' : 'lack'}" title="${label}" aria-label="${label}">${iconHtml(id)} ${owned}/${n}</span>`;
         })
         .join(' ');
 
@@ -169,13 +176,13 @@ export class Menus {
       if (level < r.level) steps.push(`Stand near Workbench ${r.level} or higher`);
       if (r.smelt && !furnace) steps.push('Stand near a placed Furnace');
       if (!bookOk) steps.push(`Research pages and assemble the ${item(gate!.book).name}, or find it in loot`);
-      if (!afford) steps.push(`${isBook ? 'Research or find' : 'Gather'} ${shortage(r.cost, id => count(r, id))}`);
+      if (!afford) steps.push(`${isBook ? 'Research or find' : 'Gather'} ${shortage(r.cost, id => this.recipeStock(id, r))}`);
       const cls = unlocked && afford ? '' : 'dim';
       return (
         `<div class="recipe ${cls}" data-item="${r.id}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
-        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${count(r, r.id)}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
-        `<span class="r-cost">${costHtml(r)}</span>` +
+        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${serverCounts[r.id] ?? 0}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
+        `<span class="r-cost">${costHtml(r.cost, r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         (r.smelt ? `<button data-smelt-batch="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Smelt up to ${SMELT_BATCH_LIMIT}</button>` : '') +
         `</div>`
@@ -244,18 +251,11 @@ export class Menus {
         if (!enabled) dim = true;
       }
 
-      const costHtml = Object.entries(ready ? bookRecipe.cost : bp.pageCost)
-        .map(([id, n]) => {
-          const ok = inv.has(id, n);
-          return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
-        })
-        .join(' ');
-
       html +=
         `<div class="recipe ${dim ? 'dim' : ''}">` +
         `<span class="r-icon">${iconHtml(bp.page)}</span>` +
         `<span class="r-name">${bp.name}<small class="r-guide">${status}</small></span>` +
-        `<span class="r-cost">${costHtml}</span>` +
+        `<span class="r-cost">${costHtml(ready ? bookRecipe.cost : bp.pageCost)}</span>` +
         action +
         `</div>`;
     }
@@ -273,6 +273,7 @@ export class Menus {
     const body = this.craftEl.querySelector('.menu-body')!;
     const offset = body.querySelector('.craft-list')?.scrollTop ?? 0;
     body.innerHTML = html;
+    if (this.inspectedRecipe) this.showCraftDetail(this.inspectedRecipe);
     body.querySelector('.craft-list')!.scrollTop = offset;
   }
 

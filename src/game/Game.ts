@@ -766,6 +766,7 @@ export class Game {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab')) return;
       if (e.code === 'KeyQ') {
         this.menus.toggle('craft');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();

@@ -251,7 +251,9 @@ export class Interact {
       if (o.type === 'raft' || o.type === 'skiff') {
         return null;
       }
-      const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
+      const woodSource = o.type === 'tree_oak' || o.type === 'tree_pine' || o.type === 'stump';
+      const hint = LOOT_ONLY.has(o.type) ? 'Press E to open'
+        : woodSource && this.harvestMult(o) > 0 ? 'Hold LMB: gather wood' : undefined;
       return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
     if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
