@@ -205,6 +205,17 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       });
       break;
     }
+    case 'bandage': {
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.25, 16), M.cloth);
+      roll.rotation.z = Math.PI / 2;
+      g.add(roll);
+      const core = new THREE.Mesh(new THREE.CircleGeometry(0.043, 12), M.woodDark);
+      core.rotation.y = Math.PI / 2;
+      core.position.x = 0.126;
+      g.add(core);
+      box(g, 0.25, 0.018, 0.24, M.cloth, 0, -0.13, 0.12);
+      break;
+    }
     case 'cloth':
       box(g, 0.34, 0.06, 0.26, M.cloth, 0, 0, 0);
       box(g, 0.3, 0.05, 0.24, M.cloth, 0.01, 0.06, 0);

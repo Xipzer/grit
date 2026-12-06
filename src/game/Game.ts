@@ -65,7 +65,7 @@ function smoothstep(a: number, b: number, x: number): number {
 interface SaveData {
   seed: number;
   inventory: { slots: (string | null)[]; counts: number[]; selected: number };
-  stats: { health: number; hunger: number; thirst: number; temp: number; stamina: number };
+  stats: Parameters<Survival['load']>[0];
   time: number;
   placed: Placed[];
   objHp: Record<string, number>;
@@ -778,7 +778,9 @@ export class Game {
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
       if (e.code === 'KeyE') {
-        if (this.multiplayer) this.multiplayer.net.sendAction('harvest', {});
+        if (this.multiplayer) {
+          if (!this.interact.useBandage()) this.multiplayer.net.sendAction('harvest', {});
+        }
         else this.interact.interact();
       }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
@@ -883,13 +885,20 @@ export class Game {
       this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
       return;
     }
+    // Payment can free the last slot. If the result still doesn't fit,
+    // restore the inputs rather than spending cloth on a missing bandage.
+    const before = this.inventory.serialize();
     if (!this.inventory.pay(r.cost)) {
       this.hud.toast('Not enough materials');
       return;
     }
     // Power grid (roadmap 1.3): a powered furnace doubles smelting.
     const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
-    this.inventory.add(r.id, smeltN);
+    if (this.inventory.add(r.id, smeltN) > 0) {
+      this.inventory.load(before);
+      this.hud.toast('Inventory full');
+      return;
+    }
     this.hud.toast(`Crafted ${item(r.id).name}${smeltN > 1 ? ' ×2 (powered furnace)' : ''}`);
   }
 

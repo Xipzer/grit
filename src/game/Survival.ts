@@ -8,6 +8,8 @@ export interface Stats {
   thirst: number;
   temp: number;
   stamina: number;
+  /** Active wound; also the signal consumed by the existing HP readout. */
+  bleeding: boolean;
 }
 
 export interface SurvivalCtx {
@@ -24,7 +26,7 @@ export interface SurvivalCtx {
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 
 export class Survival {
-  stats: Stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100 };
+  stats: Stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100, bleeding: false };
 
   update(dt: number, ctx: SurvivalCtx): void {
     const s = this.stats;
@@ -47,7 +49,7 @@ export class Survival {
     else s.stamina = clamp(s.stamina + dt * (ctx.moving ? 6 : 12), 0, 100);
 
     // Damage.
-    let dmg = 0;
+    let dmg = s.bleeding ? 0.5 : 0;
     if (s.hunger <= 0) dmg += 1;
     if (s.thirst <= 0) dmg += 1.5;
     if (s.temp < 20) dmg += 0.5 * (1 - s.temp / 20);
@@ -74,6 +76,11 @@ export class Survival {
   /** Take damage (creature attacks). Death is checked by the game loop. */
   damage(n: number): void {
     this.stats.health = clamp(this.stats.health - n, 0, 100);
+    if (n >= 10 && !this.dead) this.stats.bleeding = true;
+  }
+
+  stopBleeding(): void {
+    this.stats.bleeding = false;
   }
 
   /** Drink (in water by default, or milk): restores thirst. */
@@ -85,7 +92,7 @@ export class Survival {
   }
 
   respawn(): void {
-    this.stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100 };
+    this.stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100, bleeding: false };
   }
 
   serialize(): Stats {
@@ -93,6 +100,6 @@ export class Survival {
   }
 
   load(s: Partial<Stats>): void {
-    if (s && typeof s.health === 'number') this.stats = { ...this.stats, ...s };
+    if (s && typeof s.health === 'number') this.stats = { ...this.stats, ...s, bleeding: s.bleeding === true };
   }
 }

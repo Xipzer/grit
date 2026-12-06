@@ -92,6 +92,7 @@ export const rarityOf = (id: string): Rarity => ITEMS[id]?.rarity ?? 'common';
 
 export const ITEMS: Record<string, ItemDef> = {
   // ---- resources ----
+  bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop bleeding. Does not restore health.' }),
   wood: I({ id: 'wood', name: 'Wood', icon: '🪵', max: 100, kind: 'resource', rarity: 'common', desc: 'From trees, stumps and saplings.' }),
   stone: I({ id: 'stone', name: 'Stone', icon: '🪨', max: 100, kind: 'resource', rarity: 'common', desc: 'From stone nodes and boulders.' }),
   metal_ore: I({ id: 'metal_ore', name: 'Metal Ore', icon: '⚙️', max: 100, kind: 'resource', rarity: 'common', desc: 'Smelt in a furnace for metal fragments.' }),
