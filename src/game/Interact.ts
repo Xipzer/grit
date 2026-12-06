@@ -11,7 +11,12 @@ import {
   repairCost, repairAmount, FUEL_PER_WOOD,
   GENERATOR_FUEL_MAX, RECYCLER_FUEL_MAX,
 } from './upkeep';
+import { Power, isPowerNode, WIRE_REACH } from './power';
+import type { Vehicles } from './Vehicle';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
+import {
+  Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
+} from '../world/building';
 import * as THREE from 'three';
 
 const REACH = 6;
@@ -21,7 +26,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop',
+  airdrop: 'Airdrop', raft: 'Raft',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -149,6 +154,8 @@ export interface TargetInfo {
   name: string;
   hp: number;
   maxHp: number;
+  /** What is under the crosshair, for HUD state styling. */
+  kind: 'creature' | 'object' | 'station' | 'vehicle';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
 }
@@ -158,15 +165,10 @@ export interface TargetInfo {
  * right-click placement (buildings, campfire relight), eat/drink.
  */
 export class Interact {
-  /** Ghost preview for the selected placeable item. */
-  readonly ghost: THREE.Mesh;
+  /** Ghost preview for the selected placeable item (real structure shape). */
+  readonly ghost: THREE.Group;
   /** Build preview state for the HUD tag (wired by Game). */
   onBuildPreview: ((name: string | null, valid: boolean, reason?: string) => void) | null = null;
-  private ghostEdges: THREE.LineSegments;
-  private ghostGrid: THREE.LineSegments;
-  private ghostFoot: THREE.Mesh;
-  private ghostPosts: THREE.Mesh[] = [];
-  private ghostTarget = new THREE.Vector3();
 
   /** Harvest hit: impact burst at the hit point (wired by Game). */
   onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
@@ -182,11 +184,15 @@ export class Interact {
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
   onBlueprintLoot: ((bookId: string) => void) | null = null;
+  /** Power grid (roadmap 1.3), set by Game after construction. */
+  power: Power | null = null;
 
   /** The player's weapon (assigned by Game after construction). */
   weapon: Weapon | null = null;
   /** Livestock & farming (assigned by Game after construction). */
   farm: Farm | null = null;
+  /** Vehicles (Naval Update), assigned by Game after construction. */
+  vehicles: Vehicles | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -194,6 +200,11 @@ export class Interact {
   private eye = new THREE.Vector3();
   private dir = { x: 0, y: 0, z: 0 };
   private hit: ReturnType<World['raycast']> = null;
+  /** Shared translucent material for the ghost preview. */
+  private ghostMat: THREE.MeshBasicMaterial;
+  /** What the current ghost child was built for (type:edge or box:type). */
+  private ghostKey = '';
+  private ghostTarget = new THREE.Vector3();
 
   constructor(
     private world: World,
@@ -203,74 +214,11 @@ export class Interact {
     private survival: Survival,
     private toast: (text: string, opts?: ToastOpts) => void,
   ) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xe8a33d, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide,
+    this.ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x40ff60, transparent: true, opacity: 0.35, depthWrite: false,
     });
-    this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+    this.ghost = new THREE.Group();
     this.ghost.visible = false;
-
-    // Builder-style preview: bright edge cage + a ground footprint grid, both
-    // children of the ghost so they inherit its position and height scale.
-    const box = new THREE.BoxGeometry(1, 1, 1);
-    this.ghostEdges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(box),
-      new THREE.LineBasicMaterial({ color: 0xe8a33d, transparent: true, opacity: 0.9, depthTest: false }),
-    );
-    this.ghostEdges.renderOrder = 11;
-    this.ghost.add(this.ghostEdges);
-
-    // Footprint: outer square, midlines and an inner square, drawn just above
-    // the ground plane at the ghost's base (local y = -0.5).
-    const pts: THREE.Vector3[] = [];
-    const y = -0.495;
-    const seg = (x1: number, z1: number, x2: number, z2: number): void => {
-      pts.push(new THREE.Vector3(x1, y, z1), new THREE.Vector3(x2, y, z2));
-    };
-    seg(-0.5, -0.5, 0.5, -0.5); seg(0.5, -0.5, 0.5, 0.5);
-    seg(0.5, 0.5, -0.5, 0.5); seg(-0.5, 0.5, -0.5, -0.5);
-    seg(0, -0.5, 0, 0.5); seg(-0.5, 0, 0.5, 0);
-    for (const s of [-0.25, 0.25]) {
-      seg(-0.25, s, 0.25, s); seg(s, -0.25, s, 0.25);
-    }
-    this.ghostGrid = new THREE.LineSegments(
-      new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color: 0xe8a33d, transparent: true, opacity: 0.55, depthTest: false }),
-    );
-    this.ghostGrid.renderOrder = 12;
-    this.ghost.add(this.ghostGrid);
-
-    // Footprint plate: a white grid texture tinted by the material colour, so
-    // the build cell reads even over bright grass (1px lines alone vanish).
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const ctx = c.getContext('2d')!;
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 5; ctx.strokeRect(2.5, 2.5, 123, 123);
-    ctx.globalAlpha = 0.65; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(64, 0); ctx.lineTo(64, 128); ctx.moveTo(0, 64); ctx.lineTo(128, 64); ctx.stroke();
-    ctx.globalAlpha = 0.3; ctx.strokeRect(32, 32, 64, 64);
-    const tex = new THREE.CanvasTexture(c);
-    this.ghostFoot = new THREE.Mesh(
-      new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({
-        map: tex, color: 0xe8a33d, transparent: true, opacity: 0.75,
-        depthWrite: false, depthTest: false, side: THREE.DoubleSide,
-      }),
-    );
-    this.ghostFoot.rotation.x = -Math.PI / 2;
-    this.ghostFoot.position.y = -0.5;
-    this.ghostFoot.renderOrder = 10;
-    this.ghost.add(this.ghostFoot);
-
-    // Corner posts make the structure height read at a glance.
-    const postMat = new THREE.MeshBasicMaterial({ color: 0xe8a33d, transparent: true, opacity: 0.85, depthTest: false });
-    for (const [px, pz] of [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.035, 1, 0.035), postMat.clone());
-      post.position.set(px, 0, pz);
-      post.renderOrder = 13;
-      this.ghostPosts.push(post);
-      this.ghost.add(post);
-    }
   }
 
   /** The object currently under the crosshair (for the HUD). */
@@ -280,18 +228,22 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp };
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
       if (o.hp <= 0) return null;
+      // Vehicles (Naval Update): a raft under the crosshair boards with E.
+      if (o.type === 'raft') {
+        return { name: OBJ_NAMES.raft, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'Press E to board' };
+      }
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
-      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint };
+      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
     if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       return {
         name: item(h.placed.type).name,
-        hp: 0, maxHp: 0,
+        hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
     }
@@ -300,27 +252,49 @@ export class Interact {
       if (p.type === 'crop_plot') {
         const grow = p.extra?.grow ?? 0;
         return {
-          name: item(p.type).name, hp: 0, maxHp: 0,
+          name: item(p.type).name, hp: 0, maxHp: 0, kind: 'station',
           hint: !p.extra?.seed ? 'Press E to plant' : grow >= 1 ? 'Press E to harvest' : `Growing ${Math.floor(grow * 100)}%`,
         };
       }
       if (p.type === 'cow_pen' || p.type === 'sheep_pen') {
         const stored = Math.floor(p.extra?.produce ?? 0);
         return {
-          name: item(p.type).name, hp: 0, maxHp: 0,
+          name: item(p.type).name, hp: 0, maxHp: 0, kind: 'station',
           hint: stored > 0 ? 'Press E to collect' : `Press E to feed (${Math.ceil(p.extra?.fed ?? 0)}s)`,
         };
       }
       const max = PLACED_HP[p.type] ?? 0;
       if (max > 0) {
         const hp = p.extra?.hp ?? max;
-        const hint = hp < max
-          ? 'Right-click to repair'
-          : p.type === 'generator' || p.type === 'recycler'
-            ? `Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`
-            : undefined;
-        if (hint) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, hint };
+        const parts: string[] = [];
+        if (hp < max) parts.push('Right-click to repair');
+        if (p.type === 'generator' || p.type === 'recycler') {
+          parts.push(`Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`);
+        }
+        // Power grid state (roadmap 1.3): charge for batteries, else the
+        // share of its draw the grid is supplying.
+        const grid = this.power?.stateOf(p);
+        if (grid) {
+          if (p.type === 'battery') {
+            parts.push(`Charge ${Math.floor(p.extra?.charge ?? 0)}/${grid.capacity}`);
+          } else if (grid.fraction >= 0.999) {
+            parts.push('Powered');
+          } else if (grid.fraction > 0) {
+            parts.push(`Brownout ${Math.round(grid.fraction * 100)}%`);
+          } else {
+            parts.push('Unpowered');
+          }
+        }
+        if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, kind: 'object', hint: parts.join(' · ') };
       }
+    }
+    // Vehicles (Naval Update): a raft within boarding range shows the hint
+    // even when the crosshair is off it (forgiving, matching the E action).
+    if (this.vehicles && !this.vehicles.boarded) {
+      const near = this.vehicles.nearestBoardable(
+        this.player.pos.x, this.player.pos.z, this.player.pos.y,
+      );
+      if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'Press E to board' };
     }
     return null;
   }
@@ -522,16 +496,24 @@ export class Interact {
       return;
     }
 
+    const sel = this.inventory.selectedId();
+    const def = sel ? ITEMS[sel] : null;
+    const placeable = def?.placeable;
+
     // Base upkeep (roadmap 1.2): repair a damaged structure or refuel a
-    // powered station before falling through to placement.
-    if (h.kind === 'placed' && h.placed) {
+    // powered station. Holding a building item aims THROUGH the structure
+    // instead, so you can stack walls/roofs on it.
+    if (h.kind === 'placed' && h.placed && !(placeable && isBuildKind(placeable))) {
       this.servicePlaced(h.placed);
       return;
     }
 
-    const sel = this.inventory.selectedId();
-    const def = sel ? ITEMS[sel] : null;
     if (!sel || !def?.placeable) return;
+
+    if (isBuildKind(def.placeable)) {
+      this.placeBuilding(sel, def.placeable, h);
+      return;
+    }
 
     const cell = this.placeCell(h);
     if (!cell) return;
@@ -564,6 +546,54 @@ export class Interact {
     this.toast(`${def.name} placed`);
   }
 
+  /** Resolve the anchor a building item would snap to under the crosshair. */
+  private anchorFor(kind: BuildKind, h: NonNullable<ReturnType<World['raycast']>>): Anchor | null {
+    return resolveAnchor(
+      kind,
+      h,
+      { x: this.player.pos.x, z: this.player.pos.z },
+      this.world,
+    );
+  }
+
+  private inBuildRange(a: Anchor): boolean {
+    return Math.hypot(a.x + 0.5 - this.player.pos.x, a.z + 0.5 - this.player.pos.z) <= BUILD_RANGE;
+  }
+
+  /** Place an anchor-model building piece (foundation, wall, roof, door). */
+  private placeBuilding(sel: string, kind: BuildKind, h: NonNullable<ReturnType<World['raycast']>>): void {
+    const anchor = this.anchorFor(kind, h);
+    if (!anchor) return;
+    if (!this.inBuildRange(anchor)) {
+      this.toast('Too far');
+      return;
+    }
+    const v = validateAnchor(kind, anchor, this.world);
+    if (!v.ok) {
+      this.toast(v.reason ?? 'Cannot place');
+      return;
+    }
+    const name = ITEMS[sel]?.name ?? kind;
+    const ph = this.world.placedHeight(kind);
+    if (ph >= 0.5 && this.player.overlapsCell(anchor.x, anchor.y, anchor.z, ph)) {
+      this.toast('Too close');
+      return;
+    }
+    if (this.inventory.remove(sel, 1) < 1) return;
+
+    this.world.setPlaced({
+      id: this.world.placedKey(anchor.x, anchor.z, anchor.level, anchor.edge),
+      type: kind,
+      x: anchor.x,
+      y: anchor.y,
+      z: anchor.z,
+      level: anchor.level,
+      edge: anchor.edge,
+    });
+    if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.toast(`${name} placed`);
+  }
+
   /**
    * Right-click service on a placed structure (roadmap 1.2): refuel a
    * generator/recycler with wood, or repair a damaged piece with its
@@ -576,6 +606,45 @@ export class Interact {
     const fuelMax = p.type === 'generator'
       ? GENERATOR_FUEL_MAX
       : p.type === 'recycler' ? RECYCLER_FUEL_MAX : 0;
+
+    // Power grid (roadmap 1.3): with wire in hand, right-click two power
+    // nodes to link them into one grid.
+    if (sel === 'wire' && this.power) {
+      if (!isPowerNode(p.type)) {
+        if (this.power.pending) {
+          this.power.pending = null;
+          this.toast('Wire cancelled');
+        }
+        return;
+      }
+      const pending = this.power.pending;
+      if (!pending) {
+        this.power.pending = p.id;
+        this.toast(`Wire started at ${item(p.type).name} — right-click another node`);
+        return;
+      }
+      if (pending === p.id) {
+        this.power.pending = null;
+        this.toast('Wire cancelled');
+        return;
+      }
+      const a = this.world.placedList().find((q) => q.id === pending);
+      const d = a ? Math.hypot(a.x - p.x, a.z - p.z) : Infinity;
+      if (!a || d > WIRE_REACH) {
+        this.power.pending = null;
+        this.toast(`Out of reach (max ${WIRE_REACH} m)`);
+      } else if (this.power.linked(pending, p.id)) {
+        this.toast('Already linked'); // keep the pending end for another try
+      } else if (this.inventory.remove('wire', 1) !== 1) {
+        this.toast('No wire left');
+      } else {
+        this.power.link(pending, p.id);
+        this.power.pending = null;
+        if (this.onPlace) this.onPlace(p.x + 0.5, p.y + 0.7, p.z + 0.5, 'spark');
+        this.toast(`Wired ${item(a.type).name} → ${item(p.type).name} (${Math.round(d)} m)`);
+      }
+      return;
+    }
 
     if (fuelMax > 0 && sel === 'wood' && (p.extra?.fuel ?? 0) < fuelMax) {
       if (this.inventory.remove('wood', 1) === 1) {
@@ -624,12 +693,38 @@ export class Interact {
     const sel = this.inventory.selectedId();
     const def = sel ? ITEMS[sel] : null;
     const placeable = def?.placeable;
-    const show = this.input.locked && !!placeable && !!this.hit && this.hit.kind !== 'object';
+    const show = this.input.locked && !!placeable && !!this.hit
+      && this.hit.kind !== 'object' && this.hit.kind !== 'creature';
     if (!show || !this.hit || !placeable) {
       this.ghost.visible = false;
       this.onBuildPreview?.(null, true);
       return;
     }
+
+    if (isBuildKind(placeable)) {
+      const anchor = this.anchorFor(placeable, this.hit);
+      if (!anchor) {
+        this.ghost.visible = false;
+        return;
+      }
+      const valid = this.inBuildRange(anchor) && validateAnchor(placeable, anchor, this.world).ok;
+      const key = `${placeable}:${anchor.edge}`;
+      if (key !== this.ghostKey) {
+        this.ghost.clear();
+        const inner = this.world.buildPreview(placeable, anchor.edge);
+        inner.traverse((o) => {
+          if (o instanceof THREE.Mesh) o.material = this.ghostMat;
+        });
+        this.ghost.add(inner);
+        this.ghostKey = key;
+      }
+      this.ghost.position.set(anchor.x, anchor.y, anchor.z);
+      this.ghost.visible = true;
+      this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
+      this.onBuildPreview?.(def!.name, valid, valid ? undefined : 'INVALID');
+      return;
+    }
+
     const cell = this.placeCell(this.hit);
     if (!cell) {
       this.ghost.visible = false;
@@ -637,38 +732,23 @@ export class Interact {
       return;
     }
     const ph = this.world.placedHeight(placeable);
-    const tx = cell.x + 0.5, ty = cell.y + ph / 2 + 0.02, tz = cell.z + 0.5;
-    // Builder-style snap: glide to the new cell instead of teleporting, but
-    // appear in place when the preview first shows or jumps far.
-    const far = Math.hypot(this.ghost.position.x - tx, this.ghost.position.z - tz) > 3;
-    if (!this.ghost.visible || far) this.ghost.position.set(tx, ty, tz);
-    else this.ghost.position.lerp(this.ghostTarget.set(tx, ty, tz), 1 - Math.exp(-dt * 28));
-    this.ghost.visible = true;
-    this.ghost.scale.set(1, ph, 1);
-    const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
-
-    // Valid = amber/cyan cage, invalid = pulsing red. The fill stays faint so
-    // the world reads through the preview.
-    const color = occupied ? 0xe06050 : 0xe8a33d;
-    const t = performance.now() / 1000;
-    const fill = this.ghost.material as THREE.MeshBasicMaterial;
-    const edge = this.ghostEdges.material as THREE.LineBasicMaterial;
-    const grid = this.ghostGrid.material as THREE.LineBasicMaterial;
-    const foot = this.ghostFoot.material as THREE.MeshBasicMaterial;
-    fill.color.setHex(color);
-    edge.color.setHex(color);
-    grid.color.setHex(color);
-    foot.color.setHex(color);
-    fill.opacity = occupied ? 0.26 : 0.16 + 0.05 * (0.5 + 0.5 * Math.sin(t * 3));
-    edge.opacity = occupied ? 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(t * 9)) : 1;
-    grid.opacity = occupied ? 0.4 : 0.65;
-    foot.opacity = occupied ? 0.55 : 0.8;
-    for (const post of this.ghostPosts) {
-      const m = post.material as THREE.MeshBasicMaterial;
-      m.color.setHex(color);
-      m.opacity = occupied ? 0.45 : 0.9;
+    if (this.ghostKey !== `box:${placeable}`) {
+      this.ghost.clear();
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.ghostMat);
+      box.name = 'boxGhost';
+      this.ghost.add(box);
+      this.ghostKey = `box:${placeable}`;
     }
-
+    const box = this.ghost.getObjectByName('boxGhost') as THREE.Mesh;
+    box.scale.set(1, ph, 1);
+    box.position.y = ph / 2;
+    this.ghostTarget.set(cell.x + 0.5, cell.y, cell.z + 0.5);
+    if (!this.ghost.visible || this.ghost.position.distanceToSquared(this.ghostTarget) > 9) {
+      this.ghost.position.copy(this.ghostTarget);
+    } else this.ghost.position.lerp(this.ghostTarget, 1 - Math.exp(-dt * 28));
+    this.ghost.visible = true;
+    const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
+    this.ghostMat.color.setHex(occupied ? 0xff5040 : 0x40ff60);
     this.onBuildPreview?.(def!.name, !occupied, occupied ? 'BLOCKED' : undefined);
   }
 
@@ -681,7 +761,16 @@ export class Interact {
    * Containers can still be destroyed with melee — both paths roll once.
    */
   interact(): void {
+    // Vehicles (Naval Update): aboard, E always exits.
+    if (this.vehicles?.boarded) {
+      this.vehicles.tryExit();
+      return;
+    }
     const h = this.hit;
+    // Crosshair on a raft: board it.
+    if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
+      if (this.vehicles.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
+    }
     if (h?.kind === 'object' && h.obj && LOOT_ONLY.has(h.obj.type) && h.obj.hp > 0) {
       this.openContainer(h.obj);
       return;
@@ -692,6 +781,9 @@ export class Interact {
     }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
     if (h?.kind === 'placed' && h.placed && this.farm?.use(h.placed)) return;
+    // A raft within boarding range (crosshair off it, e.g. swimming
+    // alongside): board it before falling through to cook/eat.
+    if (this.vehicles?.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {

@@ -18,18 +18,19 @@ import { Inventory } from './Inventory';
 export const DECAY_TYPES: ReadonlySet<string> = new Set([
   'foundation', 'wall', 'roof', 'door',
   'workbench1', 'workbench2', 'workbench3', 'furnace',
-  'generator', 'recycler', 'sleeping_bag',
+  'generator', 'recycler', 'battery', 'sleeping_bag',
 ]);
 
 /** Metal stations repair with fragments instead of wood. */
 const METAL_TYPES: ReadonlySet<string> = new Set([
-  'workbench1', 'workbench2', 'workbench3', 'furnace', 'generator', 'recycler',
+  'workbench1', 'workbench2', 'workbench3', 'furnace', 'generator', 'recycler', 'battery',
 ]);
 
 export const GENERATOR_RADIUS = 18;
 export const GENERATOR_FUEL_MAX = 600; // seconds of fuel
 export const RECYCLER_FUEL_MAX = 300;
-export const RECYCLER_INTERVAL = 5; // seconds per scrap -> fragment
+export const RECYCLER_INTERVAL = 5; // seconds per scrap -> fragment (fuelled)
+export const RECYCLER_GRID_INTERVAL = 3; // faster on grid power (roadmap 1.3)
 export const FUEL_PER_WOOD = 60; // seconds added per wood
 
 /** hp per second lost by a lone structure. */
@@ -66,6 +67,8 @@ export class Upkeep {
   onProduce: (id: string, n: number, p: Placed) => void = () => {};
 
   private recycleTimer = new Map<string, number>();
+  /** Power fraction at a placed structure (roadmap 1.3), set by Game. */
+  powerAt: ((p: Placed) => number) | null = null;
 
   constructor(
     private world: World,
@@ -97,7 +100,12 @@ export class Upkeep {
       if (p.type === 'generator' && (extra.fuel ?? 0) > 0) {
         extra.fuel = Math.max(0, (extra.fuel ?? 0) - dt);
       }
-      if (p.type === 'recycler' && (extra.fuel ?? 0) >= RECYCLER_INTERVAL) {
+      if (p.type === 'recycler') {
+        // Grid power replaces the recycler's own fuel and speeds it up
+        // (roadmap 1.3); otherwise it runs on fuel exactly as before.
+        const gridPowered = (this.powerAt?.(p) ?? 0) >= 0.999;
+        const interval = gridPowered ? RECYCLER_GRID_INTERVAL : RECYCLER_INTERVAL;
+        if (!gridPowered && (extra.fuel ?? 0) < interval) continue;
         const pos = this.playerPos();
         const near = Math.hypot(pos.x - p.x, pos.z - p.z) <= 8;
         if (!near || !this.inventory.has('scrap', 1)) {
@@ -105,10 +113,10 @@ export class Upkeep {
           continue;
         }
         const t = (this.recycleTimer.get(p.id) ?? 0) + dt;
-        if (t >= RECYCLER_INTERVAL) {
-          this.recycleTimer.set(p.id, t - RECYCLER_INTERVAL);
+        if (t >= interval) {
+          this.recycleTimer.set(p.id, t - interval);
           if (this.inventory.remove('scrap', 1) === 1) {
-            extra.fuel = Math.max(0, (extra.fuel ?? 0) - RECYCLER_INTERVAL);
+            if (!gridPowered) extra.fuel = Math.max(0, (extra.fuel ?? 0) - interval);
             this.onProduce('metal_fragment', 1, p);
           }
         } else {

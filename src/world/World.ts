@@ -1,13 +1,17 @@
 import * as THREE from 'three';
-import {
-  CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, onRoad,
-  MONUMENT_CELL, MONUMENT_BLEND, monumentInCell, monumentSiteAt, Biome,
-} from './terrain';
+import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, Biome } from './terrain';
+import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
-import { MONUMENT_MODELS, MonumentProp, monumentLayout } from './monuments';
+import { MONUMENT_MODELS } from './monuments';
 import { Assets, GlbName } from './assets';
+import {
+  ObjType, OBJ_HP, OBJ_RADIUS, generateChunkObjects, monumentPropsInChunk, findSpawn,
+} from './gen';
+
+export type { ObjType };
+export { OBJ_RADIUS };
 
 /**
  * Chunked heightfield world.
@@ -19,13 +23,6 @@ import { Assets, GlbName } from './assets';
  * Placed buildings and grown saplings are dynamic state, saved to
  * localStorage.
  */
-
-export type ObjType =
-  | 'tree_oak' | 'tree_pine' | 'stump'
-  | 'stone' | 'metal' | 'sulfur' | 'boulder'
-  | 'hemp' | 'bush'
-  | 'barrel' | 'crate' | 'milcrate' | 'ammo'
-  | 'airdrop';
 
 export interface WorldObject {
   id: string;
@@ -50,14 +47,20 @@ export interface Placed {
   id: string;
   type: string;
   x: number; // grid cell (integers)
-  y: number; // terrain height at the cell
+  y: number; // base world height of this level
   z: number;
+  /** Storey (0 = ground). Missing on old saves = 0. */
+  level?: number;
+  /** Wall/door edge 0..3 (N, E, S, W). Missing = -1 (full cell). */
+  edge?: number;
   extra?: {
     lit?: number;
     grow?: number;
     hp?: number;
     /** Fuel seconds left (generator/recycler). */
     fuel?: number;
+    /** Stored energy in kJ (battery, roadmap 1.3). */
+    charge?: number;
     /** Crop plot: planted crop and harvest count. */
     seed?: string;
     harvests?: number;
@@ -92,6 +95,19 @@ export interface CreatureRef {
   head: 'top' | 'front' | 'none';
 }
 
+/** Live vehicle reference, written by the Vehicles manager each frame
+ *  (Naval Update) — the serializable shape the multiplayer lane ships. */
+export interface VehicleRef {
+  id: string;
+  name: string;
+  x: number;
+  y: number; // waterline
+  z: number;
+  radius: number;
+  /** Yaw in radians; forward = (-sin, -cos). */
+  heading: number;
+}
+
 export interface Hit {
   kind: 'terrain' | 'object' | 'placed' | 'creature';
   x: number;
@@ -112,15 +128,12 @@ interface Chunk {
   mesh: THREE.Mesh | null;
   group: THREE.Group;
   objects: Map<string, WorldObject>;
+  /** Cheap detail meshes (grass, decoration) hidden beyond the detail radius. */
+  detail: THREE.InstancedMesh[];
+  /** Shadow casters (trees, props) disabled beyond the shadow radius. */
+  casters: THREE.InstancedMesh[];
   dirty: boolean;
 }
-
-const OBJ_HP: Record<ObjType, number> = {
-  tree_oak: 3, tree_pine: 3, stump: 2,
-  stone: 3, metal: 4, sulfur: 3, boulder: 5,
-  hemp: 2, bush: 1,
-  barrel: 1, crate: 1, milcrate: 1, ammo: 1, airdrop: 1,
-};
 
 /** Max HP of destructible placed structures (types without an entry are
  *  indestructible for now). */
@@ -128,13 +141,6 @@ export const PLACED_HP: Record<string, number> = {
   foundation: 15, wall: 15, roof: 15, door: 10,
   campfire: 10, workbench1: 30, workbench2: 40, workbench3: 50,
   furnace: 30, generator: 40, recycler: 30, battery: 25, sleeping_bag: 5,
-};
-
-export const OBJ_RADIUS: Record<ObjType, number> = {
-  tree_oak: 1.3, tree_pine: 1.3, stump: 0.65,
-  stone: 0.75, metal: 0.75, sulfur: 0.65, boulder: 1.15,
-  hemp: 0.5, bush: 0.75,
-  barrel: 0.55, crate: 0.65, milcrate: 0.65, ammo: 0.5, airdrop: 0.9,
 };
 
 const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
@@ -160,6 +166,9 @@ const DECOR_MODELS: GlbName[] = [
   'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
   'rock_4', 'rock_5', 'rock_7',
   'willow_1', 'willow_2', 'willow_3', 'willow_4', 'willow_5',
+  'commontree_dead_1', 'commontree_dead_2', 'commontree_dead_3',
+  'dead_pine_tree', 'sm_pine_tree', 'willow_dead_1', 'willow_dead_2',
+  'bush_1', 'bush_2', 'woodlog', 'woodlog_moss',
 ];
 
 export class World {
@@ -169,11 +178,21 @@ export class World {
   private chunks = new Map<string, Chunk>();
   private placed = new Map<string, Placed>();
   private placedGroup = new THREE.Group();
+  /** Visible power cables (roadmap 1.3), rebuilt when links change. */
+  private cableGroup = new THREE.Group();
+  private cableMat = new THREE.LineBasicMaterial({ color: 0x9a6a2a });
   private extraObjects: WorldObject[] = [];
   private extraGroup = new THREE.Group();
 
   /** Live creatures (fauna layer) — filled by the CreatureManager. */
   creatures = new Map<string, CreatureRef>();
+
+  /** Live vehicles (Naval Update) — filled by the Vehicles manager. */
+  vehicles = new Map<string, VehicleRef>();
+
+  /** Object id raycasts skip: the hull the local player is riding (the eye
+   *  sits inside its hit sphere, so it would swallow every shot). */
+  raycastIgnore: string | null = null;
 
   /** Depleted/damaged object hp overrides (from save). */
   objHp: Record<string, number> = {};
@@ -208,6 +227,7 @@ export class World {
       this.propMats.set(name, gm.mat);
     }
 
+    this.placedGroup.add(this.cableGroup);
     scene.add(this.placedGroup);
     scene.add(this.extraGroup);
   }
@@ -240,6 +260,32 @@ export class World {
     return this.chunks.get(this.key(cx, cz));
   }
 
+  /**
+   * Toggle cheap detail (grass, biome decoration) by chunk distance from the
+   * player. These layers are sub-pixel past a couple of chunks but dominate
+   * the triangle count, so they only render near the camera.
+   */
+  updateDetailLOD(pcx: number, pcz: number, radius: number): void {
+    const r2 = radius * radius;
+    for (const c of this.chunks.values()) {
+      const on = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz) <= r2;
+      for (const m of c.detail) m.visible = on;
+    }
+  }
+
+  /**
+   * Only near chunks cast shadows. The shadow pass ignores the camera
+   * direction, so every caster in the light's box is drawn even when it is
+   * behind the player; this trims it to the chunks that matter.
+   */
+  updateShadowLOD(pcx: number, pcz: number, radius: number): void {
+    const r2 = radius * radius;
+    for (const c of this.chunks.values()) {
+      const on = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz) <= r2;
+      for (const m of c.casters) m.castShadow = on;
+    }
+  }
+
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
   }
@@ -250,7 +296,7 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], casters: [], dirty: false };
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
@@ -269,6 +315,7 @@ export class World {
     }));
     const treeData = buildTreeInstances(trees, this.terrainAssets!.glbs);
     for (const m of treeData.meshes) c.group.add(m);
+    c.casters.push(...treeData.meshes);
     treeObjs.forEach((o, i) => {
       o.hide = treeData.hide(i);
     });
@@ -288,6 +335,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.userData.kind = 'prop';
+      im.userData.model = model;
       im.castShadow = true;
       im.receiveShadow = true;
       const m4 = new THREE.Matrix4();
@@ -309,6 +358,7 @@ export class World {
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
       c.group.add(im);
+      c.casters.push(im);
     }
 
     // Grass + ferns: dense 2 m grid, instanced.
@@ -318,6 +368,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.userData.kind = 'grass';
+      im.userData.model = model;
       im.receiveShadow = true; // grass receives tree shadows but doesn't cast (perf)
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
@@ -333,6 +385,7 @@ export class World {
       });
       im.instanceMatrix.needsUpdate = true;
       c.group.add(im);
+      c.detail.push(im);
     }
 
     // Biome decoration: flowers, shrubs, mossy rock, water's-edge willows.
@@ -342,6 +395,8 @@ export class World {
       const mat = this.propMats.get(model);
       if (!geo || !mat) continue;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.userData.kind = 'decor';
+      im.userData.model = model;
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const up = new THREE.Vector3(0, 1, 0);
@@ -356,6 +411,7 @@ export class World {
       });
       im.instanceMatrix.needsUpdate = true;
       c.group.add(im);
+      c.detail.push(im);
     }
 
     scene.add(c.group);
@@ -399,7 +455,9 @@ export class World {
       this.extraGroup.remove(child);
       child.traverse((o) => {
         if (o instanceof THREE.InstancedMesh) o.dispose();
-        else if (o instanceof THREE.Mesh) o.geometry.dispose();
+        // Catalog geometries are shared (userData.shared): disposing them
+        // here would free the GPU buffers every other user still renders.
+        else if (o instanceof THREE.Mesh && !o.geometry.userData.shared) o.geometry.dispose();
       });
     }
   }
@@ -412,145 +470,31 @@ export class World {
 
   // ---------------------------------------------------------------- objects
 
-  private generateObjects(cx: number, cz: number): WorldObject[] {
-    const objs: WorldObject[] = [];
-    const seed = this.seed;
-
-    const push = (type: ObjType, x: number, y: number, z: number, scale: number, rot: number, variant?: string): void => {
-      const id = `${cx}:${cz}:${type}:${Math.round(x)}:${Math.round(z)}`;
-      const hp = this.objHp[id];
-      if (hp !== undefined && hp <= 0) return; // depleted (saved)
-      objs.push({
-        id, type, x, y, z,
-        radius: OBJ_RADIUS[type],
-        hp: hp !== undefined ? hp : OBJ_HP[type],
-        maxHp: OBJ_HP[type],
-        scale, rot, inst: -1,
-        variant,
-      });
-    };
-
-    for (let i = 0; i < 16; i++) {
-      for (let j = 0; j < 16; j++) {
-        const wx = cx * CHUNK + i * 4 + 2;
-        const wz = cz * CHUNK + j * 4 + 2;
-        // Monument plazas stay clear of vegetation and roadside loot; the
-        // monument stamps its own props at the end of this method.
-        const site = monumentSiteAt(wx, wz, seed);
-        if (site && Math.hypot(wx - site.x, wz - site.z) <= site.radius + 2) continue;
-        const h = terrainHeight(wx, wz, seed);
-        if (h < WATER_LEVEL + 0.5) continue;
-        const biome = biomeAt(wx, wz, seed);
-        const slope = terrainSlope(wx, wz, seed);
-
-        // Trees.
-        let treeP = 0.05;
-        if (biome === 'forest') treeP = 0.14;
-        else if (biome === 'snow') treeP = 0.07;
-        else if (biome === 'rock') treeP = 0.01;
-        else if (biome === 'desert') treeP = 0.012;
-        const r = hash2(wx, wz, seed);
-        if (r < treeP && slope < 0.8) {
-          const pineP = biome === 'snow' ? 0.85 : 0.35;
-          const type: ObjType = hash2(wx, wz, seed ^ 0x77) < pineP ? 'tree_pine' : 'tree_oak';
-          const vr = hash2(wx, wz, seed ^ 0x44);
-          let variant: string;
-          if (type === 'tree_pine') variant = `pinetree_${1 + Math.floor(vr * 5)}`;
-          else if ((biome === 'grass' || biome === 'forest') && vr > 0.8) variant = `birchtree_${1 + Math.floor(hash2(wx, wz, seed ^ 0x45) * 5)}`;
-          else variant = `commontree_${1 + Math.floor(vr * 5)}`;
-          // Size variation: 8% saplings (0.5–0.75×), 7% giants (1.9–3.2×,
-          // well above the player), the rest 0.7–1.7×.
-          const sr = hash2(wx, wz, seed ^ 0x31);
-          const size = sr < 0.08
-            ? 0.5 + 0.25 * hash2(wx, wz, seed ^ 0x9d)
-            : sr < 0.15
-              ? 1.9 + 1.3 * hash2(wx, wz, seed ^ 0x9f)
-              : 0.7 + 1.0 * hash2(wx, wz, seed ^ 0x9c);
-          push(type, wx, h, wz, size, hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2, variant);
-          continue;
-        }
-
-        // Stone / metal / sulfur nodes.
-        const stoneP = biome === 'rock' ? 0.05 : biome === 'desert' ? 0.012 : 0.02;
-        if (r >= treeP && r < treeP + stoneP) {
-          push('stone', wx, h, wz, 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
-          continue;
-        }
-        if (r >= treeP + stoneP && r < treeP + stoneP + 0.008) {
-          push('metal', wx, h, wz, 0.9 + 0.4 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
-          continue;
-        }
-        if (r >= treeP + stoneP + 0.008 && r < treeP + stoneP + 0.014) {
-          push('sulfur', wx, h, wz, 0.8 + 0.4 * hash2(wx, wz, seed ^ 0x99), hash2(wx, wz, seed ^ 0x2a) * Math.PI * 2);
-          continue;
-        }
-
-        // Boulders.
-        if (hash2(wx, wz, seed ^ 0xb0) < (biome === 'rock' ? 0.03 : 0.004)) {
-          push('boulder', wx, h, wz, 0.9 + 0.6 * hash2(wx, wz, seed ^ 0xb1), hash2(wx, wz, seed ^ 0xb2) * Math.PI * 2);
-          continue;
-        }
-
-        // Stumps.
-        if (hash2(wx, wz, seed ^ 0x57) < 0.008) {
-          push('stump', wx, h, wz, 0.9 + 0.3 * hash2(wx, wz, seed ^ 0x58), hash2(wx, wz, seed ^ 0x59) * Math.PI * 2);
-          continue;
-        }
-
-        // Hemp + bushes (green biomes).
-        if (biome === 'grass' || biome === 'forest') {
-          if (hash2(wx, wz, seed ^ 0x1e) < 0.012) {
-            push('hemp', wx, h, wz, 0.9 + 0.3 * hash2(wx, wz, seed ^ 0x1f), hash2(wx, wz, seed ^ 0x1a) * Math.PI * 2);
-            continue;
-          }
-          if (hash2(wx, wz, seed ^ 0x2b) < 0.015) {
-            push('bush', wx, h, wz, 0.9 + 0.4 * hash2(wx, wz, seed ^ 0x2c), hash2(wx, wz, seed ^ 0x2d) * Math.PI * 2);
-            continue;
-          }
-        }
-
-        // Loot along roads.
-        if (onRoad(wx, wz, seed) && hash2(wx, wz, seed ^ 0xbeef) < 0.09) {
-          const lr = hash2(wx, wz, seed ^ 0xcafe);
-          const type: ObjType = lr < 0.4 ? 'barrel' : lr < 0.7 ? 'crate' : lr < 0.9 ? 'milcrate' : 'ammo';
-          push(type, wx, h, wz, 0.9 + 0.2 * hash2(wx, wz, seed ^ 0xc0), hash2(wx, wz, seed ^ 0xc1) * Math.PI * 2);
-        }
-      }
-    }
-
-    // Monuments (roadmap 1.5): stamp this chunk's share of every
-    // overlapping monument's loot containers.
-    for (const p of this.monumentPropsInChunk(cx, cz)) {
-      if (p.kind !== 'loot') continue;
-      push(p.type!, p.x, p.y, p.z, p.scale, p.rot);
-    }
-    return objs;
-  }
-
-  /** Every monument prop (structure + loot) inside this chunk's bounds.
-   *  Monuments are deterministic, so each prop belongs to exactly one
-   *  chunk no matter which chunk asks. */
-  private monumentPropsInChunk(cx: number, cz: number): MonumentProp[] {
-    const seed = this.seed;
+  /** True when a chunk is entirely open ocean (no land touches it). Ocean
+   *  chunks render the flat sea floor only: no objects, grass or decor. */
+  private chunkIsOcean(cx: number, cz: number): boolean {
+    const def = worldFor(this.seed);
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
-    const margin = 34 + MONUMENT_BLEND + 4; // max pad radius + blend
-    const out: MonumentProp[] = [];
-    for (let mx = Math.floor((x0 - margin) / MONUMENT_CELL); mx <= Math.floor((x0 + CHUNK + margin) / MONUMENT_CELL); mx++) {
-      for (let mz = Math.floor((z0 - margin) / MONUMENT_CELL); mz <= Math.floor((z0 + CHUNK + margin) / MONUMENT_CELL); mz++) {
-        const site = monumentInCell(mx, mz, seed);
-        if (!site) continue;
-        for (const p of monumentLayout(site, seed)) {
-          if (p.x < x0 || p.x >= x0 + CHUNK || p.z < z0 || p.z >= z0 + CHUNK) continue;
-          out.push(p);
-        }
+    for (let i = 0; i <= 2; i++) {
+      for (let j = 0; j <= 2; j++) {
+        if (landMaskAt(x0 + (i * CHUNK) / 2, z0 + (j * CHUNK) / 2, def) > 0.02) return false;
       }
     }
-    return out;
+    return true;
   }
+
+  private generateObjects(cx: number, cz: number): WorldObject[] {
+    return generateChunkObjects(this.seed, cx, cz, this.objHp).map((o) => ({
+      ...o,
+      inst: -1,
+    }));
+  }
+
 
   private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const seed = this.seed;
     const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
+    if (this.chunkIsOcean(cx, cz)) return out;
+    const seed = this.seed;
     const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
@@ -564,6 +508,7 @@ export class World {
         const biome = biomeAt(wx, wz, seed);
         let p = 0.45;
         if (biome === 'forest') p = 0.3;
+        else if (biome === 'jungle') p = 0.62;
         else if (biome === 'desert') p = 0.06;
         else if (biome === 'snow') p = 0.12;
         else if (biome === 'rock') p = 0.05;
@@ -584,6 +529,13 @@ export class World {
             rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
           });
         }
+        if (biome === 'jungle' && hash2(wx, wz, seed ^ 0x6e5) < 0.18) {
+          fern.push({
+            x: wx, y: h, z: wz,
+            scale: 0.9 + 0.7 * hash2(wx, wz, seed ^ 0x6f5),
+            rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
+          });
+        }
       }
     }
     if (g1.length) out.push(['grass', g1]);
@@ -598,8 +550,9 @@ export class World {
    * rock in desert/snow/rock, willows at the water's edge.
    */
   private generateDecoration(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const seed = this.seed;
     const lists = new Map<GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]>();
+    if (this.chunkIsOcean(cx, cz)) return [];
+    const seed = this.seed;
     const push = (model: GlbName, x: number, y: number, z: number, scale: number, rot: number): void => {
       let l = lists.get(model);
       if (!l) { l = []; lists.set(model, l); }
@@ -626,30 +579,53 @@ export class World {
           else if (r < 0.08) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
           else if (r < 0.1) push('plant_3', wx, h, wz, s, rot);
           else if (r < 0.108) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.116) push('bush_1', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.121) push('woodlog', wx, h, wz, 0.8 + 0.4 * s, rot);
         } else if (biome === 'forest') {
           if (r < 0.05) push('plant_2', wx, h, wz, s, rot);
           else if (r < 0.08) push('plant_3', wx, h, wz, s, rot);
           else if (r < 0.1) push('flowers', wx, h, wz, s, rot);
           else if (r < 0.11) push('rock_moss_1', wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.118) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.126) push('bush_2', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.13) push('woodlog_moss', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 0.8 + 0.4 * s, rot);
+        } else if (biome === 'jungle') {
+          // Dense undergrowth: big leaves, berries, the odd flower.
+          if (r < 0.1) push('plant_1', wx, h, wz, 1 + 0.6 * s, rot);
+          else if (r < 0.18) push('plant_2', wx, h, wz, 1 + 0.5 * s, rot);
+          else if (r < 0.24) push('plant_3', wx, h, wz, 0.9 + 0.5 * s, rot);
+          else if (r < 0.28) push('bushberries_2', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.3) push('flowers', wx, h, wz, s, rot);
+          else if (r < 0.31) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
         } else if (biome === 'desert') {
           if (r < 0.015) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.024) push(pick('commontree_dead_', 3, 0x7f2), wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.032) push('woodlog', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.038) push('bush_1', wx, h, wz, 0.5 + 0.3 * s, rot);
         } else if (biome === 'snow') {
           if (r < 0.012) push(pick('rock_', 7, 0x7b6), wx, h, wz, 0.6 + 0.7 * s, rot);
           else if (r < 0.02) push('treestump', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.03) push('dead_pine_tree', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.036) push('sm_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         } else if (biome === 'rock') {
           if (r < 0.03) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.7 + 0.6 * s, rot);
           else if (r < 0.05) push(pick('rock_', 7, 0x7c6), wx, h, wz, 0.6 + 0.7 * s, rot);
+          else if (r < 0.056) push('dead_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
         }
 
         // Willows line the water's edge in grass and forest.
-        if ((biome === 'grass' || biome === 'forest') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
+        if ((biome === 'grass' || biome === 'forest' || biome === 'jungle') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
           push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
+        } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.012) {
+          // Driftwood and dead willows line every shore.
+          if (hash2(wx, wz, seed ^ 0x7d7) < 0.5) push('woodlog', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 0.8 + 0.4 * s, rot);
         }
       }
     }
     // Monument structures (tents, fences, fires, benches).
-    for (const p of this.monumentPropsInChunk(cx, cz)) {
+    for (const p of monumentPropsInChunk(this.seed, cx, cz)) {
       if (p.kind !== 'struct' || !p.model) continue;
       push(p.model, p.x, p.y, p.z, p.scale, p.rot);
     }
@@ -674,7 +650,12 @@ export class World {
         }
       }
     }
-    out.push(...this.extraObjects);
+    // Standalone objects (grown saplings, airdrop crates, vehicle hulls)
+    // honour the radius too: the world rafts are always present, and an
+    // unfiltered list leaked them into every proximity query.
+    for (const o of this.extraObjects) {
+      if (Math.hypot(o.x - x, o.z - z) <= r) out.push(o);
+    }
     return out;
   }
 
@@ -697,16 +678,47 @@ export class World {
 
   // ---------------------------------------------------------------- placed
 
-  placedKey(x: number, z: number): string {
-    return `${x}:${z}`;
+  placedKey(x: number, z: number, level = 0, edge = -1): string {
+    // Level 0 full-cell pieces keep the legacy key so old saves load.
+    return level === 0 && edge < 0 ? `${x}:${z}` : `${x}:${z}:${level}:${edge}`;
   }
 
   placedList(): Placed[] {
     return [...this.placed.values()];
   }
 
-  placedAt(x: number, z: number): Placed | undefined {
-    return this.placed.get(this.placedKey(x, z));
+  placedAt(x: number, z: number, level = 0, edge = -1): Placed | undefined {
+    return this.placed.get(this.placedKey(x, z, level, edge));
+  }
+
+  /** Every placed structure in a cell (any level/edge), or one level. */
+  placedInCell(x: number, z: number, level?: number): Placed[] {
+    const out: Placed[] = [];
+    for (const p of this.placed.values()) {
+      if (p.x !== x || p.z !== z) continue;
+      if (level !== undefined && (p.level ?? 0) !== level) continue;
+      out.push(p);
+    }
+    return out;
+  }
+
+  // BuildGrid: anchor-model queries (src/world/building.ts).
+  hasFoundation(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).some((p) => p.type === 'foundation');
+  }
+
+  hasWall(x: number, z: number, level: number, edge?: number): boolean {
+    return this.placedInCell(x, z, level).some(
+      (p) => (p.type === 'wall' || p.type === 'door') && (edge === undefined || (p.edge ?? -1) === edge),
+    );
+  }
+
+  hasRoof(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).some((p) => p.type === 'roof');
+  }
+
+  hasAny(x: number, z: number, level: number): boolean {
+    return this.placedInCell(x, z, level).length > 0;
   }
 
   setPlaced(p: Placed): void {
@@ -746,6 +758,57 @@ export class World {
     }
     p.extra = { ...p.extra, hp };
     return false;
+  }
+
+  /** Rebuild the visible power cables: a sagging line per wire link,
+   *  from node top to node top. Cheap to call on every link change. */
+  setPowerCables(links: [string, string][]): void {
+    for (const child of [...this.cableGroup.children]) {
+      this.cableGroup.remove(child);
+      if (child instanceof THREE.Line) child.geometry.dispose();
+    }
+    for (const [a, b] of links) {
+      const pa = this.placed.get(a), pb = this.placed.get(b);
+      if (!pa || !pb) continue;
+      const pts: THREE.Vector3[] = [];
+      const N = 12;
+      for (let i = 0; i <= N; i++) {
+        const t = i / N;
+        pts.push(new THREE.Vector3(
+          pa.x + 0.5 + (pb.x - pa.x) * t,
+          pa.y + 1.0 + (pb.y - pa.y) * t - Math.sin(t * Math.PI) * 0.45,
+          pa.z + 0.5 + (pb.z - pa.z) * t,
+        ));
+      }
+      this.cableGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), this.cableMat));
+    }
+  }
+
+  /** Refresh power visuals from placed state (throttle externally):
+   *  battery cells fill with charge, the generator lamp shows fuel. */
+  refreshPowerVisuals(batteryCapacity: number): void {
+    for (const child of this.placedGroup.children) {
+      const p = this.placed.get(child.userData.placedId as string);
+      if (!p) continue;
+      if (p.type === 'battery') {
+        const charge = p.extra?.charge ?? 0;
+        for (let i = 0; i < 4; i++) {
+          const cell = child.getObjectByName('cell' + i);
+          if (cell instanceof THREE.Mesh) {
+            (cell.material as THREE.MeshBasicMaterial).color.setHex(
+              charge >= (i + 1) * (batteryCapacity / 4) ? 0x6ee03a : 0x333a20,
+            );
+          }
+        }
+      } else if (p.type === 'generator') {
+        const lamp = child.getObjectByName('lamp');
+        if (lamp instanceof THREE.Mesh) {
+          (lamp.material as THREE.MeshBasicMaterial).color.setHex(
+            (p.extra?.fuel ?? 0) > 0 ? 0x40ff60 : 0x552222,
+          );
+        }
+      }
+    }
   }
 
   private buildPlacedMesh(p: Placed): THREE.Object3D {
@@ -904,7 +967,17 @@ export class World {
       }
     }
 
-    g.position.set(x, p.y, z);
+    // Walls and doors sit on a cell EDGE; foundations/roofs fill the cell.
+    const edge = p.edge ?? -1;
+    let ox = 0;
+    let oz = 0;
+    if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+      if (edge === 0) oz = -0.41;
+      else if (edge === 2) oz = 0.41;
+      else if (edge === 1) { ox = 0.41; g.rotation.y = Math.PI / 2; }
+      else { ox = -0.41; g.rotation.y = Math.PI / 2; }
+    }
+    g.position.set(x + ox, p.y, z + oz);
     g.traverse((o) => {
       if (o instanceof THREE.Mesh && o.name !== 'flame') {
         o.castShadow = true;
@@ -912,6 +985,11 @@ export class World {
       }
     });
     return g;
+  }
+
+  /** A structure's real shape at the cell origin, for the placement ghost. */
+  buildPreview(type: string, edge = -1): THREE.Object3D {
+    return this.buildPlacedMesh({ id: 'preview', type, x: 0, y: 0, z: 0, level: 0, edge });
   }
 
   private placedMatCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -1046,6 +1124,7 @@ export class World {
     // Objects: ray vs sphere.
     for (const o of this.objectsNear(ox, oz, maxDist + 4)) {
       if (o.hp <= 0) continue; // depleted: mesh hidden, not targetable
+      if (o.id === this.raycastIgnore) continue; // the hull we are riding
       const cx = o.x;
       const cy = o.y + o.radius * 0.8 * o.scale;
       const cz = o.z;
@@ -1107,9 +1186,17 @@ export class World {
     // Placed: ray vs AABB.
     for (const p of this.placed.values()) {
       const h = this.placedHeight(p.type);
-      const minx = p.x, maxx = p.x + 1;
+      let minx = p.x, maxx = p.x + 1;
+      let minz = p.z, maxz = p.z + 1;
+      const edge = p.edge ?? -1;
+      // Walls/doors are a thin slab on one cell edge.
+      if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+        if (edge === 0) maxz = p.z + 0.18;
+        else if (edge === 2) minz = p.z + 0.82;
+        else if (edge === 1) maxx = p.x + 0.18;
+        else minx = p.x + 0.82;
+      }
       const miny = p.y, maxy = p.y + h;
-      const minz = p.z, maxz = p.z + 1;
       let tmin = 0.3;
       let tmax = maxDist;
       let hitAxis = -1;
@@ -1191,7 +1278,13 @@ export class World {
   }
 
   saveExtra(): { x: number; y: number; z: number; scale: number; rot: number }[] {
-    return this.extraObjects.map((o) => ({ x: o.x, y: o.y, z: o.z, scale: o.scale, rot: o.rot }));
+    // Only grown saplings persist here (loadExtra rebuilds them as oaks).
+    // Airdrop crates and vehicle hulls are extra objects too, but they are
+    // transient or re-derived from the seed: saving them would reload them
+    // as phantom trees.
+    return this.extraObjects
+      .filter((o) => o.type === 'tree_oak')
+      .map((o) => ({ x: o.x, y: o.y, z: o.z, scale: o.scale, rot: o.rot }));
   }
 
   loadExtra(
@@ -1217,26 +1310,9 @@ export class World {
 
   // ---------------------------------------------------------------- spawn
 
-  /** Find a spawn point near the origin: dry land, gentle slope, not a desert. */
+  /** Resolve the WorldDef spawn: dry land, gentle slope, not a desert. */
   findSpawn(): { x: number; y: number; z: number } {
-    let fallback: { x: number; y: number; z: number } | null = null;
-    for (let r = 0; r < 64; r += 4) {
-      for (let dx = -r; dx <= r; dx += 4) {
-        for (let dz = -r; dz <= r; dz += 4) {
-          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-          const x = 8 + dx;
-          const z = 8 + dz;
-          const h = this.heightAt(x, z);
-          if (h < WATER_LEVEL + 1.5 || h > 30) continue;
-          if (this.slopeAt(x, z) > 0.5) continue;
-          const biome = biomeAt(x, z, this.seed);
-          const spot = { x: x + 0.5, y: h + 0.01, z: z + 0.5 };
-          if (biome === 'grass' || biome === 'forest') return spot;
-          if (!fallback) fallback = spot;
-        }
-      }
-    }
-    return fallback ?? { x: 8.5, y: 20, z: 8.5 };
+    return findSpawn(this.seed);
   }
 
   // The assets reference is set after construction (avoids circular init).

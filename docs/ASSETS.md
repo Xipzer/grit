@@ -1,0 +1,83 @@
+# GRIT third-party assets
+
+Every asset shipped under `public/assets/` with its source and licence.
+Only CC0 or royalty-free assets are allowed. Raw downloads are staged in
+`tools/staging/` (git-ignored); the build scripts in `tools/` turn them into
+the shipped GLBs, so every shipped file can be regenerated.
+
+## First-person viewmodel set (`public/assets/models/fp/`)
+
+Built by `tools/build-fp-body.py` (body) and `tools/build-fp-guns.py`
+(manifests `tools/fp-guns.json`, `tools/fp-tools.json`) in headless Blender
+5.3. The scripts normalise each model (grip at the origin, business end -Z,
+real-world size), split moving parts into named nodes (`mag`, `slide`,
+`pump`, `bolt`, `head`, `string`) and add socket empties (`muzzle`, `sight`,
+`grip_l`, `eject`, `tip`, `nock`, `tip_t`, `tip_b`).
+
+| File | Source asset | Author | Licence | Source URL |
+|---|---|---|---|---|
+| `fp_body.glb` | Universal Animation Library, `UAL1_Standard` mannequin (rigged, 65-bone UE-style skeleton with fingers; head/neck/legs removed, jacket/glove materials added) | Quaternius | CC0 1.0 | https://quaternius.com/packs/universalanimationlibrary.html (GLB mirror: https://hydecogames.com/art/models/data/glb/quaternius-universal-animation-library/ual1_standard.glb) |
+| `pistol.glb` | Ultimate Gun Pack, `Pistol_1` | Quaternius | CC0 1.0 | https://opengameart.org/content/low-poly-guns-pack |
+| `luger.glb` | Ultimate Gun Pack, `Pistol_5` | Quaternius | CC0 1.0 | same |
+| `uzi.glb` | Ultimate Gun Pack, `SubmachineGun_1` | Quaternius | CC0 1.0 | same |
+| `suomi.glb` | Ultimate Gun Pack, `SubmachineGun_2` | Quaternius | CC0 1.0 | same |
+| `rifle.glb` | Ultimate Gun Pack, `AssaultRifle2_1` | Quaternius | CC0 1.0 | same |
+| `m16.glb` | Ultimate Gun Pack, `AssaultRifle2_2` | Quaternius | CC0 1.0 | same |
+| `ak47.glb` | Ultimate Gun Pack, `AssaultRifle_2` | Quaternius | CC0 1.0 | same |
+| `shotgun.glb` | Ultimate Gun Pack, `Shotgun_1` | Quaternius | CC0 1.0 | same |
+| `sniper.glb` | Ultimate Gun Pack, `SniperRifle_1` | Quaternius | CC0 1.0 | same |
+| `hatchet.glb` (stone + metal hatchet) | Survival Pack, `Axe_Small` | Quaternius | CC0 1.0 | https://opengameart.org/content/lowpoly-survival-pack |
+| `fireaxe.glb` | Survival Pack, `Axe` | Quaternius | CC0 1.0 | same |
+| `knife.glb` | Survival Pack, `Knife` | Quaternius | CC0 1.0 | same |
+| `torch.glb` | Survival Pack, `WoodenTorch_Fire` | Quaternius | CC0 1.0 | same |
+| `pickaxe.glb` (stone + metal pickaxe) | Pickaxe | CreativeTrio | CC0 1.0 | https://poly.pizza/m/cJp88qPPLc |
+| `machete.glb` | Machete | CreativeTrio | CC0 1.0 | https://poly.pizza/m/SMBU5kBYtZ |
+| `sledge.glb` | Sledge Hammer | CreativeTrio | CC0 1.0 | https://poly.pizza/m/yfAhQ8PECT |
+| `bow.glb` | Bow (static string hidden; the string is drawn live) | CreativeTrio | CC0 1.0 | https://poly.pizza/m/H6vbuPvWtg |
+| `arrow.glb` | Arrow | CreativeTrio | CC0 1.0 | https://poly.pizza/m/dZVjrxZdaB |
+| `katana.glb` | Low Poly Medieval Weapons, `katana` | Quaternius | CC0 1.0 | https://opengameart.org/content/low-poly-medieval-weapons (GLB mirror: hydecogames.com) |
+| `battleaxe.glb` | Low Poly Medieval Weapons, `doubleaxe` | Quaternius | CC0 1.0 | same |
+| `spear.glb` | Low Poly Medieval Weapons, `spear` | Quaternius | CC0 1.0 | same |
+
+### Animation
+
+The packs above ship no first-person clips (the UAL clips are third-person
+and were dropped from `fp_body.glb`; the full 86-clip UAL1+UAL2 set stays
+available under CC0 for third-person / multiplayer bodies). All first-person
+motion is authored in code on the rigged body: two-bone IK onto grip sockets,
+per-grip finger curls, and keyframed timelines in `src/game/fp/reload.ts`
+(reload, pump, bolt, slide) and `src/game/fp/defs.ts` (melee swings, bow).
+
+### Candidates reviewed and rejected
+
+| Asset | Why not |
+|---|---|
+| Godot FPS Template arms (bukkbeek, MIT) | replaced: arms only, no hands that wrap a grip, untextured; previous viewmodel |
+| WRAD ARMS (wriks, CC0) | bare skin, Half-Life style, no sleeves or gloves |
+| Low Poly Arms Rigged (DevMops, CC0) | bare arms, FBX ships without the armature |
+| PSX First Person Arms (Drillimpact, CC0) | PS1 pixel texture, clashes with the flat-colour world |
+| CuiGames animated guns (royalty-free) | photoreal PBR, ~400 MB per pack, no-redistribution clause |
+| Riclmbr 100 animated low-poly guns (CC0) | paid ($5.19): needs Xipz's OK to buy; would add authored mechanical clips |
+| Quaternius Toon Shooter kit (CC0) | cartoon proportions |
+
+## Vehicles (`public/assets/models/`)
+
+Naval Update. Loaded through the GLB catalog (`src/world/assets.ts`), which
+bakes the scale (`GLB_SCALE`) and centres the base at y = 0 like every other
+prop. The source raft is barge-scale (23.6 m); `raft: 0.2` brings it to a
+4.7 x 2.4 x 0.86 m paddleable raft. The hull is symmetric, so forward is -z
+by convention.
+
+| File | Source asset | Author | Licence | Source URL |
+|---|---|---|---|---|
+| `raft.glb` | Raft (Low Poly Transport) | Quaternius | CC0 1.0 | https://poly.pizza/m/Hgf0R8s4Uo |
+
+## Older assets
+
+The world, creature, audio and icon assets predate this file; their sources
+are listed in `tools/download-assets.py`, `tools/download-assets-v2.py`,
+`tools/convert-creatures.sh` and `public/assets/audio/LICENSES.md`. The
+realistic firearm GLBs in `public/assets/models/` (3dmodelscc0 Guns &
+Explosives pack, CC0) and melee GLBs (3dmodelscc0 Melee Weapons pack, CC0)
+are still used for world/loot display and icon baking, not for the
+first-person view.

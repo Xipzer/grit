@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType } from '../world/World';
 import { Assets } from '../world/assets';
+import { makeWaterSurface, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
@@ -20,15 +21,28 @@ import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
 import { Airdrop } from './Airdrop';
+import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
+import { Vehicles } from './Vehicle';
+import { VehicleInput } from './vehicles';
 import { buildSandboxDisplay } from './Sandbox';
+import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
-const RENDER_DIST = 4; // chunks (64 m each)
+const RENDER_DIST_MAX = 4; // chunks (64 m each)
+const RENDER_DIST_MIN = 2;
+/** Frame-time (ms) thresholds for the adaptive render distance. */
+const PERF_DOWN_MS = 22; // below ~45 fps: shrink the view
+const PERF_UP_MS = 13.5; // above ~74 fps: grow it back
+const PERF_ADAPT_SEC = 1.5; // how long a trend must hold before changing
+/** Chunks around the player that render cheap detail (grass, decoration). */
+const DETAIL_DIST = 2;
+/** Chunks around the player that cast shadows. */
+const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
+const GEN_BUDGET_MS = 6;
 const DAY_LENGTH = 600; // seconds per full day/night cycle
-const GEN_PER_FRAME = 2;
 const SAVE_KEY = 'grit-save-v1';
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
@@ -40,6 +54,8 @@ const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
 // briefly brightens it.
 const GREY_HOR = new THREE.Color(0.42, 0.45, 0.50);
 const FLASH_HOR = new THREE.Color(0.72, 0.78, 0.95);
+// Jungle canopy shade: greenish horizon + dimmer light (roadmap 1.7).
+const JUNGLE_HOR = new THREE.Color(0.10, 0.20, 0.12);
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -56,6 +72,9 @@ interface SaveData {
   extra: { x: number; y: number; z: number; scale: number; rot: number }[];
   /** Blueprint research state (roadmap 1.1). */
   research?: import('./blueprints').ResearchSave;
+  /** Power grid wire links (roadmap 1.3). Battery charge rides on the
+   *  placed structures' extra state. */
+  power?: { links: [string, string][] };
 }
 
 /**
@@ -68,6 +87,10 @@ export class Game {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private vmCamera: THREE.PerspectiveCamera;
+  /** Recoil punch already applied to the aim (pitch, yaw). */
+  private lastPunch = new THREE.Vector3();
+  /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
+  private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
    *  top of the world + viewmodel when a scoped weapon is at full ADS. */
   private scopeScene: THREE.Scene;
@@ -79,6 +102,7 @@ export class Game {
   private sky: THREE.Mesh;
   private stars: THREE.Points;
   private water: THREE.Mesh;
+  private waterUniforms: WaterUniforms;
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
   private rainField: THREE.LineSegments;
@@ -109,10 +133,16 @@ export class Game {
   readonly research = new Research();
   /** Airdrop supply drops (roadmap 1.5). */
   readonly airdrop: Airdrop;
+  /** Power grid (roadmap 1.3): nodes, wire links and battery charge. */
+  readonly power = new Power();
   /** Base upkeep & decay (roadmap 1.2). */
   readonly upkeep: Upkeep;
   /** Livestock & farming (roadmap 1.4). */
   readonly farm: Farm;
+  /** Vehicles (Naval Update): rafts, boarding and the paddle sim. */
+  readonly vehicles: Vehicles;
+  /** Multiplayer session when launched with ?server=ws://... . */
+  multiplayer: Multiplayer | null = null;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -120,9 +150,18 @@ export class Game {
   private timeOfDay: number;
   private saveKey: string;
   private saveTimer = 0;
+  private powerVisT = 0;
+  private cableVersion = -1;
   private stepAcc = 0;
   private wasInWater = false;
+  /** Adaptive render distance: chunk radius scaled by measured frame time. */
+  private renderDist = RENDER_DIST_MAX;
+  private frameEma = 1 / 60;
+  private adaptTimer = 0;
   private eye = new THREE.Vector3();
+  /** Scratch vectors: raft seat / exit point and paddle intent. */
+  private seat = new THREE.Vector3();
+  private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private overlay: HTMLElement;
 
   constructor(
@@ -333,7 +372,7 @@ export class Game {
 
     this.scene.background = new THREE.Color();
     // Fog fully closes at the render boundary so chunk edges never show.
-    this.scene.fog = new THREE.Fog(0x87c7eb, 100, RENDER_DIST * CHUNK - 8);
+    this.scene.fog = new THREE.Fog(0x87c7eb, 100, this.renderDist * CHUNK - 8);
 
     // Hemisphere light (sky/ground bounce) reads more natural than a flat ambient.
     this.hemi = new THREE.HemisphereLight(0x87c7eb, 0x5a4a3a, 0.5);
@@ -351,18 +390,13 @@ export class Game {
     this.scene.add(this.moon);
     this.scene.add(this.moon.target);
 
-    const waterGeo = new THREE.PlaneGeometry(600, 600);
-    waterGeo.rotateX(-Math.PI / 2);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x1d5f8a,
-      transparent: true,
-      opacity: 0.82,
-      roughness: 0.15,
-      metalness: 0.1,
-    });
-    this.water = new THREE.Mesh(waterGeo, waterMat);
-    this.water.position.y = WATER_LEVEL + 0.35;
-    this.water.receiveShadow = true;
+    // Ocean: an animated swell surface that follows the player. It reaches
+    // well past the fog so the sea reads as open water from any shore; the
+    // island world itself is finite (src/world/worldgen.ts).
+    const water = makeWaterSurface(900, 160);
+    this.water = water.mesh;
+    this.waterUniforms = water.uniforms;
+    this.water.position.y = WATER_LEVEL + WATER_SURFACE_OFFSET;
     this.scene.add(this.water);
 
     // Rain: a 70 m box of short streaks that follows the player (like the
@@ -413,6 +447,8 @@ export class Game {
     // Base upkeep (roadmap 1.2): placed structures decay, scaled by base
     // size; generators slow it, recyclers turn scrap into fragments.
     this.upkeep = new Upkeep(this.world, this.inventory, () => this.player.pos);
+    // Power grid (roadmap 1.3): a powered recycler runs on the grid.
+    this.upkeep.powerAt = (p) => this.power.fractionOf(p);
     this.upkeep.onDestroyed = (p) => this.hud.toast(`${item(p.type).name} decayed`);
     this.upkeep.onProduce = (id, n) => {
       const left = this.inventory.add(id, n);
@@ -445,7 +481,7 @@ export class Game {
     }
     setHeldProtos(held);
 
-    this.character = new Character(gender, assets.arms);
+    this.character = new Character(gender, assets.fp);
     this.camera.add(this.character.group);
     this.character.group.traverse((o) => o.layers.set(1));
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
@@ -461,6 +497,7 @@ export class Game {
       this.inventory, this.survival,
       (t, opts) => this.hud.toast(t, opts),
     );
+    this.interact.power = this.power;
     this.scene.add(this.interact.ghost);
     this.interact.onBuildPreview = (name, valid, reason) => this.hud.setBuildTag(name, valid, reason);
 
@@ -505,6 +542,36 @@ export class Game {
       }
     };
 
+    // Vehicles (Naval Update): rafts on the sea near the shore. Boarding
+    // snaps the camera body onto the raft's deck; exiting drops the player
+    // into the water beside the hull. Deterministic sites from the seed.
+    this.vehicles = new Vehicles(this.world, this.assets, this.seed);
+    this.vehicles.onLocalBoard = (v) => {
+      this.player.vel.set(0, 0, 0);
+      this.player.sprinting = false;
+      this.audio.splash();
+      this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
+      this.hud.toast('Boarded the raft — W/S paddle, A/D steer, E to exit');
+    };
+    this.vehicles.onLocalExit = (v) => {
+      // Drop over the side into the swim state, carrying the boat's
+      // momentum so the exit does not stop dead.
+      v.exitPosition(this.seat);
+      this.player.pos.copy(this.seat);
+      this.player.vel.set(v.state.vx, 0, v.state.vz);
+      this.player.inWater = true;
+      this.player.onGround = false;
+      this.audio.splash();
+      this.particles.burst(this.seat.x, v.state.y + 0.1, this.seat.z, 'splash');
+    };
+    this.vehicles.onDestroyed = (v, wasAboard) => {
+      if (!wasAboard) return;
+      this.player.pos.set(v.state.x, v.state.y - 0.3, v.state.z);
+      this.player.vel.set(0, 0, 0);
+      this.player.inWater = true;
+      this.hud.toast('Your raft was destroyed');
+    };
+
     // Weapon state machine + pooled projectiles. Ammo is owned by the
     // inventory; the weapon borrows it through getAmmo/spendAmmo so a
     // future server can take authority over it.
@@ -518,10 +585,14 @@ export class Game {
       const id = this.weapon.ammoId();
       if (id) this.inventory.remove(id, n);
     };
-    this.weapon.muzzleWorld = (out) =>
-      this.weapon.id === 'bow'
-        ? this.character.bowNockWorld(out, this.weapon.drawT)
-        : this.character.muzzleWorld(out);
+    this.weapon.muzzleWorld = (out) => {
+      if (this.weapon.id === 'bow') return this.character.bowNockWorld(out, this.weapon.drawT);
+      if (this.weapon.id === 'blowpipe') {
+        this.player.eyePosition(out);
+        return true;
+      }
+      return this.character.muzzleWorld(out);
+    };
     this.weapon.viewDir = (out) => {
       this.input.viewDirection(out);
       return out;
@@ -532,14 +603,20 @@ export class Game {
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
       if (this.weapon.kind === 'gun') this.character.playMuzzleFlash();
-      // Gunshots are loud: creatures within 40 m hear it.
-      this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+      // Gunshots are loud: creatures within 40 m hear it. The blowpipe is
+      // silent (roadmap 1.7), so it never spooks the jungle.
+      if (this.weapon.id !== 'blowpipe') {
+        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+      }
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
+    this.weapon.aimPitch = () => this.input.pitch;
     this.weapon.onKick = (pitch, yaw) => {
-      // Aim punch: the shot pattern moves the actual aim (Rust-style climb).
-      this.input.pitch = Math.min(1.55, this.input.pitch + pitch);
-      this.input.yaw += yaw;
+      // Aim recoil (pattern climb + recovery) moves the real aim, but it is
+      // queued and applied at the END of the frame with the punch, so a shot
+      // fired this frame leaves exactly along the camera axis the player sees.
+      this.pendingKick.x += pitch;
+      this.pendingKick.y += yaw;
     };
     this.weapon.onReloadStart = (duration) => {
       this.audio.reload();
@@ -581,6 +658,7 @@ export class Game {
       if (hit.creature) {
         if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
+          this.hud.hitmarker(headshot);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -601,6 +679,7 @@ export class Game {
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
+      this.hud.hitmarker(false);
       if (this.creatures.damage(id, dmg, x, y, z)) {
         this.particles.burst(x, y, z, 'blood');
       }
@@ -693,8 +772,15 @@ export class Game {
         return;
       }
       if (!this.input.locked) return;
-      if (e.code === 'KeyF') this.player.flying = !this.player.flying;
-      if (e.code === 'KeyE') this.interact.interact();
+      // Fly is a sandbox-only dev tool: it must not leak into survival runs.
+      if (e.code === 'KeyF' && this.sandbox) {
+        this.player.flying = !this.player.flying;
+        this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
+      }
+      if (e.code === 'KeyE') {
+        if (this.multiplayer) this.multiplayer.net.sendAction('harvest', {});
+        else this.interact.interact();
+      }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
       const m = /^Digit([1-6])$/.exec(e.code);
       if (m) {
@@ -718,6 +804,35 @@ export class Game {
 
     window.addEventListener('beforeunload', () => this.save());
 
+    // Multiplayer: ?server=ws://host:port[&name=...] joins a dedicated
+    // server. Movement becomes server-authoritative with client prediction;
+    // the rest of the single-player systems keep running locally for now.
+    const params = new URLSearchParams(location.search);
+    const serverUrl = params.get('server');
+    if (serverUrl) {
+      this.multiplayer = new Multiplayer({
+        url: serverUrl,
+        name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
+        world: this.world,
+        scene: this.scene,
+        hooks: {
+          toast: (t, o) => this.hud.toast(t, o),
+          onLocalDamage: () => this.hud.damageFlash(),
+          onSeedMismatch: (serverSeed) => {
+            if (serverSeed !== this.seed) {
+              this.hud.toast(`Seed mismatch: server ${serverSeed}, local ${this.seed}`, { kind: 'damage' });
+            }
+          },
+        },
+      });
+    }
+
+    if (!serverUrl) {
+      // Until the server owns hulls and seats, don't introduce local-only
+      // colliders or offer a boarding prompt in a network session.
+      this.vehicles.spawnWorld();
+      this.interact.vehicles = this.vehicles;
+    }
     this.start();
   }
 
@@ -772,8 +887,22 @@ export class Game {
       this.hud.toast('Not enough materials');
       return;
     }
-    this.inventory.add(r.id, 1);
-    this.hud.toast(`Crafted ${item(r.id).name}`);
+    // Power grid (roadmap 1.3): a powered furnace doubles smelting.
+    const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
+    this.inventory.add(r.id, smeltN);
+    this.hud.toast(`Crafted ${item(r.id).name}${smeltN > 1 ? ' ×2 (powered furnace)' : ''}`);
+  }
+
+  /** True when the nearest station of one of `types` within reach is powered. */
+  private poweredStationNear(types: string[], x: number, z: number): boolean {
+    let best: Placed | null = null;
+    let bestD = 8;
+    for (const p of this.world.placedList()) {
+      if (!types.includes(p.type)) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d <= bestD) { best = p; bestD = d; }
+    }
+    return best !== null && this.power.powered(best);
   }
 
   /** Start researching the next page of a blueprint (from the craft menu). */
@@ -799,6 +928,8 @@ export class Game {
     const kit: [string, number][] = [
       // hotbar 0-5: weapons, first-person inspectable
       ['pistol', 1], ['rifle', 1], ['sniper', 1], ['shotgun', 1], ['spear', 1], ['bow', 1],
+      // jungle tools (roadmap 1.7)
+      ['boomerang', 1], ['blowpipe', 1], ['dart', 100],
       // tier weapons + melee
       ['ak47', 1], ['suomi', 1], ['luger', 1],
       ['knife', 1], ['fireaxe', 1], ['katana', 1], ['sledge', 1], ['battleaxe', 1],
@@ -824,7 +955,10 @@ export class Game {
       // granted as permanent unlocks below so every tier is craftable.
       ['fragment', 200], ['page_1', 2], ['page_2', 3], ['page_3', 4],
     ];
-    for (const [id, n] of kit) this.inventory.add(id, n);
+    // One stack per item: the kit has ~50 distinct items and the sandbox bag
+    // is 64 slots, so granting more than a stack each spills the tail of the
+    // kit (foundation, food, pages) out of the bag. Cap at the item's max.
+    for (const [id, n] of kit) this.inventory.add(id, Math.min(n, item(id).max));
     for (const bp of BLUEPRINTS) this.research.grantBook(bp, this.inventory);
     buildSandboxDisplay(this.world, this.assets, this.scene, this.spawnPoint);
     this.hud.toast('Sandbox: full kit granted, all items on display around spawn.');
@@ -875,6 +1009,7 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    this.adaptQuality(dt);
     // Look deltas drive the viewmodel sway spring.
     const dYaw = this.input.yaw - this.lastYaw;
     const dPitch = this.input.pitch - this.lastPitch;
@@ -890,11 +1025,43 @@ export class Game {
     this.updateRain(dt);
     if (this.weather.lightningEdge) this.audio.thunder();
 
+    const playing = this.input.locked && !this.menus.open;
+
+    // Vehicles (Naval Update): step the rafts on the world clock (they
+    // drift while menus are open), then ride the boarded one. Aboard, the
+    // player body IS the raft's deck: W/S paddle, A/D steer, and the
+    // camera follows the boat this frame (no teleport pop).
+    if (this.vehicles.boarded && playing) {
+      this.paddle.throttle = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
+      this.paddle.steer = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+    }
+    this.vehicles.sea.ox = this.water.position.x;
+    this.vehicles.sea.oz = this.water.position.z;
+    this.vehicles.sea.t = this.time;
+    this.vehicles.update(dt, this.paddle);
+    this.paddle.throttle = 0;
+    this.paddle.steer = 0;
+    if (this.vehicles.boarded) {
+      const v = this.vehicles.boarded;
+      this.vehicles.occupantFeet(this.seat);
+      this.player.pos.copy(this.seat);
+      this.player.vel.set(v.state.vx, 0, v.state.vz);
+      this.player.inWater = false;
+      this.player.onGround = false;
+      // Mouse look keeps working aboard (player.update is skipped below).
+      this.player.yaw = this.input.yaw;
+      this.player.pitch = this.input.pitch;
+    }
+
     // Camera follows the eye. This runs before the weapon update so the
     // muzzle/nock world transforms see this frame's view.
     this.player.eyePosition(this.eye);
     this.camera.position.copy(this.eye);
-    this.camera.rotation.set(this.player.pitch, this.player.yaw, 0);
+    // The camera looks exactly along the aim (input yaw/pitch, which already
+    // carries the recoil punch, see below), so the crosshair, the ADS sight,
+    // the scope reticle and the bullets always agree. Only the punch's ROLL is
+    // presentation: a roll about the view axis never moves the centre.
+    this.camera.rotation.set(this.input.pitch, this.input.yaw, this.character.punch.x.z);
     this.camera.updateMatrixWorld(true);
 
     // ADS: zoom the FOV toward the weapon's zoom factor (75 when idle).
@@ -904,14 +1071,57 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
 
-    const playing = this.input.locked && !this.menus.open;
     if (playing) {
       const sprinting =
         (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight')) &&
         !this.player.inWater && !this.player.flying;
-      this.player.update(dt, this.input, this.survival.stats.stamina);
+      // Aiming or pulling the trigger with a gun / bow cancels the sprint
+      // (the weapon then takes its sprint-out time before the first shot).
+      const ranged = this.weapon.kind === 'gun' || this.weapon.kind === 'bow';
+      this.player.noSprint = ranged && (this.input.aimHeld || this.input.harvestHeld);
+      if (this.vehicles.boarded) {
+        // Aboard a raft: the vehicle sim drives the body (handled above).
+      } else if (this.multiplayer?.net.predictor) {
+        // Server-authoritative movement with client prediction: feed the
+        // local intent, then copy the predicted state into the camera body.
+        const f = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
+        const s = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+        this.multiplayer.net.setInput({
+          forward: f,
+          strafe: s,
+          yaw: this.input.yaw,
+          pitch: this.input.pitch,
+          jump: this.input.keys.has('Space'),
+          sprint: sprinting && !this.player.noSprint,
+          fire: this.input.harvestHeld,
+          aim: this.input.aimHeld,
+        });
+        this.multiplayer.update(dt);
+        const st = this.multiplayer.net.predictor.state;
+        this.player.pos.set(st.x, st.y, st.z);
+        this.player.vel.set(st.vx, st.vy, st.vz);
+        this.player.onGround = st.onGround;
+        this.player.inWater = st.inWater;
+        this.player.yaw = this.input.yaw;
+        this.player.pitch = this.input.pitch;
+      } else {
+        this.player.update(dt, this.input, this.survival.stats.stamina);
+      }
       this.interact.update(dt);
-      if (this.input.consumePlace()) this.interact.place();
+      if (this.input.consumePlace()) {
+        if (this.multiplayer) {
+          const type = this.inventory.selectedId();
+          if (type) {
+            this.multiplayer.net.sendAction('place', {
+              type,
+              x: Math.floor(this.player.pos.x - Math.sin(this.player.yaw) * 2),
+              z: Math.floor(this.player.pos.z - Math.cos(this.player.yaw) * 2),
+            });
+          }
+        } else {
+          this.interact.place();
+        }
+      }
       const wheel = this.input.consumeWheel();
       if (wheel !== 0) {
         const n = this.inventory.hotbar;
@@ -924,7 +1134,7 @@ export class Game {
         triggerEdge: this.input.consumeTriggerEdge(),
         aiming: this.input.aimHeld,
         moving,
-        sprinting,
+        sprinting: sprinting && this.player.sprinting,
       });
       if (this.input.consumeReload()) {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
@@ -932,7 +1142,18 @@ export class Game {
       }
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
+        sprinting: sprinting && this.player.sprinting,
       });
+      // Recoil punch is folded INTO the aim (review B2): the spring's
+      // per-frame change in pitch/yaw is applied to the real aim, so it kicks
+      // up and settles back while bullets, crosshair and sight stay in step.
+      {
+        const pu = this.character.punch.x;
+        this.input.pitch = Math.max(-1.55, Math.min(1.55, this.input.pitch + pu.x - this.lastPunch.x + this.pendingKick.x));
+        this.input.yaw += pu.y - this.lastPunch.y + this.pendingKick.y;
+        this.lastPunch.copy(pu);
+        this.pendingKick.set(0, 0);
+      }
       this.projectiles.update(dt);
       // Fauna: stream + simulate around the player (paused while the menu
       // is open, like everything else in the playing gate).
@@ -953,7 +1174,7 @@ export class Game {
           this.stepAcc = 0;
           const biome = biomeAt(this.player.pos.x, this.player.pos.z, this.seed);
           const surface: 'grass' | 'dirt' | 'stone' =
-            biome === 'forest' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
+            biome === 'forest' || biome === 'jungle' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
           this.audio.footstep(surface, (biome === 'snow' ? 0.45 : 1) * (hSpeed > 7 ? 1.3 : 1));
         }
       } else {
@@ -975,6 +1196,7 @@ export class Game {
 
         if (this.survival.dead) {
           this.survival.respawn();
+          this.vehicles.release();
           this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
           this.hud.toast('You died. Respawning at spawn.');
         }
@@ -982,6 +1204,18 @@ export class Game {
     }
 
     this.world.updatePlaced(dt);
+    // Power grid (roadmap 1.3): rebuild grids and move energy before the
+    // consumers (upkeep, farm) read their powered state this tick.
+    this.power.update(dt, this.world.placedList());
+    if (this.power.version !== this.cableVersion) {
+      this.cableVersion = this.power.version;
+      this.world.setPowerCables(this.power.links);
+    }
+    this.powerVisT += dt;
+    if (this.powerVisT >= 1) {
+      this.powerVisT = 0;
+      this.world.refreshPowerVisuals(BATTERY_CAPACITY);
+    }
     // Base decay (roadmap 1.2) runs even with a menu open, like the rest of
     // the world clock. Sandbox freezes it so inspection never erodes.
     if (!this.sandbox) this.upkeep.update(dt);
@@ -992,7 +1226,11 @@ export class Game {
     {
       const nearWb =
         workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1;
-      const done = this.research.update(dt, nearWb, this.inventory);
+      // Power grid (roadmap 1.3): a powered workbench researches twice as fast.
+      const speed = this.poweredStationNear(
+        ['workbench1', 'workbench2', 'workbench3'], this.player.pos.x, this.player.pos.z,
+      ) ? 2 : 1;
+      const done = this.research.update(dt * speed, nearWb, this.inventory);
       if (done) {
         this.hud.toast(`Research complete: ${item(done.page).name}`, { item: done.page });
       }
@@ -1003,6 +1241,7 @@ export class Game {
 
     // Void safety.
     if (this.player.pos.y < -12) {
+      this.vehicles.release();
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
     }
 
@@ -1071,12 +1310,16 @@ export class Game {
     this.audio.setFire(this.world.nearLitFire(px, pz, 20));
     this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain);
 
+    // Jungle (roadmap 1.7): the canopy dims the light and closes the fog in.
+    const inJungle = biomeAt(px, pz, this.seed) === 'jungle';
+    const shade = inJungle ? 0.6 : 1;
+
     // Cloud cover dims the sun and the sky/ground bounce.
-    this.sun.intensity = 1.7 * day * (1 - wp.darken * 0.7);
+    this.sun.intensity = 1.7 * day * (1 - wp.darken * 0.7) * shade;
     const warmth = 1 - Math.max(0, Math.min(1, sunY * 3));
     this.sun.color.setRGB(1, 1 - 0.45 * warmth, 1 - 0.75 * warmth);
-    this.moon.intensity = 0.4 * night;
-    this.hemi.intensity = (0.16 + 0.5 * day) * (1 - wp.darken * 0.5);
+    this.moon.intensity = 0.4 * night * shade;
+    this.hemi.intensity = (0.16 + 0.5 * day) * (1 - wp.darken * 0.5) * (inJungle ? 0.75 : 1);
     // Lightning flash: the dedicated light, aimed at the player.
     this.lightning.intensity = this.weather.lightning * 2.5;
     this.lightning.position.set(px + 60, 120, pz + 40);
@@ -1102,10 +1345,23 @@ export class Game {
     const hor = this.tmpColor.copy(NIGHT_HOR).lerp(DAY_HOR, fogDay);
     // Weather: cloud cover greys the horizon, a strike brightens it.
     if (wp.darken > 0) hor.lerp(GREY_HOR, wp.darken * 0.7);
+    if (inJungle) hor.lerp(JUNGLE_HOR, 0.2);
     if (this.weather.lightning > 0.01) hor.lerp(FLASH_HOR, this.weather.lightning * 0.5);
     (this.scene.background as THREE.Color).copy(hor);
-    (this.scene.fog as THREE.Fog).color.copy(hor);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.color.copy(hor);
+    const viewFar = this.renderDist * CHUNK - 8;
+    fog.near = inJungle ? 40 : Math.min(100, viewFar * 0.45);
+    fog.far = inJungle ? Math.min(170, viewFar) : viewFar;
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
+
+    // Ocean surface follows the same light: fresnel sky tint, sun glint.
+    const wu = this.waterUniforms;
+    wu.uTime.value = this.time;
+    wu.uSunDir.value.copy(dir);
+    wu.uDay.value = day;
+    wu.uSky.value.copy(hor);
+    wu.uCamPos.value.copy(this.camera.position);
 
     // Sky dome and stars follow the camera so they always surround the view.
     this.sky.position.copy(this.camera.position);
@@ -1172,11 +1428,36 @@ export class Game {
     attr.needsUpdate = true;
   }
 
+  /**
+   * Scale the chunk radius to the measured frame time, so a weak GPU holds
+   * the frame budget instead of rendering a fixed 256 m view. Hysteresis:
+   * a trend must hold for PERF_ADAPT_SEC, and each change adds a cooldown.
+   */
+  private adaptQuality(dt: number): void {
+    const ms = Math.min(dt, 0.1) * 1000;
+    this.frameEma = this.frameEma * 0.9 + ms * 0.1;
+    this.adaptTimer += dt;
+    if (this.adaptTimer < PERF_ADAPT_SEC) return;
+    if (this.frameEma > PERF_DOWN_MS && this.renderDist > RENDER_DIST_MIN) {
+      this.renderDist--;
+      this.adaptTimer = -PERF_ADAPT_SEC;
+    } else if (this.frameEma < PERF_UP_MS && this.renderDist < RENDER_DIST_MAX) {
+      this.renderDist++;
+      this.adaptTimer = -PERF_ADAPT_SEC;
+    } else {
+      this.adaptTimer = 0;
+    }
+  }
+
+  /** Current chunk radius (adaptive); exposed for tooling and HUD. */
+  get renderDistance(): number {
+    return this.renderDist;
+  }
+
   /** Stream chunks around the player; unload far ones. */
-  private updateChunks(): void {
-    const pcx = Math.floor(this.player.pos.x / CHUNK);
+  private updateChunks(): void {    const pcx = Math.floor(this.player.pos.x / CHUNK);
     const pcz = Math.floor(this.player.pos.z / CHUNK);
-    const R = RENDER_DIST;
+    const R = this.renderDist;
 
     const genQueue: { cx: number; cz: number; d: number }[] = [];
     for (let dx = -R; dx <= R; dx++) {
@@ -1189,7 +1470,11 @@ export class Game {
       }
     }
     genQueue.sort((a, b) => a.d - b.d);
-    for (let i = 0; i < Math.min(GEN_PER_FRAME, genQueue.length); i++) {
+    // Time-budget the build: one chunk is ~8 ms, so a fixed count of 2 can
+    // blow a whole frame. Always build at least one, then stop at the budget.
+    const budgetStart = performance.now();
+    for (let i = 0; i < genQueue.length; i++) {
+      if (i > 0 && performance.now() - budgetStart > GEN_BUDGET_MS) break;
       this.world.ensureChunk(genQueue[i].cx, genQueue[i].cz, this.scene);
     }
 
@@ -1199,6 +1484,10 @@ export class Game {
       const dz = c.cz - pcz;
       if (dx * dx + dz * dz > maxD) this.world.removeChunk(c.cx, c.cz, this.scene);
     }
+    // Cheap detail (grass, decoration) only renders near the camera.
+    this.world.updateDetailLOD(pcx, pcz, DETAIL_DIST);
+    // Shadows only from near chunks: the shadow pass is camera-independent.
+    this.world.updateShadowLOD(pcx, pcz, Math.min(SHADOW_DIST, this.renderDist));
   }
 
   // ------------------------------------------------------------ save
@@ -1213,6 +1502,7 @@ export class Game {
       objHp: this.world.objHp,
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
+      power: this.power.serialize(),
     };
     try {
       localStorage.setItem(this.saveKey, JSON.stringify(data));
@@ -1239,6 +1529,7 @@ export class Game {
       this.survival.load(data.stats);
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
+      this.power.load(data.power);
     } catch {
       // corrupted save: start fresh
     }

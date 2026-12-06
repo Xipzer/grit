@@ -1,0 +1,182 @@
+// GRIT survival stats verification — headless puppeteer.
+//
+// Freezes the rAF loop and validates the Rust-style survival model:
+//   - hunger drains 1/30 s (2x sprinting), thirst 1/20 s
+//   - temperature drifts to the ambient target (day 30 / night 10, fire 40,
+//     water 18) at the authored rates
+//   - stamina drains 12/s sprinting, regenerates 6/s moving, 12/s idle
+//   - starvation / dehydration / cold damage, and regen when fed + watered
+//   - eat/drink caps, damage, respawn reset, dead getter
+//   - integration: a starving player loses health through g.update, and a
+//     lethal frame respawns at spawn with full stats
+//
+// Usage: node tools/verify-survival.cjs
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
+
+const H = `
+const g = window.__game;
+const DT = 1 / 60;
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const s = g.survival;
+const ctxBase = { inWater: false, nearFire: false, sprinting: false, moving: false, timeOfDay: 0.25, tempMod: 0 };
+/** Run the survival model for N seconds with a context, stepping dt. */
+const tick = (seconds, ctx = {}) => {
+  const c = { ...ctxBase, ...ctx };
+  const n = Math.round(seconds / DT);
+  for (let i = 0; i < n; i++) s.update(DT, c);
+};
+const reset = () => { s.respawn(); };
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('return (function () { ' + H + '\n' + body + '\n})();'));
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 300) };
+    }
+    const ok = detail && detail.ok === true;
+    results.push({ name, ok });
+    console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 260));
+    return detail;
+  };
+
+  await run('setup: real survival game with full stats', `
+    g.input.locked = true;
+    g.creatures.setEnabled(false);
+    reset();
+    return { ok: g.sandbox === false && s.stats.hunger === 100 && s.stats.thirst === 100, sandbox: g.sandbox };
+  `);
+
+  await run('hunger: 1 per 30 s walking, 2x sprinting', `
+    reset(); const h0 = s.stats.hunger;
+    tick(30, { moving: true });
+    const walk = h0 - s.stats.hunger;
+    reset(); const h1 = s.stats.hunger;
+    tick(30, { moving: true, sprinting: true });
+    const sprint = h1 - s.stats.hunger;
+    return { ok: Math.abs(walk - 1) < 0.02 && Math.abs(sprint - 2) < 0.04, walk: +walk.toFixed(3), sprint: +sprint.toFixed(3) };
+  `);
+
+  await run('thirst: 1 per 20 s', `
+    reset(); const t0 = s.stats.thirst;
+    tick(20);
+    const d = t0 - s.stats.thirst;
+    return { ok: Math.abs(d - 1) < 0.02, thirst: +d.toFixed(3) };
+  `);
+
+  await run('temperature: drifts to day 30 / night 10 / fire 40 / water 18', `
+    const settle = (ctx, seconds = 120) => { s.stats.temp = 28; tick(seconds, ctx); return +s.stats.temp.toFixed(2); };
+    const day = settle({ timeOfDay: 0.25 });
+    const night = settle({ timeOfDay: 0.75 });
+    const fire = settle({ nearFire: true, timeOfDay: 0.75 }, 30);
+    const water = settle({ inWater: true, timeOfDay: 0.25 }, 120);
+    return { ok: Math.abs(day - 30) < 0.5 && Math.abs(night - 10) < 0.5 && Math.abs(fire - 40) < 0.5 && Math.abs(water - 18) < 0.5,
+      day, night, fire, water };
+  `);
+
+  await run('temperature: weather tempMod shifts the ambient target', `
+    s.stats.temp = 28; tick(120, { timeOfDay: 0.25, tempMod: -8 });
+    const cold = s.stats.temp;
+    return { ok: Math.abs(cold - 22) < 0.6, temp: +cold.toFixed(2) };
+  `);
+
+  await run('stamina: -12/s sprinting, +6/s moving, +12/s idle', `
+    s.stats.stamina = 50; tick(2, { moving: true, sprinting: true });
+    const sprint = s.stats.stamina;
+    s.stats.stamina = 50; tick(2, { moving: true });
+    const walk = s.stats.stamina;
+    s.stats.stamina = 50; tick(2);
+    const idle = s.stats.stamina;
+    return { ok: Math.abs(sprint - 26) < 0.3 && Math.abs(walk - 62) < 0.3 && Math.abs(idle - 74) < 0.3,
+      sprint: +sprint.toFixed(1), walk: +walk.toFixed(1), idle: +idle.toFixed(1) };
+  `);
+
+  await run('damage: starvation + dehydration + cold, no regen while empty', `
+    s.stats = { health: 100, hunger: 0, thirst: 0, temp: 10, stamina: 100 };
+    tick(10);
+    const h = s.stats.health;
+    // 10 s * (1 + 1.5 + 0.5 * (1 - temp/20)) with temp drifting upward.
+    return { ok: h < 100 && h > 60, health: +h.toFixed(2) };
+  `);
+
+  await run('regen: fed + watered recovers 1 hp/s', `
+    s.stats = { health: 50, hunger: 80, thirst: 80, temp: 28, stamina: 100 };
+    tick(5);
+    return { ok: Math.abs(s.stats.health - 55) < 0.2, health: +s.stats.health.toFixed(2) };
+  `);
+
+  await run('eat/drink: caps, gains, and refusal at full', `
+    s.stats = { health: 50, hunger: 40, thirst: 40, temp: 28, stamina: 100 };
+    const ate = s.eat(40, 5), afterEat = { hunger: s.stats.hunger, health: s.stats.health };
+    const drank = s.drink(), afterDrink = s.stats.thirst;
+    s.stats.hunger = 100; s.stats.thirst = 100;
+    const ateFull = s.eat(), drankFull = s.drink();
+    return { ok: ate && afterEat.hunger === 80 && afterEat.health === 55 && drank && afterDrink === 100 && !ateFull && !drankFull,
+      ate, afterEat, drank, afterDrink, ateFull, drankFull };
+  `);
+
+  await run('damage/respawn/dead: reset clears everything', `
+    s.stats.health = 100;
+    s.damage(30);
+    const hurt = s.stats.health;
+    s.stats.health = 0;
+    const dead = s.dead;
+    s.respawn();
+    return { ok: hurt === 70 && dead && s.stats.health === 100 && !s.dead, hurt, dead, after: s.stats.health };
+  `);
+
+  await run('integration: starving player loses health through g.update', `
+    reset();
+    s.stats.hunger = 0; s.stats.thirst = 0; s.stats.health = 100;
+    steps(120);
+    const h = s.stats.health;
+    return { ok: h < 100, health: +h.toFixed(2) };
+  `);
+
+  await run('integration: lethal frame respawns at spawn with full stats', `
+    reset();
+    g.input.locked = true;
+    const spawn = g.spawnPoint;
+    s.stats.health = 0.01; s.stats.hunger = 0; s.stats.thirst = 0;
+    steps(1);
+    const near = Math.hypot(g.player.pos.x - spawn.x, g.player.pos.z - spawn.z) < 1;
+    return { ok: s.stats.health === 100 && near, health: s.stats.health, near,
+      player: [+g.player.pos.x.toFixed(1), +g.player.pos.z.toFixed(1)], spawn: [spawn.x, spawn.z] };
+  `);
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n=== SUMMARY ===');
+  console.log(results.length + ' checks, ' + failed.length + ' failed');
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  await browser.close();
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});

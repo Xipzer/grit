@@ -65,6 +65,10 @@ fragments while fuelled; `tools/verify-upkeep.cjs`.
   through wiring to consumers. Overdraw = brownout (structures go offline).
 - **Why:** power is a core Rust loop and a natural multiplayer sink.
 
+**Status (v0.63–v0.65, done):** wire-linked power grids with generators
+(10 kW), batteries (1000 kJ storage), brownout sharing, powered recycler /
+furnace / workbench effects, and `tools/verify-power.cjs`.
+
 ### 1.4 Livestock & farming (the "Livestock" update)
 - **Cows** (milk → food, hide → leather) and **sheep** (wool → cloth,
   meat). Animals spawn in grassland/forest, wander, and can be bred.
@@ -111,12 +115,21 @@ feed crafting and blueprint research (1.1).
   own game, and the AI/entity layer is reused by livestock (1.4) and
   multiplayer (2.x).
 
+**Status (done, verified in verify-all):** 21 species across the biome
+roster (the 10 core + farm animals + extras), state-machine AI with
+sight/hearing senses, pack behavior, day/night activity, and DNA drops
+feeding blueprint research. Covered by `tools/creature-test.cjs`.
+
 ### 1.7 Jungle biome
 - A **jungle biome** (dense vegetation, darker light, humidity) with its
   own flora and fauna (jungle species join the 1.6 roster) and new tools:
   **boomerang**, **blowpipe** (silent ranged).
 - **Why:** biome diversity + a predator threat is a signature Rust/ARK
   feature and tests the instancing/vegetation pipeline at higher density.
+
+**Status (v0.60, done):** humidity-masked jungle biome with denser
+trees/undergrowth/ferns, canopy shade and closed-in fog, jungle fauna
+entries, and the boomerang + silent blowpipe (darts); `tools/verify-jungle.cjs`.
 
 ---
 
@@ -125,6 +138,17 @@ feed crafting and blueprint research (1.1).
 The hard goal: **128 players on a single server, local play, no issues.**
 The architecture is designed so the existing deterministic world gen and
 client-side simulation become the foundation, not a rewrite.
+
+**Status (merged to master, v0.62):** 2.1–2.4 core delivered and
+merged: isomorphic sim core (shared world gen + movement),
+authoritative Node WebSocket server at 20 Hz, client prediction +
+reconciliation, interpolation, chunk-grid interest management, PvP deaths
+and respawns, building/raiding damage, clans, wipe, and a 128-bot load
+harness. Measured: 128 bots at 20 Hz, tick p95 6.8 ms spread / 9.6 ms
+stacked (50 ms budget), input-to-ack p95 53 ms. Protocol in
+`docs/NETWORKING.md`. Remaining: region sharding, snapshot delta
+compression, and moving the rest of the single-player systems (creatures,
+full inventory/crafting UI) under server authority.
 
 ### 2.1 Server-authoritative simulation
 - A **server** (Node.js + a shared simulation core) owns the source of

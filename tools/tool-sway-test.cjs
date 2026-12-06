@@ -17,7 +17,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-tool-sway';
 
 const H = `
@@ -29,13 +29,18 @@ const ground = (x, z) => g.world.heightAt(x, z);
 const walkable = (x, z) => ground(x, z) > 12.5 && g.world.slopeAt(x, z) < 0.5;
 const teleport = (x, z, off = 0) => { g.player.pos.set(x, ground(x, z) + off, z); g.player.vel.set(0, 0, 0); };
 // Tool position in CHARACTER-LOCAL space: isolates the viewmodel sway/bob
-// offsets (applied to the rig/arms) from the camera's own motion, since the
-// character group is a child of the camera.
+// offsets from the camera's own motion, since the character group is a child
+// of the camera. The new viewmodel rig sways the held root by position only
+// (~2 mm); the visible motion is the tool rotating about the grip, so measure
+// a rigid point 0.3 m out the tool frame (a blade proxy) instead of the root.
 const toolLocal = () => {
   const h = g.character.held;
   if (!h) return null;
   const tw = new T.Vector3();
   h.getWorldPosition(tw);
+  const q = new T.Quaternion();
+  h.getWorldQuaternion(q);
+  tw.add(new T.Vector3(0.3, 0, 0).applyQuaternion(q));
   const inv = new T.Matrix4().copy(g.character.group.matrixWorld).invert();
   const cl = tw.applyMatrix4(inv);
   return { x: cl.x, y: cl.y, z: cl.z };

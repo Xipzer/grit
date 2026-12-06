@@ -24,7 +24,7 @@ const LONG = new Set(['rifle', 'sniper', 'shotgun']);
     window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
     window.cancelAnimationFrame = () => {};
   });
-  await page.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page.goto(require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12'), { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
 
   let failed = 0;
@@ -35,18 +35,30 @@ const LONG = new Set(['rifle', 'sniper', 'shotgun']);
       g.input.locked = true; g.input.yaw = 0; g.input.pitch = 0;
       g.character.setHeld(gunId);
       g.update(1 / 60); cam.updateMatrixWorld(true);
-      const grp = g.character.group; let gun = null;
-      for (const c of grp.children) if (c !== g.character['rightArm'] && c !== g.character['leftArm'] && c.children.length > 0) gun = c;
-      const pos = gun.geometry.attributes.position;
+      // The held viewmodel is a mesh (or a group wrapping one) on the rig,
+      // parented into the animated hand for guns. Probe the first mesh with
+      // real geometry instead of assuming the old flat group layout.
+      const gun = g.character.held;
+      if (!gun) return { error: 'no held viewmodel' };
+      let mesh = null;
+      gun.traverse((o) => { if (!mesh && o.isMesh && o.geometry?.attributes?.position) mesh = o; });
+      if (!mesh) return { error: 'held viewmodel has no geometry' };
+      const pos = mesh.geometry.attributes.position;
       const vz = new Float32Array(pos.count); let minZ = 1e9, maxZ = -1e9;
       for (let i = 0; i < pos.count; i++) { vz[i] = pos.getZ(i); minZ = Math.min(minZ, vz[i]); maxZ = Math.max(maxZ, vz[i]); }
       let muzzleY = 0, n = 0; for (let i = 0; i < pos.count; i++) if (vz[i] < minZ + 0.004) { muzzleY += pos.getY(i); n++; } muzzleY /= Math.max(1, n);
       let buttY = -1e9; for (let i = 0; i < pos.count; i++) if (vz[i] > maxZ - 0.02) buttY = Math.max(buttY, pos.getY(i));
-      const wp = (local) => { const v = new T.Vector3(...local); gun.localToWorld(v); v.project(cam); return { x: v.x, y: v.y, z: v.z }; };
+      const wp = (local) => { const v = new T.Vector3(...local); mesh.localToWorld(v); v.project(cam); return { x: v.x, y: v.y, z: v.z }; };
       const res = { muzzle: wp([0, muzzleY, minZ]), butt: wp([0, buttY, maxZ]) };
-      const hands = gun.children;
+      // Hands are bones in the animated arms rig (handR/handL), not the
+      // viewmodel's mesh children.
+      const bone = (name) => {
+        let b = null;
+        g.character.armsRoot?.traverse((o) => { if (!b && o.name === name) b = o; });
+        return b;
+      };
       const hnd = (h) => (h ? h.getWorldPosition(new T.Vector3()).project(cam) : null);
-      const hr = hnd(hands[0]); const hl = hnd(hands[1]);
+      const hr = hnd(bone('handR')); const hl = hnd(bone('handL'));
       res.handR = hr ? { x: hr.x, y: hr.y } : null;
       res.handL = hl ? { x: hl.x, y: hl.y } : null;
       return res;

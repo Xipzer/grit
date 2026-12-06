@@ -1,6 +1,7 @@
 import type { ObjType } from './World';
 import type { GlbName } from './assets';
-import { MonumentSite, terrainHeight } from './terrain';
+import { terrainHeight } from './terrain.ts';
+import type { MonumentSite } from './terrain.ts';
 
 /**
  * Monument layouts (roadmap 1.5).

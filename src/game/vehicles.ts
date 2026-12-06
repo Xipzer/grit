@@ -1,0 +1,210 @@
+/**
+ * Isomorphic vehicle simulation (Naval Update, increment 1: rafts).
+ *
+ * Same contract as movement.ts: the same step runs in the browser
+ * (Vehicle) and, later, on the multiplayer server, so client prediction
+ * and server authority agree exactly. No three.js, no DOM: plain numbers
+ * and a small world interface.
+ *
+ * The state is serializable (pos, vel, heading, occupants) for the network
+ * lane. The origin is the waterline at the hull centre: `y` tracks the sea
+ * surface at (x, z), water drag bleeds off speed, sideslip bleeds faster
+ * than forward motion (a keel effect), and steering authority grows with
+ * speed (a paddled raft only pivots slowly from rest).
+ */
+import { WATER_LEVEL, terrainHeight } from '../world/terrain.ts';
+import { hash2 } from '../world/noise.ts';
+import { findSpawn } from '../world/gen.ts';
+import { worldFor } from '../world/worldgen.ts';
+
+export type VehicleKind = 'raft';
+
+/** Serializable vehicle state (the multiplayer lane ships this). */
+export interface VehicleState {
+  kind: VehicleKind;
+  x: number;
+  /** Waterline height: tracks the sea surface. */
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  /** Yaw in radians; forward = (-sin, -cos), the player's convention. */
+  heading: number;
+  /** Yaw rate (rad/s): steering builds and decays with inertia. */
+  yawRate: number;
+  /** Occupant player ids ('local' in singleplayer). */
+  occupants: string[];
+  /** True while the hull is touching the bed (shallows / beach). */
+  grounded: boolean;
+}
+
+/** One tick of paddle intent. */
+export interface VehicleInput {
+  /** -1..1: paddle forward/back (W/S). */
+  throttle: number;
+  /** -1..1: turn right/left (D/A). */
+  steer: number;
+}
+
+/** The world surface a vehicle sits on. */
+export interface VehicleWorld {
+  heightAt(x: number, z: number): number;
+  /** Sea surface height at (x, z). Flat WATER_LEVEL today; deep-sea areas
+   *  can vary it later. */
+  waterLevelAt?(x: number, z: number): number;
+  /** Optional finite-world bounds (metres), like MoveWorld. */
+  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
+}
+
+// Raft tuning. Paddled, heavy and slow to respond, judged against Rust's
+// rowboat (top ~4-5 m/s, slow spin-up, coasts a long way) and ARK's raft
+// (big turning circle, no pivot): the hull carries momentum and a turn
+// builds and settles instead of snapping.
+/** Forward thrust at full paddle (m/s^2). */
+export const RAFT_ACCEL = 2.6;
+/** Reverse paddling is weaker than forward. */
+export const RAFT_REVERSE = 0.55;
+/** Forward water drag (1/s). Top speed = ACCEL / DRAG ≈ 4.3 m/s. */
+export const RAFT_DRAG = 0.6;
+/** Sideslip drag (1/s): the hull resists crabbing, so it tracks its nose. */
+export const RAFT_LAT_DRAG = 3.2;
+/** Max yaw rate at full authority (rad/s). */
+export const RAFT_TURN = 0.95;
+/** Yaw-rate response (1/s): how fast a turn builds and settles. */
+export const RAFT_YAW_RESPONSE = 2.6;
+/** Speed (m/s) at which steering authority is full. */
+export const RAFT_TURN_SPEED = 2.0;
+/** Fraction of authority available from rest (a slow paddle pivot). */
+export const RAFT_PIVOT = 0.35;
+/** Water depth (m) under which the hull starts to drag on the bed. */
+export const RAFT_SHALLOW = 0.6;
+/** Water depth (m) under which the hull is aground and cannot advance. */
+export const RAFT_AGROUND = 0.15;
+
+export function createVehicleState(
+  kind: VehicleKind,
+  x: number,
+  z: number,
+  heading = 0,
+): VehicleState {
+  return {
+    kind, x, y: WATER_LEVEL, z, vx: 0, vy: 0, vz: 0,
+    heading, yawRate: 0, occupants: [], grounded: false,
+  };
+}
+
+const waterAt = (w: VehicleWorld, x: number, z: number): number =>
+  w.waterLevelAt ? w.waterLevelAt(x, z) : WATER_LEVEL;
+
+/** Advance one step. Pure: mutates `s` from (s, input, world, dt) only. */
+export function stepVehicle(
+  s: VehicleState,
+  input: VehicleInput,
+  world: VehicleWorld,
+  dt: number,
+): void {
+  const throttle = Math.max(-1, Math.min(1, input.throttle));
+  const steer = Math.max(-1, Math.min(1, input.steer));
+
+  // Buoyancy: the waterline relaxes onto the sea surface at (x, z).
+  const water = waterAt(world, s.x, s.z);
+  s.y += (water - s.y) * Math.min(1, dt * 6);
+  s.vy = 0;
+
+  const depth = water - world.heightAt(s.x, s.z);
+  // 0 in open water, 1 at the aground line: the bed drags the hull.
+  const shoal = Math.max(0, Math.min(1, (RAFT_SHALLOW - depth) / (RAFT_SHALLOW - RAFT_AGROUND)));
+
+  // Decompose velocity into forward / sideslip relative to the heading.
+  const fx = -Math.sin(s.heading);
+  const fz = -Math.cos(s.heading);
+  let fwd = s.vx * fx + s.vz * fz;
+  let lat = s.vx * -fz + s.vz * fx; // right = (-fz, fx) = (cos h, -sin h)
+
+  // Paddle thrust along the heading; reverse strokes are weaker.
+  const thrust = throttle >= 0 ? throttle : throttle * RAFT_REVERSE;
+  fwd += thrust * RAFT_ACCEL * dt;
+
+  // Water drag (exponential, frame-rate independent). Shoal water grinds.
+  const drag = RAFT_DRAG * (1 + shoal * 6);
+  const latDrag = RAFT_LAT_DRAG * (1 + shoal * 2);
+  fwd *= Math.exp(-drag * dt);
+  lat *= Math.exp(-latDrag * dt);
+
+  // Steering: the target yaw rate scales with authority (speed), and the
+  // actual rate eases toward it, so turns build and settle with weight.
+  // Positive steer (D) turns right = decreasing yaw (player convention).
+  const speed = Math.hypot(fwd, lat);
+  const authority = RAFT_PIVOT + (1 - RAFT_PIVOT) * Math.min(1, speed / RAFT_TURN_SPEED);
+  // Paddling backward steers the stern, like a car in reverse.
+  const dir = fwd < -0.2 ? -1 : 1;
+  const targetRate = -steer * RAFT_TURN * authority * dir;
+  s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-RAFT_YAW_RESPONSE * dt));
+  s.heading += s.yawRate * dt;
+
+  // Recompose in the new heading frame: momentum carries through the turn
+  // and the sideslip drag pulls it onto the nose.
+  const nfx = -Math.sin(s.heading);
+  const nfz = -Math.cos(s.heading);
+  s.vx = nfx * fwd - nfz * lat;
+  s.vz = nfz * fwd + nfx * lat;
+
+  // Integrate, but never advance onto dry land: a move that ends aground
+  // is cancelled (the hull stops at the shore; reverse paddles it off).
+  const nx = s.x + s.vx * dt;
+  const nz = s.z + s.vz * dt;
+  const nDepth = waterAt(world, nx, nz) - world.heightAt(nx, nz);
+  if (nDepth < RAFT_AGROUND && nDepth < depth) {
+    s.vx = 0;
+    s.vz = 0;
+    s.grounded = true;
+  } else {
+    s.x = nx;
+    s.z = nz;
+    s.grounded = depth < RAFT_AGROUND;
+  }
+
+  const b = world.bounds;
+  if (b) {
+    if (s.x < b.minX) { s.x = b.minX; s.vx = 0; }
+    else if (s.x > b.maxX) { s.x = b.maxX; s.vx = 0; }
+    if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
+    else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
+  }
+}
+
+/** Number of world rafts (Naval Update increment 1). */
+export const RAFT_COUNT = 4;
+
+export interface RaftSite {
+  x: number;
+  z: number;
+  heading: number;
+}
+
+/**
+ * Deterministic raft sites: walk outward from the spawn along seeded
+ * bearings to the first open water deep enough to float in, and moor a
+ * raft there with its nose toward the island centre. Pure function of the
+ * seed, so the multiplayer server derives the same sites.
+ */
+export function raftSites(seed: number): RaftSite[] {
+  const def = worldFor(seed);
+  const spawn = findSpawn(seed);
+  const sites: RaftSite[] = [];
+  for (let i = 0; i < RAFT_COUNT; i++) {
+    const a = (i / RAFT_COUNT + hash2(i * 7 + 1, 3, seed ^ 0x5ea) * 0.2) * Math.PI * 2;
+    for (let d = 40; d <= 2800; d += 8) {
+      const x = spawn.x + Math.cos(a) * d;
+      const z = spawn.z + Math.sin(a) * d;
+      if (Math.abs(x) > def.extent - 200 || Math.abs(z) > def.extent - 200) break;
+      if (terrainHeight(x, z, seed) < WATER_LEVEL - 1.2) {
+        // Nose toward the island centre: forward (-sin h, -cos h) ∥ (-x, -z).
+        sites.push({ x, z, heading: Math.atan2(x, z) });
+        break;
+      }
+    }
+  }
+  return sites;
+}

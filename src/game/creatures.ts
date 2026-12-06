@@ -106,7 +106,7 @@ export const SPECIES: Species[] = [
     clips: { idle: 'Idle', move: 'Jump' },
   },
   {
-    id: 'bird', name: 'Bird', biome: ['grass', 'forest'], tier: 0,
+    id: 'bird', name: 'Bird', biome: ['grass', 'forest', 'jungle'], tier: 0,
     hp: 8, damage: 2, speed: 2.5, aggro: 5, attackRange: 1.2, attackInterval: 1.0,
     passive: true,
     drops: [{ id: 'meat', min: 1, max: 1 }, { id: 'feather', min: 1, max: 2 }],
@@ -164,7 +164,7 @@ export const SPECIES: Species[] = [
     clips: { idle: 'Idle', move: 'Walking', attack: 'Idle' },
   },
   {
-    id: 'cat', name: 'Cat', biome: ['grass', 'forest', 'snow'], tier: 1,
+    id: 'cat', name: 'Cat', biome: ['grass', 'forest', 'snow', 'jungle'], tier: 1,
     hp: 25, damage: 5, speed: 5, aggro: 10, attackInterval: 0.8, attackRange: 1.4,
     nocturnal: true,
     drops: [{ id: 'meat', min: 1, max: 2 }, { id: 'hide', min: 1, max: 1 }],
@@ -172,14 +172,14 @@ export const SPECIES: Species[] = [
     clips: { idle: 'Idle', move: 'Walking', attack: 'Idle' },
   },
   {
-    id: 'redfox', name: 'Red Fox', biome: ['forest', 'desert'], tier: 1,
+    id: 'redfox', name: 'Red Fox', biome: ['forest', 'desert', 'jungle'], tier: 1,
     hp: 30, damage: 5, speed: 5.5, aggro: 12, attackRange: 1.5, attackInterval: 0.9,
     drops: [{ id: 'meat', min: 1, max: 2 }, { id: 'hide', min: 1, max: 1 }],
     dnaChance: 0.05, size: 0.55,
     clips: { idle: 'ArmatureAction' }, mod: true,
   },
   {
-    id: 'bat', name: 'Cave Bat', biome: ['forest'], tier: 1,
+    id: 'bat', name: 'Cave Bat', biome: ['forest', 'jungle'], tier: 1,
     hp: 20, damage: 6, speed: 6, aggro: 14, attackRange: 2.0, attackInterval: 1.2,
     nocturnal: true, fly: 'low',
     drops: [{ id: 'meat', min: 1, max: 1 }, { id: 'hide', min: 1, max: 1 }],
@@ -195,7 +195,7 @@ export const SPECIES: Species[] = [
     clips: { idle: 'Slime_Idle', move: 'Slime_Walk', attack: 'Slime_Attack', death: 'Slime_Death' },
   },
   {
-    id: 'piranha', name: 'Piranha', biome: ['grass', 'forest'], tier: 1,
+    id: 'piranha', name: 'Piranha', biome: ['grass', 'forest', 'jungle'], tier: 1,
     water: true,
     hp: 25, damage: 8, speed: 3, aggro: 6, attackRange: 1.8, attackInterval: 0.8,
     drops: [{ id: 'meat', min: 1, max: 2 }, { id: 'bone', min: 1, max: 1 }],
@@ -221,7 +221,7 @@ export const SPECIES: Species[] = [
 
   // ---- tier 2: aggressive ------------------------------------------------
   {
-    id: 'wolf', name: 'Wolf', biome: ['forest', 'snow'], tier: 2,
+    id: 'wolf', name: 'Wolf', biome: ['forest', 'snow', 'jungle'], tier: 2,
     hp: 80, damage: 12, speed: 7, aggro: 22, attackRange: 2.0, attackInterval: 1.0,
     pack: 3,
     drops: [{ id: 'meat', min: 2, max: 3 }, { id: 'hide', min: 1, max: 2 }, { id: 'bone', min: 1, max: 1 }, { id: 'fragment', min: 1, max: 2 }],

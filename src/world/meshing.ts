@@ -13,6 +13,7 @@ import { Assets, TerrainTex } from './assets';
 const BIOME_TEX: Record<Biome, TerrainTex> = {
   grass: 'grass',
   forest: 'forest_floor',
+  jungle: 'forest_floor',
   desert: 'sand',
   snow: 'snow',
   rock: 'rock_terrain',
@@ -148,16 +149,20 @@ export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute vec2 uvB;\nattribute float blendA;\nvarying vec2 vUvB;\nvarying float vBlendA;',
+        '#include <common>\nattribute vec2 uvB;\nattribute float blendA;\nvarying vec2 vUvB;\nvarying float vBlendA;\nvarying vec3 vGritWorld;',
       )
       .replace(
         '#include <uv_vertex>',
         '#include <uv_vertex>\n  vUvB = uvB;\n  vBlendA = blendA;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n  vGritWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nvarying vec2 vUvB;\nvarying float vBlendA;',
+        '#include <common>\nvarying vec2 vUvB;\nvarying float vBlendA;\nvarying vec3 vGritWorld;',
       )
       .replace(
         '#include <map_fragment>',
@@ -165,7 +170,14 @@ export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial 
         // (three r18x samples the map via vMapUv, not vUv.)
         'vec4 gritTexel = texture2D(map, vMapUv);\n' +
         'gritTexel.rgb = mix(gritTexel.rgb, texture2D(map, vUvB).rgb, vBlendA);\n' +
-        'diffuseColor *= gritTexel;',
+        'diffuseColor *= gritTexel;\n' +
+        'float gritMacro = sin(vGritWorld.x * 0.013) * sin(vGritWorld.z * 0.011);\n' +
+        'float gritGrain = fract(sin(dot(floor(vGritWorld.xz * 0.9), vec2(12.9898, 78.233))) * 43758.5453);\n' +
+        'diffuseColor.rgb *= 0.9 + 0.1 * gritMacro + 0.08 * (gritGrain - 0.5);',
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\n  roughnessFactor *= 0.9 + 0.2 * gritGrain;',
       );
   };
   return mat;

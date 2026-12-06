@@ -106,6 +106,7 @@ export const ITEMS: Record<string, ItemDef> = {
   ammo_12: I({ id: 'ammo_12', name: '12 Gauge Shells', icon: '🟥', max: 100, kind: 'resource', rarity: 'uncommon', desc: 'Shotgun shells.' }),
   ammo_762: I({ id: 'ammo_762', name: '7.62 Ammo', icon: '🟠', max: 100, kind: 'resource', rarity: 'rare', desc: 'AK-47 rounds.' }),
   arrow: I({ id: 'arrow', name: 'Arrow', icon: '➤', max: 100, kind: 'resource', rarity: 'common', desc: '2 wood + 1 stone. Bow ammo.' }),
+  dart: I({ id: 'dart', name: 'Dart', icon: '📍', max: 100, kind: 'resource', rarity: 'common', desc: '1 wood + 1 feather. Blowpipe ammo.' }),
 
   // ---- creature resources (fauna layer) ----
   meat: I({ id: 'meat', name: 'Raw Meat', icon: '🍖', max: 50, kind: 'consumable', rarity: 'common', desc: 'From creatures. Cook at a lit campfire (E) or eat raw: +15 hunger.' }),
@@ -182,6 +183,18 @@ export const ITEMS: Record<string, ItemDef> = {
     id: 'bow', name: 'Bow', icon: '🏹', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 15,
     desc: 'Workbench 1. Draw (hold LMB) and release. Fires arrows.',
     weapon: { kind: 'bow', drawTime: 0.7, spread: 0.008, speed: 38, range: 80, recoil: 0.25, bowAmmo: 'arrow' },
+  }),
+  // ---- jungle tools (roadmap 1.7) ----
+  boomerang: I({
+    id: 'boomerang', name: 'Boomerang', icon: '🪃', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 16,
+    desc: 'Workbench 1. Long-reach melee throw that comes back. Fells brush.',
+    weapon: { kind: 'melee', swingTime: 0.55, reach: 2.6, contactTime: 0.42 },
+    harvest: { bush: 4, hemp: 4, tree_oak: 2, tree_pine: 2, stump: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
+  }),
+  blowpipe: I({
+    id: 'blowpipe', name: 'Blowpipe', icon: '🎋', max: 1, kind: 'weapon', rarity: 'rare', damage: 8,
+    desc: 'Workbench 1. Silent ranged dart (hold LMB, release). Does not spook creatures.',
+    weapon: { kind: 'bow', drawTime: 0.3, spread: 0.006, speed: 60, range: 70, recoil: 0.1, bowAmmo: 'dart' },
   }),
   pistol: I({
     id: 'pistol', name: 'Pistol', icon: '🔫', max: 1, kind: 'weapon', rarity: 'uncommon', damage: 14, ammo: 'ammo_9',
@@ -268,6 +281,8 @@ export const ITEMS: Record<string, ItemDef> = {
   furnace: I({ id: 'furnace', name: 'Furnace', icon: '♨️', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'furnace', desc: '200 stone + 100 wood. Smelts ore.' }),
   generator: I({ id: 'generator', name: 'Generator', icon: '⚡', max: 3, kind: 'building', rarity: 'rare', placeable: 'generator', desc: 'Workbench 2. Burns wood to halve base decay nearby. Right-click with wood to refuel.' }),
   recycler: I({ id: 'recycler', name: 'Recycler', icon: '♻️', max: 3, kind: 'building', rarity: 'rare', placeable: 'recycler', desc: 'Workbench 2. Turns scrap into metal fragments while fuelled. Right-click with wood to refuel.' }),
+  battery: I({ id: 'battery', name: 'Battery', icon: '🔋', max: 3, kind: 'building', rarity: 'rare', placeable: 'battery', desc: 'Workbench 2. Stores generator power and covers brownouts when demand spikes.' }),
+  wire: I({ id: 'wire', name: 'Wire', icon: '🔌', max: 100, kind: 'tool', rarity: 'common', desc: 'Workbench 1. Right-click two power structures to link them into one grid.' }),
   foundation: I({ id: 'foundation', name: 'Wood Foundation', icon: '🟫', max: 50, kind: 'building', rarity: 'common', placeable: 'foundation', desc: '100 wood. Base building.' }),
   wall: I({ id: 'wall', name: 'Wood Wall', icon: '🧱', max: 50, kind: 'building', rarity: 'common', placeable: 'wall', desc: '100 wood. Base building.' }),
   roof: I({ id: 'roof', name: 'Wood Roof', icon: '📐', max: 50, kind: 'building', rarity: 'common', placeable: 'roof', desc: '100 wood. Base building.' }),

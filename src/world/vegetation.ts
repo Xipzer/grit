@@ -55,6 +55,8 @@ export function buildTreeInstances(
     const gm = catalog[variant];
     if (!gm) continue;
     const im = new THREE.InstancedMesh(gm.geo, gm.mat, idxs.length);
+    im.userData.kind = 'tree';
+    im.userData.model = variant;
     im.castShadow = true;
     im.receiveShadow = true;
     idxs.forEach((ti, i) => {
@@ -64,9 +66,13 @@ export function buildTreeInstances(
       scl.set(t.scale, t.scale, t.scale);
       m4.compose(pos, q, scl);
       im.setMatrixAt(i, m4);
+      // Subtle per-tree tint so a stand of one variant is not uniform.
+      const shade = 0.82 + 0.32 * (((Math.sin(t.x * 12.9898 + t.z * 78.233) * 43758.5453) % 1) + 1) % 1;
+      im.setColorAt(i, new THREE.Color(shade * 0.95, shade, shade * 0.88));
       slot[ti] = { mesh: im, idx: i };
     });
     im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
     meshes.push(im);
   }
 

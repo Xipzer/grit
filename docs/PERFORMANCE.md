@@ -1,0 +1,110 @@
+# GRIT — Performance
+
+Frame budget and measured cost of the world renderer. Every number here
+comes from `tools/perf-probe.cjs`, which drives the real game in headless
+Chrome at a fixed seed and spawn, and reads `renderer.info` plus wall-clock
+timings. No number in this file is an estimate.
+
+## How to measure
+
+```bash
+npm run build
+npm run preview -- --port 4174        # serve dist
+node tools/perf-probe.cjs 4174 out.json
+```
+
+The probe:
+
+1. streams in the full 49-chunk ring (render distance 4, 64 m chunks),
+2. compiles every shader and renders 30 warm-up frames,
+3. records `renderer.info` after one world render (draw calls, triangles,
+   GPU geometries/textures),
+4. times `update()` and `render()` separately,
+5. rebuilds the whole chunk ring from scratch after a teleport and records
+   the per-frame `update()` cost (the streaming hitch the player feels),
+6. times chunk builds directly.
+
+**Caveat:** the probe runs on Chrome's SwiftShader (software GPU). Absolute
+`render()` milliseconds are not a real frame budget and are not quoted in
+this doc. Draw calls, triangles, CPU update cost, chunk-build cost and
+streaming stalls are hardware-independent and are what we optimise against.
+
+Visual changes are checked with `tools/perf-shots.cjs` (same view with and
+without the detail LOD).
+
+## Budget table
+
+Targets for a browser build at 1280×720, render distance 4:
+
+| Metric | Budget | Current | Status |
+|---|---|---|---|
+| Draw calls / frame | ≤ 350 | 307 | ok |
+| Triangles / frame | ≤ 700,000 | 586,784 | ok |
+| `update()` CPU | ≤ 1.0 ms | ~0.05 ms | ok |
+| Streaming frame (max) | ≤ 16 ms | 15.3 ms | ok |
+| Chunk build | ≤ 12 ms | 6–10 ms | ok |
+| Visible instanced meshes | — | 524 | watch |
+
+## Before / after (v0.57 → perf branch)
+
+| Metric | Before | After | Change |
+|---|---|---|---|
+| Draw calls / frame | 410 | 307 | **−25%** |
+| Triangles / frame | 986,892 | 586,784 | **−41%** |
+| Visible instanced meshes | 854 | 524 | −39% |
+| Grass triangles | 881,528 | 230,064 | −74% |
+| Decoration triangles | 322,927 | 76,442 | −76% |
+| Streaming max frame | 19.5 ms | 15.3 ms | **−22%** |
+| Streaming p95 frame | 18.1 ms | 12.8 ms | −29% |
+| Frames over 16 ms while rebuilding the ring | 10 | 0 | **−100%** |
+| `update()` CPU | 0.043 ms | 0.065 ms | noise, unchanged |
+
+Chunk build is 5–12 ms per chunk depending on terrain and CPU load; it is
+unchanged by this work and is the floor the streaming budget is set from.
+
+## What changed
+
+### 1. Detail LOD for grass and decoration
+
+Grass and biome decoration sit on a 2 m grid across every loaded chunk.
+They are sub-pixel past a couple of chunks but dominated the triangle
+count: grass alone was 881k triangles (90% of the frame) for 4555
+instances.
+
+Each chunk now records its cheap detail meshes (`Chunk.detail`) and
+`World.updateDetailLOD()` toggles their visibility by chunk distance from
+the player (`DETAIL_DIST = 2`, 128 m). Trees, props and terrain still
+render to the full 256 m render distance.
+
+- Grass: 881,528 → 230,064 triangles.
+- Decoration: 322,927 → 76,442 triangles.
+- Verified visually with `tools/perf-shots.cjs`: the LOD-on and LOD-off
+  frames are indistinguishable at spawn (fog starts at 100 m).
+
+### 2. Time-budgeted chunk generation
+
+`updateChunks()` used to build a fixed 2 chunks per frame. One chunk is
+~8 ms, so two of them plus the rest of `update()` blew the frame budget on
+every streaming frame.
+
+Generation is now budgeted (`GEN_BUDGET_MS = 6`): always build at least
+one chunk, then stop once the budget is spent. The trade-off is deliberate:
+pop-in takes a little longer (median streaming frame 0.2 → 7.4 ms while the
+ring rebuilds), but no frame exceeds 16 ms (10 → 0).
+
+## Instrumentation
+
+`World.ensureChunk()` tags every instanced mesh with
+`userData.kind` (`tree` / `prop` / `grass` / `decor`) and `userData.model`,
+so the probe can attribute triangles and draw calls per layer. This is
+debug metadata only and has no runtime cost.
+
+## Next targets
+
+- **Trees** are now the largest triangle group (414k, ~2040 tris/tree).
+  A far LOD (imposter or low-poly variant) is the next big win.
+- **Draw-call fragmentation**: 155 tree meshes for 203 trees and 242 prop
+  meshes for 605 props. Merging instanced meshes per model across chunks
+  would cut calls further.
+- **Shadow pass**: 417 shadow casters; the directional shadow camera is
+  160 m. Trimming it would cut the second geometry pass.

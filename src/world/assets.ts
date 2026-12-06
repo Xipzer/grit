@@ -37,6 +37,10 @@ export const GLB_NAMES = [
   'grass', 'grass_2', 'grass_short',
   'treestump', 'treestump_moss',
   'plant_1', 'plant_2', 'plant_3', 'flowers',
+  // Dead wood, fallen logs and extra shrubs for biome-lived-in decoration.
+  'commontree_dead_1', 'commontree_dead_2', 'commontree_dead_3',
+  'dead_pine_tree', 'sm_pine_tree', 'willow_dead_1', 'willow_dead_2',
+  'bush_1', 'bush_2', 'woodlog', 'woodlog_moss',
   // Kenney Survival Kit originals — small units, shared colormap atlas.
   'barrel', 'box', 'box-large', 'tent', 'fence', 'campfire-pit', 'workbench',
   'tool-axe', 'tool-axe-upgraded', 'tool-pickaxe', 'tool-pickaxe-upgraded',
@@ -48,6 +52,8 @@ export const GLB_NAMES = [
   'ak47', 'suomi', 'luger',
   // Melee weapons (CC0 Melee Weapons Pack), held grip-first like the guns.
   'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
+  // Vehicles (Naval Update): Quaternius raft, barge-scale source.
+  'raft',
 ] as const;
 export type GlbName = (typeof GLB_NAMES)[number];
 
@@ -84,6 +90,11 @@ const GLB_SCALE: Partial<Record<GlbName, number>> = {
   grass: 0.5, grass_2: 0.5, grass_short: 1.0,
   bushberries_1: 0.75, bushberries_2: 0.75,
   treestump: 0.8, treestump_moss: 0.8,
+  bush_1: 0.75, bush_2: 0.75, woodlog: 1.0, woodlog_moss: 1.0,
+  dead_pine_tree: 1.0, sm_pine_tree: 0.8,
+  // The Quaternius raft ships barge-scale (~23.6 m long); 0.2 brings it to
+  // a ~4.7 m paddleable raft.
+  raft: 0.2,
 };
 
 /** Per-model part fixes: source GLBs with parts misplaced. The offset is
@@ -117,7 +128,7 @@ export const HELD_MELEE: ReadonlySet<string> = new Set([
 const GRIP: ReadonlySet<string> = new Set([...GUNS, ...HELD_MELEE]);
 const KENNEY: ReadonlySet<string> = new Set(Object.keys(GLB_PATH));
 const isTree = (n: string): boolean =>
-  /^(commontree|pinetree|birchtree|willow)_/.test(n);
+  /^(commontree|pinetree|birchtree|willow|dead_pine|sm_pine)_/.test(n);
 
 /** Wind-sway models: grass, plants, flowers and all trees. */
 const SWAY: ReadonlySet<string> = new Set(
@@ -160,14 +171,21 @@ export interface Assets {
   /** Wind-sway uniforms shared by all swaying vegetation materials. */
   swayUniforms: SwayUniforms;
   /**
-   * Animated first-person arms (Godot FPS template, MIT). Loaded separately
-   * from the catalog so the skeleton + animation clips survive (the catalog
-   * path merges geometry and would kill them). `scene` carries the 33-bone
-   * rig with `HolderR`/`HolderL` weapon sockets; `clips` are the 27 weapon
-   * clips (pistol/rifle/sniper/shotgun fire + reload, ...).
+   * First-person viewmodel set (docs/ASSETS.md), loaded as raw scenes so the
+   * skeleton, named moving parts (mag / slide / pump / bolt / head / string)
+   * and socket empties (muzzle / sight / grip_l / tip / nock ...) survive:
+   *  - `body`: the rigged first-person body (Quaternius UAL mannequin, CC0),
+   *  - `models`: one scene per viewmodel (see FP_MODELS).
    */
-  arms: { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
+  fp: { body: THREE.Object3D; models: Record<string, THREE.Object3D> };
 }
+
+/** First-person viewmodel GLBs under assets/models/fp/ (tools/build-fp-*.py). */
+export const FP_MODELS = [
+  'pistol', 'luger', 'uzi', 'rifle', 'm16', 'ak47', 'suomi', 'shotgun', 'sniper',
+  'hatchet', 'fireaxe', 'knife', 'torch', 'pickaxe', 'machete', 'katana',
+  'sledge', 'battleaxe', 'spear', 'bow', 'arrow',
+] as const;
 
 const COLS = 4;
 const ROWS = 3;
@@ -346,6 +364,41 @@ void main() {`,
       );
   };
 
+  // Procedural surface detail for the flat-shaded catalog: a stable
+  // world-space grain that breaks up the plastic look of trees, rocks and
+  // props without any extra textures.
+  const addSurfaceDetail = (mat: THREE.MeshStandardMaterial): void => {
+    const prev = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prev) prev.call(mat, shader, renderer);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGritW;')
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  vGritW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+#else
+  vGritW = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#endif`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGritW;')
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+  float gritN = fract(sin(dot(floor(vGritW.xz * 1.7) + floor(vGritW.y * 1.3), vec2(12.9898, 78.233))) * 43758.5453);
+  diffuseColor.rgb *= 0.86 + 0.28 * gritN;`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\n  roughnessFactor *= 0.85 + 0.3 * gritN;',
+        );
+    };
+  };
+  addSurfaceDetail(flatMat);
+  addSurfaceDetail(swayMat);
+
   const glbs = {} as Record<GlbName, GlbModel>;
   await Promise.all(
     GLB_NAMES.map(async (name) => {
@@ -356,11 +409,15 @@ void main() {`,
     }),
   );
 
-  // ---- animated first-person arms (Godot FPS template, MIT) ----
-  // Loaded as its own scene so the 33-bone skeleton and the 27 weapon
-  // clips survive (processGlb would merge them into one static mesh).
-  const armsGltf = await loader.loadAsync('assets/models/arms.glb');
-  const arms = { scene: armsGltf.scene, clips: armsGltf.animations };
+  // ---- first-person viewmodel set (raw scenes: skeleton, parts, sockets) ----
+  const fpBody = (await loader.loadAsync('assets/models/fp/fp_body.glb')).scene;
+  const fpModels: Record<string, THREE.Object3D> = {};
+  await Promise.all(
+    FP_MODELS.map(async (n) => {
+      fpModels[n] = (await loader.loadAsync(`assets/models/fp/${n}.glb`)).scene;
+    }),
+  );
+  const fp = { body: fpBody, models: fpModels };
 
   return {
     atlas,
@@ -370,7 +427,7 @@ void main() {`,
     glbs,
     glb: (name) => glbs[name],
     swayUniforms,
-    arms,
+    fp,
   };
 }
 

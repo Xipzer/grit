@@ -1,22 +1,30 @@
 import * as THREE from 'three';
 import { Game } from './game/Game';
+import { MenuScene } from './game/MenuScene';
 import { loadAssets, Assets } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES } from './game/creatures';
-import { monumentInCell, monumentSiteAt, monumentTier, MONUMENT_CELL } from './world/terrain';
+import { monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt } from './world/terrain';
 import { monumentLayout } from './world/monuments';
+import {
+  resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, STOREY, BUILD_RANGE,
+} from './world/building';
+import {
+  generateWorld, worldFor, landMaskAt, isLand, WORLD_EXTENT, MAIN_ISLAND_RADIUS,
+} from './world/worldgen';
+import { wetness, riverStrength, lakeMask } from './world/hydro';
 import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
 import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
+import * as vehicleSim from './game/vehicles';
+import { WATER_LEVEL } from './world/terrain';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
 
 const app = document.getElementById('app')!;
-const canvas = document.createElement('canvas');
-app.appendChild(canvas);
 
 const params = new URLSearchParams(location.search);
 
@@ -53,11 +61,15 @@ if (timeParam !== null && timeParam !== '') {
 let gender: 'm' | 'f' = params.get('gender') === 'f' ? 'f' : 'm';
 
 const overlay = document.getElementById('overlay')!;
+const hud = document.getElementById('hud')!;
 const loadBar = document.getElementById('load-bar')!;
 const loadText = document.getElementById('load-text')!;
 
 function build(assets: Assets): void {
   overlay.classList.add('hidden');
+  hud.style.display = '';
+  const canvas = document.createElement('canvas');
+  app.appendChild(canvas);
   const game = new Game(canvas, seed, startT, gender, assets, { sandbox: mode === 'sandbox' });
   (window as unknown as Record<string, unknown>).__game = game;
   // Icon tooling: render any item's 3D model to a PNG data URL (used by
@@ -72,8 +84,17 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__species = SPECIES;
   // Monuments (roadmap 1.5) for headless verification.
   (window as unknown as Record<string, unknown>).__monuments = {
-    cell: MONUMENT_CELL, inCell: monumentInCell, at: monumentSiteAt, tier: monumentTier,
+    sites: monumentSites, at: monumentSiteAt, tier: monumentTier,
     layout: monumentLayout, lootTable: monumentLootTable,
+  };
+  // World generation (finite island world) for headless verification.
+  (window as unknown as Record<string, unknown>).__worldgen = {
+    generateWorld, worldFor, landMaskAt, isLand, wetness, riverStrength, lakeMask, biomeAt, themeWeightAt,
+    extent: WORLD_EXTENT, mainRadius: MAIN_ISLAND_RADIUS,
+  };
+  // Anchor-model building (Part B) for headless verification.
+  (window as unknown as Record<string, unknown>).__building = {
+    resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, storey: STOREY, range: BUILD_RANGE,
   };
   // Base upkeep (roadmap 1.2) for headless verification.
   (window as unknown as Record<string, unknown>).__upkeep = {
@@ -83,6 +104,11 @@ function build(assets: Assets): void {
   (window as unknown as Record<string, unknown>).__farm = {
     crops: CROPS, pens: PENS, cropGrowth, penCap: PEN_CAP, maxFeed: MAX_FEED,
   };
+  // Jungle biome (roadmap 1.7) for headless verification.
+  (window as unknown as Record<string, unknown>).__terrain = { biomeAt };
+  // Vehicles (Naval Update) for headless verification: the isomorphic sim
+  // (stepVehicle, raftSites, tuning) and the sea surface height.
+  (window as unknown as Record<string, unknown>).__vehicles = { ...vehicleSim, WATER_LEVEL };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
   const grid = overlay.querySelector('.controls-grid');
@@ -139,7 +165,18 @@ if (params.get('menu') === '0') {
   modeX.addEventListener('click', () => setMode('sandbox'));
 
   assetsPromise.then((assets) => {
+    // Live 3D backdrop: the camera pans over the real world with weather
+    // and day/night advancing while the menu is open.
+    hud.style.display = 'none';
+    const menuCanvas = document.createElement('canvas');
+    app.appendChild(menuCanvas);
+    const menu = new MenuScene(menuCanvas, seed, assets, startT);
+    menu.start();
     playBtn.disabled = false;
-    playBtn.addEventListener('click', () => build(assets));
+    playBtn.addEventListener('click', () => {
+      menu.stop();
+      menuCanvas.remove();
+      build(assets);
+    }, { once: true });
   });
 }

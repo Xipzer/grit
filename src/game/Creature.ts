@@ -116,7 +116,11 @@ export class Creature {
       g.position.set(x, this.y - proto.centerOff, z);
     } else if (species.water) {
       const [lo, hi] = species.altitude ?? [0.4, 0.8];
-      this.y = WATER_LEVEL - lo - ((x * 13 + z * 7) % 100) / 100 * (hi - lo);
+      const bed = terrainHeight(x, z, seed);
+      const depth = WATER_LEVEL - lo - ((x * 13 + z * 7) % 100) / 100 * (hi - lo);
+      // Never sink through the bed in shallow water (a whale's 2-3 m depth
+      // band is deeper than some rivers); stay under the surface.
+      this.y = Math.min(WATER_LEVEL - 0.2, Math.max(depth, bed + 0.5));
       g.position.set(x, this.y - proto.centerOff, z);
     } else {
       this.y = terrainHeight(x, z, seed);
@@ -130,8 +134,9 @@ export class Creature {
     }
     this.playStateClip('idle');
     this.mixer.addEventListener('finished', () => {
-      // One-shot attack clips (bat/dragon): settle back to the idle frame.
-      if (this.state === 'attack' && this.species.attackOnce) this.playStateClip('idle');
+      // One-shot attack clips (bat/dragon) clamp on their last frame while
+      // the pull-away plays out; the held idle pose is only for real idling.
+      if (this.state === 'idle' && this.species.attackOnce) this.playStateClip('idle');
     });
   }
 
@@ -226,6 +231,15 @@ export class Creature {
     }
 
     if (name === this.current) {
+      // Same clip for the new state (common for attackOnce species whose
+      // attack/fly/idle share one animation): re-arm the loop mode instead of
+      // staying clamped on the finished one-shot.
+      const once = (this.species.attackOnce && state === 'attack') || state === 'dead';
+      a.paused = false;
+      a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+      a.clampWhenFinished = once;
+      if (once && a.time >= a.getClip().duration) a.reset();
+      a.play();
       a.setEffectiveTimeScale(this.timeScaleFor(state));
       return;
     }
@@ -404,6 +418,14 @@ export class Creature {
           ty = Math.max(ground + hi, gp.y + 4);
         } else if (this.state === 'attack') {
           sp = s.speed * 1.6;
+          if (dist < s.attackRange * 0.7) {
+            // Hover at strike range: lunging through the player parked the
+            // flyer on top of them (its hit sphere ate every shot).
+            sp = 0;
+            tx = gp.x;
+            tz = gp.z;
+            ty = Math.max(ground + lo + 1, gp.y);
+          }
         }
         const tdx = tx - gp.x, tdy = ty - gp.y, tdz = tz - gp.z;
         const td = Math.hypot(tdx, tdy, tdz) || 1;
