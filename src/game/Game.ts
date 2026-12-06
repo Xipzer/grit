@@ -161,6 +161,7 @@ export class Game {
   private cableVersion = -1;
   private stepAcc = 0;
   private wasInWater = false;
+  private inRadiation = false;
   /** Adaptive render distance: chunk radius scaled by measured frame time. */
   private renderDist = RENDER_DIST_MAX;
   private frameEma = 1 / 60;
@@ -1262,9 +1263,10 @@ export class Game {
       if (!this.sandbox) {
         const { x, y, z } = this.player.pos;
         const irradiated = inRadiationField(x, y, z, this.seed);
-        if (irradiated && !this.survival.stats.radiation) {
+        if (irradiated && !this.inRadiation) {
           this.hud.toast('Radiation: leave the space centre to recover stamina');
         }
+        this.inRadiation = irradiated;
         this.survival.update(dt, {
           irradiated,
           inWater: this.player.inWater,
@@ -1361,6 +1363,7 @@ export class Game {
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
       this.character.scopeAmount,
+      this.inRadiation,
     );
     this.hud.updateResearch(this.research);
 
