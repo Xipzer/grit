@@ -64,8 +64,12 @@ fs.mkdirSync(dir, {recursive:true});
       console.log(`PASS ${width}x${height}: approach, board, paddle, steer, exit, reboard, death`);
     }
     if (!before) {
-      await boot('&server=ws://127.0.0.1:1'); await step(1);
-      assert(await page.evaluate(() => !!window.__game.multiplayer && !window.__game.interact.vehicles));
+      // A v5 client must discover the server's generator before creating a
+      // world. A failed join must show its error, not a local raft or controls.
+      await page.goto(url('?menu=0&seed=123&server=ws://127.0.0.1:1'));
+      await page.waitForFunction(() => document.querySelector('#load-text')?.textContent.startsWith('Cannot join:'),
+        {polling:100, timeout:30000});
+      assert(await page.evaluate(() => !window.__game));
       assert.equal(await board(),false); assert.equal(await helm(),false);
       console.log('PASS unsupported network session: neither cue visible');
     }

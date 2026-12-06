@@ -1078,7 +1078,7 @@ export class Game {
     // A menu/blur must stop the paddle without freezing snapshots or leaving
     // a held input on the server. Network hulls never run the local raft step.
     if (!playing && this.multiplayer) {
-      this.multiplayer.net.setInput({ forward: 0, strafe: 0, jump: false, sprint: false, fire: false, aim: false });
+      this.multiplayer.net.setInput({ forward: 0, strafe: 0, jump: false, sprint: false, fire: false, aim: false, place: false });
       this.multiplayer.update(dt, this.vehicles.sea);
       const state = this.multiplayer.net.predictor?.state;
       if (state) this.player.pos.set(state.x, state.y, state.z);

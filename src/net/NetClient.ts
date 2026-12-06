@@ -6,7 +6,7 @@
  * WebSocket and Node's global WebSocket both satisfy the same API.
  */
 import {
-  OP, PROTOCOL_VERSION, TICK_RATE, TICK_MS, BUTTON, ENTITY_FLAG,
+  OP, PROTOCOL_VERSION, TICK_MS, BUTTON, ENTITY_FLAG,
   ByteReader, ByteWriter,
   InputCmd, ActionCmd, Snapshot, EventMsg, type WorldIdentity, sameWorld,
   encodeHello, encodeInput, encodeAction, encodePing,
@@ -102,6 +102,9 @@ export class NetClient {
       this.lastSnapshot = null;
       this.raftId = 0;
       this.predictor = null;
+      this.playerId = 0;
+      this.entities.clear();
+      this.entitySeen.clear();
       this.pendingActions.clear();
       this.options.onClose?.(event.reason);
     };
@@ -280,10 +283,10 @@ export class NetClient {
       }
       interp.push({ tick: snap.tick, x: e.x, y: e.y, z: e.z, yaw: e.yaw });
     }
-    // Drop entities not seen for 2 s (interest management moved them out).
-    const staleTicks = TICK_RATE * 2;
+    // Each snapshot is a complete visible set. Departure and interest exit
+    // take effect together; never interpolate a disconnected player's ghost.
     for (const [id, seen] of this.entitySeen) {
-      if (now - seen > staleTicks) {
+      if (seen !== now) {
         this.entitySeen.delete(id);
         this.entities.delete(id);
       }

@@ -47,7 +47,8 @@ async function solo(browser, old) {
       if (old) {
         near(state.ground,foundation.y,'original foundation support');
         assert.deepEqual(state.foundation,{id:foundation.id,type:'foundation',x:2224,y:foundation.y,z:0});
-        assert.deepEqual(state.inventory,legacy.inventory,'bag contents or selected slot changed');
+        assert.deepEqual(state.inventory,{ ...legacy.inventory, equippedArmour: null },
+          'legacy bag must restore its items and selection with no armour equipped');
         const depths = [3.6,3.6,2.983117941554184,2.967742938900658,3.6];
         assert.equal(state.hulls.length,depths.length);
         for (const [j,h] of legacy.vehicles.hulls.entries()) {

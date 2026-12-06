@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_MESSAGE = 1 << 20; // 1 MiB
+const PROBE_MS = 10000;
+const PONG_TIMEOUT_MS = 30000;
 
 export function attachWebSocket(httpServer, handlers) {
   httpServer.on('upgrade', (req, socket, head) => {
@@ -25,8 +27,8 @@ export function attachWebSocket(httpServer, handlers) {
     );
     socket.setNoDelay(true);
     const conn = new WsConnection(socket);
-    if (head && head.length) conn.feed(head);
     handlers.onConnection(conn, req);
+    if (head && head.length) conn.feed(head);
   });
 }
 
@@ -39,6 +41,16 @@ class WsConnection {
     this.closed = false;
     this.onMessage = null;
     this.onClose = null;
+
+    // A background browser answers control frames even when requestAnimationFrame
+    // is suspended. Only start the deadline once a probe has actually gone out.
+    this.awaitingPong = null;
+    this.heartbeat = setInterval(() => {
+      if (this.awaitingPong !== null) return;
+      this.awaitingPong = crypto.randomBytes(4);
+      this.sendFrame(0x9, this.awaitingPong);
+      this.pongDeadline = setTimeout(() => this.close(1001, 'heartbeat timeout'), PONG_TIMEOUT_MS).unref();
+    }, PROBE_MS).unref();
 
     socket.on('data', (chunk) => this.feed(chunk));
     socket.on('close', () => this.handleClose());
@@ -128,6 +140,10 @@ class WsConnection {
         this.sendFrame(0xa, payload);
         break;
       case 0xa: // pong
+        if (this.awaitingPong !== null && payload.equals(this.awaitingPong)) {
+          clearTimeout(this.pongDeadline);
+          this.awaitingPong = null;
+        }
         break;
       default:
         this.close(1002, 'unknown opcode');
@@ -186,6 +202,8 @@ class WsConnection {
   handleClose() {
     if (this.onClosed) return;
     this.onClosed = true;
+    clearInterval(this.heartbeat);
+    clearTimeout(this.pongDeadline);
     this.closed = true;
     this.onClose?.();
     try { this.socket.destroy(); } catch { /* already gone */ }

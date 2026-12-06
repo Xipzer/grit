@@ -61,6 +61,12 @@ export class Multiplayer {
       onClose: (reason) => {
         for (const hull of this.hulls.values()) this.group.remove(hull.group);
         this.hulls.clear();
+        for (const bag of this.bags.values()) this.group.remove(bag);
+        this.bags.clear();
+        for (const id of this.avatars.keys()) this.removeAvatar(id);
+        for (const mesh of this.placed.values()) this.group.remove(mesh);
+        this.placed.clear();
+        this.names.clear();
         this.hooks.toast(reason || 'Disconnected from server', { kind: 'damage' });
       },
     });
@@ -99,9 +105,11 @@ export class Multiplayer {
     }
     const seenPlaced = new Set<number>();
     const seenBags = new Set<number>();
+    const seenPlayers = new Set<number>();
     for (const e of snap.entities) {
       if (e.kind === ENTITY_KIND.PLAYER) {
         if (e.id === this.net.playerId) continue;
+        seenPlayers.add(e.id);
         this.ensureAvatar(e.id);
       } else if (e.kind === ENTITY_KIND.PLACED) {
         seenPlaced.add(e.id);
@@ -119,6 +127,7 @@ export class Multiplayer {
         bag.position.set(e.x, e.y + 0.18, e.z);
       }
     }
+    for (const id of this.avatars.keys()) if (!seenPlayers.has(id)) this.removeAvatar(id);
     // Interest management: structures outside the radius are hidden until
     // the server sends them again.
     for (const [id, mesh] of this.placed) {
@@ -163,6 +172,15 @@ export class Multiplayer {
     }
   }
 
+  private removeAvatar(id: number): void {
+    const avatar = this.avatars.get(id);
+    if (!avatar) return;
+    this.group.remove(avatar.group);
+    avatar.label.material.map?.dispose();
+    avatar.label.material.dispose();
+    this.avatars.delete(id);
+  }
+
   private ensurePlaced(id: number, aux: number, x: number, y: number, z: number, hp: number): void {
     const type = placedTypeAt(aux);
     const h = PLACED_RENDER_HEIGHT[type] ?? 1;
@@ -199,11 +217,7 @@ export class Multiplayer {
       case 'leave': {
         const id = Number(e.payload.id);
         this.names.delete(id);
-        const a = this.avatars.get(id);
-        if (a) {
-          this.group.remove(a.group);
-          this.avatars.delete(id);
-        }
+        this.removeAvatar(id);
         break;
       }
       case 'hit': {
