@@ -33,8 +33,9 @@ const params = new URLSearchParams(location.search);
 // ?fresh=1 wipes the saves before the game reads them.
 if (params.get('fresh') === '1') {
   try {
-    localStorage.removeItem('grit-save-v1');
-    localStorage.removeItem('grit-save-v1-sandbox');
+    const suffix = params.get('server') ? '-network' : '';
+    localStorage.removeItem('grit-save-v1' + suffix);
+    localStorage.removeItem('grit-save-v1-sandbox' + suffix);
   } catch {
     // ignore
   }
@@ -68,6 +69,16 @@ const loadBar = document.getElementById('load-bar')!;
 const loadText = document.getElementById('load-text')!;
 
 function build(assets: Assets): void {
+  // Pin a randomly generated solo world (and the menu's selected mode) in
+  // this play URL. Reload then selects the same save slot and island chain.
+  if (!params.get('server')) {
+    const url = new URL(location.href);
+    url.searchParams.set('seed', String(seed));
+    if (mode === 'sandbox') url.searchParams.set('sandbox', '1');
+    else url.searchParams.delete('sandbox');
+    url.searchParams.delete('fresh'); // a reset is a one-off launch action
+    history.replaceState(null, '', url);
+  }
   overlay.classList.add('hidden');
   hud.style.display = '';
   const canvas = document.createElement('canvas');

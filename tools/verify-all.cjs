@@ -53,6 +53,7 @@ const BATTERIES = [
   'vehicle-test',
   'raft-dismount-test',
   'raft-save-journey-test',
+  'raft-save-test',
 ];
 
 const args = process.argv.slice(2);
