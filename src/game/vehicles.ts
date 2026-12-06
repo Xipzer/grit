@@ -17,11 +17,16 @@ import { hash2 } from '../world/noise.ts';
 import { findSpawn } from '../world/gen.ts';
 import { worldFor } from '../world/worldgen.ts';
 
-export type VehicleKind = 'raft';
+export type VehicleKind = 'raft' | 'skiff';
+/** Seconds at full throttle. Idle and unoccupied boats consume nothing. */
+export const SKIFF_TANK = 120;
+export const SKIFF_SERVICE_SPEED = 0.4;
 
 /** Serializable vehicle state (the multiplayer lane ships this). */
 export interface VehicleState {
   kind: VehicleKind;
+  /** Only present on powered hulls. Raft snapshots stay byte-compatible. */
+  fuel?: number;
   x: number;
   /** Waterline height: tracks the sea surface. */
   y: number;
@@ -104,6 +109,7 @@ export function createVehicleState(
 ): VehicleState {
   return {
     kind, x, y: WATER_LEVEL, z, vx: 0, vy: 0, vz: 0,
+    ...(kind === 'skiff' ? { fuel: 0 } : {}),
     heading, yawRate: 0, occupants: [], grounded: false,
   };
 }
@@ -138,7 +144,15 @@ export function stepVehicle(
 
   // Paddle thrust along the heading; reverse strokes are weaker.
   const thrust = throttle >= 0 ? throttle : throttle * RAFT_REVERSE;
-  fwd += thrust * RAFT_ACCEL * dt;
+  if (s.kind === 'skiff') {
+    const fuel = s.fuel ?? 0;
+    const burn = Math.min(fuel, Math.abs(throttle) * dt);
+    s.fuel = fuel - burn;
+    // A partial last drop powers just its fraction of the tick.
+    fwd += Math.sign(thrust) * burn * 5.8 * (throttle < 0 ? RAFT_REVERSE : 1);
+  } else {
+    fwd += thrust * RAFT_ACCEL * dt;
+  }
 
   // Water drag (exponential, frame-rate independent). Shoal water grinds.
   const drag = RAFT_DRAG * (1 + shoal * 6);
@@ -150,7 +164,8 @@ export function stepVehicle(
   // actual rate eases toward it, so turns build and settle with weight.
   // Positive steer (D) turns right = decreasing yaw (player convention).
   const speed = Math.hypot(fwd, lat);
-  const authority = RAFT_PIVOT + (1 - RAFT_PIVOT) * Math.min(1, speed / RAFT_TURN_SPEED);
+  const pivot = s.kind === 'skiff' ? 0 : RAFT_PIVOT;
+  const authority = pivot + (1 - pivot) * Math.min(1, speed / RAFT_TURN_SPEED);
   // Paddling backward steers the stern, like a car in reverse.
   const dir = fwd < -0.2 ? -1 : 1;
   const targetRate = -steer * RAFT_TURN * authority * dir;
