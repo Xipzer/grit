@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
-import { makeWaterSurface, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
+import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
@@ -49,6 +49,7 @@ const SAVE_KEY = 'grit-save-v1';
 // Preetham scattering model from the three.js Sky addon.
 const NIGHT_ZEN = new THREE.Color(0.010, 0.020, 0.055);
 const DAY_HOR = new THREE.Color(0.66, 0.79, 0.89);
+const SUBMERGED_HOR = new THREE.Color(0x206477);
 const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
 // Weather greys the horizon/fog (cloud cover) and a lightning strike
 // briefly brightens it.
@@ -103,6 +104,7 @@ export class Game {
   private stars: THREE.Points;
   private water: THREE.Mesh;
   private waterUniforms: WaterUniforms;
+  private eyeWave = { h: 0, dx: 0, dz: 0 };
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
   private rainField: THREE.LineSegments;
@@ -1022,7 +1024,6 @@ export class Game {
     this.lastYaw = this.input.yaw;
     this.lastPitch = this.input.pitch;
     this.weather.update(this.time);
-    this.updateDayNight();
     this.particles.update(dt);
 
     // Weather: vegetation sway, rain field, thunder on flash onset.
@@ -1254,6 +1255,7 @@ export class Game {
     // Water plane follows the player so its edges are never visible.
     this.water.position.x = Math.round(this.player.pos.x);
     this.water.position.z = Math.round(this.player.pos.z);
+    this.updateDayNight();
 
     this.updateChunks();
     this.hud.updateAmmo(this.weapon);
@@ -1353,16 +1355,24 @@ export class Game {
     if (wp.darken > 0) hor.lerp(GREY_HOR, wp.darken * 0.7);
     if (inJungle) hor.lerp(JUNGLE_HOR, 0.2);
     if (this.weather.lightning > 0.01) hor.lerp(FLASH_HOR, this.weather.lightning * 0.5);
+    // A level ray can miss both finite meshes. Underwater it must end in
+    // the same water colour as distant terrain, rather than hit the sky dome.
+    const eye = this.camera.position, sea = this.water.position;
+    const submerged = eye.y < sea.y + seaSwell(eye.x-sea.x, eye.z-sea.z, this.time, this.eyeWave).h;
+    this.sky.visible = this.stars.visible = !submerged;
+    if (submerged) hor.copy(SUBMERGED_HOR).multiplyScalar(0.18 + 0.82 * day);
     (this.scene.background as THREE.Color).copy(hor);
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(hor);
     const viewFar = this.renderDist * CHUNK - 8;
     fog.near = inJungle ? 40 : Math.min(100, viewFar * 0.45);
     fog.far = inJungle ? Math.min(170, viewFar) : viewFar;
+    if (submerged) { fog.near = 1; fog.far = 38; }
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
 
     // Ocean surface follows the same light: fresnel sky tint, sun glint.
     const wu = this.waterUniforms;
+    wu.uSubmerged.value = submerged;
     wu.uTime.value = this.time;
     wu.uSunDir.value.copy(dir);
     wu.uDay.value = day;
