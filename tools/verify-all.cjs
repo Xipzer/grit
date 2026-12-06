@@ -48,6 +48,7 @@ const BATTERIES = [
   'damage-test',
   'melee-contact-test',
   'tool-sway-test',
+  'shore-tool-test',
   'creature-test',
   'verify-monuments',
   'verify-research',

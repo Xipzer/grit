@@ -1216,6 +1216,7 @@ export class Game {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
         raftThrottle: ridingRaft ? raftThrottle : undefined,
+        swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's

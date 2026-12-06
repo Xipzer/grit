@@ -193,6 +193,8 @@ export class Character {
   swayVX = 0;
   swayVY = 0;
   private bobPhase = 0;
+  private swimCarry = 0;
+  private swimDrive = 0;
   private time = 0;
   private equipT = 1;
   private sprintT = 0;
@@ -569,7 +571,7 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; raftThrottle?: number; usingItem?: boolean },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; raftThrottle?: number; usingItem?: boolean },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
@@ -597,7 +599,15 @@ export class Character {
     const sprintRate = 1 / Math.max(0.08, this.gun?.sprintOut ?? 0.18);
     this.sprintT += ((sprintWant ? 1 : 0) - this.sprintT) * Math.min(1, dt * sprintRate * 2.2);
     this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
-    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT);
+    // Water carry is a grip offset, never a camera offset. Crossfade the
+    // footstep bob into a slower scull; relax the stroke when treading still.
+    const swimWant = vm?.swimming && this.tool && !harvesting && !w?.swinging ? 1 : 0;
+    const blend = 1 - Math.exp(-12 * dt);
+    this.swimCarry += (swimWant - this.swimCarry) * blend;
+    this.swimDrive += (Math.min(1, spd / 2.4) - this.swimDrive) * blend;
+    const swim = this.tool ? this.swimCarry : 0;
+    const sweep = swim * this.swimDrive * Math.sin(this.time * 3.4);
+    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT) * (1 - swim);
     const bobX = 0.011 * bw * Math.sin(this.bobPhase);
     const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
     const bobRx = 0.006 * bw * Math.cos(this.bobPhase * 2);
@@ -664,6 +674,10 @@ export class Character {
       this.swayX * 0.28,
       this.swayX * 0.32 + bobRz,
     );
+    swayPos.x += 0.018 * sweep;
+    swayPos.y -= 0.060 * swim;
+    swayPos.z += 0.032 * swim;
+    swayRot.z += 0.19 * swim + 0.045 * sweep;
 
     if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
     else if (this.kind === 'bow') this.updateBow(w, swayPos, swayRot);
