@@ -1,5 +1,36 @@
 # GRIT — Performance
 
+## Survival entry on the asset-rich release
+
+Median of three fresh Chrome 133 profiles per renderer. Each profile made
+two visits with the HTTP cache enabled: a cold visit and a new tab on the
+same origin. Both reset the save and used seed 123 at noon. `entry-probe.cjs`
+opens the normal menu at 1280×720, clicks Play as soon as it is enabled,
+checks for a streamed spawn mesh and finite ground height, and synchronises
+the first gameplay render with a pixel readback. Times start at navigation;
+they do not include a human choice delay or require the full far ring.
+
+| Build | Cold / return asset MB | RTX 4070 SUPER cold / return | SwiftShader cold / return |
+|---|---:|---:|---:|
+| `2548273` baseline | 151.210 / 0.0846 | 16.727 / 5.363 s | 18.972 / 8.016 s |
+| `8ec128c` display GLBs on demand | 91.805 / 0.0810 | 11.859 / 5.092 s | 14.530 / 7.142 s |
+| Plus obsolete terrain atlas removed | 84.174 / 0.0780 | 11.082 / 4.368 s | 13.712 / 7.068 s |
+
+Asset MB are decimal: sum of Resource Timing `transferSize` for completed
+same-origin `/assets/` requests at entry, including the application bundle
+and Chromium's header allowance (so return bytes are not decoded texture
+sizes). Vite production preview, CDP 100 Mbit/s throughput, 20 ms latency.
+Hardware: headed X11 Chrome via ANGLE/OpenGL and WSL D3D12 on the NVIDIA
+card. Software: headless Chrome via ANGLE/Vulkan SwiftShader. Reproduce with
+`GRIT_URL=<preview-base> node tools/entry-probe.cjs swift 3`; use `hardware`
+on a host with a display and physical WebGL renderer.
+
+Only sandbox plinths and the developer icon baker request the large display
+GLBs. Sandbox waits before showing its ring; equipped gear uses separate FP
+models. The colour atlas no longer had any sampler after the switch to terrain
+splat arrays. Ground textures, streamed props, vehicle hulls and the
+collision world are ready along the same paths as before.
+
 Frame budget and measured cost of the world renderer. Every number here
 comes from `tools/perf-probe.cjs`, which drives the real game in headless
 Chrome at a fixed seed and spawn, and reads `renderer.info` plus wall-clock
