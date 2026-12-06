@@ -1,0 +1,5 @@
+# Coastal migration witnesses (seed 123)
+
+`fa00bd2-coast.json` is the original single-player save from the pre-change browser reproduction, byte for byte (SHA-256 `3d28df47038418c25d2c8c6aa66545885455c86eb0f1531940844b9128b9178d`). It includes the placed foundation at cell `(2224,0)`, the starter bag with slot 1 selected, the four world rafts and `raft:4` at `(2136.5,0.5)`. The measured legacy support height at the cell centre was 12.542672253 m; the fifth raft had 3.6 m of water. Do not regenerate expectations using the generator under test.
+
+`pre-island-server.json` is a separate `Simulation.save()` from released multiplayer revision `996355b`, after `world.addPlaced('foundation',2224,0,1)` in a seed-123 world. It intentionally omits the generation field. The server gate copies it to a private directory, starts the production server on loopback with a conflicting configured seed, then joins via a real browser client. `GRIT_SERVER_ROOT` can point at the same candidate source tree as the tested preview; by default it uses this checkout.
