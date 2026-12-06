@@ -485,17 +485,7 @@ export class Game {
 
     // First-person held prototypes (realistic GLBs from the catalog):
     // firearms + melee weapons share the grip-origin convention.
-    const held: Record<string, THREE.Object3D> = {};
-    for (const n of [
-      'pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger',
-      'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
-    ] as const) {
-      const gm = assets.glb(n);
-      const m = new THREE.Mesh(gm.geo, gm.mat);
-      m.castShadow = true;
-      held[n] = m;
-    }
-    setHeldProtos(held);
+    setHeldProtos(assets.displayProtos);
 
     this.character = new Character(gender, assets.fp);
     this.camera.add(this.character.group);

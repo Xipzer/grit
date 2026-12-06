@@ -59,7 +59,17 @@ export const GLB_NAMES = [
   // Vehicles (Naval Update): Quaternius raft, barge-scale source.
   'raft',
 ] as const;
-export type GlbName = (typeof GLB_NAMES)[number];
+type CatalogName = (typeof GLB_NAMES)[number];
+
+// These full-resolution models are displayed on sandbox plinths or baked
+// into icons. Equipped items use separate socketed FP models, even on load
+// from a save. No terrain, interaction or collision code uses this group.
+export const DISPLAY_MODELS = ['pistol','rifle','sniper','shotgun','ak47','suomi','luger',
+  'knife','fireaxe','katana','sledge','battleaxe'] as const satisfies readonly CatalogName[];
+type DisplayModel = typeof DISPLAY_MODELS[number];
+export type GlbName = Exclude<CatalogName, DisplayModel>;
+const isDisplay = (id: string): id is DisplayModel => DISPLAY_MODELS.some(name => name === id);
+const WORLD_MODELS = GLB_NAMES.filter(name => !isDisplay(name));
 
 /** File path relative to assets/models/. Kenney originals live in a
  *  subfolder so their `Textures/colormap.png` reference resolves. */
@@ -110,7 +120,7 @@ const GLB_PATH: Partial<Record<GlbName, string>> = {
 /** Poly Haven props: triangle budget after decimation, and an optional
  *  target horizontal size in metres (photoscans come at real scale, but
  *  rocks are resized to the game's node sizes). */
-const PH_BUDGET: Partial<Record<GlbName, { tris: number; fit?: number; fitH?: number }>> = {
+const PH_BUDGET: Partial<Record<CatalogName, { tris: number; fit?: number; fitH?: number }>> = {
   // Rocks and wood: decimated photoscans, resized to the game's node sizes.
   ph_rock_07: { tris: 1800, fit: 1.6 },
   ph_rock_09: { tris: 1800, fit: 1.4 },
@@ -145,7 +155,7 @@ const PH_BUDGET: Partial<Record<GlbName, { tris: number; fit?: number; fitH?: nu
 };
 
 /** World scale baked into each model's geometry (source units vary). */
-const GLB_SCALE: Partial<Record<GlbName, number>> = {
+const GLB_SCALE: Partial<Record<CatalogName, number>> = {
   barrel: 2.6, box: 2.0, 'box-large': 2.0, tent: 3.9, fence: 3.5,
   'campfire-pit': 2.5, workbench: 3.1,
   'tool-axe': 2.2, 'tool-axe-upgraded': 2.2,
@@ -167,7 +177,7 @@ const GLB_SCALE: Partial<Record<GlbName, number>> = {
 /** Per-model part fixes: source GLBs with parts misplaced. The offset is
  *  applied in world space after the node matrix is baked (all part nodes
  *  in these packs are identity, so local == world). */
-const GLB_PART_FIX: Partial<Record<GlbName, Record<string, [number, number, number]>>> = {
+const GLB_PART_FIX: Partial<Record<CatalogName, Record<string, [number, number, number]>>> = {
   // The Makarov GLB parks the magazine 8.5 cm behind the grip instead of
   // slotted into the magazine well.
   pistol: { Magazine: [0, 0, -0.085] },
@@ -175,12 +185,12 @@ const GLB_PART_FIX: Partial<Record<GlbName, Record<string, [number, number, numb
 
 /** Whole-model yaw (radians) applied before normalization. The Luger ships
  *  barrel-toward +z, so it is turned to face -z like every other holdable. */
-const GLB_ROT: Partial<Record<GlbName, number>> = { luger: Math.PI };
+const GLB_ROT: Partial<Record<CatalogName, number>> = { luger: Math.PI };
 
 /** Extra z shift after grip normalization: moves the origin from the rear
  *  extreme (stock butt) forward to the actual pistol grip. Unused today;
  *  kept for models whose stock swallows the view. */
-const GLB_GRIP: Partial<Record<GlbName, number>> = {};
+const GLB_GRIP: Partial<Record<CatalogName, number>> = {};
 
 const GUNS: ReadonlySet<string> = new Set([
   'pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger',
@@ -237,6 +247,8 @@ export interface Assets {
   /** The loaded GLB catalog. */
   glbs: Record<GlbName, GlbModel>;
   glb(name: GlbName): GlbModel;
+  displayProtos: Record<string, THREE.Object3D>;
+  loadDisplay(id: string): Promise<void>;
   /** Wind-sway uniforms shared by all swaying vegetation materials. */
   swayUniforms: SwayUniforms;
   /**
@@ -325,7 +337,7 @@ function averageColor(img: HTMLImageElement): number {
 }
 
 export async function loadAssets(onProgress: (done: number, total: number) => void): Promise<Assets> {
-  const total = TERRAIN_TEX.length + TERRAIN_LAYERS.length * 2 + GLB_NAMES.length;
+  const total = TERRAIN_TEX.length + TERRAIN_LAYERS.length * 2 + WORLD_MODELS.length + 1 + FP_MODELS.length;
   let done = 0;
   const tick = () => onProgress(++done, total);
 
@@ -528,10 +540,10 @@ void main() {`,
   addSurfaceDetail(flatMat);
   addSurfaceDetail(swayMat);
 
-  const glbs = {} as Record<GlbName, GlbModel>;
+  const glbs = {} as Assets['glbs'];
   await MeshoptSimplifier.ready;
   await Promise.all(
-    GLB_NAMES.map(async (name) => {
+    WORLD_MODELS.map(async (name) => {
       const path = GLB_PATH[name] ?? `${name}.glb`;
       const scene = (await loader.loadAsync(`assets/models/${path}`)).scene;
       glbs[name] = processGlb(name, scene, flatMat, kenneyMat, swayMat);
@@ -541,13 +553,31 @@ void main() {`,
 
   // ---- first-person viewmodel set (raw scenes: skeleton, parts, sockets) ----
   const fpBody = (await loader.loadAsync('assets/models/fp/fp_body.glb')).scene;
+  tick();
   const fpModels: Record<string, THREE.Object3D> = {};
   await Promise.all(
     FP_MODELS.map(async (n) => {
       fpModels[n] = (await loader.loadAsync(`assets/models/fp/${n}.glb`)).scene;
+      tick();
     }),
   );
   const fp = { body: fpBody, models: fpModels };
+  const displayProtos: Record<string, THREE.Object3D> = {};
+  const pending = new Map<DisplayModel, Promise<void>>();
+  async function loadDisplay(id: string): Promise<void> {
+    if (!isDisplay(id) || displayProtos[id]) return;
+    let job = pending.get(id);
+    if (!job) {
+      job = loader.loadAsync(`assets/models/${id}.glb`).then(({scene}) => {
+        const gm = processGlb(id, scene, flatMat, kenneyMat, swayMat);
+        const mesh = new THREE.Mesh(gm.geo, gm.mat);
+        mesh.castShadow = true;
+        displayProtos[id] = mesh;
+      }).finally(() => pending.delete(id));
+      pending.set(id, job);
+    }
+    await job;
+  }
 
   return {
     atlas,
@@ -557,6 +587,7 @@ void main() {`,
     tint: (t) => tints[t] ?? 0xffffff,
     glbs,
     glb: (name) => glbs[name],
+    loadDisplay, displayProtos,
     swayUniforms,
     fp,
   };
@@ -569,7 +600,7 @@ void main() {`,
  * their UVs and a texture material.
  */
 function processGlb(
-  name: GlbName,
+  name: CatalogName,
   scene: THREE.Group,
   flatMat: THREE.Material,
   kenneyMat: THREE.Material,
@@ -671,7 +702,7 @@ export const PH_STATS: Record<string, { src: number; out: number }> = {};
  * with meshoptimizer, and resizes/centres it like the rest of the catalog.
  */
 function processPh(
-  name: GlbName,
+  name: CatalogName,
   scene: THREE.Group,
   budget: { tris: number; fit?: number; fitH?: number },
 ): GlbModel {
