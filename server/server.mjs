@@ -24,7 +24,7 @@ import { attachWebSocket } from './ws.mjs';
 // imports would be resolved before this file's body runs, so src/ is
 // loaded with dynamic import() below.
 createRequire(import.meta.url)('./resolve-ts.cjs');
-const { GameServer } = await import('../src/net/server/GameServer.ts');
+const { CURRENT_GENERATION, selectGeneration } = await import('../src/world/generation.ts');
 
 const PORT = Number(process.env.GRIT_PORT ?? process.env.PORT ?? 8080);
 const SEED = Number(process.env.GRIT_SEED ?? 12345) | 0;
@@ -37,32 +37,24 @@ const STATS_MS = Number(process.env.GRIT_STATS_MS ?? 5000);
 const SAVE_PATH = process.env.GRIT_SAVE ?? 'data/grit-world.json';
 const SAVE_MS = Number(process.env.GRIT_SAVE_MS ?? 60000);
 
-// World definition: the world lane's generateWorld() is pure and DOM-free,
-// so the server derives the same finite island world as every client. The
-// import is optional so this server still runs on a branch without it.
-let worldDefFor = null;
-if (fs.existsSync(new URL('../src/world/worldgen.ts', import.meta.url))) {
-  // Present but broken must fail loudly: an endless fallback world would
-  // silently disagree with every client's island.
-  const wg = await import('../src/world/worldgen.ts');
-  worldDefFor = (seed) => wg.generateWorld(seed);
-} else {
-  console.log('[grit] worldgen not present: endless test world');
-}
 // The save holds the live wipe's seed (an admin wipe changes it), so it
 // wins over GRIT_SEED. Delete the save file to start a fresh wipe.
 let savedState = null;
 if (SAVE_PATH && fs.existsSync(SAVE_PATH)) {
-  try {
-    savedState = JSON.parse(fs.readFileSync(SAVE_PATH, 'utf8'));
-  } catch (err) {
-    console.error(`[grit] could not read ${SAVE_PATH}: ${err && err.message ? err.message : err}`);
+  savedState = JSON.parse(fs.readFileSync(SAVE_PATH, 'utf8'));
+  if (savedState?.version !== 1 || savedState.world?.version !== 1 ||
+      !Number.isInteger(savedState.world.seed) || savedState.world.seed !== (savedState.world.seed | 0)) {
+    throw new Error('Invalid dedicated world save. Refusing to replace it.');
   }
 }
-const savedSeed = savedState && savedState.world && Number.isInteger(savedState.world.seed)
-  ? savedState.world.seed : null;
-const WORLD_SEED = savedSeed ?? SEED;
-const worldDef = worldDefFor ? worldDefFor(WORLD_SEED) : null;
+const WORLD_SEED = savedState?.world.seed ?? SEED;
+// Only an absent field in a valid existing save means legacy. Never replace
+// an unknown future generator's structures with a new world on shutdown.
+selectGeneration(!savedState ? CURRENT_GENERATION :
+  savedState.world.generationVersion === undefined ? 1 : savedState.world.generationVersion);
+const { generateWorld: worldDefFor } = await import('../src/world/worldgen.ts');
+const { GameServer } = await import('../src/net/server/GameServer.ts');
+const worldDef = worldDefFor(WORLD_SEED);
 
 const game = new GameServer({
   seed: WORLD_SEED,
@@ -78,7 +70,7 @@ function loadSave() {
   if (game.sim.load(savedState)) {
     console.log(`[grit] restored ${game.sim.world.placedCount()} structures from ${SAVE_PATH}`);
   } else {
-    console.log(`[grit] save ${SAVE_PATH} not usable: starting fresh`);
+    throw new Error('Dedicated save and active world identity disagree');
   }
 }
 
@@ -144,8 +136,8 @@ if (STATS_MS > 0) {
   }, STATS_MS);
 }
 
-httpServer.listen(PORT, () => {
-  console.log(`[grit] multiplayer server on :${PORT} seed ${WORLD_SEED} maxPlayers ${MAX_PLAYERS}`);
+httpServer.listen(PORT, process.env.GRIT_HOST, () => {
+  console.log(`[grit] multiplayer server on :${httpServer.address().port} seed ${WORLD_SEED} maxPlayers ${MAX_PLAYERS}`);
 });
 
 function shutdown() {

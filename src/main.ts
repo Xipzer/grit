@@ -23,6 +23,7 @@ import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upk
 import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
 import * as vehicleSim from './game/vehicles';
 import { WATER_LEVEL } from './world/terrain';
+import { discoverServerWorld } from './net/worldIdentity';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -38,6 +39,10 @@ if (params.get('fresh') === '1') {
     const suffix = params.get('server') ? '-network' : '';
     localStorage.removeItem('grit-save-v1' + suffix);
     localStorage.removeItem('grit-save-v1-sandbox' + suffix);
+    if (suffix) {
+      localStorage.removeItem('grit-save-v1-network-g2');
+      localStorage.removeItem('grit-save-v1-sandbox-network-g2');
+    }
   } catch {
     // ignore
   }
@@ -80,8 +85,23 @@ function selectSoloWorld(): void {
   selectGeneration(generationForSave(raw, seed));
 }
 
-function build(assets: Assets): void {
-  selectSoloWorld();
+async function launch(assets: Assets): Promise<void> {
+  const server = params.get('server');
+  if (!server) {
+    selectSoloWorld();
+    return build(assets, seed);
+  }
+  try {
+    const world = await discoverServerWorld(server);
+    selectGeneration(world.generationVersion);
+    build(assets, world.seed);
+  } catch (error) {
+    overlay.classList.remove('hidden');
+    loadText.textContent = `Cannot join: ${error instanceof Error ? error.message : 'server discovery failed'}. Reload to retry.`;
+  }
+}
+
+function build(assets: Assets, seed: number): void {
   // Pin a randomly generated solo world (and the menu's selected mode) in
   // this play URL. Reload then selects the same save slot and island chain.
   if (!params.get('server')) {
@@ -165,7 +185,7 @@ assetsPromise.catch((e: Error) => {
 if (params.get('menu') === '0') {
   // Headless / direct start: no character select, no overlay.
   overlay.classList.add('hidden');
-  assetsPromise.then(build);
+  assetsPromise.then(launch);
 } else {
   const btnM = document.getElementById('gender-m')!;
   const btnF = document.getElementById('gender-f')!;
@@ -199,13 +219,14 @@ if (params.get('menu') === '0') {
     const menuCanvas = document.createElement('canvas');
     app.appendChild(menuCanvas);
     selectSoloWorld();
-    const menu = new MenuScene(menuCanvas, seed, assets, startT);
-    menu.start();
+    // A network menu has no local world identity until the player joins.
+    const menu = params.get('server') ? null : new MenuScene(menuCanvas, seed, assets, startT);
+    menu?.start();
     playBtn.disabled = false;
     playBtn.addEventListener('click', () => {
-      menu.stop();
+      menu?.stop();
       menuCanvas.remove();
-      build(assets);
+      void launch(assets);
     }, { once: true });
   });
 }

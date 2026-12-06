@@ -8,7 +8,9 @@
  * Layout convention: every message starts with a u8 opcode.
  */
 
-export const PROTOCOL_VERSION = 4;
+import type { GenerationVersion } from '../world/generation.ts';
+
+export const PROTOCOL_VERSION = 5;
 export const TICK_RATE = 20;
 export const TICK_MS = 1000 / TICK_RATE;
 /** Interest radius in chunks (matches the client's RENDER_DIST). */
@@ -23,11 +25,13 @@ export const OP = {
   INPUT: 0x02,
   ACTION: 0x03,
   PING: 0x04,
+  DESCRIBE: 0x05,
   // server -> client
   WELCOME: 0x81,
   SNAPSHOT: 0x82,
   EVENT: 0x83,
   PONG: 0x84,
+  WORLD: 0x85,
 } as const;
 
 export const BUTTON = {
@@ -255,12 +259,40 @@ export function decodeAction(r: ByteReader): ActionCmd {
   return { actionId, type, payload };
 }
 
-export function encodeHello(name: string, authToken = ''): Uint8Array {
-  return new ByteWriter(64).u8(OP.HELLO).u16(PROTOCOL_VERSION).str(name).str(authToken).finish();
+export interface WorldIdentity {
+  seed: number;
+  generationVersion: GenerationVersion;
 }
 
-export function decodeHello(r: ByteReader): { version: number; name: string; authToken: string } {
-  return { version: r.u16(), name: r.str(), authToken: r.str() };
+export function readGeneration(value: unknown): GenerationVersion {
+  if (value === 1 || value === 2) return value;
+  throw new Error('Unsupported world generation version');
+}
+
+export function sameWorld(a: WorldIdentity, b: WorldIdentity): boolean {
+  return a.seed === b.seed && a.generationVersion === b.generationVersion;
+}
+
+export function encodeDescribe(): Uint8Array<ArrayBuffer> {
+  return Uint8Array.of(OP.DESCRIBE, PROTOCOL_VERSION, 0);
+}
+
+export function encodeWorld(w: WorldIdentity): Uint8Array {
+  return new ByteWriter(8).u8(OP.WORLD).u16(PROTOCOL_VERSION).i32(w.seed).u8(w.generationVersion).finish();
+}
+
+export function decodeWorld(r: ByteReader): WorldIdentity {
+  if (r.u16() !== PROTOCOL_VERSION) throw new Error('GRIT protocol mismatch');
+  return { seed: r.i32(), generationVersion: readGeneration(r.u8()) };
+}
+
+export function encodeHello(name: string, world: WorldIdentity, authToken = ''): Uint8Array {
+  return new ByteWriter(64).u8(OP.HELLO).u16(PROTOCOL_VERSION).str(name).str(authToken)
+    .i32(world.seed).u8(world.generationVersion).finish();
+}
+
+export function decodeHello(r: ByteReader) {
+  return { version: r.u16(), name: r.str(), authToken: r.str(), seed: r.i32(), generationVersion: readGeneration(r.u8()) };
 }
 
 export function encodePing(t: number): Uint8Array {
@@ -276,9 +308,8 @@ export function decodePong(r: ByteReader): { t: number; serverTime: number } {
   return { t: r.u32(), serverTime: r.u32() };
 }
 
-export interface Welcome {
+export interface Welcome extends WorldIdentity {
   playerId: number;
-  seed: number;
   tickRate: number;
   serverTick: number;
   spawn: { x: number; y: number; z: number };
@@ -291,6 +322,7 @@ export function encodeWelcome(w: Welcome): Uint8Array {
     .u16(PROTOCOL_VERSION)
     .u16(w.playerId)
     .i32(w.seed)
+    .u8(w.generationVersion)
     .u8(w.tickRate)
     .u32(w.serverTick)
     .i32(qpos(w.spawn.x)).i32(qpos(w.spawn.y)).i32(qpos(w.spawn.z))
@@ -303,11 +335,12 @@ export function decodeWelcome(r: ByteReader): Welcome {
   if (version !== PROTOCOL_VERSION) throw new Error(`GRIT protocol: server speaks v${version}, client v${PROTOCOL_VERSION}`);
   const playerId = r.u16();
   const seed = r.i32();
+  const generationVersion = readGeneration(r.u8());
   const tickRate = r.u8();
   const serverTick = r.u32();
   const spawn = { x: dpos(r.i32()), y: dpos(r.i32()), z: dpos(r.i32()) };
   const maxPlayers = r.u16();
-  return { playerId, seed, tickRate, serverTick, spawn, maxPlayers };
+  return { playerId, seed, generationVersion, tickRate, serverTick, spawn, maxPlayers };
 }
 
 export interface EntityState {

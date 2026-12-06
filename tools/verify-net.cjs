@@ -69,7 +69,7 @@ function near(a, b, eps = 1e-6) {
     check('event roundtrip', ev.eventId === 9 && ev.type === 'hit' && ev.payload.dmg === 14);
 
     const w = P.decodeWelcome(rd(P.encodeWelcome({
-      playerId: 3, seed: 12345, tickRate: 20, serverTick: 99,
+      playerId: 3, seed: 12345, generationVersion: 2, tickRate: 20, serverTick: 99,
       spawn: { x: 8.5, y: 30.25, z: 8.5 }, maxPlayers: 128,
     })));
     check('welcome roundtrip', w.playerId === 3 && w.seed === 12345 && near(w.spawn.y, 30.25, 0.02) && w.maxPlayers === 128);
@@ -348,7 +348,7 @@ function near(a, b, eps = 1e-6) {
     const gs = new GameServer({ seed: 12345 });
     const sent = [];
     const c = gs.addClient({ send: (b) => sent.push(new Uint8Array(b)), close: () => {} });
-    gs.handleMessage(c.id, P.encodeHello('acker'));
+    gs.handleMessage(c.id, P.encodeHello('acker', gs.sim.world));
     gs.tick();
     sent.length = 0;
     // An action arriving BETWEEN ticks must still be acknowledged.

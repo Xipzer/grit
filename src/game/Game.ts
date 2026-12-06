@@ -741,7 +741,7 @@ export class Game {
     const serverUrl = params.get('server');
     // A network session has no local fleet. Its autosave must never replace
     // a solo world's fleet with an empty one.
-    if (serverUrl) this.saveKey += '-network';
+    if (serverUrl) this.saveKey += generationVersion === 1 ? '-network' : `-network-g${generationVersion}`;
     const fleet = this.load();
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
@@ -833,17 +833,13 @@ export class Game {
       this.multiplayer = new Multiplayer({
         assets: this.assets,
         url: serverUrl,
+        identity: { seed: this.seed, generationVersion },
         name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
         world: this.world,
         scene: this.scene,
         hooks: {
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
-          onSeedMismatch: (serverSeed) => {
-            if (serverSeed !== this.seed) {
-              this.hud.toast(`Seed mismatch: server ${serverSeed}, local ${this.seed}`, { kind: 'damage' });
-            }
-          },
         },
       });
     }
@@ -1599,6 +1595,7 @@ export class Game {
     try {
       const data = JSON.parse(raw) as SaveData;
       if (data.seed !== this.seed) return; // different world
+      if ((data.generationVersion ?? 1) !== generationVersion) return;
       this.world.objHp = data.objHp ?? {};
       this.world.loadPlaced(data.placed ?? []);
       this.world.loadExtra(data.extra ?? []);

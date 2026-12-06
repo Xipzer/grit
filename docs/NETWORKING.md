@@ -89,16 +89,18 @@ quantised at 1/64 m (`int32`), angles as `u16` over 0..2π, unit axes as
 
 | Op | Dir | Message | Body |
 | --- | --- | --- | --- |
-| `0x01` | C→S | HELLO | `u16 version, str name, str authToken` |
+| `0x01` | C→S | HELLO | `u16 version, str name, str authToken, i32 seed, u8 generationVersion` |
 | `0x02` | C→S | INPUT | `u32 seq, u8 dtMs, i8 strafe, i8 forward, u16 yaw, i16 pitch(×10⁴), u16 buttons, u32 renderTick, u8 raftId` |
 | `0x03` | C→S | ACTION | `u32 actionId, str type, str json payload` |
 | `0x04` | C→S | PING | `u32 t` |
-| `0x81` | S→C | WELCOME | `u16 version, u16 playerId, i32 seed, u8 tickRate, u32 tick, 3×i32 spawn, u16 maxPlayers` |
+| `0x05` | C→S | DESCRIBE | `u16 protocolVersion` (no player allocation) |
+| `0x85` | S→C | WORLD | `u16 protocolVersion, i32 seed, u8 generationVersion` |
+| `0x81` | S→C | WELCOME | `u16 version, u16 playerId, i32 seed, u8 generationVersion, u8 tickRate, u32 tick, 3×i32 spawn, u16 maxPlayers` |
 | `0x82` | S→C | SNAPSHOT | `u32 tick, u32 ackedSeq, u32 ackedAction, self(3×i32, i16 vy, u16 yaw, u8 flags, u8 hp, u8 stamina), u16 n, n×entity, u8 raftCount, raftCount×raft` |
 | `0x83` | S→C | EVENT | `u32 eventId, str type, str json payload` |
 | `0x84` | S→C | PONG | `u32 t, u32 serverTimeMs` |
 
-Protocol version **4**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
+Protocol version **5**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
 3×i16 pos (offset from the viewer's own position, 1/64 m), u8 yaw (256 bins),
 u8 hp, u8 aux`. Offsets fit because interest management bounds every
 entity to ~362 m (i16 covers ±512 m). `kind`: 0 player, 1 placed,
@@ -206,6 +208,17 @@ case. The stacked case is the bandwidth ceiling (everyone sees everyone);
 spreading players out drops it by ~60×.
 
 ## World definition boundary
+
+The server selects the generator before constructing the world, chunk cache or
+fleet. A valid existing save without `world.generationVersion` is generation 1;
+a new server or an explicit wipe is generation 2. Saves persist the version
+with the seed. Unknown versions fail startup without touching the save.
+
+A network page uses `discoverServerWorld(wsUrl)` before `new Game`. The server
+seed and generation override the URL and local storage. Discovery does not
+join the session. HELLO echoes that identity; if a wipe intervened, the join
+is refused. WELCOME must agree before prediction starts. On a live wipe the
+browser reloads and discovers the new identity. Solo selection remains local.
 
 The world lane's `generateWorld(seed)` (`src/world/worldgen.ts`) is pure and
 DOM-free, so the server runs it **once at init** and treats the resulting

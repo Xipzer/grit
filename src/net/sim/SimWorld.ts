@@ -7,6 +7,7 @@
  * seed of the current wipe.
  */
 import { terrainHeight, terrainSlope, biomeAt, CHUNK } from '../../world/terrain.ts';
+import { generationVersion, type GenerationVersion } from '../../world/generation.ts';
 import { generateChunkObjects, findSpawn } from '../../world/gen.ts';
 import type { RawObject } from '../../world/gen.ts';
 import type { MoveObj, MovePlaced, MoveWorld } from '../../game/movement.ts';
@@ -51,6 +52,7 @@ const MAX_CHUNK_CACHE = 8192;
 
 export interface SimWorldSave {
   version: 1;
+  generationVersion?: GenerationVersion;
   seed: number;
   nextPlacedId: number;
   placed: SimPlaced[];
@@ -58,6 +60,7 @@ export interface SimWorldSave {
 }
 
 export class SimWorld implements MoveWorld {
+  generationVersion = generationVersion;
   seed: number;
   /** Authoritative finite-world definition, or null for an endless test world. */
   worldDef: SimWorldDef | null = null;
@@ -258,6 +261,7 @@ export class SimWorld implements MoveWorld {
   serialize(): SimWorldSave {
     return {
       version: 1,
+      generationVersion: this.generationVersion,
       seed: this.seed,
       nextPlacedId: this.nextPlacedId,
       placed: [...this.placed.values()].map((p) => ({ ...p })),
@@ -268,6 +272,7 @@ export class SimWorld implements MoveWorld {
   /** Restore a save; returns false (and changes nothing) on a seed mismatch. */
   load(save: SimWorldSave): boolean {
     if (!save || save.version !== 1 || save.seed !== this.seed) return false;
+    if ((save.generationVersion === undefined ? 1 : save.generationVersion) !== this.generationVersion) return false;
     this.placed.clear();
     for (const p of save.placed ?? []) {
       if (typeof p.id !== 'number' || typeof p.type !== 'string') continue;
@@ -284,6 +289,7 @@ export class SimWorld implements MoveWorld {
   /** Wipe: new seed, no placed structures, no harvested resources. */
   wipe(seed: number, def: SimWorldDef | null = null): void {
     this.seed = seed;
+    this.generationVersion = generationVersion;
     this.setWorldDef(def);
     this.chunks.clear();
     this.depleted.clear();
