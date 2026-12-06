@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { panelHit, radTown } from './radTown';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
@@ -113,7 +114,7 @@ export interface VehicleRef {
 }
 
 export interface Hit {
-  kind: 'terrain' | 'object' | 'placed' | 'creature';
+  kind: 'terrain' | 'object' | 'placed' | 'creature' | 'obstacle';
   x: number;
   y: number;
   z: number;
@@ -187,6 +188,8 @@ const DECOR_MODELS: GlbName[] = [
 ];
 
 export class World {
+  private annexGeo = new THREE.BoxGeometry(1, 1, 1);
+  private annexMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
   readonly seed: number;
   readonly terrainMat: THREE.MeshStandardMaterial;
 
@@ -466,6 +469,18 @@ export class World {
     }
 
     // Per-chunk meshes are sources only; the batches draw them.
+    const panels = radTown(this.seed)?.panels.filter(p => Math.floor(p.x / CHUNK) === cx && Math.floor(p.z / CHUNK) === cz);
+    if (panels?.length) {
+      const im = new THREE.InstancedMesh(this.annexGeo, this.annexMat, panels.length);
+      im.userData = { kind: 'structure', model: 'annex-panel' };
+      im.receiveShadow = true;
+      panels.forEach((p, i) => {
+        im.setMatrixAt(i, new THREE.Matrix4().makeScale(p.w, p.h, p.d).setPosition(p.x, p.y + p.h / 2, p.z));
+        im.setColorAt(i, new THREE.Color(p.color));
+      });
+      c.group.add(im);
+      c.casters.push(im);
+    }
     const bounds = (list: THREE.InstancedMesh[]): THREE.Sphere | null => {
       let out: THREE.Sphere | null = null;
       for (const m of list) {
@@ -1265,6 +1280,14 @@ export class World {
         nx: (px - cx) / nl, ny: (py - cy) / nl, nz: (pz - cz) / nl,
         dist: t, creature: c,
       };
+    }
+
+    const annex = radTown(this.seed);
+    if (annex && Math.abs(ox - annex.x) < maxDist + 35 && Math.abs(oz - annex.z) < maxDist + 35) {
+      for (const panel of annex.panels) {
+        const h = panelHit(panel, ox, oy, oz, dx, dy, dz, best?.dist ?? maxDist);
+        if (h) best = { kind: 'obstacle', ...h, x: ox + dx * h.dist, y: oy + dy * h.dist, z: oz + dz * h.dist };
+      }
     }
 
     // Placed: ray vs AABB.

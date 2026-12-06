@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { radTown } from '../world/radTown';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
@@ -175,20 +176,28 @@ export class CreatureManager {
   private spawnPending(): void {
     if (this.live.size >= MAX_ACTIVE) return;
     let n = SPAWN_PER_FRAME;
+    const annex = radTown(this.seed);
+    const p = this.player.pos;
+    const reserve = annex && Math.abs(p.x - annex.x) < (STREAM_R + 1) * CHUNK &&
+      Math.abs(p.z - annex.z) < (STREAM_R + 1) * CHUNK ? 2 : 0;
     const rest: Pending[] = [];
     while (this.pending.length > 0) {
       const e = this.pending.shift()!;
       if (!this.chunkSpawns.has(e.chunk)) continue; // chunk scrolled out
       const proto = this.protos.get(e.s.species);
-      if (!proto || n <= 0) {
+      // Leave two slots for the authored encounter even when wildlife fills
+      // the streaming budget first. Guards still wait for a safe spawn distance.
+      if (!proto || n <= 0 || this.live.size >= MAX_ACTIVE - (e.s.guard ? 0 : reserve)) {
         rest.push(e);
         continue;
       }
       n--;
       // Don't pop a creature in on top of the player.
-      const p = this.player.pos;
       const ddx = e.s.x - p.x, ddz = e.s.z - p.z;
-      if (ddx * ddx + ddz * ddz < 100) continue;
+      if (ddx * ddx + ddz * ddz < 100) {
+        if (e.s.guard) rest.push(e);
+        continue;
+      }
       const sp = SPECIES_BY_ID[e.s.species];
       const id = `c${this.nextId++}`;
       const c = new Creature(

@@ -131,6 +131,15 @@ Pads flatten the heightfield inside their radius and blend back over 10 m.
 Loot tier rises with distance from the origin, so the satellite monuments
 pay the best loot.
 
+### Space-centre rad-town encounter
+
+On generation 2 islands three roofed annexes surround the original plaza.
+The seed picks lots, entrance handedness and cache sockets. Each has two
+containers drawn from ordinary loot tables. Look in receiving for a bandage,
+the service depot for scrap, or the partitioned security archive for research
+fragments. A wolf and a skeleton spawn near the higher-value entrances using
+the streamed fauna system. The space-centre radiation field covers all three.
+
 ## Building anchors (Part B)
 
 Source: `src/world/building.ts`. Structures live at `(cell, level)` plus an
