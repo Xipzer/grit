@@ -32,6 +32,8 @@ export interface ClientInput {
 }
 
 export interface NetClientOptions {
+  /** Browser supplies tab-scoped storage. Headless clients can keep this in memory. */
+  resume?: { get(): string; set(key: string): void };
   identity: WorldIdentity;
   url: string;
   name: string;
@@ -92,7 +94,7 @@ export class NetClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => {
-      const hello = encodeHello(this.options.name, this.options.identity, this.options.authToken ?? '');
+      const hello = encodeHello(this.options.name, this.options.identity, this.options.authToken ?? '', this.options.resume?.get() ?? '');
       ws.send(toBuffer(hello));
     };
     ws.onmessage = (ev: MessageEvent) => {
@@ -252,6 +254,11 @@ export class NetClient {
       }
       case OP.EVENT: {
         const e = decodeEvent(r);
+        if (e.type === 'session') {
+          this.actionSeq = Math.max(this.actionSeq, Number(e.payload.ackedAction) || 0);
+          if (typeof e.payload.resumeKey === 'string') this.options.resume?.set(e.payload.resumeKey);
+          return; // private transport metadata, never forward to HUD/log callbacks
+        }
         if (e.type === 'inventory') this.inventory = e.payload.counts as Record<string, number>;
         if (e.type === 'action') {
           if (e.payload.action === 'smelt') this.inventory = e.payload.inventory as Record<string, number>;

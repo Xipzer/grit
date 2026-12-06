@@ -86,6 +86,7 @@ export class Simulation {
   readonly opts: SimulationOptions;
   maxPlayers = 128;
   tick = 0;
+  wipeSerial = 0;
   events: SimEvent[] = [];
 
   readonly bags = new Map<number, LootBag>();
@@ -308,10 +309,11 @@ export class Simulation {
       case 'smelt': {
         const { recipeId, batches } = cmd.payload ?? {};
         const result = smelt(p, this.world, recipeId, batches);
-        this.events.push({ type: 'action', to: id, recipient: p, payload: {
+        p.lastSmelt = {
           action: 'smelt', actionId: cmd.actionId, recipeId: typeof recipeId === 'string' ? recipeId.slice(0, 32) : '',
           ok: !result.reason, ...result, inventory: { ...p.inventory },
-        } });
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastSmelt });
         break;
       }
       case 'boardRaft': ok(this.rafts.board(p, cmd.payload?.raftId)); break;
@@ -620,6 +622,7 @@ export class Simulation {
 
   /** Wipe: new seed, no structures, no clans, everyone back to spawn. */
   wipe(seed: number): void {
+    this.wipeSerial++;
     selectGeneration(CURRENT_GENERATION);
     const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
     this.world.wipe(seed, def);
@@ -632,6 +635,7 @@ export class Simulation {
     for (const p of this.players.values()) {
       p.dead = false;
       p.raftId = 0;
+      p.lastSmelt = null;
       p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;
