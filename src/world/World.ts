@@ -1277,8 +1277,8 @@ export class World {
       if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
         if (edge === 0) maxz = p.z + 0.18;
         else if (edge === 2) minz = p.z + 0.82;
-        else if (edge === 1) maxx = p.x + 0.18;
-        else minx = p.x + 0.82;
+        else if (edge === 1) minx = p.x + 0.82;
+        else maxx = p.x + 0.18;
       }
       const miny = p.y, maxy = p.y + h;
       let tmin = 0.3;

@@ -194,6 +194,41 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
     return { ok: visible && green && red && children > 0, visible, green, red, children };
   `);
 
+  await run('shelter replay: rotate, cancel, place and extend off visible edge', `
+    const original = g.player.pos.clone();
+    const replay = [];
+    try {
+      for (const [x,z,edge,side] of [[-400,0,1,1],[2154,0,3,-1]]) {
+        clearPlaced(); clearInv();
+        const y = g.world.heightAt(x+.5,z+.5);
+        g.player.pos.set(x+.5-side*2,y,z+.5);
+        select('foundation'); g.interact.hit = terrainHit(x,z); g.interact.place();
+        const floor = g.world.placedAt(x,z,0,-1);
+        select('wall'); g.interact.hit = topHit(floor); g.interact.updateGhost();
+        const first = g.interact.ghost.children[0].position.x;
+        g.player.pos.x = x+.5+side*2; g.interact.updateGhost();
+        const rotated = g.interact.ghost.children[0].position.x;
+        const count = g.inventory.count('wall');
+        select('wood'); g.interact.updateGhost();
+        if (g.interact.ghost.visible || g.inventory.count('wall') !== count) throw Error('cancel');
+        select('wall'); g.interact.place();
+        const wall = g.world.placedAt(x,z,0,edge);
+        // From inside, aim horizontally at the visible east/west face.
+        // From outside, the same wall should offer its outward normal.
+        const cast = (offset,dir) => g.world.raycast(x+.5+offset,y+1,z+.5,dir,0,0,3);
+        const inside = cast(0,side), outside = cast(side*2,-side);
+        if (!wall || first === rotated || side*(rotated-.5)<.4 || inside?.placed !== wall ||
+            outside?.placed !== wall || Math.abs(outside.x-(x+.5+.5*side))>1e-6) throw Error('visible wall missed at '+x);
+        select('foundation'); g.interact.hit = outside; g.interact.updateGhost();
+        const advertised = g.interact.ghost.position.clone(); g.interact.place();
+        const extension = g.world.placedAt(x+side,z,0,-1);
+        if (!extension || extension.x !== advertised.x || extension.y !== advertised.y || extension.z !== advertised.z) throw Error('extension');
+        replay.push({x,z,edge,extend:extension.x});
+      }
+    } finally { g.player.pos.copy(original); clearPlaced(); }
+    return {ok:true,replay};
+  `);
+
   await run('economy: item consumed, 8 m range, decay applies', `
     clearPlaced(); clearInv();
     const c = cellNear();
