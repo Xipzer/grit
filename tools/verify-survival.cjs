@@ -252,6 +252,37 @@ const reset = () => { s.respawn(); };
     return { ok: h < 100, health: +h.toFixed(2) };
   `);
 
+  await run('radiation: only the space centre exposes the player; leaving restores stamina', `
+    reset();
+    const sites = window.__monuments.sites(g.seed);
+    const centre = sites.find(p => p.type === 'space_center');
+    const go = (p, dx=0, dy=0) => {
+      g.player.spawn(p.x + dx, g.world.heightAt(p.x + dx, p.z) + dy + 0.02, p.z);
+      steps(1);
+    };
+    for (const site of sites.filter(p => p !== centre)) go(site);
+    go(centre, 0, 25);
+    const safe = s.stats.radiation === 0;
+    go(centre);
+    const warned = s.stats.radiation > 0 && document.querySelector('#ci-stamina .ci-label').textContent.includes('RADIATION');
+    tick(60, { irradiated: true });
+    const bounded = s.stats.radiation === 40 && s.stats.stamina === 60 && s.stats.health === 100 && !s.stats.bleeding;
+    go(centre, centre.radius + 2);
+    const recovering = s.stats.radiation < 40;
+    tick(11); steps(1);
+    const recovered = s.stats.radiation === 0 && s.stats.stamina === 100 && document.querySelector('#ci-stamina .ci-label').textContent === 'STAMINA';
+    return { ok: safe && warned && bounded && recovering && recovered, safe, warned, bounded, recovering, recovered };
+  `);
+
+  await run('radiation: save dose, reset on respawn, accept legacy saves', `
+    reset(); tick(5, { irradiated: true });
+    const data = JSON.parse(JSON.stringify(s.serialize()));
+    reset(); const clean = s.stats.radiation === 0;
+    s.load(data); const kept = Math.abs(s.stats.radiation - 10) < 0.0001;
+    delete data.radiation; s.load(data);
+    return { ok: clean && kept && s.stats.radiation === 0 && s.stats.stamina === data.stamina };
+  `);
+
   await run('integration: lethal frame respawns at spawn with full stats', `
     reset();
     g.input.locked = true;
