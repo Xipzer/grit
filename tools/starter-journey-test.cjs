@@ -116,14 +116,24 @@ async function replay() {
   const site=clearCell(), f=build('foundation',site.x,ground(site.x,site.z),site.z);
   build('wall',f.x+.5,f.y+.1,f.z+.5);
   const roof=build('roof',f.x+.5,f.y+1.5,f.z+.5);check(roof.level===1,'unsupported roof');mark('shelter');
-  harvest('wood',['tree_pine','tree_oak'],100);harvest('stone',['stone','boulder'],200);
+  harvest('wood',['tree_pine','tree_oak'],200);harvest('stone',['stone','boulder'],200);
   check(walk(base,1.5),'could not return to camp with stone');craft('furnace');
   const fs=clearCell();build('furnace',fs.x,ground(fs.x,fs.z),fs.z);mark('furnace');
+  craft('campfire');const fire=clearCell();build('campfire',fire.x,ground(fire.x,fire.z),fire.z);
   harvest('metal_ore',['metal'],1); check(walk(base,2),'could not return with first ore');
   craft('metal_fragment');mark('firstSmelt');
+  // The roof is structural shelter, not heat. Wait at the player-built fire
+  // until sunrise before setting off on the longer workbench run.
+  let waited=0;
+  while ((g.timeOfDay<.06 || g.timeOfDay>.45 || g.survival.stats.health<98) && waited<12000){tick();waited++;}
+  check(g.survival.stats.health>=98 && w.nearLitFire(p.x,p.z),'camp did not restore health');
+  progress.fireWaitSeconds=waited*.05;
   harvest('metal_ore',['metal'],99);harvest('wood',['tree_pine','tree_oak'],500);
   check(walk(base,2),'could not return with bench materials');craft('metal_fragment',99);craft('workbench1');
-  const ws=clearCell();build('workbench1',ws.x,ground(ws.x,ws.z),ws.z);mark('workbench');
+  const ws=clearCell(), bench=build('workbench1',ws.x,ground(ws.x,ws.z),ws.z);mark('workbench');
+  aim(bench.x+.5,bench.y+.6,bench.z+.5);tick();tap('KeyE');
+  check(g.menus.open==='craft' && /Level 1.*at workbench/.test(document.querySelector('#menu-craft .menu-sub')?.textContent),'E on built bench did not expose tier 1');
+  check(!progress.respawns?.length,`route needed a respawn: ${JSON.stringify(progress.respawns)}`);
   return {spawn:base,...progress};
 }
 
