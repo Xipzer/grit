@@ -898,6 +898,67 @@ const findFlat = () => {
       sprintT: +sprintT.toFixed(2), firstShotAfter: +t.toFixed(3) };
   `);
 
+  // Review B2: crosshair / ADS sight / scope must show the true aim. Fire
+  // sprays (spread zeroed) and assert every bullet leaves along the camera
+  // axis (= DOM crosshair + scope centre), and at ADS that the rear sight sits
+  // on the bullet line too.
+  await run('aim: crosshair, ADS sight and bullet direction agree through a spray', `
+    const out = {}; let ok = true;
+    for (const [id, am, ads, n] of [['rifle','ammo_556',false,40],['rifle','ammo_556',true,40],['sniper','ammo_556',true,3],['shotgun','ammo_12',false,2]]) {
+      arm(id, [am, 90]);
+      steps(30);
+      g.input.pitch = 0;
+      const s = g.weapon.stats; const sp0 = s.spread; s.spread = 0;
+      if (ads) { mdown(2); steps(60); }
+      let maxCross = 0, maxSight = 0, shots = 0;
+      const orig = g.weapon.onShot;
+      g.weapon.onShot = (sh) => {
+        orig(sh);
+        shots++;
+        const fwd = new T.Vector3(); g.camera.getWorldDirection(fwd);
+        maxCross = Math.max(maxCross, fwd.angleTo(sh[0].dir));
+        if (ads && g.character.sockets.sight) {
+          const eye = g.camera.getWorldPosition(new T.Vector3());
+          const sd = g.character.sockets.sight.getWorldPosition(new T.Vector3()).sub(eye).normalize();
+          maxSight = Math.max(maxSight, sd.angleTo(sh[0].dir));
+        }
+      };
+      const fire = () => { if (s.auto) { mdown(0); steps(n); mup(0); } else { for (let i = 0; i < n; i++) { mdown(0); steps(1); mup(0); steps(Math.ceil((s.fireInterval || 0.2) * 60) + 2); } } };
+      fire();
+      g.weapon.onShot = orig; s.spread = sp0;
+      if (ads) { mup(2); steps(20); }
+      const key = id + (ads ? '-ads' : '-hip');
+      out[key] = { shots, crossDeg: +(maxCross * 57.3).toFixed(4), sightDeg: +(maxSight * 57.3).toFixed(3) };
+      if (shots < 2 || maxCross * 57.3 > 0.01 || (ads && id !== 'sniper' && maxSight * 57.3 > 0.6)) ok = false;
+    }
+    return { ok, out };
+  `);
+
+  // Review nice-to-have: no melee weapon's contact beat is silently clamped.
+  await run('melee: every contactTime sits inside its swing (no clamp)', `
+    const a = g.character.auditContactBeats();
+    const bad = a.filter((r) => r.clamped);
+    return { ok: a.length >= 10 && bad.length === 0, n: a.length, bad };
+  `);
+
+  // Review nice-to-have: a pump gun one shell short loads ONE shell.
+  await run('shotgun: one shell short animates one load, two short animates two', `
+    const loads = (missingOne) => {
+      arm('shotgun', ['ammo_12', 20]);
+      steps(30);
+      g.weapon.mag = missingOne ? 1 : 0;
+      let n = 0;
+      const ch = g.character; const f = ch.fire.bind(ch);
+      ch.fire = (ev) => { if (ev === 'load') n++; f(ev); };
+      g.weapon.startReload();
+      while (g.weapon.reloading) g.update(1 / 60);
+      ch.fire = f;
+      return n;
+    };
+    const one = loads(true), two = loads(false);
+    return { ok: one === 1 && two === 2, one, two };
+  `);
+
   await run('vmfade: no world mesh shares viewmodel materials', `
     arm('pistol', ['ammo_9', 10]);
     steps(5);
