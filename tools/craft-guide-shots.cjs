@@ -41,6 +41,32 @@ const dir = process.argv[2] || '/tmp/opencode/grit-craft-guide';
         await page.evaluate(() => window.__game.menus.refresh());
         assert.equal(await menu.$eval('.craft-list',el=>el.scrollTop),saved,'lost scroll position on inventory refresh');
       }
+      if (width === 480) {
+        await page.evaluate(() => {
+          const g = window.__game;
+          const x = Math.floor(g.player.pos.x) + 2, z = Math.floor(g.player.pos.z);
+          g.world.setPlaced({id:`${x}:${z}`,type:'furnace',x,z,y:g.world.heightAt(x,z)});
+          g.inventory.add('metal_ore', 11);
+          g.menus.refresh();
+        });
+        const row = '.recipe[data-item="metal_fragment"]';
+        await page.$eval(row, el => el.scrollIntoView({block:'center'}));
+        await page.hover(`${row} .r-name`);
+        assert.match(await menu.$eval('.id-name',el=>el.textContent), /Metal Fragment/i);
+        await page.screenshot({path:path.join(dir,'480-furnace-actions.png')});
+        for (const [attr, count] of [['data-recipe',1],['data-smelt-batch',11]]) {
+          const btn = `${row} button[${attr}]`;
+          const reachable = await page.$eval(btn, el => {
+            const r = el.getBoundingClientRect(), footer = document.querySelector('#menu-craft .item-detail').getBoundingClientRect();
+            return !el.disabled && r.bottom <= footer.top && r.left >= 0 && r.right <= innerWidth &&
+              document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === el;
+          });
+          assert(reachable,`${attr} obscured at 480x640`);
+          await page.click(btn);
+          assert.deepEqual(await page.evaluate(()=>['metal_fragment','metal_ore'].map(id=>window.__game.inventory.count(id))),[count,11-count]);
+        }
+        console.log('480x640: Craft and Smelt up to 10 hit-tested and clicked with field notes open; 11 ore yielded 1 + 10 fragments');
+      }
     }
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
