@@ -4,7 +4,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
-import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
+import { WATER_LEVEL, CHUNK, biomeAt, inRadiationField } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Character } from './Character';
@@ -161,6 +161,7 @@ export class Game {
   private cableVersion = -1;
   private stepAcc = 0;
   private wasInWater = false;
+  private inRadiation = false;
   /** Adaptive render distance: chunk radius scaled by measured frame time. */
   private renderDist = RENDER_DIST_MAX;
   private frameEma = 1 / 60;
@@ -1222,6 +1223,7 @@ export class Game {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
         raftThrottle: ridingRaft ? raftThrottle : undefined,
+        swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's
@@ -1265,7 +1267,14 @@ export class Game {
 
       // Sandbox: stats are frozen at 100, no death.
       if (!this.sandbox) {
+        const { x, y, z } = this.player.pos;
+        const irradiated = inRadiationField(x, y, z, this.seed);
+        if (irradiated && !this.inRadiation) {
+          this.hud.toast('Radiation: leave the space centre to recover stamina');
+        }
+        this.inRadiation = irradiated;
         this.survival.update(dt, {
+          irradiated,
           inWater: this.player.inWater,
           nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
           sprinting,
@@ -1360,6 +1369,7 @@ export class Game {
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
       this.character.scopeAmount,
+      this.inRadiation,
     );
     this.hud.updateResearch(this.research);
 

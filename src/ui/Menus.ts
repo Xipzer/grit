@@ -152,6 +152,10 @@ export class Menus {
         })
         .join(' ');
 
+    const shortage = (cost: Record<string, number>, have = (id: string) => inv.count(id)): string => Object.entries(cost)
+      .filter(([id, n]) => have(id) < n)
+      .map(([id, n]) => `${n - have(id)} ${item(id).name}`).join(' + ');
+
     const row = (r: Recipe, tag: string): string => {
       const def = item(r.id);
       // Blueprint gate (roadmap 1.1): a tier-N recipe needs the tier-N book;
@@ -161,12 +165,16 @@ export class Menus {
       const bookOk = !gate || research.hasBook(gate.id);
       const unlocked = level >= r.level && (!r.smelt || furnace) && bookOk;
       const afford = canAfford(r);
-      const gateTag = bookOk ? '' : `needs ${gate!.name}`;
+      const steps: string[] = [];
+      if (level < r.level) steps.push(`Stand near Workbench ${r.level} or higher`);
+      if (r.smelt && !furnace) steps.push('Stand near a placed Furnace');
+      if (!bookOk) steps.push(`Research pages and assemble the ${item(gate!.book).name}, or find it in loot`);
+      if (!afford) steps.push(`${isBook ? 'Research or find' : 'Gather'} ${shortage(r.cost, id => count(r, id))}`);
       const cls = unlocked && afford ? '' : 'dim';
       return (
         `<div class="recipe ${cls}" data-item="${r.id}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
-        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${count(r, r.id)}` : ''}${gateTag ? ` <em>${gateTag}</em>` : ''}</span>` +
+        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${count(r, r.id)}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         (r.smelt ? `<button data-smelt-batch="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Smelt up to ${SMELT_BATCH_LIMIT}</button>` : '') +
@@ -189,7 +197,7 @@ export class Menus {
     </div>`;
 
     // ---- Blueprint research (roadmap 1.1): fragment -> page -> book ----
-    html += `<div class="tier">Blueprint Research ${nearWb ? '' : '(stand at a workbench)'}</div>`;
+    html += `<div class="tier">Blueprint Research</div><p class="bp-guide">Find fragments in loot or creature drops. Research pages at a workbench, then craft the book to unlock its tier.</p>`;
     for (const bp of BLUEPRINTS) {
       const held = research.pagesHeld(bp, inv);
       const owned = research.hasBook(bp.id);
@@ -210,16 +218,22 @@ export class Menus {
         status = `researching · ${Math.round(pct)}% · ${remain}s`;
         action = `<span class="r-prog"><span class="r-prog-fill" style="width:${pct}%"></span></span>` +
           `<button data-cancel-research>Cancel</button>`;
+      } else if (held >= bp.pages) {
+        status = `Pages complete · Assemble the ${item(bp.book).name} at Workbench ${BLUEPRINTS.indexOf(bp) + 1}`;
+        action = '';
       } else if (otherActive) {
-        status = 'research in progress';
+        status = 'Wait for the active page to finish';
         action = '';
         dim = true;
       } else if (bp.requires && !research.hasBook(bp.requires)) {
-        status = `needs the ${bp.requires === 'bp1' ? 'Tier 1' : bp.requires === 'bp2' ? 'Tier 2' : 'Tier 3'} book`;
+        const prev = BLUEPRINTS.find(b => b.id === bp.requires)!;
+        status = `Assemble or loot the ${item(prev.book).name} first`;
         action = '';
         dim = true;
       } else {
         status = `page ${held}/${bp.pages} · ${Math.round(bp.pageTime)}s each`;
+        if (!nearWb) status += ' · Stand near a placed workbench';
+        if (!can.ok) status += ` · Gather ${shortage(bp.pageCost)}`;
         const enabled = nearWb && can.ok;
         action = `<button data-research="${bp.id}" ${enabled ? '' : 'disabled'}>Research</button>`;
         if (!enabled) dim = true;
@@ -235,7 +249,7 @@ export class Menus {
       html +=
         `<div class="recipe ${dim ? 'dim' : ''}">` +
         `<span class="r-icon">${iconHtml(bp.page)}</span>` +
-        `<span class="r-name">${bp.name} <em>${status}</em></span>` +
+        `<span class="r-name">${bp.name}<small class="r-guide">${status}</small></span>` +
         `<span class="r-cost">${costHtml}</span>` +
         action +
         `</div>`;
