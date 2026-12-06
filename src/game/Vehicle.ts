@@ -3,6 +3,7 @@ import { World, WorldObject } from '../world/World';
 import { Assets } from '../world/assets';
 import { skiffModel } from './skiffModel';
 import { WATER_LEVEL } from '../world/terrain';
+import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites, SKIFF_TANK,
@@ -228,8 +229,18 @@ export class Vehicles {
     if (this.boarded || Math.abs(feet.y - WATER_LEVEL) > 3) return false;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     const x = feet.x + fx * 4, z = feet.z + fz * 4;
-    for (const offset of [-2,0,2]) {
-      if (this.world.heightAt(x + fx * offset, z + fz * offset) > WATER_LEVEL - 0.6) return false;
+    // Test the beam as well as the keel; a bank or dock can clip the
+    // gunwale while the centre line still reads as clear water.
+    for (const along of [-2.35, 0, 2.35]) for (const across of [-1.2, 0, 1.2]) {
+      const px = x + fx * along - fz * across, pz = z + fz * along + fx * across;
+      if (Math.max(Math.abs(px), Math.abs(pz)) > WORLD_EXTENT || this.world.heightAt(px, pz) > WATER_LEVEL - 0.6) return false;
+    }
+    // A 1 m placed cell can sit between sample points. Expand the launch
+    // footprint by its half diagonal, checking only cells at hull height.
+    for (const p of this.world.placedList()) {
+      if (p.y > WATER_LEVEL + 2.2 || p.y + this.world.placedHeight(p.type) < WATER_LEVEL - 0.6) continue;
+      const dx = p.x + 0.5 - x, dz = p.z + 0.5 - z;
+      if (Math.abs(dx * fx + dz * fz) <= 3.06 && Math.abs(-dx * fz + dz * fx) <= 1.91) return false;
     }
     if (this.list.some(v => Math.hypot(x-v.state.x,z-v.state.z) < 4.8)) return false;
     this.addHull(`skiff:${this.seq++}`, createVehicleState('skiff', x, z, yaw), RAFT_HP);
