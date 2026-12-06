@@ -26,7 +26,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop', raft: 'Raft',
+  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -247,7 +247,7 @@ export class Interact {
       const o = h.obj;
       if (o.hp <= 0) return null;
       // A ray hit alone does not make a distant hull boardable.
-      if (o.type === 'raft') {
+      if (o.type === 'raft' || o.type === 'skiff') {
         return null;
       }
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
@@ -485,6 +485,13 @@ export class Interact {
 
   /** Right-click: relight a campfire or place the selected building. */
   place(): void {
+    if (this.inventory.selectedId() === 'skiff_kit' && this.vehicles) {
+      if (this.vehicles.launchSkiff(this.player.pos, this.input.yaw)) {
+        this.inventory.remove('skiff_kit', 1);
+        this.toast('Skiff launched. Board and press G to fuel with wood.');
+      } else this.toast('Face clear water from shore or the surface to launch');
+      return;
+    }
     const h = this.hit;
     if (!h) return;
 

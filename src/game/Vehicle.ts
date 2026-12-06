@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { World, WorldObject } from '../world/World';
 import { Assets } from '../world/assets';
+import { skiffModel } from './skiffModel';
+import { WATER_LEVEL } from '../world/terrain';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
-  VehicleState, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
+  VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites, SKIFF_TANK,
   RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
@@ -52,12 +54,13 @@ function validFleet(f: FleetSave): boolean {
   const ids = new Set<string>();
   let occupied = false;
   return f.hulls.every((h) => {
-    if (!h || typeof h.id !== 'string' || !/^raft:(0|[1-9]\d*)$/.test(h.id) ||
-        Number(h.id.slice(5)) >= f.nextId || ids.has(h.id)) return false;
+    if (!h || typeof h.id !== 'string' || !/^(raft|skiff):(0|[1-9]\d*)$/.test(h.id) ||
+        Number(h.id.split(':')[1]) >= f.nextId || ids.has(h.id)) return false;
     ids.add(h.id);
     const s = h.state;
-    if (!s || s.kind !== 'raft' || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
+    if (!s || s.kind !== h.id.split(':')[0] || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
         h.hp <= 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
+    if (s.kind === 'skiff' && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > SKIFF_TANK)) return false;
     if (!s.occupants.length) return true;
     if (occupied || s.occupants.length !== 1 || s.occupants[0] !== 'local') return false;
     occupied = true;
@@ -67,11 +70,11 @@ function validFleet(f: FleetSave): boolean {
 
 export class Vehicle {
   readonly id: string;
-  readonly kind = 'raft';
+  get kind(): VehicleKind { return this.state.kind; }
   readonly state: VehicleState;
   readonly group: THREE.Group;
   /** Display name (HUD target readout). */
-  readonly name = 'Raft';
+  get name(): string { return this.kind === 'skiff' ? 'Steam Skiff' : 'Raft'; }
   /** Current rendered heave (m) above the logical waterline, swell and the
    *  sea plane offset included — the seat rides it. */
   heave = WATER_SURFACE_OFFSET;
@@ -85,12 +88,13 @@ export class Vehicle {
     heading: number,
     assets: Assets,
     private world: VehicleWorld,
+    kind: VehicleKind = 'raft',
   ) {
     this.id = id;
-    this.state = createVehicleState('raft', x, z, heading);
+    this.state = createVehicleState(kind, x, z, heading);
 
     const gm = assets.glb('raft');
-    const hull = new THREE.Mesh(gm.geo, gm.mat);
+    const hull = kind === 'skiff' ? skiffModel(assets) : new THREE.Mesh(gm.geo, gm.mat);
     hull.position.y = -RAFT_DRAFT;
     hull.castShadow = true;
     hull.receiveShadow = true;
@@ -219,16 +223,29 @@ export class Vehicles {
     return this.addHull(`raft:${this.seq++}`, createVehicleState('raft', x, z, heading), RAFT_HP);
   }
 
+  /** Launch from shore with enough water under both ends and room at the helm. */
+  launchSkiff(feet: THREE.Vector3, yaw: number): boolean {
+    if (this.boarded || Math.abs(feet.y - WATER_LEVEL) > 3) return false;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const x = feet.x + fx * 4, z = feet.z + fz * 4;
+    for (const offset of [-2,0,2]) {
+      if (this.world.heightAt(x + fx * offset, z + fz * offset) > WATER_LEVEL - 0.6) return false;
+    }
+    if (this.list.some(v => Math.hypot(x-v.state.x,z-v.state.z) < 4.8)) return false;
+    this.addHull(`skiff:${this.seq++}`, createVehicleState('skiff', x, z, yaw), RAFT_HP);
+    return true;
+  }
+
   private addHull(id: string, state: VehicleState, hp: number): Vehicle {
     const { x, z, heading } = state;
-    const v = new Vehicle(id, x, z, heading, this.assets, this.world);
+    const v = new Vehicle(id, x, z, heading, this.assets, this.world, state.kind);
     Object.assign(v.state, state, { occupants: [...state.occupants] });
     this.list.push(v);
     // Hull collision for swimmers + crosshair target: a WorldObject that
     // the movement push-out and the raycast both see (like the airdrop
     // crate). addExtraObject parents the hull group into the scene.
     const obj: WorldObject = {
-      id: v.id, type: 'raft', x, y: v.state.y, z,
+      id: v.id, type: state.kind, x, y: v.state.y, z,
       radius: RAFT_RADIUS, hp, maxHp: RAFT_HP,
       scale: 1, rot: heading, inst: -1,
     };
