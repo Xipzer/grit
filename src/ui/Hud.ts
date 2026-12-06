@@ -17,8 +17,6 @@ import { Research, blueprintById } from '../game/blueprints';
 export class Hud {
   private static readonly HOTBAR = 6;
   private static readonly PX_PER_DEG = 5;
-  /** Half the compass width (700px in index.html) — where the heading lands. */
-  private static readonly COMPASS_HALF = 350;
   private static readonly MAX_TOASTS = 6;
   private static readonly TOAST_MS = 2600;
 
@@ -27,10 +25,20 @@ export class Hud {
   private toasts: HTMLElement;
   private target: HTMLElement;
   private ring: HTMLElement;
+  private compassEl: HTMLElement;
   private compassTape: HTMLElement;
+  private compassHalf = 310;
   private hpVal: HTMLElement;
   private hpEl: HTMLElement;
   private bars: Record<string, HTMLElement> = {};
+  private barVals: Record<string, HTMLElement> = {};
+  private hotbarName: HTMLElement;
+  private bearingDeg: HTMLElement;
+  private bearingDir: HTMLElement;
+  private buildTag: HTMLElement;
+  private buildName: HTMLElement;
+  private buildState: HTMLElement;
+  private hitTimer: number | null = null;
   private fps = 60;
   private toastTimers: number[] = [];
   private pickupEl: HTMLElement;
@@ -52,6 +60,7 @@ export class Hud {
     this.target = document.getElementById('target')!;
     this.pickupEl = document.getElementById('pickup')!;
     this.ring = document.getElementById('ch-ring')!;
+    this.compassEl = document.getElementById('compass')!;
     this.compassTape = document.getElementById('compass-tape')!;
     this.hpVal = document.getElementById('ci-hp-val')!;
     this.hpEl = document.getElementById('ci-hp')!;
@@ -65,12 +74,18 @@ export class Hud {
     this.researchEl = document.getElementById('research')!;
     this.researchLabel = this.researchEl.querySelector('.research-label')!;
     this.researchFill = this.researchEl.querySelector('.research-fill')!;
+    this.hotbarName = document.getElementById('hotbar-name')!;
+    this.bearingDeg = document.querySelector('#compass-bearing b')!;
+    this.bearingDir = document.querySelector('#compass-bearing span')!;
+    this.buildTag = document.getElementById('build-tag')!;
+    this.buildName = this.buildTag.querySelector('.bt-name')!;
+    this.buildState = this.buildTag.querySelector('.bt-state')!;
 
     const hotbar = document.getElementById('hotbar')!;
     for (let i = 0; i < Hud.HOTBAR; i++) {
       const el = document.createElement('div');
       el.className = 'slot';
-      el.innerHTML = `<span class="icon"></span><span class="count"></span>`;
+      el.innerHTML = `<span class="slot-idx">${i + 1}</span><span class="icon"></span><span class="count"></span>`;
       hotbar.appendChild(el);
       this.slots.push(el);
     }
@@ -78,9 +93,17 @@ export class Hud {
     for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
       const row = document.getElementById(`ci-${id}`)!;
       this.bars[id] = row.querySelector('.bar-fill')!;
+      this.barVals[id] = row.querySelector('.ci-val')!;
     }
 
     this.buildCompass();
+    this.measureCompass();
+    window.addEventListener('resize', () => this.measureCompass());
+  }
+
+  /** Keep the heading centred when the responsive CSS resizes the compass. */
+  private measureCompass(): void {
+    this.compassHalf = (this.compassEl.clientWidth || 620) / 2;
   }
 
   /**
@@ -136,19 +159,62 @@ export class Hud {
       }
     }
     this.setSelected(inv.selected);
+    // Selected item name above the hotbar, tinted by rarity.
+    const sel = inv.selectedId();
+    this.hotbarName.textContent = sel ? item(sel).name : '';
+    this.hotbarName.className = sel ? `r-${rarityOf(sel)}` : '';
   }
 
   /**
-   * Red vignette flash when the player takes damage: snap to full
-   * opacity, then fade out over 0.6 s.
+   * Red vignette pulse + crosshair hit marker when the player takes damage.
+   * Restarts the CSS animation on every hit.
    */
+  private hitEl: HTMLElement | null = null;
+  private hitmarkerTimer = 0;
+
+  /**
+   * Hit marker: a white X around the crosshair on a confirmed creature hit,
+   * red and larger on a headshot (2026-shooter convention). Pure feedback.
+   */
+  hitmarker(head: boolean): void {
+    if (!this.hitEl) {
+      const el = document.createElement('div');
+      el.id = 'hitmarker';
+      el.style.cssText = 'position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;opacity:0;transition:opacity 0.18s ease-out;';
+      for (const r of [45, 135, 225, 315]) {
+        const t = document.createElement('div');
+        t.style.cssText = `position:absolute;left:-1px;top:-1px;width:2px;height:7px;background:currentColor;transform:rotate(${r}deg) translateY(-11px);transform-origin:1px 1px;box-shadow:0 0 2px rgba(0,0,0,0.8);`;
+        el.appendChild(t);
+      }
+      document.body.appendChild(el);
+      this.hitEl = el;
+    }
+    const el = this.hitEl;
+    el.style.color = head ? '#ff4a3a' : '#ffffff';
+    el.style.transform = head ? 'scale(1.35)' : 'scale(1)';
+    el.style.transition = 'none';
+    el.style.opacity = '1';
+    clearTimeout(this.hitmarkerTimer);
+    this.hitmarkerTimer = window.setTimeout(() => {
+      el.style.transition = 'opacity 0.18s ease-out';
+      el.style.opacity = '0';
+    }, 90);
+  }
+
   damageFlash(): void {
     const el = this.dmgFlash;
-    el.style.transition = 'none';
-    el.style.opacity = '0.55';
-    void el.offsetWidth; // force reflow so the snap applies
-    el.style.transition = 'opacity 0.6s ease-out';
-    el.style.opacity = '0';
+    el.classList.remove('pulse');
+    void el.offsetWidth; // force reflow so the animation restarts
+    el.classList.add('pulse');
+
+    this.crosshair.classList.remove('hit');
+    void this.crosshair.offsetWidth;
+    this.crosshair.classList.add('hit');
+    if (this.hitTimer !== null) window.clearTimeout(this.hitTimer);
+    this.hitTimer = window.setTimeout(() => {
+      this.hitTimer = null;
+      this.crosshair.classList.remove('hit');
+    }, 240);
   }
 
   /**
@@ -245,11 +311,30 @@ export class Hud {
       this.ammoMag.textContent = String(w.mag);
       this.ammoReserve.textContent = ` / ${w.reserve()}`;
       this.ammoReload.style.display = w.reloading ? 'block' : 'none';
+      const cap = w.magSize() || 1;
+      this.ammoEl.classList.toggle('low', w.mag <= Math.max(1, Math.floor(cap * 0.25)));
     } else {
       this.ammoMag.textContent = String(w.reserve());
       this.ammoReserve.textContent = '';
       this.ammoReload.style.display = 'none';
+      this.ammoEl.classList.remove('low');
     }
+  }
+
+  /**
+   * Build-placement tag above the hotbar. `reason` is shown when the spot is
+   * not placeable ("BLOCKED", "OUT OF RANGE"); pass null to hide.
+   */
+  setBuildTag(name: string | null, valid = true, reason?: string): void {
+    if (!name) {
+      this.buildTag.style.display = 'none';
+      return;
+    }
+    this.buildTag.style.display = 'flex';
+    this.buildTag.classList.toggle('bad', !valid);
+    if (this.buildName.textContent !== name) this.buildName.textContent = name;
+    const state = valid ? 'PLACE' : reason || 'BLOCKED';
+    if (this.buildState.textContent !== state) this.buildState.textContent = state;
   }
 
   update(
@@ -285,13 +370,20 @@ export class Hud {
     const heading = (((-yaw * 180) / Math.PI) % 360 + 360) % 360;
     const p = Hud.PX_PER_DEG;
     const center = (heading + 360) * p;
-    this.compassTape.style.transform = `translateX(${Hud.COMPASS_HALF - center}px)`;
+    this.compassTape.style.transform = `translateX(${this.compassHalf - center}px)`;
+    // Bearing readout under the tape.
+    const deg = Math.round(heading) % 360;
+    this.bearingDeg.textContent = `${deg}°`;
+    this.bearingDir.textContent = COMPASS_DIRS[Math.round(heading / 45) % 8];
 
     // Character info (bottom-right).
     this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));
     this.hpEl.classList.toggle('low', stats.health < 30);
     const set = (id: string, v: number, max: number): void => {
-      this.bars[id].style.width = `${Math.max(0, Math.min(100, (v / max) * 100))}%`;
+      const pct = Math.max(0, Math.min(100, (v / max) * 100));
+      this.bars[id].style.width = `${pct}%`;
+      this.barVals[id].textContent = String(Math.max(0, Math.round(v)));
+      this.bars[id].parentElement!.classList.toggle('low', pct < 25);
     };
     set('stamina', stats.stamina, 100);
     set('hunger', stats.hunger, 100);
@@ -299,26 +391,38 @@ export class Hud {
     set('temp', stats.temp, 50);
     // Temperature bar shifts blue (cold) -> white (comfortable) -> red (hot).
     this.bars.temp.style.background = tempColor(stats.temp);
+    this.barVals.temp.textContent = `${Math.round(stats.temp)}°`;
 
     if (target) {
       const hp = target.maxHp > 0 ? `  ${target.hp}/${target.maxHp}` : '';
       const hint = target.hint ? `   ${target.hint}` : '';
       this.target.textContent = `${target.name}${hp}${hint}`;
       this.target.style.display = 'block';
+      this.target.dataset.kind = target.kind;
     } else {
       this.target.style.display = 'none';
+      delete this.target.dataset.kind;
     }
+    // Crosshair state: colour + gap tell you what is under the reticle
+    // before you commit to a swing (harvestable / creature / station).
+    this.crosshair.dataset.state = target ? target.kind : 'idle';
+    this.crosshair.classList.toggle('targeting', !!target);
 
     // Harvest progress: Rust-style ring around the crosshair.
     if (harvest > 0) {
       const deg = Math.min(1, harvest) * 360;
       this.ring.style.display = 'block';
-      this.ring.style.background = `conic-gradient(rgba(255,255,255,0.95) ${deg}deg, transparent ${deg}deg)`;
+      this.ring.style.background = `conic-gradient(rgba(232,163,61,0.95) ${deg}deg, transparent ${deg}deg)`;
+      this.crosshair.classList.add('harvesting');
     } else {
       this.ring.style.display = 'none';
+      this.crosshair.classList.remove('harvesting');
     }
   }
 }
+
+/** Compass cardinal labels, clockwise from north. */
+const COMPASS_DIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 /** Map body temperature (0-50) to a bar color: cold blue -> neutral white -> hot red. */
 function tempColor(temp: number): string {

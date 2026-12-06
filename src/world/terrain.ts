@@ -1,6 +1,6 @@
 import { fbm2, ridged2 } from './noise';
 import {
-  worldFor, landMaskAt, MonumentDef, MAIN_ISLAND_RADIUS, IslandTheme,
+  worldFor, landMaskAt, MAIN_ISLAND_RADIUS, type MonumentDef, type IslandTheme,
 } from './worldgen';
 import { wetness } from './hydro';
 
@@ -9,7 +9,7 @@ export const SEG = 64; // segments per chunk (1 m quads)
 export const WATER_LEVEL = 12;
 export const MAX_HEIGHT = 56;
 
-export type Biome = 'grass' | 'forest' | 'desert' | 'snow' | 'rock';
+export type Biome = 'grass' | 'forest' | 'desert' | 'snow' | 'rock' | 'jungle';
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -272,6 +272,11 @@ export function themeWeightAt(x: number, z: number, seed: number): { biome: Biom
   return best;
 }
 
+/** Humidity noise in [0, 1): the jungle mask (roadmap 1.7). */
+export function humidityAt(x: number, z: number, seed: number): number {
+  return fbm2(x * 0.0035 + 611.7, z * 0.0035 + 421.3, (seed ^ 0x6a11) | 0, 3);
+}
+
 /** Biome at (x, z): island theme, then elevation + slope + low-frequency masks. */
 export function biomeAt(x: number, z: number, seed: number): Biome {
   const def = worldFor(seed);
@@ -290,6 +295,8 @@ export function biomeAt(x: number, z: number, seed: number): Biome {
   if (slope > 0.95 || h > 44) return 'rock';
   const desert = fbm2(x * 0.002 + 511.3, z * 0.002 + 271.9, (seed ^ 0x51ed) | 0, 2);
   if (desert > 0.62 && h < 28) return 'desert';
+  // Jungle: warm, humid lowlands (roadmap 1.7). Keep it off steep rock.
+  if (humidityAt(x, z, seed) > 0.58 && h < 34 && slope < 0.7) return 'jungle';
   if (forestNoise(x, z, seed) > 0.56) return 'forest';
   return 'grass';
 }

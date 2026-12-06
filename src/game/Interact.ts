@@ -11,6 +11,8 @@ import {
   repairCost, repairAmount, FUEL_PER_WOOD,
   GENERATOR_FUEL_MAX, RECYCLER_FUEL_MAX,
 } from './upkeep';
+import { Power, isPowerNode, WIRE_REACH } from './power';
+import type { Vehicles } from './Vehicle';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import {
   Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
@@ -24,7 +26,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop',
+  airdrop: 'Airdrop', raft: 'Raft',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -152,6 +154,8 @@ export interface TargetInfo {
   name: string;
   hp: number;
   maxHp: number;
+  /** What is under the crosshair, for HUD state styling. */
+  kind: 'creature' | 'object' | 'station' | 'vehicle';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
 }
@@ -163,6 +167,8 @@ export interface TargetInfo {
 export class Interact {
   /** Ghost preview for the selected placeable item (real structure shape). */
   readonly ghost: THREE.Group;
+  /** Build preview state for the HUD tag (wired by Game). */
+  onBuildPreview: ((name: string | null, valid: boolean, reason?: string) => void) | null = null;
 
   /** Harvest hit: impact burst at the hit point (wired by Game). */
   onHit: ((o: WorldObject, x: number, y: number, z: number) => void) | null = null;
@@ -178,11 +184,15 @@ export class Interact {
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
   onBlueprintLoot: ((bookId: string) => void) | null = null;
+  /** Power grid (roadmap 1.3), set by Game after construction. */
+  power: Power | null = null;
 
   /** The player's weapon (assigned by Game after construction). */
   weapon: Weapon | null = null;
   /** Livestock & farming (assigned by Game after construction). */
   farm: Farm | null = null;
+  /** Vehicles (Naval Update), assigned by Game after construction. */
+  vehicles: Vehicles | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -217,18 +227,22 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp };
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
       if (o.hp <= 0) return null;
+      // Vehicles (Naval Update): a raft under the crosshair boards with E.
+      if (o.type === 'raft') {
+        return { name: OBJ_NAMES.raft, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'Press E to board' };
+      }
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
-      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint };
+      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
     if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       return {
         name: item(h.placed.type).name,
-        hp: 0, maxHp: 0,
+        hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
     }
@@ -237,27 +251,49 @@ export class Interact {
       if (p.type === 'crop_plot') {
         const grow = p.extra?.grow ?? 0;
         return {
-          name: item(p.type).name, hp: 0, maxHp: 0,
+          name: item(p.type).name, hp: 0, maxHp: 0, kind: 'station',
           hint: !p.extra?.seed ? 'Press E to plant' : grow >= 1 ? 'Press E to harvest' : `Growing ${Math.floor(grow * 100)}%`,
         };
       }
       if (p.type === 'cow_pen' || p.type === 'sheep_pen') {
         const stored = Math.floor(p.extra?.produce ?? 0);
         return {
-          name: item(p.type).name, hp: 0, maxHp: 0,
+          name: item(p.type).name, hp: 0, maxHp: 0, kind: 'station',
           hint: stored > 0 ? 'Press E to collect' : `Press E to feed (${Math.ceil(p.extra?.fed ?? 0)}s)`,
         };
       }
       const max = PLACED_HP[p.type] ?? 0;
       if (max > 0) {
         const hp = p.extra?.hp ?? max;
-        const hint = hp < max
-          ? 'Right-click to repair'
-          : p.type === 'generator' || p.type === 'recycler'
-            ? `Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`
-            : undefined;
-        if (hint) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, hint };
+        const parts: string[] = [];
+        if (hp < max) parts.push('Right-click to repair');
+        if (p.type === 'generator' || p.type === 'recycler') {
+          parts.push(`Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`);
+        }
+        // Power grid state (roadmap 1.3): charge for batteries, else the
+        // share of its draw the grid is supplying.
+        const grid = this.power?.stateOf(p);
+        if (grid) {
+          if (p.type === 'battery') {
+            parts.push(`Charge ${Math.floor(p.extra?.charge ?? 0)}/${grid.capacity}`);
+          } else if (grid.fraction >= 0.999) {
+            parts.push('Powered');
+          } else if (grid.fraction > 0) {
+            parts.push(`Brownout ${Math.round(grid.fraction * 100)}%`);
+          } else {
+            parts.push('Unpowered');
+          }
+        }
+        if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, kind: 'object', hint: parts.join(' · ') };
       }
+    }
+    // Vehicles (Naval Update): a raft within boarding range shows the hint
+    // even when the crosshair is off it (forgiving, matching the E action).
+    if (this.vehicles && !this.vehicles.boarded) {
+      const near = this.vehicles.nearestBoardable(
+        this.player.pos.x, this.player.pos.z, this.player.pos.y,
+      );
+      if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'Press E to board' };
     }
     return null;
   }
@@ -570,6 +606,45 @@ export class Interact {
       ? GENERATOR_FUEL_MAX
       : p.type === 'recycler' ? RECYCLER_FUEL_MAX : 0;
 
+    // Power grid (roadmap 1.3): with wire in hand, right-click two power
+    // nodes to link them into one grid.
+    if (sel === 'wire' && this.power) {
+      if (!isPowerNode(p.type)) {
+        if (this.power.pending) {
+          this.power.pending = null;
+          this.toast('Wire cancelled');
+        }
+        return;
+      }
+      const pending = this.power.pending;
+      if (!pending) {
+        this.power.pending = p.id;
+        this.toast(`Wire started at ${item(p.type).name} — right-click another node`);
+        return;
+      }
+      if (pending === p.id) {
+        this.power.pending = null;
+        this.toast('Wire cancelled');
+        return;
+      }
+      const a = this.world.placedList().find((q) => q.id === pending);
+      const d = a ? Math.hypot(a.x - p.x, a.z - p.z) : Infinity;
+      if (!a || d > WIRE_REACH) {
+        this.power.pending = null;
+        this.toast(`Out of reach (max ${WIRE_REACH} m)`);
+      } else if (this.power.linked(pending, p.id)) {
+        this.toast('Already linked'); // keep the pending end for another try
+      } else if (this.inventory.remove('wire', 1) !== 1) {
+        this.toast('No wire left');
+      } else {
+        this.power.link(pending, p.id);
+        this.power.pending = null;
+        if (this.onPlace) this.onPlace(p.x + 0.5, p.y + 0.7, p.z + 0.5, 'spark');
+        this.toast(`Wired ${item(a.type).name} → ${item(p.type).name} (${Math.round(d)} m)`);
+      }
+      return;
+    }
+
     if (fuelMax > 0 && sel === 'wood' && (p.extra?.fuel ?? 0) < fuelMax) {
       if (this.inventory.remove('wood', 1) === 1) {
         const fuel = Math.min(fuelMax, (p.extra?.fuel ?? 0) + FUEL_PER_WOOD);
@@ -621,6 +696,7 @@ export class Interact {
       && this.hit.kind !== 'object' && this.hit.kind !== 'creature';
     if (!show || !this.hit || !placeable) {
       this.ghost.visible = false;
+      this.onBuildPreview?.(null, true);
       return;
     }
 
@@ -644,12 +720,14 @@ export class Interact {
       this.ghost.position.set(anchor.x, anchor.y, anchor.z);
       this.ghost.visible = true;
       this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
+      this.onBuildPreview?.(def!.name, valid, valid ? undefined : 'INVALID');
       return;
     }
 
     const cell = this.placeCell(this.hit);
     if (!cell) {
       this.ghost.visible = false;
+      this.onBuildPreview?.(def!.name, false, 'OUT OF RANGE');
       return;
     }
     const ph = this.world.placedHeight(placeable);
@@ -667,6 +745,7 @@ export class Interact {
     this.ghost.visible = true;
     const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
     this.ghostMat.color.setHex(occupied ? 0xff5040 : 0x40ff60);
+    this.onBuildPreview?.(def!.name, !occupied, occupied ? 'BLOCKED' : undefined);
   }
 
   // ------------------------------------------------------------ E interact
@@ -678,7 +757,16 @@ export class Interact {
    * Containers can still be destroyed with melee — both paths roll once.
    */
   interact(): void {
+    // Vehicles (Naval Update): aboard, E always exits.
+    if (this.vehicles?.boarded) {
+      this.vehicles.tryExit();
+      return;
+    }
     const h = this.hit;
+    // Crosshair on a raft: board it.
+    if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
+      if (this.vehicles.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
+    }
     if (h?.kind === 'object' && h.obj && LOOT_ONLY.has(h.obj.type) && h.obj.hp > 0) {
       this.openContainer(h.obj);
       return;
@@ -689,6 +777,9 @@ export class Interact {
     }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
     if (h?.kind === 'placed' && h.placed && this.farm?.use(h.placed)) return;
+    // A raft within boarding range (crosshair off it, e.g. swimming
+    // alongside): board it before falling through to cook/eat.
+    if (this.vehicles?.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {

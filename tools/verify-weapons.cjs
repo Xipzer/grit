@@ -21,7 +21,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-weapons';
 
 // Shared page-side helpers, prepended to every test body.
@@ -31,6 +31,13 @@ const g = window.__game;
 const T = window.__THREE;
 const DT = 1 / 60;
 const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+// The viewmodel sway is a damped spring pushed by the look delta. Aiming at a
+// target pushes it, so the muzzle drifts a few cm between the aim frame and
+// the firing frame — at 15 m that displaces the impact enough to miss a 1 m
+// wall and hit a tree instead. The sway is a viewmodel effect, not damage, so
+// pin it to rest for the standoff tests (same rationale as the damage-test).
+const zeroSway = () => { const c = g.character; c.swayX = 0; c.swayY = 0; c.swayVX = 0; c.swayVY = 0; };
+const stepsSway = (n) => { for (let i = 0; i < n; i++) { zeroSway(); g.update(DT); } };
 const ground = (x, z) => g.world.heightAt(x, z);
 const teleport = (x, z, off = 0) => {
   g.player.pos.set(x, ground(x, z) + off, z);
@@ -404,11 +411,14 @@ const findFlat = () => {
   // (dot > 0.9). A wrong local frame swings the head across the body and the
   // horizontal dot collapses (~0.1 at roll 0, <=0.69 at neighbouring rolls),
   // so this catches a per-variant frame mismatch the manual probe used to.
-  await run('tools: hatchet/pickaxe striking face points forward at rest (roll -1.57)', `
+  // v0.62 viewmodel rework: the fp tool GLBs put the striking face (axe
+  // edge / pick spike) on tool-local +Y (handle along -Z), so the head
+  // direction is read from +Y instead of the old rolled +X.
+  await run('tools: hatchet/pickaxe striking face points forward at rest', `
     const headDir = () => {
       const held = g.character.held;
       held.updateWorldMatrix(true, false);
-      const x = new T.Vector3(1, 0, 0).applyQuaternion(held.getWorldQuaternion(new T.Quaternion()));
+      const x = new T.Vector3(0, 1, 0).applyQuaternion(held.getWorldQuaternion(new T.Quaternion()));
       const camQ = new T.Quaternion();
       g.camera.getWorldQuaternion(camQ);
       const cam = x.applyQuaternion(camQ.invert());
@@ -470,9 +480,9 @@ const findFlat = () => {
     // Katana blade runs along local -Z (grip-origin GLB, points forward).
     const kct = atContact('katana');
     const kat = camDir(0, 0, -1);
-    // Pickaxe spike runs along local +X (head offset +X from the handle).
+    // Pickaxe spike runs along tool-local +Y (fp GLB frame, v0.62).
     const pct = atContact('stone_pickaxe');
-    const pik = camDir(1, 0, 0);
+    const pik = camDir(0, 1, 0);
     return { ok: Math.abs(kat.angle) < 10 && pik.horizFwd > 0.9,
       katana: { contact: kct, blade: kat }, pickaxe: { contact: pct, spike: pik } };
   `);
@@ -687,24 +697,47 @@ const findFlat = () => {
     mdown(2);
     steps(1);
     const cellX = Math.floor(hit.x), cellZ = Math.floor(hit.z);
-    const p = g.world.placedAt(cellX, cellZ);
+    // Walls are edge-keyed in the anchor model: look the cell up, not the key.
+    const p = g.world.placedInCell(cellX, cellZ).find((q) => q.type === 'wall');
     if (!p) return { ok: false, detail: 'wall not placed' };
     g.inventory.setSelected(g.inventory.slots.indexOf('sniper'));
-    steps(1);
+    steps(2);
     const wood0 = g.inventory.count('wood');
-    const bx = flat.x - 15, bz = flat.z;
-    teleport(bx, bz);
-    aimAt(cellX + 0.5, p.y + 0.9, cellZ + 0.5);
-    steps(1);
-    const eye = new T.Vector3();
-    g.player.eyePosition(eye);
-    const d = new T.Vector3();
-    g.input.viewDirection(d);
-    const h2 = g.world.raycast(eye.x, eye.y, eye.z, d.x, d.y, d.z, 25);
-    if (!h2 || h2.kind !== 'placed' || h2.placed.id !== p.id) return { ok: false, detail: 'wall not in clear line of sight' };
-    fireSemi(70);
+    // The bullet flies from the MUZZLE, not the eye: a plant 0.3 m from the
+    // muzzle (its chunk streams in only after the stand teleports) swallows
+    // the shot. Try stand positions around the wall until the MUZZLE raycast
+    // — the exact collision the bullet flies — has the wall as closest hit.
+    const wx2 = cellX + 0.5, wz2 = cellZ + 0.5;
+    let fired = false;
+    for (let k = 0; k < 16 && !fired; k++) {
+      const ang = (k / 16) * Math.PI * 2;
+      const bx = wx2 - Math.cos(ang) * 15, bz = wz2 - Math.sin(ang) * 15;
+      if (ground(bx, bz) < 12.5 || g.world.slopeAt(bx, bz) > 0.5) continue;
+      teleport(bx, bz);
+      steps(1); // settle: stream in the stand chunk
+      zeroSway(); // pin the muzzle at rest
+      const m0 = new T.Vector3();
+      if (!g.character.muzzleWorld(m0)) continue;
+      const e0 = new T.Vector3();
+      g.player.eyePosition(e0);
+      const dx = wx2 - m0.x, dy = p.y + 0.9 - m0.y, dz = wz2 - m0.z;
+      const l = Math.hypot(dx, dy, dz) || 1;
+      aimAt(e0.x + (dx / l) * 500, e0.y + (dy / l) * 500, e0.z + (dz / l) * 500);
+      steps(1); // aim frame (pushes the sway spring)
+      zeroSway(); // pin the muzzle back at rest (same position as m0)
+      const m1 = new T.Vector3();
+      if (!g.character.muzzleWorld(m1)) continue;
+      const d = new T.Vector3();
+      g.input.viewDirection(d);
+      const h2 = g.world.raycast(m1.x, m1.y, m1.z, d.x, d.y, d.z, 25);
+      if (!h2 || h2.kind !== 'placed' || h2.placed.id !== p.id) continue;
+      fireSemi(70);
+      fired = true;
+    }
+    if (!fired) return { ok: false, detail: 'wall not in clear line of sight from any stand' };
     steps(5);
-    const p2 = g.world.placedAt(cellX, cellZ);
+    // Walls are edge-keyed: placedAt (edge-less lookup) can never find them.
+    const p2 = g.world.placedInCell(cellX, cellZ).find((q) => q.type === 'wall');
     const wood1 = g.inventory.count('wood');
     return { ok: !p2 && wood1 - wood0 === 30, placed: !!p, destroyed: !p2, wood: wood1 - wood0 };
   `);
@@ -787,6 +820,146 @@ const findFlat = () => {
   // scan matters), and (b) the transparent/opacity round-trip must restore
   // exactly (three.js reads material.transparent fresh each frame for sort
   // order and syncs opacity per-frame, so no needsUpdate is required).
+  // ---- v0.62 viewmodel rework ----------------------------------------------
+  // ADS is exact by construction: at full ADS the rear sight sits on the
+  // camera axis (screen centre) for every gun.
+  await run('ADS: rear sight on screen centre at full ADS (all guns)', `
+    const GUNS = [['pistol','ammo_9'],['luger','ammo_9'],['uzi','ammo_9'],['suomi','ammo_9'],['rifle','ammo_556'],['m16','ammo_556'],['ak47','ammo_762'],['shotgun','ammo_12'],['sniper','ammo_556']];
+    const out = {}; let ok = true;
+    for (const [id, am] of GUNS) {
+      arm(id, [am, 60]);
+      steps(25);
+      const ch = g.character; ch.swayX = ch.swayY = ch.swayVX = ch.swayVY = 0;
+      mdown(2); steps(70);
+      ch.swayX = ch.swayY = ch.swayVX = ch.swayVY = 0; steps(1);
+      const s = ch.sockets.sight;
+      const p = s.getWorldPosition(new T.Vector3());
+      const cam = g.camera; const inv = new T.Matrix4().copy(cam.matrixWorld).invert();
+      const c = p.applyMatrix4(inv);
+      const off = Math.hypot(c.x, c.y);
+      out[id] = { off: +off.toFixed(4), z: +c.z.toFixed(3) };
+      if (off > 0.004 || c.z > -0.1) ok = false;
+      mup(2); steps(20);
+    }
+    return { ok, out };
+  `);
+
+  // Tactical reload: the magazine leaves the gun into the support hand,
+  // a fresh one is seated before the ammo transfer, and it ends in the gun.
+  await run('reload: magazine beats (hand mid-reload, seated at end)', `
+    arm('rifle', ['ammo_556', 90]);
+    steps(30);
+    g.weapon.mag = 20;
+    g.weapon.startReload();
+    const dur = g.weapon.reloadT;
+    const ch = g.character;
+    const at = (ph) => { while (g.weapon.reloading && g.weapon.reloadPhase < ph) g.update(1/120); return ch.magState; };
+    const s25 = at(0.25), s46 = at(0.46), s62 = at(0.62), s70 = at(0.7);
+    while (g.weapon.reloading) g.update(1/60);
+    steps(2);
+    const end = ch.magState, parentIsGun = ch.mag && ch.mag.parent === ch.held;
+    return { ok: s25 === 'hand' && s46 === 'hidden' && s62 === 'hand' && s70 === 'gun' && end === 'gun' && parentIsGun && g.weapon.mag === 30,
+      dur: +dur.toFixed(2), s25, s46, s62, s70, end, parentIsGun, mag: g.weapon.mag };
+  `);
+
+  // Recoil: a spray climbs the aim; releasing the trigger recovers part of
+  // the climb but never drops below the spray's starting pitch.
+  await run('recoil: spray climbs, partial recovery, never below start', `
+    arm('rifle', ['ammo_556', 90]);
+    steps(30);
+    g.input.pitch = 0;
+    const p0 = g.input.pitch;
+    mdown(0); steps(40); mup(0);
+    const peak = g.input.pitch;
+    steps(60);
+    const after = g.input.pitch;
+    return { ok: peak > p0 + 0.03 && after < peak - 0.01 && after >= p0 - 1e-4,
+      p0, peak: +peak.toFixed(4), after: +after.toFixed(4) };
+  `);
+
+  // Sprint-to-fire: a trigger pull at the end of a sprint fires only after
+  // the class sprint-out time (rifle 0.2 s), and the pull is buffered.
+  await run('sprint-to-fire: first shot waits for the sprint-out time', `
+    arm('m16', ['ammo_556', 90]);
+    const flat = findFlat();
+    if (flat) teleport(flat.x, flat.z);
+    steps(30);
+    g.input.keys.add('KeyW'); g.input.keys.add('ShiftLeft');
+    steps(30);
+    const sprintT = g.character.sprintT;
+    const mag0 = g.weapon.mag;
+    mdown(0); steps(1);
+    let frames = 0;
+    while (g.weapon.mag === mag0 && frames < 60) { steps(1); frames++; }
+    mup(0);
+    g.input.keys.clear();
+    const t = (frames + 1) / 60;
+    return { ok: sprintT > 0.8 && t >= 0.15 && t <= 0.32,
+      sprintT: +sprintT.toFixed(2), firstShotAfter: +t.toFixed(3) };
+  `);
+
+  // Review B2: crosshair / ADS sight / scope must show the true aim. Fire
+  // sprays (spread zeroed) and assert every bullet leaves along the camera
+  // axis (= DOM crosshair + scope centre), and at ADS that the rear sight sits
+  // on the bullet line too.
+  await run('aim: crosshair, ADS sight and bullet direction agree through a spray', `
+    const out = {}; let ok = true;
+    for (const [id, am, ads, n] of [['rifle','ammo_556',false,40],['rifle','ammo_556',true,40],['sniper','ammo_556',true,3],['shotgun','ammo_12',false,2]]) {
+      arm(id, [am, 90]);
+      steps(30);
+      g.input.pitch = 0;
+      const s = g.weapon.stats; const sp0 = s.spread; s.spread = 0;
+      if (ads) { mdown(2); steps(60); }
+      let maxCross = 0, maxSight = 0, shots = 0;
+      const orig = g.weapon.onShot;
+      g.weapon.onShot = (sh) => {
+        orig(sh);
+        shots++;
+        const fwd = new T.Vector3(); g.camera.getWorldDirection(fwd);
+        maxCross = Math.max(maxCross, fwd.angleTo(sh[0].dir));
+        if (ads && g.character.sockets.sight) {
+          const eye = g.camera.getWorldPosition(new T.Vector3());
+          const sd = g.character.sockets.sight.getWorldPosition(new T.Vector3()).sub(eye).normalize();
+          maxSight = Math.max(maxSight, sd.angleTo(sh[0].dir));
+        }
+      };
+      const fire = () => { if (s.auto) { mdown(0); steps(n); mup(0); } else { for (let i = 0; i < n; i++) { mdown(0); steps(1); mup(0); steps(Math.ceil((s.fireInterval || 0.2) * 60) + 2); } } };
+      fire();
+      g.weapon.onShot = orig; s.spread = sp0;
+      if (ads) { mup(2); steps(20); }
+      const key = id + (ads ? '-ads' : '-hip');
+      out[key] = { shots, crossDeg: +(maxCross * 57.3).toFixed(4), sightDeg: +(maxSight * 57.3).toFixed(3) };
+      if (shots < 2 || maxCross * 57.3 > 0.01 || (ads && id !== 'sniper' && maxSight * 57.3 > 0.6)) ok = false;
+    }
+    return { ok, out };
+  `);
+
+  // Review nice-to-have: no melee weapon's contact beat is silently clamped.
+  await run('melee: every contactTime sits inside its swing (no clamp)', `
+    const a = g.character.auditContactBeats();
+    const bad = a.filter((r) => r.clamped);
+    return { ok: a.length >= 10 && bad.length === 0, n: a.length, bad };
+  `);
+
+  await run('shotgun: visible loads match the rounds transferred, including the last reserve shell', `
+    const reload = (mag, reserve) => {
+      arm('shotgun', ['ammo_12', reserve]);
+      steps(30);
+      g.weapon.mag = mag;
+      let n = 0;
+      const ch = g.character, fire = ch.fire;
+      try {
+        ch.fire = (ev) => { if (ev === 'load') n++; fire.call(ch, ev); };
+        g.weapon.startReload();
+        for (let i = 0; i < 360 && g.weapon.reloading; i++) steps(1);
+      } finally { ch.fire = fire; }
+      return [n, g.weapon.mag, g.weapon.reserve(), g.weapon.reloading];
+    };
+    const topUp = reload(1, 20), full = reload(0, 20), last = reload(0, 1);
+    const matches = ([loads, mag, reserve, running], l, m, r) => loads === l && mag === m && reserve === r && !running;
+    return { ok: matches(topUp, 1, 2, 19) && matches(full, 2, 2, 18) && matches(last, 1, 1, 0), topUp, full, last };
+  `);
+
   await run('vmfade: no world mesh shares viewmodel materials', `
     arm('pistol', ['ammo_9', 10]);
     steps(5);

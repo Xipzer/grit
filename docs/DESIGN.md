@@ -235,6 +235,27 @@ progression activity, not just survival.
   a pulsing red beacon. They pay military-grade loot with two weighted
   rolls plus rare pages/books. Unlooted drops despawn after 5 minutes.
 
+### Power grid (roadmap 1.3)
+
+Placed stations are power nodes; **Wire** (WB1) links two nodes into one
+grid (12 m per link, one wire per link, right-click node A then B).
+
+| Node | Role |
+|---|---|
+| Generator | source: 10 kW while fuelled with wood |
+| Battery | storage: holds 1000 kJ, charges from surplus, covers deficits |
+| Recycler | consumer: 5 kW |
+| Furnace | consumer: 4 kW |
+| Workbench 1/2/3 | consumer: 1/2/3 kW |
+
+Every tick each grid balances supply against demand: batteries charge
+from the surplus and discharge into a deficit; any remaining shortfall
+browns the grid out (every consumer gets the same fraction of its draw).
+Powered structures get real benefits: the recycler runs without its own
+fuel at a faster interval (3 s vs 5 s), the furnace smelts double, and
+research at a workbench runs at 2× page speed. Battery charge and wire
+links persist in the save.
+
 ## Controls
 
 | Key | Action |

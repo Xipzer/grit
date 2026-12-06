@@ -30,7 +30,7 @@ const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
     window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
     window.cancelAnimationFrame = () => {};
   });
-  await page.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page.goto(require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12'), { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!window.__game', { timeout: 60000, polling: 100 });
 
   await page.evaluate(new Function('return (function () { ' + H + `

@@ -162,11 +162,13 @@ export class Research {
       this.progress = 0;
       return null;
     }
-    this.progress += dt;
+    this.progress = Math.min(this.progress + dt, bp.pageTime);
     if (this.progress < bp.pageTime) return null;
+    // Inventory full: hold the finished page until there is room rather than
+    // dropping it (the time and materials are already spent).
+    if (inv.add(bp.page, 1) > 0) return null;
     this.active = null;
     this.progress = 0;
-    inv.add(bp.page, 1);
     this.emit();
     return bp;
   }
@@ -186,7 +188,8 @@ export class Research {
   /** Combine a full page set into the book (the recipe path). */
   craftBook(bp: BlueprintDef, inv: Inventory): boolean {
     if (this.books.has(bp.id)) return false;
-    if (inv.remove(bp.page, bp.pages) < bp.pages) return false;
+    if (!inv.has(bp.page, bp.pages)) return false;
+    inv.remove(bp.page, bp.pages);
     return this.grantBook(bp, inv);
   }
 

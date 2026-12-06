@@ -15,7 +15,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-mech';
 
 // Shared page-side helpers, prepended to every test body.
@@ -613,7 +613,8 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
     canvas.dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
     steps(1);
     const cellX = Math.floor(hit.x), cellZ = Math.floor(hit.z);
-    const placed = g.world.placedAt(cellX, cellZ);
+    // Walls are edge-keyed in the anchor model: look the cell up, not the cell key.
+    const placed = g.world.placedInCell(cellX, cellZ).find((p) => p.type === 'wall');
     return { ok: hit.kind === 'terrain' && placed && placed.type === 'wall' && g.inventory.count('wall') === count0 - 1, cell: [cellX, cellZ], count: g.inventory.count('wall') };
   `);
 

@@ -9,7 +9,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const WEAPON = process.argv[2] || 'fireaxe';
 const OUT = process.argv[3] || '/tmp/opencode/grit-melee-sweep';
 

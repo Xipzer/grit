@@ -1,0 +1,234 @@
+import * as THREE from 'three';
+import { NetClient } from '../net/NetClient';
+import { ENTITY_KIND } from '../net/protocol';
+import type { Snapshot, EventMsg } from '../net/protocol';
+import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
+import type { MoveWorld } from './movement';
+
+export interface MultiplayerHooks {
+  toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
+  onLocalDamage?(dmg: number): void;
+  onSeedMismatch?(serverSeed: number): void;
+}
+
+export interface MultiplayerOptions {
+  url: string;
+  name: string;
+  world: MoveWorld;
+  scene: THREE.Scene;
+  hooks: MultiplayerHooks;
+}
+
+const BODY_GEO = new THREE.CapsuleGeometry(0.32, 0.8, 4, 10);
+const HEAD_GEO = new THREE.SphereGeometry(0.24, 12, 10);
+const PLACED_GEO = new THREE.BoxGeometry(1, 1, 1);
+
+/**
+ * Browser-side multiplayer presentation: remote avatars, placed structures
+ * and event toasts. Movement authority and prediction live in NetClient;
+ * this class only draws what the server sent.
+ */
+export class Multiplayer {
+  readonly net: NetClient;
+  readonly group = new THREE.Group();
+  private avatars = new Map<number, { group: THREE.Group; label: THREE.Sprite; name: string }>();
+  private placed = new Map<number, THREE.Mesh>();
+  private names = new Map<number, string>();
+  private hooks: MultiplayerHooks;
+  private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
+  private placedMats = new Map<string, THREE.MeshStandardMaterial>();
+
+  constructor(opts: MultiplayerOptions) {
+    this.hooks = opts.hooks;
+    this.net = new NetClient({
+      url: opts.url,
+      name: opts.name,
+      world: opts.world,
+      onWelcome: (playerId, seed) => {
+        this.hooks.toast(`Connected as #${playerId}`);
+        if (seed !== undefined) this.hooks.onSeedMismatch?.(seed);
+      },
+      onSnapshot: (s) => this.onSnapshot(s),
+      onEvent: (e) => this.onEvent(e),
+      onClose: () => this.hooks.toast('Disconnected from server', { kind: 'damage' }),
+    });
+    opts.scene.add(this.group);
+    this.net.connect();
+  }
+
+  update(dt: number): void {
+    this.net.update(dt);
+    for (const [id, a] of this.avatars) {
+      if (id === this.net.playerId) continue;
+      const pose = this.net.sampleEntity(id);
+      if (!pose) continue;
+      a.group.position.set(pose.x, pose.y, pose.z);
+      a.group.rotation.y = pose.yaw;
+    }
+  }
+
+  private onSnapshot(snap: Snapshot): void {
+    const seenPlaced = new Set<number>();
+    for (const e of snap.entities) {
+      if (e.kind === ENTITY_KIND.PLAYER) {
+        if (e.id === this.net.playerId) continue;
+        this.ensureAvatar(e.id);
+      } else if (e.kind === ENTITY_KIND.PLACED) {
+        seenPlaced.add(e.id);
+        this.ensurePlaced(e.id, e.aux, e.x, e.y, e.z, e.hp);
+      }
+    }
+    // Interest management: structures outside the radius are hidden until
+    // the server sends them again.
+    for (const [id, mesh] of this.placed) {
+      if (!seenPlaced.has(id)) {
+        this.group.remove(mesh);
+        this.placed.delete(id);
+      }
+    }
+  }
+
+  private ensureAvatar(id: number): void {
+    let a = this.avatars.get(id);
+    if (!a) {
+      const g = new THREE.Group();
+      const mat = this.colorMat(id);
+      const body = new THREE.Mesh(BODY_GEO, mat);
+      body.position.y = 0.9;
+      body.castShadow = true;
+      g.add(body);
+      const head = new THREE.Mesh(HEAD_GEO, mat);
+      head.position.y = 1.62;
+      head.castShadow = true;
+      g.add(head);
+      const label = this.makeLabel(`#${id}`);
+      g.add(label);
+      this.group.add(g);
+      a = { group: g, label, name: `#${id}` };
+      this.avatars.set(id, a);
+    }
+    const name = this.names.get(id);
+    if (name && name !== a.name) {
+      a.name = name;
+      a.group.remove(a.label);
+      a.label = this.makeLabel(name);
+      a.group.add(a.label);
+    }
+  }
+
+  private ensurePlaced(id: number, aux: number, x: number, y: number, z: number, hp: number): void {
+    const type = placedTypeAt(aux);
+    const h = PLACED_RENDER_HEIGHT[type] ?? 1;
+    let mesh = this.placed.get(id);
+    if (!mesh) {
+      mesh = new THREE.Mesh(PLACED_GEO, this.placedMaterial(type));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.id = id;
+      this.group.add(mesh);
+      this.placed.set(id, mesh);
+    }
+    mesh.position.set(x, y + h / 2, z);
+    mesh.scale.set(1, h, 1);
+    // Damaged structures darken toward red.
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    const frac = Math.max(0, Math.min(1, hp / 15));
+    mat.color.setRGB(0.55 + (1 - frac) * 0.4, 0.42 * frac + 0.1, 0.28 * frac + 0.1);
+  }
+
+  private onEvent(e: EventMsg): void {
+    switch (e.type) {
+      case 'roster': {
+        const list = (e.payload.players as { id: number; name: string }[] | undefined) ?? [];
+        for (const p of list) this.names.set(p.id, p.name);
+        break;
+      }
+      case 'join': {
+        const id = Number(e.payload.id);
+        const name = String(e.payload.name ?? `#${id}`);
+        this.names.set(id, name);
+        break;
+      }
+      case 'leave': {
+        const id = Number(e.payload.id);
+        this.names.delete(id);
+        const a = this.avatars.get(id);
+        if (a) {
+          this.group.remove(a.group);
+          this.avatars.delete(id);
+        }
+        break;
+      }
+      case 'hit': {
+        if (Number(e.payload.target) === this.net.playerId) {
+          const dmg = Number(e.payload.dmg ?? 0);
+          this.hooks.onLocalDamage?.(dmg);
+          this.hooks.toast(`-${dmg} HP`, { kind: 'damage' });
+        }
+        break;
+      }
+      case 'death':
+        this.hooks.toast(`${e.payload.name} was killed by ${e.payload.byName}`);
+        break;
+      case 'chat':
+        this.hooks.toast(`${e.payload.name}: ${e.payload.text}`);
+        break;
+      case 'wipe':
+        this.hooks.toast('Server wiped — fresh world');
+        break;
+      case 'clan':
+        if (e.payload.clan) this.hooks.toast(`Clan: ${e.payload.clan}`, { kind: 'good' });
+        break;
+      case 'action':
+        if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private colorMat(id: number): THREE.MeshStandardMaterial {
+    let m = this.bodyMats.get(id);
+    if (!m) {
+      const hue = ((id * 137.508) % 360) / 360;
+      m = new THREE.MeshStandardMaterial({
+        color: new THREE.Color().setHSL(hue, 0.6, 0.55),
+        roughness: 0.8,
+      });
+      this.bodyMats.set(id, m);
+    }
+    return m;
+  }
+
+  private placedMaterial(type: string): THREE.MeshStandardMaterial {
+    let m = this.placedMats.get(type);
+    if (!m) {
+      const wood = type === 'foundation' || type === 'wall' || type === 'roof' || type === 'door';
+      m = new THREE.MeshStandardMaterial({ color: wood ? 0x8a6a42 : 0x777777, roughness: 0.9 });
+      this.placedMats.set(type, m);
+    }
+    return m;
+  }
+
+  private makeLabel(text: string): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.font = 'bold 30px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
+    ctx.roundRect(8, 8, 240, 48, 10);
+    ctx.fill();
+    ctx.fillStyle = '#e8f0ff';
+    ctx.fillText(text.slice(0, 18), 128, 33);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false }));
+    sprite.position.y = 2.15;
+    sprite.scale.set(2.4, 0.6, 1);
+    return sprite;
+  }
+}

@@ -56,6 +56,8 @@ export const GLB_NAMES = [
   // Realistic Poly Haven nature props (CC0, photoscanned), decimated at load.
   'ph_rock_07', 'ph_rock_09', 'ph_stone_01', 'ph_rock_moss_set_01', 'ph_namaqualand_boulder_02', 'ph_namaqualand_boulder_05', 'ph_tree_stump_01', 'ph_tree_stump_02', 'ph_dead_tree_trunk', 'ph_dry_branches_medium_01', 'ph_fern_02', 'ph_shrub_02', 'ph_shrub_03', 'ph_shrub_04', 'ph_nettle_plant', 'ph_dandelion_01', 'ph_shrub_sorrel_01', 'ph_quiver_tree_02', 'ph_dead_quiver_trunk', 'ph_crystalline_iceplant', 'ph_wild_rooibos_bush', 'ph_dead_quiver_branch_01',
   'ph_barrel_01', 'ph_wooden_crate_01', 'ph_old_military_crate', 'ph_ammo_box',
+  // Vehicles (Naval Update): Quaternius raft, barge-scale source.
+  'raft',
 ] as const;
 export type GlbName = (typeof GLB_NAMES)[number];
 
@@ -157,6 +159,9 @@ const GLB_SCALE: Partial<Record<GlbName, number>> = {
   treestump: 0.8, treestump_moss: 0.8,
   bush_1: 0.75, bush_2: 0.75, woodlog: 1.0, woodlog_moss: 1.0,
   dead_pine_tree: 1.0, sm_pine_tree: 0.8,
+  // The Quaternius raft ships barge-scale (~23.6 m long); 0.2 brings it to
+  // a ~4.7 m paddleable raft.
+  raft: 0.2,
 };
 
 /** Per-model part fixes: source GLBs with parts misplaced. The offset is
@@ -235,14 +240,21 @@ export interface Assets {
   /** Wind-sway uniforms shared by all swaying vegetation materials. */
   swayUniforms: SwayUniforms;
   /**
-   * Animated first-person arms (Godot FPS template, MIT). Loaded separately
-   * from the catalog so the skeleton + animation clips survive (the catalog
-   * path merges geometry and would kill them). `scene` carries the 33-bone
-   * rig with `HolderR`/`HolderL` weapon sockets; `clips` are the 27 weapon
-   * clips (pistol/rifle/sniper/shotgun fire + reload, ...).
+   * First-person viewmodel set (docs/ASSETS.md), loaded as raw scenes so the
+   * skeleton, named moving parts (mag / slide / pump / bolt / head / string)
+   * and socket empties (muzzle / sight / grip_l / tip / nock ...) survive:
+   *  - `body`: the rigged first-person body (Quaternius UAL mannequin, CC0),
+   *  - `models`: one scene per viewmodel (see FP_MODELS).
    */
-  arms: { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
+  fp: { body: THREE.Object3D; models: Record<string, THREE.Object3D> };
 }
+
+/** First-person viewmodel GLBs under assets/models/fp/ (tools/build-fp-*.py). */
+export const FP_MODELS = [
+  'pistol', 'luger', 'uzi', 'rifle', 'm16', 'ak47', 'suomi', 'shotgun', 'sniper',
+  'hatchet', 'fireaxe', 'knife', 'torch', 'pickaxe', 'machete', 'katana',
+  'sledge', 'battleaxe', 'spear', 'bow', 'arrow',
+] as const;
 
 const COLS = 4;
 const ROWS = 3;
@@ -527,11 +539,15 @@ void main() {`,
     }),
   );
 
-  // ---- animated first-person arms (Godot FPS template, MIT) ----
-  // Loaded as its own scene so the 33-bone skeleton and the 27 weapon
-  // clips survive (processGlb would merge them into one static mesh).
-  const armsGltf = await loader.loadAsync('assets/models/arms.glb');
-  const arms = { scene: armsGltf.scene, clips: armsGltf.animations };
+  // ---- first-person viewmodel set (raw scenes: skeleton, parts, sockets) ----
+  const fpBody = (await loader.loadAsync('assets/models/fp/fp_body.glb')).scene;
+  const fpModels: Record<string, THREE.Object3D> = {};
+  await Promise.all(
+    FP_MODELS.map(async (n) => {
+      fpModels[n] = (await loader.loadAsync(`assets/models/fp/${n}.glb`)).scene;
+    }),
+  );
+  const fp = { body: fpBody, models: fpModels };
 
   return {
     atlas,
@@ -542,7 +558,7 @@ void main() {`,
     glbs,
     glb: (name) => glbs[name],
     swayUniforms,
-    arms,
+    fp,
   };
 }
 

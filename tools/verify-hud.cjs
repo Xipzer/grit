@@ -1,0 +1,208 @@
+// GRIT HUD verification — headless puppeteer.
+//
+// Freezes the rAF loop and asserts the HUD contract against the DOM:
+//   - dev readout: position, clock, seed and weather glyph
+//   - compass tape transform tracks the heading (yaw -> degrees)
+//   - vitals: HP value + low class, stamina/hunger/thirst/temp bar widths
+//     and the cold->hot temperature colour
+//   - hotbar: item icons, stack counts and the selected slot
+//   - ammo readout: gun name, magazine, reserve, reload indicator
+//   - target readout, harvest ring, pickup label, toast stack cap
+//   - research indicator and the scoped crosshair fade
+//
+// Usage: node tools/verify-hud.cjs
+// Requires: npm run build && npm run preview (port 4173) running.
+
+const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
+
+const H = `
+const g = window.__game;
+const T = window.__THREE;
+const DT = 1 / 60;
+const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
+const $ = (sel) => document.querySelector(sel);
+const stats = () => ({ health: 42.4, hunger: 25, thirst: 75, temp: 25, stamina: 50 });
+const hudUpdate = (opts = {}) => g.hud.update(
+  DT,
+  opts.pos || { x: 10.5, z: -3.25 },
+  opts.yaw ?? 0,
+  opts.time ?? 0.25,
+  opts.seed ?? 123,
+  opts.stats || stats(),
+  opts.target === undefined ? null : opts.target,
+  opts.harvest ?? 0,
+  opts.weather || '',
+  opts.scoped ?? 0,
+);
+const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
+`;
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') pageErrors.push('console: ' + m.text()); });
+
+  await page.evaluateOnNewDocument(() => {
+    window.__rafCbs = [];
+    window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+    window.cancelAnimationFrame = () => {};
+  });
+
+  await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+
+  const results = [];
+  const run = async (name, body) => {
+    let detail;
+    try {
+      detail = await page.evaluate(new Function('return (function () { ' + H + '\n' + body + '\n})();'));
+    } catch (e) {
+      detail = { ok: false, error: String(e).slice(0, 300) };
+    }
+    const ok = detail && detail.ok === true;
+    results.push({ name, ok });
+    console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 260));
+    return detail;
+  };
+
+  await run('setup: lock and settle', `
+    g.input.locked = true;
+    g.creatures.setEnabled(false);
+    steps(5);
+    return { ok: true };
+  `);
+
+  await run('readout: position, 12:00 clock, seed and weather glyph', `
+    hudUpdate({ weather: '☀' });
+    const text = $('#stats').textContent;
+    return { ok: text.includes('x 10.5') && text.includes('z -3.3') && text.includes('12:00') && text.includes('seed 123') && text.includes('☀'), text };
+  `);
+
+  await run('compass: tape transform follows yaw (north, east, west)', `
+    const xf = (yaw) => { hudUpdate({ yaw }); return parseInt($('#compass-tape').style.transform.match(/-?\\d+/)[0]); };
+    const north = xf(0);
+    const east = xf(-Math.PI / 2);
+    const west = xf(Math.PI / 2);
+    // Facing east (90 deg right) scrolls the tape left by 90 * 5px/deg = 450px;
+    // facing west (90 deg left) scrolls it left by a further 180 * 5 = 900px.
+    // Check the relative scroll (yaw tracking) — the absolute offset depends on
+    // the compass element width (620px -> half 310), so it is not asserted.
+    return { ok: (east - north) === -450 && (west - east) === -900, north, east, west };
+  `);
+
+  await run('vitals: HP value, low class, bar widths', `
+    hudUpdate({ stats: stats() });
+    const hp = $('#ci-hp-val').textContent;
+    const low = $('#ci-hp').classList.contains('low');
+    const widths = { stamina: bar('stamina').style.width, hunger: bar('hunger').style.width, thirst: bar('thirst').style.width, temp: bar('temp').style.width };
+    hudUpdate({ stats: { health: 29.6, hunger: 0, thirst: 0, temp: 0, stamina: 0 } });
+    const low2 = $('#ci-hp').classList.contains('low');
+    return { ok: hp === '42' && !low && low2 && widths.stamina === '50%' && widths.hunger === '25%' &&
+      widths.thirst === '75%' && widths.temp === '50%', hp, low, low2, widths };
+  `);
+
+  await run('vitals: temperature colour shifts cold -> neutral -> hot', `
+    const color = (t) => { hudUpdate({ stats: { health: 100, hunger: 100, thirst: 100, temp: t, stamina: 100 } }); return bar('temp').style.background; };
+    const cold = color(5), mid = color(25), hot = color(48);
+    return { ok: cold !== mid && mid !== hot && cold !== hot, cold, mid, hot };
+  `);
+
+  await run('hotbar: icons, counts and the selected slot', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 60);
+    g.inventory.add('pistol', 1);
+    g.inventory.setSelected(1);
+    g.hud.renderHotbar(g.inventory);
+    const slots = [...document.querySelectorAll('#hotbar .slot')];
+    const selected = slots.map((s, i) => s.classList.contains('selected') ? i : -1).filter((i) => i >= 0);
+    return { ok: slots.length === 6 && slots[0].querySelector('.count').textContent === '60' &&
+      selected.length === 1 && selected[0] === 1, selected,
+      count0: slots[0].querySelector('.count').textContent };
+  `);
+
+  await run('ammo: gun name, magazine, reserve and reload indicator', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.weapon.set('');
+    g.inventory.add('ammo_9', 20); g.inventory.add('pistol', 1);
+    g.inventory.setSelected(g.inventory.slots.indexOf('pistol'));
+    steps(1);
+    g.hud.updateAmmo(g.weapon);
+    const shown = $('#ammo').style.display;
+    const name = $('#ammo .ammo-name').textContent;
+    const mag = $('#ammo .ammo-mag').textContent;
+    const reserve = $('#ammo .ammo-reserve').textContent;
+    g.weapon.mag = 3;
+    g.weapon.startReload(); steps(1); g.hud.updateAmmo(g.weapon);
+    const reload = $('#ammo .ammo-reload').style.display;
+    steps(120);
+    g.hud.updateAmmo(g.weapon);
+    const reloadAfter = $('#ammo .ammo-reload').style.display;
+    return { ok: shown === 'block' && name === 'Pistol' && mag === '8' && reserve.includes('20') && reload === 'block' && reloadAfter === 'none',
+      shown, name, mag, reserve, reload, reloadAfter };
+  `);
+
+  await run('target + harvest ring: shown when active, hidden when not', `
+    hudUpdate({ target: { name: 'Oak Tree', hp: 5, maxHp: 10, hint: 'Chop' }, harvest: 0.5 });
+    const tgt = $('#target');
+    const tgtShown = tgt.style.display === 'block' && tgt.textContent.includes('Oak Tree') && tgt.textContent.includes('5/10');
+    const ringShown = $('#ch-ring').style.display === 'block' && $('#ch-ring').style.background.includes('180deg');
+    hudUpdate({ target: null, harvest: 0 });
+    const hidden = tgt.style.display === 'none' && $('#ch-ring').style.display === 'none';
+    return { ok: tgtShown && ringShown && hidden, tgtShown, ringShown, hidden };
+  `);
+
+  await run('pickup + toasts: label renders and the stack is capped at 6', `
+    g.hud.pickup('wood', 6);
+    const pickup = $('#pickup');
+    const pickupOk = pickup.classList.contains('in') && pickup.textContent.includes('+6 Wood');
+    for (let i = 0; i < 9; i++) g.hud.toast('toast ' + i, { kind: 'warn' });
+    const live = [...document.querySelectorAll('#toasts .toast')].filter((t) => !t.classList.contains('out')).length;
+    return { ok: pickupOk && live <= 6, pickupOk, live };
+  `);
+
+  await run('research indicator: visible while active, hidden otherwise', `
+    const bp = window.__blueprints[0];
+    g.research.active = bp.id; g.research.progress = 10;
+    g.hud.updateResearch(g.research);
+    const el = $('#research');
+    const shown = el.style.display === 'block';
+    const label = el.querySelector('.research-label').textContent;
+    const width = el.querySelector('.research-fill').style.width;
+    g.research.active = null; g.research.progress = 0;
+    g.hud.updateResearch(g.research);
+    return { ok: shown && label.includes(bp.name) && width !== '' && el.style.display === 'none', shown, label, width, hidden: el.style.display };
+  `);
+
+  await run('scope: crosshair fades out as the scope fades in', `
+    const op = (s) => { hudUpdate({ scoped: s }); return $('#crosshair').style.opacity; };
+    const a = op(0), b = op(1);
+    return { ok: a === '1' && b === '0', a, b };
+  `);
+
+  await run('integration: g.update keeps the HUD in sync with live state', `
+    g.survival.stats.health = 77;
+    g.input.locked = true;
+    steps(2);
+    const hp = $('#ci-hp-val').textContent;
+    const text = $('#stats').textContent;
+    return { ok: hp === '77' && text.includes('seed 123'), hp, text };
+  `);
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n=== SUMMARY ===');
+  console.log(results.length + ' checks, ' + failed.length + ' failed');
+  if (pageErrors.length) console.log('page errors: ' + JSON.stringify(pageErrors.slice(0, 5)));
+  await browser.close();
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});

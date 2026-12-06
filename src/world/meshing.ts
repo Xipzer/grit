@@ -45,6 +45,7 @@ export function splatWeights(
       out[L.dirt] += smoothstep(0.66, 0.78, patch2) * 0.5;
       break;
     }
+    case 'jungle':
     case 'forest': {
       const f = smoothstep(0.5, 0.62, forestNoise(x, z, seed));
       out[L.forest] = Math.max(0.35, f);

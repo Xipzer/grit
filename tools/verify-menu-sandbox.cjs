@@ -67,7 +67,7 @@ const stubLock = () => {
   });
 
   // ================================================================ sandbox
-  await page.goto('http://localhost:4173/?sandbox=1&fresh=1&seed=123', { waitUntil: 'load', timeout: 60000 });
+  await page.goto(require('./preview-url.cjs')('?sandbox=1&fresh=1&seed=123'), { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!document.querySelector(".menu-shell")', { timeout: 30000, polling: 100 });
 
   const results = [];
@@ -103,16 +103,23 @@ const stubLock = () => {
     const genM = document.getElementById('gender-m');
     const genF = document.getElementById('gender-f');
     const play = document.getElementById('play-btn');
+    // Play starts disabled and enables when the asset set finishes loading.
+    // Wait for that: with a warm disk cache the load can complete before the
+    // check runs, which used to flake the play.disabled assertion.
+    let enabled = false;
+    for (let i = 0; i < 300 && !enabled; i++) {
+      enabled = !play.disabled;
+      if (!enabled) await new Promise((r) => setTimeout(r, 100));
+    }
     return {
-      ok: !!shell && !!modeS && !!modeX && !!genM && !!genF && !!play &&
+      ok: !!shell && !!modeS && !!modeX && !!genM && !!genF && !!play && enabled &&
         modeX.classList.contains('selected') && !modeS.classList.contains('selected') &&
-        genM.classList.contains('selected') && !genF.classList.contains('selected') &&
-        play.disabled,
+        genM.classList.contains('selected') && !genF.classList.contains('selected'),
       sandboxSelected: modeX.classList.contains('selected'),
       maleSelected: genM.classList.contains('selected'),
-      playDisabled: play.disabled,
+      playEnabled: enabled,
     };
-  `);
+  `, true);
 
   await shot('menu-sandbox-selected', `
     return { phase: 'menu', mode: 'sandbox' };
@@ -234,7 +241,7 @@ const stubLock = () => {
     return {
       ok: g.sandbox === true && g.inventory.size === 64 &&
         JSON.stringify(hot) === JSON.stringify(['pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow']) &&
-        counts.wood === 500 && counts.stone === 500 && counts.ammo_12 === 500 &&
+        counts.wood === 100 && counts.stone === 100 && counts.ammo_12 === 100 &&
         counts.campfire === 5 && counts.foundation === 50 && counts.food === 10,
       hot, counts,
     };
@@ -337,7 +344,7 @@ const stubLock = () => {
     window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
     window.cancelAnimationFrame = () => {};
   });
-  await page2.goto('http://localhost:4173/?menu=0&fresh=1&seed=123&time=12', { waitUntil: 'load', timeout: 60000 });
+  await page2.goto(require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12'), { waitUntil: 'load', timeout: 60000 });
   await page2.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
 
   let surv;

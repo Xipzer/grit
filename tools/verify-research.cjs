@@ -12,7 +12,7 @@
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 
-const URL = 'http://localhost:4173/?menu=0&fresh=1&seed=123&time=12';
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
 const H = `
 const g = window.__game;
@@ -117,6 +117,28 @@ const placeWb = (type) => {
     const granted = g.research.craftBook(BPS[0], g.inventory);
     return { ok: granted && g.research.hasBook('bp1') && g.inventory.count('book_1') === 1 && g.inventory.count('page_1') === 0,
       hasBook: g.research.hasBook('bp1'), book: g.inventory.count('book_1'), pages: g.inventory.count('page_1') };
+  `);
+
+  await run('complete: full inventory holds the page until there is room', `
+    const fresh = new (Object.getPrototypeOf(g.research).constructor)();
+    clearInv();
+    g.inventory.add('wood', 1e6); // fill every slot
+    fresh.active = 'bp1';
+    const r0 = fresh.update(BPS[0].pageTime + 1, true, g.inventory);
+    const held = fresh.active === 'bp1' && g.inventory.count('page_1') === 0;
+    clearInv();
+    const r1 = fresh.update(0.016, true, g.inventory);
+    return { ok: r0 === null && held && r1 && fresh.active === null && g.inventory.count('page_1') === 1,
+      held, pages: g.inventory.count('page_1'), active: fresh.active };
+  `);
+
+  await run('book: short page set keeps the pages', `
+    const fresh = new (Object.getPrototypeOf(g.research).constructor)();
+    clearInv();
+    g.inventory.add('page_1', 1);
+    const granted = fresh.craftBook(BPS[0], g.inventory);
+    return { ok: !granted && g.inventory.count('page_1') === 1 && !fresh.hasBook('bp1'),
+      granted, pages: g.inventory.count('page_1') };
   `);
 
   await run('prereq: bp2 blocked without bp1 book', `

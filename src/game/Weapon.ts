@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { item, ItemDef, WeaponStats } from './items';
+import { GUN_DEFS } from './fp/defs';
 
 /** One projectile leaving a weapon (a shotgun fires several at once). */
 export interface Shot {
@@ -41,6 +42,8 @@ export interface WeaponFrame {
  * Ammo is owned by the inventory; the weapon only borrows it through
  * getAmmo/spendAmmo so multiplayer can swap these for server authority.
  */
+const UP = new THREE.Vector3(0, 1, 0);
+
 export class Weapon {
   /** Currently held weapon item id (or '' for bare hands / tools). */
   id = '';
@@ -71,8 +74,6 @@ export class Weapon {
   private reloadDone = false;
   /** Sprint-to-fire stagger remaining (s); blocks the next shot. */
   private staggerT = 0;
-  /** Was the player sprinting last frame (edge detection for the stagger). */
-  private wasSprinting = false;
   /** Semi-auto trigger edge held back by the sprint stagger (fires when it ends). */
   private pendingEdge = false;
 
@@ -95,6 +96,15 @@ export class Weapon {
   muzzleWorld: (out: THREE.Vector3) => boolean = () => false;
   /** Camera forward (unit). */
   viewDir: (out: THREE.Vector3) => THREE.Vector3 = (o) => o.set(0, 0, -1);
+
+  /** Current pitch of the aim (Game wires input.pitch): recoil recovery stops at the spray's start. */
+  aimPitch: () => number = () => 0;
+  /** Aim climb accumulated by the current spray, partly recovered on release. */
+  private kickDebt = 0;
+  private sprayPitch0 = 0;
+  private moving = false;
+  private tmpR = new THREE.Vector3();
+  private tmpU = new THREE.Vector3();
 
   private stats: WeaponStats | null = null;
   private def: ItemDef | null = null;
@@ -184,6 +194,7 @@ export class Weapon {
     // pending state (review follow-up).
     this.staggerT = 0;
     this.pendingEdge = false;
+    this.kickDebt = 0;
     this.mag = 0;
     if (this.stats?.kind === 'gun') {
       this.mag = Math.min(this.stats.magSize ?? 8, this.getAmmo());
@@ -197,12 +208,14 @@ export class Weapon {
     if (this.recoil < 0.001) this.recoil = 0;
     this.sinceShot += dt;
     this.bloom = Math.max(0, this.bloom - dt * 2.2);
-    // Sprint-to-fire: starting a sprint staggers the next shot (0.12 s);
-    // shots while sprinting carry extra spread (read in fire/releaseBow).
+    // Sprint-to-fire: while sprinting the gun is down (sprint pose); when the
+    // sprint ends (the trigger / ADS cancels it, see Game) the weapon needs
+    // its class sprint-out time before the first shot. A trigger pull in that
+    // window is buffered, not lost.
     const sprinting = !!(f.sprinting && f.moving);
-    if (sprinting && !this.wasSprinting) this.staggerT = 0.12;
-    this.wasSprinting = sprinting;
-    this.staggerT = Math.max(0, this.staggerT - dt);
+    const out = GUN_DEFS[this.id]?.sprintOut ?? 0.15;
+    if (sprinting) this.staggerT = out;
+    else this.staggerT = Math.max(0, this.staggerT - dt);
     // Reload cancels ADS (viewmodel-research S9): the scope overlay and the
     // FOV zoom both key off `ads`, so dropping it here fades the lens out and
     // un-zooms the camera while RELOAD_ARC swings the root. If the player is
@@ -211,6 +224,20 @@ export class Weapon {
     this.ads += (adsTarget - this.ads) * Math.min(1, dt * 14);
     if (adsTarget === 0 && this.ads < 0.001) this.ads = 0;
     if (f.moving) this.swayT += dt * 1.7;
+    this.moving = f.moving;
+    // Recoil recovery: once the trigger has been off for a beat, the aim
+    // settles back by the weapon's recover fraction of the spray's climb,
+    // never below the pitch the spray started from (a player who already
+    // pulled down keeps their aim).
+    if (this.kickDebt > 0 && s?.kind === 'gun' && this.sinceShot > (s.fireInterval ?? 0.18) + 0.06) {
+      const frac = GUN_DEFS[this.id]?.pattern.recover ?? 0.5;
+      const want = Math.min(this.kickDebt, this.kickDebt * Math.min(1, dt * 9));
+      const room = Math.max(0, this.aimPitch() - this.sprayPitch0);
+      const back = Math.min(want * frac, room);
+      if (back > 1e-5) this.onKick?.(-back, 0);
+      this.kickDebt = Math.max(0, this.kickDebt - want);
+      if (this.kickDebt < 1e-4) this.kickDebt = 0;
+    }
 
     if (!s) return;
     if (s.kind === 'gun') this.updateGun(dt, f);
@@ -288,15 +315,28 @@ export class Weapon {
     this.mag -= 1;
     this.fireT = s.fireInterval ?? 0.18;
     this.recoil = Math.min(1, this.recoil + (s.recoil ?? 0.5));
-    // Aim punch: ramp-then-plateau vertical, drifting horizontal (the aim
-    // actually climbs, Rust-style; the player pulls it back).
-    this.shotIndex = this.sinceShot > 0.25 ? 1 : this.shotIndex + 1;
+    // Aim recoil (moves the real aim, the player pulls it back): a per-weapon
+    // pattern, BF6/Warzone style: a steady vertical climb that ramps in over
+    // the first shots, plus a deterministic horizontal wander with a little
+    // noise, so a spray is learnable. ADS steadies it slightly. The climb is
+    // logged so part of it recovers once the trigger is released.
+    if (this.sinceShot > Math.max(0.25, (s.fireInterval ?? 0.18) * 1.6)) {
+      this.shotIndex = 1;
+      this.sprayPitch0 = this.aimPitch();
+      this.kickDebt = 0;
+    } else {
+      this.shotIndex += 1;
+    }
     this.sinceShot = 0;
     const i = this.shotIndex;
-    const ramp = 0.45 + 0.55 * (1 - Math.exp(-i / 3.2));
-    const drift = Math.sin((i / 7) * Math.PI) * 1.7 + (Math.random() - 0.5) * 0.6;
-    const r = s.recoil ?? 0.5;
-    this.onKick?.(r * 0.012 * ramp, r * 0.005 * drift);
+    const pat = GUN_DEFS[this.id]?.pattern ?? { v: (s.recoil ?? 0.5) * 0.012, h: (s.recoil ?? 0.5) * 0.005, seed: 0, recover: 0.5 };
+    const ramp = 0.7 + 0.3 * Math.min(1, (i - 1) / 4);
+    const steady = 1 - 0.2 * this.ads;
+    const kv = pat.v * ramp * steady;
+    const wander = Math.sin(i * 0.85 + pat.seed) * 0.7 + Math.sin(i * 0.31 + pat.seed * 2.1) * 0.5;
+    const kh = pat.h * (wander + (Math.random() - 0.5) * 0.7) * steady;
+    this.kickDebt += kv;
+    this.onKick?.(kv, kh);
     const pellets = s.pellets ?? 1;
     const dmg = (this.def?.damage ?? 10) / pellets;
     this.muzzleWorld(this.v1);
@@ -305,15 +345,19 @@ export class Weapon {
     const shots: Shot[] = [];
     for (let i = 0; i < pellets; i++) {
       const dir = new THREE.Vector3().copy(d);
-      // Bloom widens the cone per shot; ADS tightens it; sprinting widens it
-      // (sprint-to-fire penalty); first shot is base.
+      // Bloom widens the cone per shot; ADS tightens it; moving and
+      // sprinting widen it; the first shot is base. The offset is applied in
+      // the view's own right/up basis so the cone is round at any pitch.
       const sp = s.spread ?? 0;
       if (sp > 0) {
         const a = Math.random() * Math.PI * 2;
-        const rr = Math.sqrt(Math.random()) * sp * (1 + this.bloom) * (1 - this.ads * 0.6) * (sprinting ? 1.5 : 1);
-        dir.x += Math.cos(a) * rr;
-        dir.y += Math.sin(a) * rr;
-        dir.normalize();
+        const move = this.moving ? 1.35 - 0.25 * this.ads : 1;
+        const rr = Math.sqrt(Math.random()) * sp * (1 + this.bloom) * (1 - this.ads * 0.6) * (sprinting ? 1.5 : 1) * move;
+        const right = this.tmpR.crossVectors(d, UP);
+        if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+        right.normalize();
+        const up = this.tmpU.crossVectors(right, d).normalize();
+        dir.addScaledVector(right, Math.cos(a) * rr).addScaledVector(up, Math.sin(a) * rr).normalize();
       }
       shots.push({
         origin: o.clone(),

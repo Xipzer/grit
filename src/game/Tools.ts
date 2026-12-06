@@ -13,6 +13,7 @@ const METAL = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.35,
 const IRON = new THREE.MeshStandardMaterial({ color: 0x4a4d55, roughness: 0.5, metalness: 0.7 });
 const BLADE = new THREE.MeshStandardMaterial({ color: 0xd4d8de, roughness: 0.25, metalness: 0.9 });
 const FLAME = new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 });
+const COPPER = new THREE.MeshStandardMaterial({ color: 0xb87333, roughness: 0.4, metalness: 0.8 });
 
 let heldProtos: Record<string, THREE.Object3D> = {};
 
@@ -219,6 +220,23 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       g.add(box(0.06, 0.1, 0.2, METAL, 0, 0.02, -0.5));
       return g;
     }
+    case 'wire': {
+      // A coil of copper cable with a stripped lead end.
+      const g = new THREE.Group();
+      const c1 = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.03, 8, 18), COPPER);
+      c1.position.z = -0.12;
+      c1.rotation.x = 0.35;
+      g.add(c1);
+      const c2 = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.026, 8, 18), COPPER);
+      c2.position.set(0.02, 0.02, -0.17);
+      c2.rotation.x = 0.35;
+      g.add(c2);
+      const lead = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 6), METAL);
+      lead.rotation.x = Math.PI / 2;
+      lead.position.set(-0.08, -0.02, -0.22);
+      g.add(lead);
+      return g;
+    }
     // ---- blueprint rework additions (roadmap 1.1): procedural, real-world
     // scale, grip at origin, barrel along -z (matches Character pose tables).
     case 'uzi': {
@@ -265,8 +283,38 @@ export function buildItemMesh(id: string): THREE.Object3D | null {
       g.add(box(0.01, 0.04, 0.02, IRON, 0, 0.1, -0.85));
       return g;
     }
-    case 'torch': {
+    case 'boomerang': {
+      // Bent V throwing stick: two flattened arms swept forward.
       const g = new THREE.Group();
+      const arm = (rot: number): THREE.Mesh => {
+        const m = box(0.05, 0.03, 0.3, WOOD, 0, 0, -0.15);
+        m.rotation.y = rot;
+        return m;
+      };
+      g.add(arm(0.35));
+      g.add(arm(-0.35));
+      const grip = box(0.045, 0.06, 0.08, WOOD_DARK, 0, 0, 0);
+      g.add(grip);
+      return g;
+    }
+    case 'blowpipe': {
+      // Long hollow tube with a mouthpiece; dart leaves the far end (-z).
+      const g = new THREE.Group();
+      const tube = cyl(0.018, 0.9, WOOD);
+      tube.rotation.x = Math.PI / 2;
+      tube.position.z = -0.45;
+      g.add(tube);
+      const mouth = cyl(0.028, 0.08, WOOD_DARK);
+      mouth.rotation.x = Math.PI / 2;
+      mouth.position.z = -0.04;
+      g.add(mouth);
+      const band = cyl(0.022, 0.05, WOOD_DARK);
+      band.rotation.x = Math.PI / 2;
+      band.position.z = -0.8;
+      g.add(band);
+      return g;
+    }
+    case 'torch': {      const g = new THREE.Group();
       const stick = cyl(0.02, 0.4, WOOD);
       stick.rotation.x = Math.PI / 2;
       stick.position.z = -0.2;

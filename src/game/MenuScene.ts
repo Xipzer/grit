@@ -336,7 +336,7 @@ export class MenuScene {
       const dx = c.cx - pcx, dz = c.cz - pcz;
       if (dx * dx + dz * dz > maxD) this.world.removeChunk(c.cx, c.cz, this.scene);
     }
-    this.world.updateDetail(this.camera.position.x, this.camera.position.z);
+    this.world.updateDetailLOD(pcx, pcz, 2);
   }
 
   private updateRain(dt: number): void {
