@@ -12,6 +12,8 @@ export interface Stats {
   stamina: number;
   /** Active wound; also the signal consumed by the existing HP readout. */
   bleeding: boolean;
+  /** Radiation dose: one point temporarily takes one point off max stamina. */
+  radiation: number;
 }
 
 export interface SurvivalCtx {
@@ -23,12 +25,13 @@ export interface SurvivalCtx {
   timeOfDay: number;
   /** Weather temperature offset (rain/storm chill). */
   tempMod?: number;
+  irradiated?: boolean;
 }
 
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 
 export class Survival {
-  stats: Stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100, bleeding: false };
+  stats: Stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100, bleeding: false, radiation: 0 };
 
   update(dt: number, ctx: SurvivalCtx): void {
     const s = this.stats;
@@ -49,6 +52,8 @@ export class Survival {
     // Stamina.
     if (ctx.sprinting && ctx.moving) s.stamina = clamp(s.stamina - dt * 12, 0, 100);
     else s.stamina = clamp(s.stamina + dt * (ctx.moving ? 6 : 12), 0, 100);
+    s.radiation = clamp((s.radiation ?? 0) + dt * (ctx.irradiated ? 2 : -4), 0, 40);
+    s.stamina = Math.min(s.stamina, 100 - s.radiation);
 
     // Damage.
     let dmg = s.bleeding ? 0.5 : 0;
@@ -96,7 +101,7 @@ export class Survival {
   }
 
   respawn(): void {
-    this.stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100, bleeding: false };
+    this.stats = { health: 100, hunger: 100, thirst: 100, temp: 28, stamina: 100, bleeding: false, radiation: 0 };
   }
 
   serialize(): Stats {
@@ -104,6 +109,10 @@ export class Survival {
   }
 
   load(s: Partial<Stats>): void {
-    if (s && typeof s.health === 'number') this.stats = { ...this.stats, ...s, bleeding: s.bleeding === true };
+    if (s && typeof s.health === 'number') {
+      const dose = s.radiation;
+      this.stats = { ...this.stats, ...s, bleeding: s.bleeding === true,
+        radiation: typeof dose === 'number' && Number.isFinite(dose) ? clamp(dose, 0, 40) : 0 };
+    }
   }
 }

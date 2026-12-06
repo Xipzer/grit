@@ -148,6 +148,15 @@ export function monumentSiteAt(x: number, z: number, seed: number): MonumentSite
   return null;
 }
 
+/** A bounded hazard around the existing space-centre pad. No generation rolls. */
+export function inRadiationField(x: number, y: number, z: number, seed: number): boolean {
+  const site = monumentSiteAt(x, z, seed);
+  if (site?.type !== 'space_center') return false;
+  const dx = x - site.x, dz = z - site.z;
+  return dx * dx + dz * dz <= site.radius * site.radius &&
+    Math.abs(y - terrainHeight(site.x, site.z, seed)) <= 12;
+}
+
 /** Loot tier of a monument: 1..3, rising with distance from the origin
  *  (spawn is near the origin). Farther monuments pay better. */
 export function monumentTier(site: MonumentSite): number {

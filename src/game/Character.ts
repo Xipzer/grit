@@ -193,10 +193,13 @@ export class Character {
   swayVX = 0;
   swayVY = 0;
   private bobPhase = 0;
+  private swimCarry = 0;
+  private swimDrive = 0;
   private time = 0;
   private equipT = 1;
   private sprintT = 0;
   private harvestT = 0;
+  private harvestReturn = 0;
   private kickPos = new Spring3(200, 19);
   private kickRot = new Spring3(200, 19);
   /** Recoil punch spring (pitch, yaw, roll). Game folds pitch/yaw into the
@@ -319,6 +322,7 @@ export class Character {
     this.kickPos.reset();
     this.kickRot.reset();
     this.heldId = id;
+    this.harvestT = this.harvestReturn = 0;
     this.gun = id ? GUN_DEFS[id] ?? null : null;
     this.tool = id ? TOOL_DEFS[id] ?? null : null;
     this.kind = null;
@@ -569,7 +573,7 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; raftThrottle?: number; usingItem?: boolean },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; raftThrottle?: number; usingItem?: boolean },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
@@ -597,7 +601,15 @@ export class Character {
     const sprintRate = 1 / Math.max(0.08, this.gun?.sprintOut ?? 0.18);
     this.sprintT += ((sprintWant ? 1 : 0) - this.sprintT) * Math.min(1, dt * sprintRate * 2.2);
     this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
-    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT);
+    // Water carry is a grip offset, never a camera offset. Crossfade the
+    // footstep bob into a slower scull; relax the stroke when treading still.
+    const swimWant = vm?.swimming && this.tool && !harvesting && !w?.swinging ? 1 : 0;
+    const blend = 1 - Math.exp(-12 * dt);
+    this.swimCarry += (swimWant - this.swimCarry) * blend;
+    this.swimDrive += (Math.min(1, spd / 2.4) - this.swimDrive) * blend;
+    const swim = this.tool ? this.swimCarry : 0;
+    const sweep = swim * this.swimDrive * Math.sin(this.time * 3.4);
+    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT) * (1 - swim);
     const bobX = 0.011 * bw * Math.sin(this.bobPhase);
     const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
     const bobRx = 0.006 * bw * Math.cos(this.bobPhase * 2);
@@ -664,6 +676,10 @@ export class Character {
       this.swayX * 0.28,
       this.swayX * 0.32 + bobRz,
     );
+    swayPos.x += 0.018 * sweep;
+    swayPos.y -= 0.060 * swim;
+    swayPos.z += 0.032 * swim;
+    swayRot.z += 0.19 * swim + 0.045 * sweep;
 
     if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
     else if (this.kind === 'bow') this.updateBow(w, swayPos, swayRot);
@@ -1116,23 +1132,32 @@ export class Character {
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     let swayW = 1;
-    if (harvesting) {
-      this.harvestT = (this.harvestT + dt * 1.1) % 1;
-      sampleSwing(swing, this.harvestT, pos, quat);
-    } else if (w && w.kind === 'melee' && w.swingT > 0) {
-      this.harvestT = 0;
+    if (!harvesting && w && w.kind === 'melee' && w.swingT > 0) {
+      this.harvestT = this.harvestReturn = 0;
       const s = swingAtContact(swing, w.contactTime);
       sampleSwing(s, w.swingT, pos, quat);
       // Sway fades out around the contact beat so the strike lands on the
       // crosshair ray (the hit is raycast from the eye).
       swayW = smooth(0.06, 0.22, Math.abs(w.swingT - w.contactTime));
     } else {
-      this.harvestT = 0;
       const r = tool?.rest ?? (this.kind === 'item'
         ? [0, 0.16, -0.2, -0.36, -0.1, 0.5, -0.85, 0, 0.6, 0.4] as ToolKey
         : swing.keys[0]);
       pos.set(r[1], r[2], r[3]);
       toolQuat(new THREE.Vector3(r[4], r[5], r[6]), new THREE.Vector3(r[7], r[8], r[9]), quat);
+      // Gathering can end anywhere along the arc, including on depletion.
+      // Ease from that authored pose to carry before adding live look/bob.
+      if (harvesting) {
+        this.harvestReturn = this.harvestT === 0 ? 1 : Math.min(1, this.harvestReturn + dt / 0.18);
+        this.harvestT = (this.harvestT + dt * 1.1) % 1;
+      } else this.harvestReturn = Math.max(0, this.harvestReturn - dt / 0.18);
+      if (this.harvestReturn > 0) {
+        const from = new THREE.Vector3(), rot = new THREE.Quaternion();
+        sampleSwing(swing, this.harvestT, from, rot);
+        const k = smooth(0, 1, this.harvestReturn);
+        pos.lerp(from, k);
+        quat.slerp(rot, k);
+      } else this.harvestT = 0;
     }
     // Sprint: tool lowered and tucked.
     if (this.sprintT > 0.001) {
