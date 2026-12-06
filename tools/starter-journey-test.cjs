@@ -4,7 +4,7 @@
 const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
-async function replay() {
+async function replay(beachStart) {
   const g = window.__game, w = g.world, inv = g.inventory, p = g.player.pos;
   const check = (ok, why) => { if (!ok) throw Error(why); };
   const nearby = (x,z,r) => w.objectsNear(x,z,r).filter(o => o.hp > 0);
@@ -29,8 +29,11 @@ async function replay() {
     g.input.pitch=Math.atan2(y-eye.y,Math.hypot(x-eye.x,z-eye.z));
   };
   const ground = (x,z) => w.heightAt(x,z);
-  const base = {x:p.x,z:p.z};
   check(!g.sandbox && !g.multiplayer && inv.slots.filter(Boolean).join(',')==='rock','not a fresh rock-only survivor');
+  // The actual seed-123 start is inland. --beach separately exercises the
+  // same survivor from the coastal sand shelf, with one initial placement.
+  if(beachStart) g.player.spawn(2148.5,ground(2148.5,.5)+.01,.5);
+  const base = {x:p.x,z:p.z};
   g.input.locked=true; g.creatures.setEnabled(false);
   // Fixed randomness for the real per-hit loot rolls, not a fixed yield.
   let rng=123; Math.random=()=>((rng=(Math.imul(rng,1664525)+1013904223)>>>0)/4294967296);
@@ -143,6 +146,6 @@ async function replay() {
     const page=await browser.newPage();
     await page.evaluateOnNewDocument(()=>{window.requestAnimationFrame=()=>1;});
     await page.goto(url);await page.waitForFunction('!!window.__game',{polling:100,timeout:120000});
-    console.log('PASS starter journey',JSON.stringify(await page.evaluate(replay)));
+    console.log('PASS starter journey',JSON.stringify(await page.evaluate(replay,process.argv.includes('--beach'))));
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
