@@ -226,6 +226,9 @@ inventory/crafting UI under server authority.
   to wear or remove it; protection persists when switching tools. It blocks
   1 HP per full 4 points of creature damage. The 10 HP bleeding threshold
   uses the remaining damage; equipping a vest cannot stop an existing wound.
+  Radiation at the space centre builds at 2 dose/s (maximum 40), reducing
+  maximum stamina by the same amount. Leave the pad to shed 4 dose/s.
+  The stamina row warns while dose remains; radiation causes no HP damage.
 - **Vehicles** (the "Naval Update"): boats, then land vehicles; deep-sea
   areas.
 - **Sound:** ambient biome audio, weapon/impact SFX, wind.

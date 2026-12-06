@@ -199,6 +199,7 @@ export class Character {
   private equipT = 1;
   private sprintT = 0;
   private harvestT = 0;
+  private harvestReturn = 0;
   private kickPos = new Spring3(200, 19);
   private kickRot = new Spring3(200, 19);
   /** Recoil punch spring (pitch, yaw, roll). Game folds pitch/yaw into the
@@ -321,6 +322,7 @@ export class Character {
     this.kickPos.reset();
     this.kickRot.reset();
     this.heldId = id;
+    this.harvestT = this.harvestReturn = 0;
     this.gun = id ? GUN_DEFS[id] ?? null : null;
     this.tool = id ? TOOL_DEFS[id] ?? null : null;
     this.kind = null;
@@ -1130,23 +1132,32 @@ export class Character {
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     let swayW = 1;
-    if (harvesting) {
-      this.harvestT = (this.harvestT + dt * 1.1) % 1;
-      sampleSwing(swing, this.harvestT, pos, quat);
-    } else if (w && w.kind === 'melee' && w.swingT > 0) {
-      this.harvestT = 0;
+    if (!harvesting && w && w.kind === 'melee' && w.swingT > 0) {
+      this.harvestT = this.harvestReturn = 0;
       const s = swingAtContact(swing, w.contactTime);
       sampleSwing(s, w.swingT, pos, quat);
       // Sway fades out around the contact beat so the strike lands on the
       // crosshair ray (the hit is raycast from the eye).
       swayW = smooth(0.06, 0.22, Math.abs(w.swingT - w.contactTime));
     } else {
-      this.harvestT = 0;
       const r = tool?.rest ?? (this.kind === 'item'
         ? [0, 0.16, -0.2, -0.36, -0.1, 0.5, -0.85, 0, 0.6, 0.4] as ToolKey
         : swing.keys[0]);
       pos.set(r[1], r[2], r[3]);
       toolQuat(new THREE.Vector3(r[4], r[5], r[6]), new THREE.Vector3(r[7], r[8], r[9]), quat);
+      // Gathering can end anywhere along the arc, including on depletion.
+      // Ease from that authored pose to carry before adding live look/bob.
+      if (harvesting) {
+        this.harvestReturn = this.harvestT === 0 ? 1 : Math.min(1, this.harvestReturn + dt / 0.18);
+        this.harvestT = (this.harvestT + dt * 1.1) % 1;
+      } else this.harvestReturn = Math.max(0, this.harvestReturn - dt / 0.18);
+      if (this.harvestReturn > 0) {
+        const from = new THREE.Vector3(), rot = new THREE.Quaternion();
+        sampleSwing(swing, this.harvestT, from, rot);
+        const k = smooth(0, 1, this.harvestReturn);
+        pos.lerp(from, k);
+        quat.slerp(rot, k);
+      } else this.harvestT = 0;
     }
     // Sprint: tool lowered and tucked.
     if (this.sprintT > 0.001) {
