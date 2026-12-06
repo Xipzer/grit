@@ -25,6 +25,8 @@ export interface TreeInstances {
   meshes: THREE.InstancedMesh[];
   /** The meshes that must be zeroed to hide tree at input index i. */
   hide: (i: number) => THREE.InstancedMesh[];
+  /** Instance index of tree i inside its mesh (-1 if its variant is missing). */
+  index: (i: number) => number;
 }
 
 /**
@@ -34,7 +36,7 @@ export function buildTreeInstances(
   trees: TreeSpec[],
   catalog: Record<string, GlbModel>,
 ): TreeInstances {
-  if (trees.length === 0) return { meshes: [], hide: () => [] };
+  if (trees.length === 0) return { meshes: [], hide: () => [], index: () => -1 };
 
   const byVariant = new Map<string, number[]>();
   trees.forEach((t, i) => {
@@ -79,5 +81,6 @@ export function buildTreeInstances(
   return {
     meshes,
     hide: (i) => (slot[i] ? [slot[i].mesh] : []),
+    index: (i) => (slot[i] ? slot[i].idx : -1),
   };
 }
