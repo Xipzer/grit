@@ -15,10 +15,18 @@ const dir = process.argv[2] || '/tmp/opencode/grit-craft-guide';
       await page.goto(require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12'));
       await page.waitForFunction('!!window.__game',{polling:100, timeout:120000});
       await page.evaluate(() => {const g=window.__game; g.inventory.add('cloth', 2); g.update(1/60); g.render();});
-      await page.keyboard.press('q');
+      await page.keyboard.down('q'); await page.keyboard.down('q'); await page.keyboard.up('q');
+      assert(await page.evaluate(()=>window.__game.menus.open === 'craft'),'held Q closed crafting');
       const menu = await page.$('#menu-craft .menu-body');
       await menu.evaluate(el => Promise.all(el.getAnimations().map(a=>a.finished)));
       await page.screenshot({path:path.join(dir,`${width}-research.png`)});
+      for (const owned of [0,14]) {
+        if (owned) await page.evaluate(n=>window.__game.inventory.add('wood',n),owned);
+        const hatchet = await page.$('.recipe[data-item="stone_hatchet"]');
+        await hatchet.evaluate(el=>el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true})));
+        assert((await hatchet.$eval('.r-cost',el=>el.textContent)).includes(`${owned}/200`));
+        assert((await menu.$eval('.id-meta',el=>el.textContent)).includes(`Wood ${owned}/200`));
+      }
       for (const id of ['bandage','bow','metal_fragment']) {
         const row = await page.$(`.recipe[data-item="${id}"]`);
         await row.evaluate(el => el.scrollIntoView({block:'center'}));
