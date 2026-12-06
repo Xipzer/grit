@@ -129,7 +129,7 @@ const def = W.worldFor(g.seed);
   `);
 
   await run('biomes: diverse across the island', `
-    const counts = { grass: 0, forest: 0, desert: 0, snow: 0, rock: 0 };
+    const counts = { grass: 0, forest: 0, desert: 0, snow: 0, rock: 0, jungle: 0 };
     let total = 0;
     for (let x = -2200; x <= 2200; x += 60) {
       for (let z = -2200; z <= 2200; z += 60) {

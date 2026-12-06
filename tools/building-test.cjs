@@ -121,6 +121,32 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
     return { ok: !v1.ok && v2.ok, before: v1.reason, after: v2.ok };
   `);
 
+  await run('anchoring: real slope, dry shelf and submerged coast', `
+    clearPlaced();
+    const fixtures = {};
+    const probe = (name, x, z) => {
+      const hit = terrainHit(x,z);
+      hit.x += 0.4; hit.z -= 0.3; // click off-centre; square must still snap
+      hit.y = g.world.heightAt(hit.x,hit.z);
+      const a = B.resolveAnchor('foundation', hit, g.player.pos, g.world);
+      const v = B.validateAnchor('foundation', a, g.world);
+      const y = g.world.heightAt(x+.5,z+.5);
+      fixtures[name] = { x,z,y,ok: a.x === x && a.z === z && a.y === y &&
+        a.level === 0 && a.edge === -1 && (name === 'wet' ? !v.ok && /water/i.test(v.reason) : v.ok) };
+    };
+    for (let x=1500; x<3000; x+=2) {
+      const mask = window.__worldgen.landMaskAt(x+.5,.5,window.__worldgen.worldFor(g.seed));
+      const y = g.world.heightAt(x+.5,.5);
+      if (!fixtures.dry && mask>.72 && mask<.88 && y>=12.5) probe('dry',x,0);
+      if (!fixtures.wet && mask<.72 && y<12) probe('wet',x,0);
+      if (fixtures.dry && fixtures.wet) break;
+    }
+    for (let x=-400; x<400 && !fixtures.slope; x+=3) {
+      if (g.world.heightAt(x+.5,.5)>14 && g.world.slopeAt(x+.5,.5)>.2) probe('slope',x,0);
+    }
+    return {ok: ['slope','dry','wet'].every(k=>fixtures[k]?.ok), fixtures};
+  `);
+
   await run('anchoring: no foundation in water', `
     const grid = { heightAt: () => 0, hasFoundation: () => false, hasWall: () => false, hasRoof: () => false, hasAny: () => false };
     const v = B.validateAnchor('foundation', { x: 0, z: 0, level: 0, edge: -1, y: 0 }, grid);

@@ -178,4 +178,8 @@ Rocks, stumps, logs, ground cover, desert plants and loot containers are
 Poly Haven photoscans (`tools/fetch-polyhaven-models.py`). Rocks and wood
 are decimated at load with meshoptimizer to a game triangle budget; alpha
 foliage keeps its source mesh and is only drawn within two chunks of the
-viewer (`World.updateDetail`).
+viewer through `World.updateBatches`, shared with the menu flyover.
+
+Asset provenance: the fetch scripts above list each original Poly Haven ID.
+The source page for each is `https://polyhaven.com/a/<id>`; both texture and
+model sets use [Poly Haven's CC0 licence](https://polyhaven.com/license).
