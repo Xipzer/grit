@@ -1063,6 +1063,7 @@ export class Game {
     this.vehicles.sea.oz = this.water.position.z;
     this.vehicles.sea.t = this.time;
     this.vehicles.update(dt, this.paddle);
+    const raftThrottle = this.paddle.throttle;
     this.paddle.throttle = 0;
     this.paddle.steer = 0;
     if (this.vehicles.boarded) {
@@ -1167,6 +1168,8 @@ export class Game {
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
+        raftThrottle: this.vehicles.boarded?.kind === 'raft' ? raftThrottle : undefined,
+        usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's
       // per-frame change in pitch/yaw is applied to the real aim, so it kicks
@@ -1267,6 +1270,14 @@ export class Game {
     if (this.player.pos.y < -12) {
       this.vehicles.release();
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
+    }
+
+    // Respawn can release the mount late. Menus can change the held item
+    // while aboard; let a paused stroke settle or yield before rendering.
+    if (this.character.paddle.root.visible && (!playing || !this.vehicles.boarded)) {
+      this.character.update(playing ? 0 : dt, false, false, this.weapon, {
+        speed: 0, dYaw: 0, dPitch: 0, raftThrottle: this.vehicles.boarded?.kind === 'raft' ? 0 : undefined,
+      });
     }
 
     // Water plane follows the player so its edges are never visible.

@@ -3,6 +3,7 @@ import { buildItemMesh } from './Tools';
 import { item } from './items';
 import type { Weapon } from './Weapon';
 import { FPBody, type Side } from './fp/FPBody';
+import { Paddle } from './fp/Paddle';
 import { BOW, DEFAULT_SWING, GUN_DEFS, TOOL_DEFS, type GunDef, type ToolDef, type ToolKey, type V3 } from './fp/defs';
 import {
   CYCLES, TIMELINES, sampleChannel, sampleFingers, sampleHand,
@@ -170,6 +171,9 @@ const MAG_MAT = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.6
 
 export class Character {
   readonly group = new THREE.Group();
+  readonly paddle = new Paddle();
+  private lastThrottle: number | undefined;
+  private yieldedPaddle = false;
   /** Rigged first-person body (null only if the asset failed to load). */
   readonly body: FPBody | null;
   /** Held viewmodel item root (child of `group`, camera space). */
@@ -240,6 +244,7 @@ export class Character {
 
   constructor(gender: 'm' | 'f', fp?: { body: THREE.Object3D; models: Record<string, THREE.Object3D> }) {
     this.models = fp?.models ?? {};
+    this.group.add(this.paddle.root);
     this.body = fp ? new FPBody(fp.body, gender === 'f' ? 0.95 : 1) : null;
     if (this.body) {
       this.group.add(this.body.root);
@@ -288,6 +293,7 @@ export class Character {
 
   setHeld(id: string | null): void {
     if (id === this.heldId) return;
+    if (this.lastThrottle !== undefined) this.yieldedPaddle = true;
     this.applyVmFade(0);
     this.scopeFade = 0;
     this.vmFade = 0;
@@ -563,7 +569,7 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; raftThrottle?: number; usingItem?: boolean },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
@@ -625,6 +631,25 @@ export class Character {
     const held = this.held;
     this.group.updateMatrixWorld(true);
     this.camToWorld.copy(this.group.matrixWorld);
+    // A selected item takes the hands until a fresh paddle command. Keep
+    // weapon actions on their regular timeline (including reload cleanup).
+    const throttle = vm?.raftThrottle;
+    if (throttle === undefined || (throttle && throttle !== this.lastThrottle)) this.yieldedPaddle = false;
+    if (throttle !== undefined && (vm?.usingItem || harvesting || w?.reloading || w?.swinging || w?.drawing)) {
+      this.yieldedPaddle = true;
+    }
+    this.lastThrottle = throttle;
+    if (throttle !== undefined && !this.yieldedPaddle && !this.wasReloading && !this.cycle && !this.flashT && !this.vmFade) {
+      if (held) held.visible = false;
+      if (this.body) this.body.root.visible = true;
+      this.paddle.pose(dt, throttle, this.body, this.camToWorld);
+      return;
+    }
+    if (this.paddle.root.visible) {
+      this.paddle.root.visible = false;
+      if (held) held.visible = true;
+      if (this.body) this.body.root.visible = !!held;
+    }
     if (!held) {
       this.scopeAmount = 0;
       return;
