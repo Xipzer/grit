@@ -24,6 +24,11 @@ export class Hud {
   private stats: HTMLElement;
   private toasts: HTMLElement;
   private target: HTMLElement;
+  private raftHelm = document.getElementById('raft-helm')!;
+
+  setRaftHelm(visible: boolean): void {
+    if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
+  }
   private ring: HTMLElement;
   private compassEl: HTMLElement;
   private compassTape: HTMLElement;

@@ -771,6 +771,18 @@
         .r-cost { gap: 8px; }
         .inv-grid { gap: 3px; padding: 10px 14px; }
       }
+      #raft-helm:not([hidden]) {
+        position: absolute; top: 64px; left: 50%; transform: translateX(-50%);
+        display: flex; gap: 12px; align-items: center; padding: 5px 12px;
+        background: rgba(7,16,19,.84); clip-path: var(--cut-sm);
+        color: #f0f3f1; font-size: 12px; font-weight: 600; white-space: nowrap;
+      }
+      #raft-helm strong { color: var(--amber); text-transform: uppercase; letter-spacing: .12em; }
+      #raft-helm kbd { font: inherit; font-weight: 700; border-bottom: 1px solid var(--amber); }
+      @media (max-width: 720px) {
+        #charinfo { bottom: 84px; }
+        #ammo { bottom: 186px; }
+      }
     </style>
   </head>
   <body>
@@ -801,6 +813,7 @@
         <div class="ch-dot"></div>
       </div>
       <div id="target"></div>
+      <div id="raft-helm" hidden><strong>Raft</strong><span><kbd>W/S</kbd> Paddle</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span></div>
       <div id="pickup"></div>
       <div id="hotbar"><div id="hotbar-name"></div></div>
       <div id="build-tag"><span class="bt-key">RMB</span><span class="bt-name">BUILD</span><span class="bt-state">READY</span></div>

@@ -224,6 +224,18 @@ export class Interact {
   /** The object currently under the crosshair (for the HUD). */
   get target(): TargetInfo | null {
     const h = this.hit;
+    // E also boards alongside the hull with no ray hit. A loot container,
+    // station or farm under the reticle consumes E before that action.
+    if (this.vehicles && !this.vehicles.boarded && this.input.locked && !this.survival.dead) {
+      const p = h?.placed?.type;
+      const otherAction = (h?.obj && h.obj.hp > 0 && LOOT_ONLY.has(h.obj.type)) ||
+        (p && (CRAFT_STATIONS.has(p) || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
+      if (!otherAction) {
+        const { x, y, z } = this.player.pos;
+        const near = this.vehicles.nearestBoardable(x, z, y);
+        if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'E · Board' };
+      }
+    }
     if (!h) return null;
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
@@ -233,9 +245,9 @@ export class Interact {
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
       if (o.hp <= 0) return null;
-      // Vehicles (Naval Update): a raft under the crosshair boards with E.
+      // A ray hit alone does not make a distant hull boardable.
       if (o.type === 'raft') {
-        return { name: OBJ_NAMES.raft, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'Press E to board' };
+        return null;
       }
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
       return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
@@ -287,14 +299,6 @@ export class Interact {
         }
         if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, kind: 'object', hint: parts.join(' · ') };
       }
-    }
-    // Vehicles (Naval Update): a raft within boarding range shows the hint
-    // even when the crosshair is off it (forgiving, matching the E action).
-    if (this.vehicles && !this.vehicles.boarded) {
-      const near = this.vehicles.nearestBoardable(
-        this.player.pos.x, this.player.pos.z, this.player.pos.y,
-      );
-      if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'Press E to board' };
     }
     return null;
   }
