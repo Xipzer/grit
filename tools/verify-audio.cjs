@@ -44,6 +44,55 @@ async function run(page, body, ctx, settleMs = 0) {
   return detail;
 }
 
+// Measure the wind envelope through Game.updateDayNight at real biome
+// coordinates. A unit signal isolates the wind gain from random loop offsets;
+// OfflineAudioContext renders the scheduled fades on its sample clock.
+async function windTransition(page) {
+  return page.evaluate(async () => {
+    const g = window.__game, loc = {};
+    for (let x = -1024; x <= 1024 && !(loc.grass && loc.jungle); x += 16) {
+      for (let z = -1024; z <= 1024; z += 16) {
+        if (g.world.heightAt(x,z) < 14) continue;
+        const biome = window.__terrain.biomeAt(x,z,g.seed);
+        if (!loc[biome]) loc[biome] = {x,z};
+      }
+    }
+    if (!loc.grass || !loc.jungle) throw Error('no exposed/sheltered fixture');
+    const sr = 16000, section = 6;
+    const route = [['grass',0.25], ['grass',1], ['jungle',1], ['jungle',0.25], ['grass',0.25]];
+    const ctx = new OfflineAudioContext(1, sr * section * route.length, sr);
+    const unit = ctx.createConstantSource(), gain = ctx.createGain();
+    gain.gain.value = 0;
+    unit.connect(gain).connect(ctx.destination); unit.start();
+    const original = g.audio, pos = g.player.pos.clone(), wind = g.weather.profile.wind;
+    try {
+      g.audio = new original.constructor();
+      g.audio.loops.amb_wind = {gain};
+      for (const [i,[biome,strength]] of route.entries()) {
+        // Only the scheduling clock is synthetic. The game chooses the
+        // target and the browser renders the actual AudioParam automation.
+        g.audio.ctx = { currentTime: i * section };
+        g.player.pos.x = loc[biome].x; g.player.pos.z = loc[biome].z;
+        g.weather.profile.wind = strength;
+        g.updateDayNight();
+      }
+    } finally {
+      g.audio = original; g.player.pos.copy(pos); g.weather.profile.wind = wind;
+      g.updateDayNight();
+    }
+    const data = (await ctx.startRendering()).getChannelData(0);
+    const levels = route.map((_,i) => +data[(i+1)*sr*section-1].toFixed(4));
+    const [clear, gust, canopy, quiet, back] = levels;
+    const first = 2*sr*section;
+    const halfway = data[first + sr/2];
+    let maxStep = 0;
+    for (let i = first; i < first + sr*section; i++) maxStep = Math.max(maxStep, Math.abs(data[i]-data[i-1]));
+    return { levels, maxStep, halfway,
+      ok: gust > 1.5*clear && canopy < 0.8*gust && canopy > 1.5*quiet &&
+        halfway < gust && halfway > canopy && maxStep < 0.001 && Math.abs(back-clear) < 0.005 };
+  });
+}
+
 (async () => {
   const browser = await puppeteer.launch({
     executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
@@ -60,6 +109,13 @@ async function run(page, body, ctx, settleMs = 0) {
 
   await page.goto(BASE + '&time=12', { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('window.__game', { timeout: 120000, polling: 100 });
+
+  const wind = await windTransition(page);
+  console.log('WIND_TRANSITION', JSON.stringify(wind));
+  if (process.argv.includes('--wind-only')) {
+    await browser.close();
+    process.exit(wind.ok ? 0 : 1);
+  }
 
   // ------------------------------------------------ init + decode all
   const init = await run(page, `
@@ -218,13 +274,14 @@ async function run(page, body, ctx, settleMs = 0) {
   console.log('404s: ' + (notFound.length ? JSON.stringify(notFound) : 'none'));
 
   const checks = [
+    ['wind: weather and canopy change gain smoothly, return to clear', wind.ok],
     // Buffer/loop counts mirror Audio.ts (SFX_NAMES + LOOP_NAMES + the
     // synthesized rain/thunder/bow_draw buffers) — keep in sync.
     ['init: 33 buffers decoded', init.buffers === 33 && init.ready && init.state === 'running'],
     ['init: 9 loops started', init.loops === 9],
     ['noon: day bed ~0.5', noon.day > 0.35 && noon.day < 0.65],
     ['noon: night bed ~0', noon.night < 0.08],
-    ['noon: wind bed ~0.28', noon.wind > 0.15 && noon.wind < 0.42],
+    ['noon: wind bed audible within weather mix range', noon.wind > 0.1 && noon.wind < 0.42],
     ['noon: water bed off', noon.water < 0.08],
     ['noon: fire bed off', noon.fire < 0.08],
     ['midnight: night bed ~0.55', midnight.night > 0.4 && midnight.night < 0.7],

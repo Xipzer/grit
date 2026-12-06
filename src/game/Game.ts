@@ -1332,11 +1332,12 @@ export class Game {
     // (20 m earshot, vs 5 m for the survival warmth bonus), rain.
     const px = this.player.pos.x;
     const pz = this.player.pos.z;
+    const biome = biomeAt(px, pz, this.seed);
     this.audio.setFire(this.world.nearLitFire(px, pz, 20));
-    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain);
+    this.audio.update(night, this.world.heightAt(px, pz) < WATER_LEVEL + 1.5, wp.rain, wp.wind, biome);
 
     // Jungle (roadmap 1.7): the canopy dims the light and closes the fog in.
-    const inJungle = biomeAt(px, pz, this.seed) === 'jungle';
+    const inJungle = biome === 'jungle';
     const shade = inJungle ? 0.6 : 1;
 
     // Cloud cover dims the sun and the sky/ground bounce.
