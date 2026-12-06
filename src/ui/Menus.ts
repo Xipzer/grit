@@ -201,6 +201,8 @@ export class Menus {
       const active = research.active === bp.id;
       const otherActive = research.active !== null && !active;
       const can = research.canResearch(bp, inv);
+      const bookRecipe = RECIPES.find(r => r.id === bp.book);
+      const ready = held === bp.pages && bookRecipe && !active && !owned;
 
       let status: string;
       let action: string;
@@ -215,9 +217,12 @@ export class Menus {
         status = `researching · ${Math.round(pct)}% · ${remain}s`;
         action = `<span class="r-prog"><span class="r-prog-fill" style="width:${pct}%"></span></span>` +
           `<button data-cancel-research>Cancel</button>`;
-      } else if (held >= bp.pages) {
-        status = `Pages complete · Assemble the ${item(bp.book).name} at Workbench ${BLUEPRINTS.indexOf(bp) + 1}`;
-        action = '';
+      } else if (ready) {
+        // Finding a full page set skips research, but not the assembly bench.
+        dim = level < bookRecipe.level;
+        status = dim ? `Pages complete · Stand near Workbench ${bookRecipe.level} or higher to assemble the ${item(bp.book).name}`
+          : `Pages complete · Assemble the ${item(bp.book).name}`;
+        action = `<button data-recipe="${bp.book}" ${dim ? 'disabled' : ''}>Assemble book</button>`;
       } else if (otherActive) {
         status = 'Wait for the active page to finish';
         action = '';
@@ -236,7 +241,7 @@ export class Menus {
         if (!enabled) dim = true;
       }
 
-      const costHtml = Object.entries(bp.pageCost)
+      const costHtml = Object.entries(ready ? bookRecipe.cost : bp.pageCost)
         .map(([id, n]) => {
           const ok = inv.has(id, n);
           return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
