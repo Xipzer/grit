@@ -52,6 +52,8 @@ export const GLB_NAMES = [
   'ak47', 'suomi', 'luger',
   // Melee weapons (CC0 Melee Weapons Pack), held grip-first like the guns.
   'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
+  // Vehicles (Naval Update): Quaternius raft, barge-scale source.
+  'raft',
 ] as const;
 export type GlbName = (typeof GLB_NAMES)[number];
 
@@ -90,6 +92,9 @@ const GLB_SCALE: Partial<Record<GlbName, number>> = {
   treestump: 0.8, treestump_moss: 0.8,
   bush_1: 0.75, bush_2: 0.75, woodlog: 1.0, woodlog_moss: 1.0,
   dead_pine_tree: 1.0, sm_pine_tree: 0.8,
+  // The Quaternius raft ships barge-scale (~23.6 m long); 0.2 brings it to
+  // a ~4.7 m paddleable raft.
+  raft: 0.2,
 };
 
 /** Per-model part fixes: source GLBs with parts misplaced. The offset is

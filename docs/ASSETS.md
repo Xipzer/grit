@@ -60,6 +60,18 @@ per-grip finger curls, and keyframed timelines in `src/game/fp/reload.ts`
 | Riclmbr 100 animated low-poly guns (CC0) | paid ($5.19): needs Xipz's OK to buy; would add authored mechanical clips |
 | Quaternius Toon Shooter kit (CC0) | cartoon proportions |
 
+## Vehicles (`public/assets/models/`)
+
+Naval Update. Loaded through the GLB catalog (`src/world/assets.ts`), which
+bakes the scale (`GLB_SCALE`) and centres the base at y = 0 like every other
+prop. The source raft is barge-scale (23.6 m); `raft: 0.2` brings it to a
+4.7 x 2.4 x 0.86 m paddleable raft. The hull is symmetric, so forward is -z
+by convention.
+
+| File | Source asset | Author | Licence | Source URL |
+|---|---|---|---|---|
+| `raft.glb` | Raft (Low Poly Transport) | Quaternius | CC0 1.0 | https://poly.pizza/m/Hgf0R8s4Uo |
+
 ## Older assets
 
 The world, creature, audio and icon assets predate this file; their sources

@@ -49,6 +49,7 @@ const BATTERIES = [
   'verify-audio',
   'verify-atmosphere',
   'verify-polish',
+  'vehicle-test',
 ];
 
 const args = process.argv.slice(2);

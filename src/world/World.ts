@@ -95,6 +95,19 @@ export interface CreatureRef {
   head: 'top' | 'front' | 'none';
 }
 
+/** Live vehicle reference, written by the Vehicles manager each frame
+ *  (Naval Update) — the serializable shape the multiplayer lane ships. */
+export interface VehicleRef {
+  id: string;
+  name: string;
+  x: number;
+  y: number; // waterline
+  z: number;
+  radius: number;
+  /** Yaw in radians; forward = (-sin, -cos). */
+  heading: number;
+}
+
 export interface Hit {
   kind: 'terrain' | 'object' | 'placed' | 'creature';
   x: number;
@@ -171,6 +184,13 @@ export class World {
 
   /** Live creatures (fauna layer) — filled by the CreatureManager. */
   creatures = new Map<string, CreatureRef>();
+
+  /** Live vehicles (Naval Update) — filled by the Vehicles manager. */
+  vehicles = new Map<string, VehicleRef>();
+
+  /** Object id raycasts skip: the hull the local player is riding (the eye
+   *  sits inside its hit sphere, so it would swallow every shot). */
+  raycastIgnore: string | null = null;
 
   /** Depleted/damaged object hp overrides (from save). */
   objHp: Record<string, number> = {};
@@ -418,7 +438,9 @@ export class World {
       this.extraGroup.remove(child);
       child.traverse((o) => {
         if (o instanceof THREE.InstancedMesh) o.dispose();
-        else if (o instanceof THREE.Mesh) o.geometry.dispose();
+        // Catalog geometries are shared (userData.shared): disposing them
+        // here would free the GPU buffers every other user still renders.
+        else if (o instanceof THREE.Mesh && !o.geometry.userData.shared) o.geometry.dispose();
       });
     }
   }
@@ -611,7 +633,12 @@ export class World {
         }
       }
     }
-    out.push(...this.extraObjects);
+    // Standalone objects (grown saplings, airdrop crates, vehicle hulls)
+    // honour the radius too: the world rafts are always present, and an
+    // unfiltered list leaked them into every proximity query.
+    for (const o of this.extraObjects) {
+      if (Math.hypot(o.x - x, o.z - z) <= r) out.push(o);
+    }
     return out;
   }
 
@@ -1080,6 +1107,7 @@ export class World {
     // Objects: ray vs sphere.
     for (const o of this.objectsNear(ox, oz, maxDist + 4)) {
       if (o.hp <= 0) continue; // depleted: mesh hidden, not targetable
+      if (o.id === this.raycastIgnore) continue; // the hull we are riding
       const cx = o.x;
       const cy = o.y + o.radius * 0.8 * o.scale;
       const cz = o.z;
@@ -1233,7 +1261,13 @@ export class World {
   }
 
   saveExtra(): { x: number; y: number; z: number; scale: number; rot: number }[] {
-    return this.extraObjects.map((o) => ({ x: o.x, y: o.y, z: o.z, scale: o.scale, rot: o.rot }));
+    // Only grown saplings persist here (loadExtra rebuilds them as oaks).
+    // Airdrop crates and vehicle hulls are extra objects too, but they are
+    // transient or re-derived from the seed: saving them would reload them
+    // as phantom trees.
+    return this.extraObjects
+      .filter((o) => o.type === 'tree_oak')
+      .map((o) => ({ x: o.x, y: o.y, z: o.z, scale: o.scale, rot: o.rot }));
   }
 
   loadExtra(
