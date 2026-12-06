@@ -18,6 +18,7 @@ import {
   Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
 } from '../world/building';
 import * as THREE from 'three';
+import { radTown } from '../world/radTown';
 
 const REACH = 6;
 
@@ -465,7 +466,7 @@ export class Interact {
       return;
     }
     // Loot containers: one roll, then gone.
-    const loot = rollLoot(o.type);
+    const loot = this.containerLoot(o);
     for (const [it, n] of loot) {
       if (bookForItem(it)) continue; // books are added by the blueprint hook
       const left = this.inventory.add(it, n);
@@ -679,6 +680,7 @@ export class Interact {
   /** Target 1x1 cell for placement, snapped to the terrain. */
   private placeCell(h: NonNullable<ReturnType<World['raycast']>>): { x: number; y: number; z: number } | null {
     let x: number, y: number, z: number;
+    if (h.kind === 'obstacle') return null;
     if (h.kind === 'terrain') {
       x = Math.floor(h.x);
       y = h.y;
@@ -826,7 +828,7 @@ export class Interact {
 
   /** One full loot roll, then the container is gone (parity with melee). */
   private openContainer(o: WorldObject): void {
-    const loot = rollLoot(o.type);
+    const loot = this.containerLoot(o);
     // Monument containers pay bonus loot scaled by the monument's tier
     // (higher tier = farther from spawn): guaranteed supply plus a
     // blueprint skip-ahead chance.
@@ -851,6 +853,13 @@ export class Interact {
   }
 
   // ------------------------------------------------------------ eat/drink
+
+  private containerLoot(o: WorldObject): [string, number][] {
+    const rolls = rollLoot(o.type);
+    const socket = radTown(this.world.seed)?.sockets.find(s => s.type === o.type && s.x === o.x && s.z === o.z);
+    if (socket?.manifest) rolls.push(socket.manifest);
+    return rolls;
+  }
 
   eat(): void {
     const sel = this.inventory.selectedId();

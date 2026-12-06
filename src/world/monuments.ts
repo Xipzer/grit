@@ -1,5 +1,6 @@
 import type { ObjType } from './World';
 import type { GlbName } from './assets';
+import { radTown } from './radTown.ts';
 import { terrainHeight } from './terrain.ts';
 import type { MonumentSite } from './terrain.ts';
 
@@ -112,6 +113,7 @@ export function monumentLayout(site: MonumentSite, seed: number): MonumentProp[]
     scatter('ammo', 2, 3, 12);
     scatter('crate', 4, 4, 17);
     scatter('barrel', 4, 4, 17);
+    for (const p of radTown(seed)?.sockets ?? []) pushLoot(p.type, p.x, p.z);
   }
   return out;
 }

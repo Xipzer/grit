@@ -1,3 +1,4 @@
+import { radTown } from '../world/radTown';
 import {
   Biome, CHUNK, WATER_LEVEL,
   biomeAt, terrainHeight, terrainSlopeCoarse,
@@ -284,6 +285,7 @@ function mulberry32(a: number): () => number {
 
 export interface Spawn {
   species: string;
+  guard?: boolean;
   x: number;
   z: number;
 }
@@ -328,6 +330,9 @@ export function spawnForChunk(cx: number, cz: number, seed: number): Spawn[] {
         });
       }
     }
+  }
+  for (const guard of radTown(seed)?.guards ?? []) {
+    if (Math.floor(guard.x / CHUNK) === cx && Math.floor(guard.z / CHUNK) === cz) out.unshift({ ...guard, guard: true });
   }
   return out;
 }
