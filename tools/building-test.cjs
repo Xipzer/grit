@@ -229,6 +229,23 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
     return {ok:true,replay};
   `);
 
+  await run('ghost: step out of the wall footprint before placing', `
+    const original = g.player.pos.clone();
+    try {
+      clearPlaced(); clearInv(); select('wall');
+      const hit = terrainHit(2154,0); g.interact.hit = hit;
+      g.player.pos.set(hit.x,hit.y,hit.z);
+      const count = g.inventory.count('wall');
+      g.interact.updateGhost(); g.interact.place();
+      const blocked = g.interact.ghost.visible && g.interact.ghostMat.color.getHex() === 0xff5040 &&
+        g.inventory.count('wall') === count && !g.world.hasWall(2154,0,0);
+      g.player.pos.x += 2; g.interact.updateGhost(); g.interact.place();
+      const placed = g.interact.ghostMat.color.getHex() === 0x40ff60 &&
+        g.world.hasWall(2154,0,0,1) && g.inventory.count('wall') === count-1;
+      return {ok:blocked && placed,blocked,placed};
+    } finally { g.player.pos.copy(original); clearPlaced(); }
+  `);
+
   await run('economy: item consumed, 8 m range, decay applies', `
     clearPlaced(); clearInv();
     const c = cellNear();

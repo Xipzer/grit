@@ -573,25 +573,25 @@ export class Interact {
     return Math.hypot(a.x + 0.5 - this.player.pos.x, a.z + 0.5 - this.player.pos.z) <= BUILD_RANGE;
   }
 
+  private placementProblem(kind: BuildKind, a: Anchor): string | undefined {
+    if (!this.inBuildRange(a)) return 'Too far';
+    const v = validateAnchor(kind, a, this.world);
+    if (!v.ok) return v.reason ?? 'Cannot place';
+    const h = this.world.placedHeight(kind);
+    if (h >= 0.5 && this.player.overlapsCell(a.x, a.y, a.z, h)) return 'Too close';
+    return undefined;
+  }
+
   /** Place an anchor-model building piece (foundation, wall, roof, door). */
   private placeBuilding(sel: string, kind: BuildKind, h: NonNullable<ReturnType<World['raycast']>>): void {
     const anchor = this.anchorFor(kind, h);
     if (!anchor) return;
-    if (!this.inBuildRange(anchor)) {
-      this.toast('Too far');
-      return;
-    }
-    const v = validateAnchor(kind, anchor, this.world);
-    if (!v.ok) {
-      this.toast(v.reason ?? 'Cannot place');
+    const problem = this.placementProblem(kind, anchor);
+    if (problem) {
+      this.toast(problem);
       return;
     }
     const name = ITEMS[sel]?.name ?? kind;
-    const ph = this.world.placedHeight(kind);
-    if (ph >= 0.5 && this.player.overlapsCell(anchor.x, anchor.y, anchor.z, ph)) {
-      this.toast('Too close');
-      return;
-    }
     if (this.inventory.remove(sel, 1) < 1) return;
 
     this.world.setPlaced({
@@ -719,9 +719,11 @@ export class Interact {
       const anchor = this.anchorFor(placeable, this.hit);
       if (!anchor) {
         this.ghost.visible = false;
+        this.onBuildPreview?.(null, true);
         return;
       }
-      const valid = this.inBuildRange(anchor) && validateAnchor(placeable, anchor, this.world).ok;
+      const problem = this.placementProblem(placeable, anchor);
+      const valid = !problem;
       const key = `${placeable}:${anchor.edge}`;
       if (key !== this.ghostKey) {
         this.ghost.clear();
@@ -735,7 +737,7 @@ export class Interact {
       this.ghost.position.set(anchor.x, anchor.y, anchor.z);
       this.ghost.visible = true;
       this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
-      this.onBuildPreview?.(def!.name, valid, valid ? undefined : 'INVALID');
+      this.onBuildPreview?.(def!.name, valid, problem);
       return;
     }
 
