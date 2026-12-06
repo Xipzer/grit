@@ -58,6 +58,19 @@ async function until(fn) {
     await result(a,a.net.smelt('pistol',1)); // barrier after duplicate
     assert.equal(a.p.inventory.metal_fragment,2);
     console.log('PASS: two WS clients see one furnace; Alice paid 2 ore for 2 fragments; Bob received no private ack, and his out-of-range request paid nothing; retry did not reapply.');
+    // 23 one-per-slot rocks and 2 ore occupy 24 slots. A partial smelt
+    // needs slot 25, but consuming the last ore stack frees its own slot.
+    a.p.inventory = { rock:23, metal_ore:2 }; a.p.inventoryRevision++;
+    const full = await result(a,a.net.smelt('metal_fragment',1));
+    assert.equal(full.reason,'Inventory full'); assert.equal(full.produced,0);
+    assert.deepEqual(a.p.inventory,{rock:23,metal_ore:2});
+    const fits = await result(a,a.net.smelt('metal_fragment',2));
+    assert.equal(fits.produced,2); assert.deepEqual(a.net.inventory,{rock:23,metal_fragment:2});
+    a.p.inventory = { rock:22, metal_ore:3, metal_fragment:99 }; a.p.inventoryRevision++;
+    assert.equal((await result(a,a.net.smelt('metal_fragment',2))).reason,'Inventory full');
+    assert.equal((await result(a,a.net.smelt('metal_fragment',1))).produced,1);
+    assert.deepEqual(a.net.inventory,{rock:22,metal_ore:2,metal_fragment:100});
+    console.log('PASS: no ore lost on full bag; input slot freed by payment counts; 99/100 output stack fits exactly one.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

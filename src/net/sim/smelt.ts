@@ -1,5 +1,6 @@
 import { recipeById } from '../../game/recipes.ts';
-import { addItem, removeItem, type SimPlayer } from './SimPlayer.ts';
+import { ITEMS } from '../../game/items.ts';
+import type { SimPlayer } from './SimPlayer.ts';
 import type { SimWorld } from './SimWorld.ts';
 
 /** The network action carries intent only. The recipe table and live hull of
@@ -25,7 +26,17 @@ export function smelt(p: SimPlayer, world: SimWorld, recipeId: unknown, batches:
   }
   // Dedicated furnaces are unpowered until authority includes the power grid.
   const produced = batches;
-  for (const [id, n] of costs) removeItem(p, id, n * batches);
-  addItem(p, recipe.id, produced);
+  // The server bag has counts rather than a visual slot order. Pack each
+  // item into canonical stacks *after* payment, then commit exactly once.
+  const next = { ...p.inventory };
+  for (const [id, n] of costs) {
+    next[id] -= n * batches;
+    if (!next[id]) delete next[id];
+  }
+  next[recipe.id] = (next[recipe.id] ?? 0) + produced;
+  const slots = Object.entries(next).reduce((used, [id, n]) => used + Math.ceil(n / ITEMS[id].max), 0);
+  if (slots > 24) return { reason: 'Inventory full', produced: 0 };
+  p.inventory = next;
+  p.inventoryRevision++;
   return { reason: null, produced };
 }
