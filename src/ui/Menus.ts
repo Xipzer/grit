@@ -1,7 +1,7 @@
 import { Inventory } from '../game/Inventory';
 import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
-import { RECIPES, Recipe } from '../game/recipes';
+import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
 
 /**
@@ -21,7 +21,7 @@ export class Menus {
     private opts: {
       craftLevel: () => number;
       nearFurnace: () => boolean;
-      onCraft: (r: Recipe) => void;
+      onCraft: (r: Recipe, batch: boolean) => void;
       research: Research;
       nearWorkbench: () => boolean;
       onResearch: (bpId: string) => void;
@@ -32,10 +32,11 @@ export class Menus {
     this.invEl = document.getElementById('menu-inv')!;
     this.craftEl.addEventListener('click', (e) => {
       const el = e.target as HTMLElement;
-      const recipeBtn = el.closest('button[data-recipe]');
+      const recipeBtn = el.closest<HTMLButtonElement>('button[data-recipe],button[data-smelt-batch]');
       if (recipeBtn) {
-        const r = RECIPES.find((x) => x.id === (recipeBtn as HTMLButtonElement).dataset.recipe);
-        if (r) this.opts.onCraft(r);
+        const { recipe, smeltBatch } = recipeBtn.dataset;
+        const r = RECIPES.find((x) => x.id === (smeltBatch ?? recipe));
+        if (r) this.opts.onCraft(r, smeltBatch !== undefined);
         return;
       }
       const researchBtn = el.closest('button[data-research]');
@@ -173,6 +174,7 @@ export class Menus {
         `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
+        (r.smelt ? `<button data-smelt-batch="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Smelt up to ${SMELT_BATCH_LIMIT}</button>` : '') +
         `</div>`
       );
     };

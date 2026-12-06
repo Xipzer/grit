@@ -14,7 +14,7 @@ import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
-import { workbenchLevelAt, furnaceAt, Recipe } from './recipes';
+import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT } from './recipes';
 import { item } from './items';
 import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
 import { setHeldProtos } from './Tools';
@@ -440,7 +440,7 @@ export class Game {
     this.menus = new Menus(this.inventory, {
       craftLevel: () => workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       nearFurnace: () => furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
-      onCraft: (r) => this.craft(r),
+      onCraft: (r, batch) => this.craft(r, batch),
       research: this.research,
       nearWorkbench: () =>
         workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1,
@@ -875,7 +875,7 @@ export class Game {
     this.torchLight.intensity = on ? 8 : 0;
   }
 
-  private craft(r: Recipe): void {
+  private craft(r: Recipe, batch = false): void {
     const placed = this.world.placedList();
     const x = this.player.pos.x;
     const z = this.player.pos.z;
@@ -913,6 +913,26 @@ export class Game {
       this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
       return;
     }
+    const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
+    if (batch && r.smelt) {
+      // Model successive single smelts. Paying can free a slot, but partial
+      // output from the first unit that won't fit must never reach the player.
+      const trial = new Inventory(this.inventory.size);
+      trial.load(this.inventory.serialize());
+      let accepted;
+      let units = 0;
+      for (; units < SMELT_BATCH_LIMIT && trial.pay(r.cost); units++) {
+        if (trial.add(r.id, smeltN) !== 0) break;
+        accepted = trial.serialize();
+      }
+      if (accepted) {
+        this.inventory.load(accepted); // one inventory/HUD change for the entire batch
+        this.hud.toast(`Smelted ${units * smeltN} ${item(r.id).name}${smeltN === 2 ? ' (powered furnace)' : ''}`);
+      } else {
+        this.hud.toast(Object.entries(r.cost).every(([id, n]) => this.inventory.has(id, n)) ? 'Inventory full' : 'Not enough materials');
+      }
+      return;
+    }
     // Payment can free the last slot. If the result still doesn't fit,
     // restore the inputs rather than spending cloth on a missing bandage.
     const before = this.inventory.serialize();
@@ -920,8 +940,6 @@ export class Game {
       this.hud.toast('Not enough materials');
       return;
     }
-    // Power grid (roadmap 1.3): a powered furnace doubles smelting.
-    const smeltN = r.smelt && this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
     if (this.inventory.add(r.id, smeltN) > 0) {
       this.inventory.load(before);
       this.hud.toast('Inventory full');
@@ -1198,6 +1216,7 @@ export class Game {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
         raftThrottle: ridingRaft ? raftThrottle : undefined,
+        swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's
