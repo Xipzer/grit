@@ -26,6 +26,13 @@ const dir = process.argv[2] || '/tmp/opencode/grit-craft-guide';
         await page.screenshot({path:path.join(dir,`${width}-${id}.png`)});
       }
       assert(await menu.evaluate(el=>el.scrollWidth <= el.clientWidth+1),'craft panel overflows horizontally');
+      const list = await menu.$('.craft-list');
+      if (list) {
+        assert(await list.evaluate(el => el.getBoundingClientRect().bottom <= el.nextElementSibling.getBoundingClientRect().top + 1),'field notes cover recipes');
+        const saved = await list.evaluate(el => el.scrollTop);
+        await page.evaluate(() => window.__game.menus.refresh());
+        assert.equal(await menu.$eval('.craft-list',el=>el.scrollTop),saved,'lost scroll position on inventory refresh');
+      }
     }
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
