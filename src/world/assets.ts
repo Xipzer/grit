@@ -5,22 +5,11 @@ import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.j
 
 /**
  * Loads the CC0 asset set from public/assets:
- *  - 11 terrain texture pairs (diffuse) packed into one runtime atlas,
- *    with per-cell average tints (used to hide atlas seams);
+ *  - repeating diffuse and normal texture arrays for terrain splatting;
  *  - a curated GLB model catalog (Quaternius nature, Kenney Survival Kit
  *    originals, skywolf props, realistic firearms), each merged into a
  *    single normalized geometry ready for InstancedMesh or direct use.
  */
-
-export type TerrainTex =
-  | 'grass' | 'forest_floor' | 'dirt' | 'rock' | 'rock_terrain'
-  | 'sand' | 'snow' | 'bark' | 'leaves' | 'planks' | 'raw_wood';
-
-export const TERRAIN_TEX: TerrainTex[] = [
-  'grass', 'forest_floor', 'dirt', 'rock',
-  'rock_terrain', 'sand', 'snow', 'bark',
-  'leaves', 'planks', 'raw_wood',
-];
 
 /**
  * Curated GLB catalog (all CC0). Names are the file names under
@@ -231,7 +220,6 @@ export interface GlbModel {
 }
 
 export interface Assets {
-  atlas: THREE.CanvasTexture;
   /** Terrain splat layers (diffuse + normal) as 2D array textures. */
   terrain: TerrainLayers;
   /**
@@ -240,10 +228,6 @@ export interface Assets {
    * as brown moss on a canopy).
    */
   leafTexture: THREE.CanvasTexture;
-  /** Atlas cell rect for a terrain texture (in UV space). */
-  cell(t: TerrainTex): { u: number; v: number; w: number; h: number };
-  /** Average color of a texture cell (for vertex tinting). */
-  tint(t: TerrainTex): number;
   /** The loaded GLB catalog. */
   glbs: Record<GlbName, GlbModel>;
   glb(name: GlbName): GlbModel;
@@ -268,9 +252,7 @@ export const FP_MODELS = [
   'sledge', 'battleaxe', 'spear', 'bow', 'arrow',
 ] as const;
 
-const COLS = 4;
-const ROWS = 3;
-const CELL = 512;
+const LEAF_SIZE = 512;
 
 /** Terrain splat layers, in array-texture order (see meshing.ts). */
 export const TERRAIN_LAYERS = ['grass', 'forest', 'dirt', 'rock', 'gravel', 'sand', 'snow', 'dry'] as const;
@@ -319,36 +301,10 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-function averageColor(img: HTMLImageElement): number {
-  const c = document.createElement('canvas');
-  c.width = 8;
-  c.height = 8;
-  const ctx = c.getContext('2d')!;
-  ctx.drawImage(img, 0, 0, 8, 8);
-  const d = ctx.getImageData(0, 0, 8, 8).data;
-  let r = 0, g = 0, b = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    r += d[i];
-    g += d[i + 1];
-    b += d[i + 2];
-  }
-  const n = d.length / 4;
-  return (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n);
-}
-
 export async function loadAssets(onProgress: (done: number, total: number) => void): Promise<Assets> {
-  const total = TERRAIN_TEX.length + TERRAIN_LAYERS.length * 2 + WORLD_MODELS.length + 1 + FP_MODELS.length;
+  const total = 1 + TERRAIN_LAYERS.length * 2 + WORLD_MODELS.length + 1 + FP_MODELS.length;
   let done = 0;
   const tick = () => onProgress(++done, total);
-
-  // ---- terrain texture atlas ----
-  const imgs = await Promise.all(
-    TERRAIN_TEX.map(async (t) => {
-      const img = await loadImage(`assets/textures/${t}_diffuse.jpg`);
-      tick();
-      return img;
-    }),
-  );
 
   // Terrain splat layers: realistic Poly Haven ground textures packed into
   // two 2D array textures (diffuse sRGB + OpenGL normal), mipmapped.
@@ -368,103 +324,27 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
     count: TERRAIN_LAYERS.length,
   };
 
-  const canvas = document.createElement('canvas');
-  canvas.width = COLS * CELL;
-  canvas.height = ROWS * CELL;
-  const ctx = canvas.getContext('2d')!;
-  const tints: Partial<Record<TerrainTex, number>> = {};
-  // Some Poly Haven cells read as bright patches when blended onto the
-  // terrain; pull them down with a multiply fill so they sit in the
-  // scene instead of glowing.
-  const CELL_DARKEN: Partial<Record<TerrainTex, number>> = {
-    rock_terrain: 0.5,
-    rock: 0.5,
-  };
-  // The leaf texture is a mossy forest floor (brown leaves on moss), not
-  // a leafy canopy. Lift its luminance (screen fill) then shift its
-  // hue/saturation to a leafy green while preserving that luminance
-  // via the 'color' composite.
-  const CELL_BRIGHTEN: Partial<Record<TerrainTex, number>> = {
-    leaves: 0.5,
-  };
-  const CELL_TINT: Partial<Record<TerrainTex, string>> = {
-    leaves: '#4f9a2e',
-    grass: '#5f9a3a',
-    sand: '#e2c68c',
-    forest_floor: '#4a3a24',
-  };
-  TERRAIN_TEX.forEach((t, i) => {
-    const col = i % COLS;
-    const row = Math.floor(i / COLS);
-    ctx.drawImage(imgs[i], col * CELL, row * CELL, CELL, CELL);
-    const d = CELL_DARKEN[t];
-    if (d) {
-      const v = Math.round(255 * (1 - d));
-      ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.fillRect(col * CELL, row * CELL, CELL, CELL);
-      ctx.restore();
-    }
-    const b = CELL_BRIGHTEN[t];
-    if (b) {
-      const v = Math.round(255 * b);
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.fillRect(col * CELL, row * CELL, CELL, CELL);
-      ctx.restore();
-    }
-    const tint = CELL_TINT[t];
-    if (tint) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'color';
-      ctx.fillStyle = tint;
-      ctx.fillRect(col * CELL, row * CELL, CELL, CELL);
-      ctx.restore();
-    }
-    tints[t] = averageColor(imgs[i]);
-  });
-  const atlas = new THREE.CanvasTexture(canvas);
-  atlas.colorSpace = THREE.SRGBColorSpace;
-  atlas.anisotropy = 4;
-  atlas.wrapS = THREE.ClampToEdgeWrapping;
-  atlas.wrapT = THREE.ClampToEdgeWrapping;
-
-
-  // Dedicated processed leaf texture for canopies (same processing as the
-  // atlas cell, but standalone so it can repeat freely on tree geometry).
+  // Grown saplings still use this repeating leaf texture. Terrain itself
+  // uses the splat arrays above, not samples of the old colour atlas.
   const leafCanvas = document.createElement('canvas');
-  leafCanvas.width = CELL;
-  leafCanvas.height = CELL;
+  leafCanvas.width = leafCanvas.height = LEAF_SIZE;
   const lctx = leafCanvas.getContext('2d')!;
-  const leafImg = imgs[TERRAIN_TEX.indexOf('leaves')];
-  lctx.drawImage(leafImg, 0, 0, CELL, CELL);
+  const leafImg = await loadImage('assets/textures/leaves_diffuse.jpg');
+  tick();
+  lctx.drawImage(leafImg, 0, 0, LEAF_SIZE, LEAF_SIZE);
   const lv = Math.round(255 * 0.5);
   lctx.globalCompositeOperation = 'screen';
   lctx.fillStyle = `rgb(${lv},${lv},${lv})`;
-  lctx.fillRect(0, 0, CELL, CELL);
+  lctx.fillRect(0, 0, LEAF_SIZE, LEAF_SIZE);
   lctx.globalCompositeOperation = 'color';
   lctx.fillStyle = '#4f9a2e';
-  lctx.fillRect(0, 0, CELL, CELL);
+  lctx.fillRect(0, 0, LEAF_SIZE, LEAF_SIZE);
   lctx.globalCompositeOperation = 'source-over';
   const leafTexture = new THREE.CanvasTexture(leafCanvas);
   leafTexture.colorSpace = THREE.SRGBColorSpace;
   leafTexture.wrapS = leafTexture.wrapT = THREE.RepeatWrapping;
   leafTexture.repeat.set(3, 3);
   leafTexture.anisotropy = 4;
-
-  const cell = (t: TerrainTex): { u: number; v: number; w: number; h: number } => {
-    const i = TERRAIN_TEX.indexOf(t);
-    const col = i % COLS;
-    const row = Math.floor(i / COLS);
-    return {
-      u: col / COLS,
-      v: 1 - (row + 1) / ROWS,
-      w: 1 / COLS,
-      h: 1 / ROWS,
-    };
-  };
 
   // ---- GLB model catalog ----
   const loader = new GLTFLoader();
@@ -580,11 +460,8 @@ void main() {`,
   }
 
   return {
-    atlas,
     terrain,
     leafTexture,
-    cell,
-    tint: (t) => tints[t] ?? 0xffffff,
     glbs,
     glb: (name) => glbs[name],
     loadDisplay, displayProtos,
