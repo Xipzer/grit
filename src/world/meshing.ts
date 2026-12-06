@@ -28,9 +28,10 @@ function smoothstep(a: number, b: number, x: number): number {
 /** Splat weights at (x, z), normalised to sum 1. Pure. */
 export function splatWeights(
   x: number, z: number, h: number, seed: number, out: Float32Array,
+  slope = terrainSlopeCoarse(x, z, seed),
 ): void {
   out.fill(0);
-  const biome = biomeAt(x, z, seed);
+  const biome = biomeAt(x, z, seed, h, slope);
 
   // Low-frequency patch noise for natural variation inside a biome.
   const patch = fbm2(x * 0.02 + 31.7, z * 0.02 - 11.3, (seed ^ 0x5a11) | 0, 3);
@@ -70,7 +71,6 @@ export function splatWeights(
   }
 
   // Slope: cliffs and steep banks are bare rock, regardless of biome.
-  const slope = terrainSlopeCoarse(x, z, seed);
   const rockW = smoothstep(0.55, 0.95, slope);
   // Beaches and river banks: sand at the waterline and on the shore shelf.
   const sandW = Math.max(
@@ -107,6 +107,20 @@ export function buildTerrainGeometry(
   const z0 = cz * CHUNK;
   const step = CHUNK / SEG;
 
+  // The current mesh is a 1 m lattice. Its normals (±1 m) and coarse
+  // slopes (±5 m) can read the exact same samples as adjacent vertices.
+  // Include the border from the *world* field, never clamp at a chunk seam.
+  // Keep doubles until writing vertex attributes: rounding earlier changes
+  // normals and can flip biome thresholds. Legacy 1.6 m spacing samples
+  // off-grid and keeps its original path.
+  const pad = 5, stride = n + pad * 2;
+  const heights = step === 1 ? new Float64Array(stride * stride) : null;
+  if (heights) {
+    for (let z = 0; z < stride; z++) for (let x = 0; x < stride; x++) {
+      heights[z * stride + x] = terrainHeight(x0 + x - pad, z0 + z - pad, seed);
+    }
+  }
+
   const positions = new Float32Array(n * n * 3);
   const normals = new Float32Array(n * n * 3);
   const w0 = new Float32Array(n * n * 4);
@@ -120,17 +134,28 @@ export function buildTerrainGeometry(
     for (let ix = 0; ix < n; ix++) {
       const wx = x0 + ix * step;
       const wz = z0 + iz * step;
-      const h = terrainHeight(wx, wz, seed);
+      const i = (iz + pad) * stride + ix + pad;
+      const h = heights ? heights[i] : terrainHeight(wx, wz, seed);
       positions[vi * 3] = wx;
       positions[vi * 3 + 1] = h;
       positions[vi * 3 + 2] = wz;
 
-      terrainNormal(wx, wz, seed, nrm);
+      let slope: number | undefined;
+      if (heights) {
+        const dx = heights[i+1] - heights[i-1];
+        const dz = heights[i+stride] - heights[i-stride];
+        const inv = 1 / Math.hypot(dx, 2, dz);
+        nrm.x = -dx * inv; nrm.y = 2 * inv; nrm.z = -dz * inv;
+        slope = Math.hypot(heights[i+pad] - heights[i-pad],
+          heights[i+pad*stride] - heights[i-pad*stride]) / (2 * pad);
+      } else {
+        terrainNormal(wx, wz, seed, nrm);
+      }
       normals[vi * 3] = nrm.x;
       normals[vi * 3 + 1] = nrm.y;
       normals[vi * 3 + 2] = nrm.z;
 
-      splatWeights(wx, wz, h, seed, w);
+      splatWeights(wx, wz, h, seed, w, slope);
       w0.set(w.subarray(0, 4), vi * 4);
       w1.set(w.subarray(4, 8), vi * 4);
       vi++;

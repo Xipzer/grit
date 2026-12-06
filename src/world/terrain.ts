@@ -344,7 +344,7 @@ export function jungleZoneAt(x: number, z: number, seed: number): number {
 }
 
 /** Biome at (x, z): island theme, then elevation + slope + low-frequency masks. */
-export function biomeAt(x: number, z: number, seed: number): Biome {
+export function biomeAt(x: number, z: number, seed: number, sampledHeight?: number, sampledSlope?: number): Biome {
   const def = worldFor(seed);
   if (landMaskAt(x, z, def) >= 0.5) {
     const theme = themeWeightAt(x, z, seed);
@@ -354,10 +354,10 @@ export function biomeAt(x: number, z: number, seed: number): Biome {
       if (theme.weight + dither > 0.55) return theme.biome;
     }
   }
-  const h = terrainHeight(x, z, seed);
+  const h = sampledHeight ?? terrainHeight(x, z, seed);
   if (h > 38) return 'snow';
   // Coarse slope: fine ripples must not flip a hillside to rock.
-  const slope = terrainSlopeCoarse(x, z, seed);
+  const slope = sampledSlope ?? terrainSlopeCoarse(x, z, seed);
   if (slope > 0.95 || h > 44) return 'rock';
   // Jungle zone (roadmap 1.7): one humid lowland sector of the main
   // island, edge dithered by humidity. Land only, off the steep rock.

@@ -1,5 +1,30 @@
 # GRIT — Performance
 
+## Shore to rad-town streaming
+
+Baseline `08acd8d`. Seed 123, generation 2, 1280×720, RTX 4070 SUPER
+through D3D12/ANGLE in headed Chrome 133. `tools/shore-town-profile.cjs`
+replays 480 rendered camera positions from the dry shore (-3098, 3814) to
+the space-centre plaza (-3320, 3482). The shore ring is warm and the plaza
+starts unloaded. Simulation advances at 1/60 per callback to hold R=4;
+reported frame intervals are actual wall time between callbacks. This is a
+streaming traversal, not a movement-speed or combat benchmark.
+
+| Metric (median of three runs per build) | Baseline | Cached height samples |
+|---|---:|---:|
+| Frame interval, p50 | 16.7 ms | 16.7 ms |
+| Frame interval, p95 | 38.7 ms | 20.2 ms |
+| Frame interval, p99 | 51.9 ms | 30.2 ms |
+| Frames over 33.3 ms out of 480 | 50 | 4 |
+| Terrain construction per streamed chunk, p95 | 40.2 ms | 13.9 ms |
+
+The largest repeatable CPU stall was terrain mesh construction before
+object generation. A temporary double-precision height grid with a 5 m
+border lets the existing normal, slope and splat calculations reuse exact
+world samples. All six runs streamed 52 chunks and produced the same final
+resident terrain attribute/index hash (2902741463). Collision queries
+continue to read the authoritative heightfield synchronously.
+
 ## Survival entry on the asset-rich release
 
 Median of three fresh Chrome 133 profiles per renderer. Each profile made
