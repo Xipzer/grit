@@ -174,6 +174,21 @@ const nearSite = () => M.sites(g.seed).slice().sort((a, b) => Math.hypot(a.x, a.
     };
   `);
 
+  await page.waitForFunction(() => ['wolf','skeleton'].every(id => window.__game.creatures.protos.has(id)), { timeout: 30000 });
+  await run('rad-town: streamed rooms, guard encounter and medical cache', `
+    const site = M.sites(g.seed).find(s => s.type === 'space_center');
+    g.player.spawn(site.x, g.world.heightAt(site.x, site.z) + 0.1, site.z);
+    steps(150);
+    const panels = [...g.world.entries()].flatMap(c => c.casters).filter(m => m.userData.model === 'annex-panel');
+    const total = panels.reduce((n, im) => n + im.count, 0);
+    const caches = g.world.objectsNear(site.x, site.z, 34).filter(o => ['crate','barrel','milcrate','ammo'].includes(o.type) && Math.hypot(o.x-site.x,o.z-site.z)>20);
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    for (const o of caches) g.interact.openContainer(o);
+    const guards = [...g.creatures.live.values()].filter(l => ['skeleton','wolf'].includes(l.c.species.id) && Math.hypot(l.c.group.position.x-site.x,l.c.group.position.z-site.z)<35);
+    return {ok: total === 16 && caches.length === 6 && g.inventory.count('bandage') === 1 && guards.length >= 2,
+      panels:total, caches:caches.length, guards:guards.length, bandages:g.inventory.count('bandage')};
+  `);
+
   console.log('\n=== SUMMARY ===');
   const bad = results.filter((r) => !r.ok);
   console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));

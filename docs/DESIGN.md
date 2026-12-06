@@ -51,7 +51,7 @@ Book** research tree, one linear chain (Tier 1 → 2 → 3).
 - **Page** — researched at any placed workbench: stand next to it, pay
   the fragment/material cost, wait out the page time. One page at a time;
   research pauses (no refund) when you walk away or open a menu.
-  - Tier 1: 2 pages × 45 s, cost 8 fragment + 400 wood.
+  - Tier 1: 2 pages × 45 s, each costing 8 fragments + 200 wood.
   - Tier 2: 3 pages × 150 s, cost 20 fragment + 150 metal + 8 scrap. Requires the Tier 1 book.
   - Tier 3: 4 pages × 360 s, cost 40 fragment + 400 metal + 25 scrap + 2 DNA. Requires the Tier 2 book.
 - **Book** — assemble the full page set at the tier's workbench. The book

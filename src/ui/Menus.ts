@@ -194,7 +194,7 @@ export class Menus {
     let html = `<div class="menu-head">
       <h2>Crafting</h2>
       <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''}${nearWb ? ' · at workbench' : ''} — Q to close</div>
-    </div>`;
+    </div><div class="craft-list" tabindex="0" aria-label="Research and recipes">`;
 
     // ---- Blueprint research (roadmap 1.1): fragment -> page -> book ----
     html += `<div class="tier">Blueprint Research</div><p class="bp-guide">Find fragments in loot or creature drops. Research pages at a workbench, then craft the book to unlock its tier.</p>`;
@@ -204,6 +204,8 @@ export class Menus {
       const active = research.active === bp.id;
       const otherActive = research.active !== null && !active;
       const can = research.canResearch(bp, inv);
+      const bookRecipe = RECIPES.find(r => r.id === bp.book);
+      const ready = held === bp.pages && bookRecipe && !active && !owned;
 
       let status: string;
       let action: string;
@@ -218,9 +220,12 @@ export class Menus {
         status = `researching · ${Math.round(pct)}% · ${remain}s`;
         action = `<span class="r-prog"><span class="r-prog-fill" style="width:${pct}%"></span></span>` +
           `<button data-cancel-research>Cancel</button>`;
-      } else if (held >= bp.pages) {
-        status = `Pages complete · Assemble the ${item(bp.book).name} at Workbench ${BLUEPRINTS.indexOf(bp) + 1}`;
-        action = '';
+      } else if (ready) {
+        // Finding a full page set skips research, but not the assembly bench.
+        dim = level < bookRecipe.level;
+        status = dim ? `Pages complete · Stand near Workbench ${bookRecipe.level} or higher to assemble the ${item(bp.book).name}`
+          : `Pages complete · Assemble the ${item(bp.book).name}`;
+        action = `<button data-recipe="${bp.book}" ${dim ? 'disabled' : ''}>Assemble book</button>`;
       } else if (otherActive) {
         status = 'Wait for the active page to finish';
         action = '';
@@ -239,7 +244,7 @@ export class Menus {
         if (!enabled) dim = true;
       }
 
-      const costHtml = Object.entries(bp.pageCost)
+      const costHtml = Object.entries(ready ? bookRecipe.cost : bp.pageCost)
         .map(([id, n]) => {
           const ok = inv.has(id, n);
           return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
@@ -263,10 +268,12 @@ export class Menus {
     html += `<div class="tier">Furnace ${furnace ? '' : '(stand next to one)'}</div>` +
       smelts.map((r) => row(r, 'smelt')).join('');
 
-    const first = RECIPES.find((r) => r.level === 0) ?? RECIPES[0];
-    html += `<div class="item-detail">${this.detailHtml(first.id, Object.entries(first.cost).map(([cid, n]) => `${item(cid).name} x${n}`).join('<br>'))}</div>`;
+    html += '</div><div class="item-detail"><span class="id-empty">Inspect a recipe to see its field notes.</span></div>';
 
-    this.craftEl.querySelector('.menu-body')!.innerHTML = html;
+    const body = this.craftEl.querySelector('.menu-body')!;
+    const offset = body.querySelector('.craft-list')?.scrollTop ?? 0;
+    body.innerHTML = html;
+    body.querySelector('.craft-list')!.scrollTop = offset;
   }
 
   // ------------------------------------------------------------ inventory

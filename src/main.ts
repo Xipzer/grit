@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { generationForSave, selectGeneration } from './world/generation';
 import { Game } from './game/Game';
 import { MenuScene } from './game/MenuScene';
-import { loadAssets, Assets, PH_STATS } from './world/assets';
+import { loadAssets, Assets, DISPLAY_MODELS, PH_STATS } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
@@ -86,6 +86,15 @@ function selectSoloWorld(): void {
 }
 
 async function launch(assets: Assets): Promise<void> {
+  if (mode === 'sandbox') {
+    overlay.classList.remove('hidden');
+    loadText.textContent = 'Loading sandbox display…';
+    try { await Promise.all(DISPLAY_MODELS.map(assets.loadDisplay)); }
+    catch (error) {
+      loadText.textContent = `Cannot load sandbox display: ${String(error)}. Reload to retry.`;
+      return;
+    }
+  }
   const server = params.get('server');
   if (!server) {
     selectSoloWorld();
@@ -120,8 +129,10 @@ function build(assets: Assets, seed: number): void {
   (window as unknown as Record<string, unknown>).__game = game;
   // Icon tooling: render any item's 3D model to a PNG data URL (used by
   // tools/gen-icons.cjs to bake public/assets/icons/<id>.png).
-  (window as unknown as Record<string, unknown>).__renderIcon = (id: string, size = 512): string =>
-    renderItemIcon(id, assets, size);
+  (window as unknown as Record<string, unknown>).__renderIcon = async (id: string, size = 512): Promise<string> => {
+    await assets.loadDisplay(id);
+    return renderItemIcon(id, assets, size);
+  };
   (window as unknown as Record<string, unknown>).__iconList = Object.keys(ITEMS);
   // Blueprint research (roadmap 1.1): expose the tree for headless tooling.
   (window as unknown as Record<string, unknown>).__blueprints = BLUEPRINTS;
@@ -224,6 +235,8 @@ if (params.get('menu') === '0') {
     menu?.start();
     playBtn.disabled = false;
     playBtn.addEventListener('click', () => {
+      playBtn.disabled = true;
+      for (const button of [btnM, btnF, modeS, modeX]) (button as HTMLButtonElement).disabled = true;
       menu?.stop();
       menuCanvas.remove();
       void launch(assets);

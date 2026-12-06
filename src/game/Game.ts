@@ -27,7 +27,8 @@ import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
 import type { FleetSave } from './Vehicle';
-import { VehicleInput } from './vehicles';
+import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
+import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
@@ -487,17 +488,7 @@ export class Game {
 
     // First-person held prototypes (realistic GLBs from the catalog):
     // firearms + melee weapons share the grip-origin convention.
-    const held: Record<string, THREE.Object3D> = {};
-    for (const n of [
-      'pistol', 'rifle', 'sniper', 'shotgun', 'ak47', 'suomi', 'luger',
-      'knife', 'fireaxe', 'katana', 'sledge', 'battleaxe',
-    ] as const) {
-      const gm = assets.glb(n);
-      const m = new THREE.Mesh(gm.geo, gm.mat);
-      m.castShadow = true;
-      held[n] = m;
-    }
-    setHeldProtos(held);
+    setHeldProtos(assets.displayProtos);
 
     this.character = new Character(gender, assets.fp);
     this.camera.add(this.character.group);
@@ -589,7 +580,7 @@ export class Game {
       this.player.pos.set(v.state.x, v.state.y - 0.3, v.state.z);
       this.player.vel.set(0, 0, 0);
       this.player.inWater = true;
-      this.hud.toast('Your raft was destroyed');
+      this.hud.toast(`Your ${v.name.toLowerCase()} was destroyed`);
     };
 
     // Weapon state machine + pooled projectiles. Ammo is owned by the
@@ -798,6 +789,16 @@ export class Game {
         return;
       }
       if (!this.input.locked) return;
+      if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded?.kind === 'skiff') {
+        const s = this.vehicles.boarded.state;
+        if (Math.hypot(s.vx, s.vz) > SKIFF_SERVICE_SPEED || this.input.keys.has('KeyW') || this.input.keys.has('KeyS')) {
+          this.hud.toast('Release the throttle and stop to refuel');
+        } else if (s.fuel! >= SKIFF_TANK) this.hud.toast('Tank full');
+        else if (this.inventory.remove('wood', 1) === 1) {
+          s.fuel = Math.min(SKIFF_TANK, s.fuel! + FUEL_PER_WOOD);
+          this.hud.toast(`Loaded 1 Wood · ${Math.ceil(s.fuel)}s fuel`);
+        } else this.hud.toast('Need 1 Wood for the boiler');
+      }
       // Fly is a sandbox-only dev tool: it must not leak into survival runs.
       if (e.code === 'KeyF' && this.sandbox && !this.multiplayer) {
         this.player.flying = !this.player.flying;
@@ -881,6 +882,10 @@ export class Game {
   private craft(r: Recipe, batch = false): void {
     if (r.smelt && this.multiplayer) {
       if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
+      return;
+    }
+    if (this.multiplayer && r.id === 'skiff_kit') {
+      this.hud.toast('Steam skiffs are available in solo worlds');
       return;
     }
     const placed = this.world.placedList();
@@ -1222,7 +1227,7 @@ export class Game {
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
-        raftThrottle: ridingRaft ? raftThrottle : undefined,
+        raftThrottle: ridingRaft && this.vehicles.boarded?.kind !== 'skiff' ? raftThrottle : undefined,
         swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
@@ -1350,7 +1355,8 @@ export class Game {
 
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
-    this.hud.setRaftHelm(helm);
+    const driver = this.vehicles.boarded;
+    this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined);
     let target = this.interact.target;
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();

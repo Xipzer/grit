@@ -26,8 +26,16 @@ export class Hud {
   private target: HTMLElement;
   private raftHelm = document.getElementById('raft-helm')!;
 
-  setRaftHelm(visible: boolean): void {
+  private readonly raftControls = this.raftHelm.innerHTML;
+  private helmFuel?: number;
+  setRaftHelm(visible: boolean, fuel?: number): void {
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
+    const seconds = fuel === undefined ? undefined : Math.ceil(fuel);
+    if (this.helmFuel !== seconds) {
+      this.helmFuel = seconds;
+      this.raftHelm.innerHTML = seconds === undefined ? this.raftControls :
+        `<strong>Steam Skiff</strong><span>${seconds ? `Fuel ${seconds}s` : 'Tank empty'}</span><span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Refuel at rest · 1 Wood</span><span><kbd>E</kbd> Exit</span>`;
+    }
   }
   private ring: HTMLElement;
   private compassEl: HTMLElement;

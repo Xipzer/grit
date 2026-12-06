@@ -6,6 +6,7 @@
  * No three.js, no DOM: plain numbers and a small world interface.
  */
 import { WATER_LEVEL } from '../world/terrain.ts';
+import { overlapsPanel, radTown } from '../world/radTown.ts';
 
 export const PLAYER_HEIGHT = 1.8;
 export const HALF_WIDTH = 0.3;
@@ -38,6 +39,7 @@ export interface MovePlaced {
 }
 
 export interface MoveWorld {
+  readonly seed?: number;
   heightAt(x: number, z: number): number;
   objectsNear(x: number, z: number, r: number): MoveObj[];
   placedList(): MovePlaced[];
@@ -139,7 +141,19 @@ export function stepMovement(
   s.onGround = false;
   tryMoveX(s, world, s.vx * dt);
   tryMoveZ(s, world, s.vz * dt);
+  const prevFeet = s.y;
   s.y += s.vy * dt;
+  const annex = world.seed === undefined ? null : radTown(world.seed);
+  if (!s.flying && annex && Math.abs(s.x - annex.x) < 35 && Math.abs(s.z - annex.z) < 35) {
+    for (const p of annex.panels) {
+      if (Math.abs(s.x - p.x) >= p.w / 2 + HALF_WIDTH || Math.abs(s.z - p.z) >= p.d / 2 + HALF_WIDTH) continue;
+      if (s.vy <= 0 && prevFeet >= p.y + p.h && s.y <= p.y + p.h) {
+        s.y = p.y + p.h; s.vy = 0; s.onGround = true;
+      } else if (s.vy > 0 && prevFeet + PLAYER_HEIGHT <= p.y && s.y + PLAYER_HEIGHT >= p.y) {
+        s.y = p.y - PLAYER_HEIGHT; s.vy = 0;
+      }
+    }
+  }
 
   // Finite world: never walk off the edge (WorldDef.extent).
   const b = world.bounds;
@@ -187,6 +201,9 @@ export function stepMovement(
 /** Block horizontal moves into steep or too-high terrain. */
 function blocked(s: MoveState, world: MoveWorld, x: number, z: number): boolean {
   if (s.flying) return false;
+  const annex = world.seed === undefined ? null : radTown(world.seed);
+  if (annex && Math.abs(x - annex.x) < 35 && Math.abs(z - annex.z) < 35 &&
+      annex.panels.some(p => overlapsPanel(p, x, s.y, z, HALF_WIDTH, PLAYER_HEIGHT))) return true;
   const h = world.heightAt(x, z);
   const rise = h - s.y;
   if (rise > STEP_UP) return true; // step too high: wall

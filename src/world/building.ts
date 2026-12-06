@@ -47,7 +47,7 @@ export interface PlacedLike {
 
 /** Raycast hit subset (matches World.Hit). */
 export interface BuildHit {
-  kind: 'terrain' | 'object' | 'placed' | 'creature';
+  kind: 'terrain' | 'object' | 'placed' | 'creature' | 'obstacle';
   x: number;
   y: number;
   z: number;
@@ -114,7 +114,7 @@ export function resolveAnchor(
   player: { x: number; z: number },
   grid: BuildGrid,
 ): Anchor | null {
-  if (!hit || hit.kind === 'object' || hit.kind === 'creature') return null;
+  if (!hit || (hit.kind !== 'terrain' && hit.kind !== 'placed')) return null;
 
   if (hit.kind === 'terrain') {
     const x = Math.floor(hit.x);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { radTown, panelHit, overlapsPanel } from '../world/radTown';
 import { WATER_LEVEL, terrainHeight } from '../world/terrain';
 import { Species } from './creatures';
 
@@ -350,7 +351,10 @@ export class Creature {
       // The hit lands at the midpoint of the attack interval.
       if (!this.hitDealt && this.attackT >= s.attackInterval * 0.5) {
         this.hitDealt = true;
-        if (dist < s.attackRange * 1.4) {
+        const annex = radTown(this.seed);
+        const screened = dist < s.attackRange * 1.4 && annex && Math.abs(gp.x - annex.x) < 35 && Math.abs(gp.z - annex.z) < 35 &&
+          annex.panels.some(p => panelHit(p, gp.x, this.y + 0.8, gp.z, dx, player.pos.y - this.y, dz, 1));
+        if (dist < s.attackRange * 1.4 && !screened) {
           this.onHit(s.damage, gp.x, gp.y + 1, gp.z);
         }
       }
@@ -484,8 +488,12 @@ export class Creature {
       dir = V;
     }
     if (speed > 0) {
-      gp.x += dir.x * speed * dt;
-      gp.z += dir.z * speed * dt;
+      const nx = gp.x + dir.x * speed * dt, nz = gp.z + dir.z * speed * dt;
+      const annex = radTown(this.seed);
+      if (annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35) {
+        if (!annex.panels.some(p => overlapsPanel(p, nx, this.y, gp.z, 0.3, s.size))) gp.x = nx;
+        if (!annex.panels.some(p => overlapsPanel(p, gp.x, this.y, nz, 0.3, s.size))) gp.z = nz;
+      } else { gp.x = nx; gp.z = nz; }
       const targetRot = Math.atan2(dir.x, dir.z);
       let dRot = targetRot - this.group.rotation.y;
       while (dRot > Math.PI) dRot -= Math.PI * 2;

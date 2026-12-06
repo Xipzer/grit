@@ -788,6 +788,10 @@
       .bp-guide, .r-guide { color: #d3cbbd; font: 600 13px/1.35 var(--font); letter-spacing: .015em; text-transform: none; }
       .bp-guide { margin: 8px 18px; padding-left: 10px; border-left: 2px solid var(--amber); }
       .r-guide { display: block; margin-top: 2px; }
+      #menu-craft .menu-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+      #menu-craft .menu-head, #menu-craft .item-detail { position: static; flex: none; }
+      #menu-craft .craft-list { overflow: auto; scrollbar-color: #796343 #15191d; }
+      #menu-craft .item-detail { margin: 0; padding-inline: 18px; clip-path: none; }
       @media (max-width: 600px) {
         #menu-craft .recipe { grid-template-columns: 36px 1fr auto; row-gap: 4px; }
         #menu-craft .r-name { grid-column: 2 / -1; }

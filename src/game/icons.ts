@@ -129,7 +129,10 @@ function bullet(long: boolean): THREE.Group {
  * held-item meshes (GLB guns included); resources and buildings get clean
  * representative props; campfire and workbench reuse their world GLBs.
  */
+import { skiffModel } from './skiffModel';
+
 export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null {
+  if (id === 'skiff_kit') return skiffModel(assets);
   switch (id) {
     case 'stone_hatchet': case 'metal_hatchet':
     case 'stone_pickaxe': case 'metal_pickaxe': case 'machete':
