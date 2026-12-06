@@ -1,6 +1,7 @@
+import { generationVersion } from './generation.ts';
 import * as THREE from 'three';
 import {
-  CHUNK, SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse,
+  CHUNK, SEG as ISLAND_SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse,
   biomeAt, forestNoise, shoreSandAt,
 } from './terrain';
 import { fbm2 } from './noise';
@@ -100,6 +101,7 @@ export function splatWeights(
 export function buildTerrainGeometry(
   cx: number, cz: number, seed: number, _assets: Assets,
 ): THREE.BufferGeometry {
+  const SEG = generationVersion === 1 ? 40 : ISLAND_SEG;
   const n = SEG + 1;
   const x0 = cx * CHUNK;
   const z0 = cz * CHUNK;

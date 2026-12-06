@@ -1,3 +1,4 @@
+import { generationVersion, generationKey } from './generation.ts';
 import { fbm2, hash2 } from './noise';
 import { wetness } from './hydro';
 
@@ -22,7 +23,7 @@ export const WORLD_EXTENT = 9500;
 /** Nominal land radius of the parent island (~4.6 km across). */
 export const MAIN_ISLAND_RADIUS = 2300;
 /** Width of the coastline blend from land to ocean floor. */
-export const COAST_BAND = 380;
+function coastBand(): number { return generationVersion === 1 ? 160 : 380; }
 /** Deep ocean floor height. */
 export const OCEAN_FLOOR = -8;
 
@@ -118,10 +119,10 @@ export function islandRadiusAt(isl: IslandDef, angle: number, seed: number): num
 export function parentMaskAt(x: number, z: number, seed: number): number {
   const d = Math.hypot(x, z);
   const rMax = MAIN_ISLAND_RADIUS * (1 + COAST_VARIATION);
-  if (d > rMax + COAST_BAND * 0.5) return 0;
-  if (d < MAIN_ISLAND_RADIUS * (1 - COAST_VARIATION) - COAST_BAND * 0.5) return 1;
+  if (d > rMax + coastBand() * 0.5) return 0;
+  if (d < MAIN_ISLAND_RADIUS * (1 - COAST_VARIATION) - coastBand() * 0.5) return 1;
   const r = islandRadiusAt(PARENT, Math.atan2(z, x), seed);
-  return 1 - smoothstep(r - COAST_BAND * 0.5, r + COAST_BAND * 0.5, d);
+  return 1 - smoothstep(r - coastBand() * 0.5, r + coastBand() * 0.5, d);
 }
 
 /** Noisy radius of a bite (the fracture line), ±12%. */
@@ -177,7 +178,7 @@ export function islandMaskAt(x: number, z: number, isl: IslandDef, def: WorldDef
   const qz = z - isl.z;
   const fr = isl.fr ?? isl.radius;
   const d = Math.hypot(qx - (isl.bx ?? 0), qz - (isl.bz ?? 0));
-  if (d > fr * 1.5 + COAST_BAND) return 0;
+  if (d > fr * 1.5 + coastBand()) return 0;
   const r = fragmentRadiusAt(isl, qx, qz, seed);
   const disc = 1 - smoothstep(r - 80, r + 80, d);
   if (disc <= 0) return 0;
@@ -247,20 +248,22 @@ function pickFragmentSite(isl: IslandDef, seed: number): { x: number; z: number 
   const fr = isl.fr ?? br;
   let best = { x: bx, z: bz };
   let bestScore = -Infinity;
-  for (let rr = 0; rr <= fr * 0.8; rr += 20) {
-    const steps = rr === 0 ? 1 : Math.max(10, Math.round((Math.PI * 2 * rr) / 36));
+  const legacy = generationVersion === 1;
+  for (let rr = 0; rr <= fr * (legacy ? 0.5 : 0.8); rr += legacy ? 24 : 20) {
+    const steps = rr === 0 ? 1 : Math.max(legacy ? 8 : 10, Math.round((Math.PI * 2 * rr) / (legacy ? 40 : 36)));
     for (let i = 0; i < steps; i++) {
       const a = (i / steps) * Math.PI * 2;
       const qx = bx + Math.cos(a) * rr;
       const qz = bz + Math.sin(a) * rr;
       const pm = parentMaskAt(qx, qz, seed);
-      if (pm < 0.85) continue;
+      if (pm < (legacy ? 0.95 : 0.85)) continue;
       const wx = qx + isl.x;
       const wz = qz + isl.z;
       // Prefer dry, solid land: rivers/lakes are penalised, not banned, so
       // a fragment always yields a site even if it is very wet.
       const wet = Math.max(wetness(qx, qz, seed), wetness(wx, wz, seed));
-      const score = pm - wet * 8 - rr * 0.0004;
+      if (legacy && (wet > 0.05 || Math.hypot(qx - bx, qz - bz) > fr * 0.55)) continue;
+      const score = legacy ? pm - rr * 0.0005 : pm - wet * 8 - rr * 0.0004;
       if (score > bestScore) {
         bestScore = score;
         best = { x: qx, z: qz };
@@ -296,7 +299,7 @@ export function generateWorld(seed: number): WorldDef {
     // A sandbar across the gap: from the bay's outer edge to the fragment.
     const r0 = bc + br - 30;
     const r1 = bc + br + gap + 30;
-    bridges.push({
+    if (generationVersion === 2) bridges.push({
       ax: Math.cos(a) * r0, az: Math.sin(a) * r0,
       bx: Math.cos(a) * r1, bz: Math.sin(a) * r1,
       width: 22 + hash2(i, 53, s) * 12,
@@ -365,11 +368,12 @@ const cache = new Map<number, WorldDef>();
 /** Cached WorldDef for a seed (generateWorld is pure, so caching is safe). */
 export function worldFor(seed: number): WorldDef {
   const s = seed | 0;
-  let d = cache.get(s);
+  const key = generationKey(s);
+  let d = cache.get(key);
   if (!d) {
     d = generateWorld(s);
     if (cache.size > 16) cache.clear();
-    cache.set(s, d);
+    cache.set(key, d);
   }
   return d;
 }

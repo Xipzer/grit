@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
@@ -66,6 +67,7 @@ function smoothstep(a: number, b: number, x: number): number {
 
 interface SaveData {
   seed: number;
+  generationVersion?: GenerationVersion;
   vehicles?: FleetSave;
   inventory: { slots: (string | null)[]; counts: number[]; selected: number };
   stats: Parameters<Survival['load']>[0];
@@ -1567,6 +1569,7 @@ export class Game {
 
   private save(): void {
     const data: SaveData = {
+      generationVersion,
       seed: this.seed,
       inventory: this.inventory.serialize(),
       stats: this.survival.serialize(),

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { generationForSave, selectGeneration } from './world/generation';
 import { Game } from './game/Game';
 import { MenuScene } from './game/MenuScene';
 import { loadAssets, Assets, PH_STATS } from './world/assets';
@@ -69,7 +70,18 @@ const hud = document.getElementById('hud')!;
 const loadBar = document.getElementById('load-bar')!;
 const loadText = document.getElementById('load-text')!;
 
+// The menu may change save slot. Re-select after its world stops, before
+// constructing any gameplay terrain, spawn, fauna or fleet.
+function selectSoloWorld(): void {
+  if (params.get('server')) return;
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(mode === 'sandbox' ? 'grit-save-v1-sandbox' : 'grit-save-v1'); }
+  catch { /* Storage unavailable: a transient world. */ }
+  selectGeneration(generationForSave(raw, seed));
+}
+
 function build(assets: Assets): void {
+  selectSoloWorld();
   // Pin a randomly generated solo world (and the menu's selected mode) in
   // this play URL. Reload then selects the same save slot and island chain.
   if (!params.get('server')) {
@@ -186,6 +198,7 @@ if (params.get('menu') === '0') {
     hud.style.display = 'none';
     const menuCanvas = document.createElement('canvas');
     app.appendChild(menuCanvas);
+    selectSoloWorld();
     const menu = new MenuScene(menuCanvas, seed, assets, startT);
     menu.start();
     playBtn.disabled = false;

@@ -1,3 +1,4 @@
+import { generationVersion, generationKey } from './generation.ts';
 import { fbm2, ridged2 } from './noise';
 import {
   worldFor, landMaskAt, MAIN_ISLAND_RADIUS, type MonumentDef, type IslandTheme,
@@ -53,7 +54,7 @@ function baseHeight(x: number, z: number, seed: number): number {
   // plane fills them. `land` keeps the carve on the islands.
   const wet = wetness(x, z, seed) * Math.min(1, land * 1.4);
   if (wet > 0.001) {
-    const bed = WATER_LEVEL - 0.6 - wet * 1.4;
+    const bed = generationVersion === 1 ? WATER_LEVEL - 1.4 - wet * 2.2 : WATER_LEVEL - 0.6 - wet * 1.4;
     h = h * (1 - wet) + Math.min(h, bed) * wet;
   }
 
@@ -65,6 +66,8 @@ function baseHeight(x: number, z: number, seed: number): number {
   // close to the coastline rather than halfway out to sea.
   const t = land * land * (3 - 2 * land);
   let out = ocean + (h - ocean) * t;
+
+  if (generationVersion === 1) return out;
 
   // Beach plateau: a broad, gentle sand shelf where the coast would
   // otherwise drop straight into the sea. It stops short of fully inland
@@ -120,7 +123,7 @@ const monumentCache = new Map<number, MonumentSite[]>();
 /** Every monument in the world, in world-definition order. */
 export function monumentSites(seed: number): MonumentSite[] {
   const s = seed | 0;
-  const hit = monumentCache.get(s);
+  const hit = monumentCache.get(generationKey(s));
   if (hit) return hit;
   const def = worldFor(s);
   const sites = def.monuments.map((m: MonumentDef, i: number) => ({
@@ -131,7 +134,7 @@ export function monumentSites(seed: number): MonumentSite[] {
     z: m.z,
     radius: m.radius,
   }));
-  monumentCache.set(s, sites);
+  monumentCache.set(generationKey(s), sites);
   return sites;
 }
 
@@ -158,7 +161,7 @@ const padHeights = new Map<string, number>();
 /** Terrain height at a monument's centre (the flat pad height), or null
  *  when the site would sit in the water. */
 export function monumentPadHeight(site: MonumentSite, seed: number): number | null {
-  const key = `${seed}:${site.mx}:${site.mz}`;
+  const key = `${generationKey(seed)}:${site.mx}:${site.mz}`;
   let h = padHeights.get(key);
   if (h === undefined) {
     h = baseHeight(site.x, site.z, seed);
@@ -227,6 +230,7 @@ export function terrainNormal(
 
 /** 1 on the coastal beach shelf, 0 inland or offshore: drives sand texture. */
 export function shoreSandAt(x: number, z: number, seed: number): number {
+  if (generationVersion === 1) return 0;
   const land = landMaskAt(x, z, worldFor(seed));
   return smoothstep(0.55, 0.72, land) * (1 - smoothstep(0.88, 0.98, land));
 }
@@ -290,7 +294,7 @@ const jungleAngles = new Map<number, number>();
  * a themed (desert/snow/forest) coast. Pure function of the WorldDef.
  */
 export function jungleZoneAngle(seed: number): number {
-  let a = jungleAngles.get(seed);
+  let a = jungleAngles.get(generationKey(seed));
   if (a !== undefined) return a;
   const bays = worldFor(seed).islands
     .filter((i) => i.kind === 'satellite')
@@ -307,7 +311,7 @@ export function jungleZoneAngle(seed: number): number {
     if (gap > bestGap + 1e-9) { bestGap = gap; best = t; }
   }
   a = best;
-  jungleAngles.set(seed, a);
+  jungleAngles.set(generationKey(seed), a);
   return a;
 }
 

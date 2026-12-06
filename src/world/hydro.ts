@@ -1,3 +1,4 @@
+import { generationVersion } from './generation.ts';
 import { fbm2 } from './noise';
 
 /**
@@ -21,12 +22,14 @@ function smoothstep(a: number, b: number, x: number): number {
 export function riverStrength(x: number, z: number, seed: number): number {
   const n = fbm2(x * 0.0011 + 13.1, z * 0.0011 + 7.9, (seed ^ 0x51a7e) | 0, 4);
   const d = Math.abs(n - 0.5);
+  if (generationVersion === 1) return 1 - smoothstep(0.003, 0.016, d);
   return 1 - smoothstep(0.006, 0.032, d);
 }
 
 /** Lake basin mask in [0, 1]. */
 export function lakeMask(x: number, z: number, seed: number): number {
   const n = fbm2(x * 0.0007 + 5.3, z * 0.0007 + 9.1, (seed ^ 0x1a4e) | 0, 3);
+  if (generationVersion === 1) return smoothstep(0.66, 0.73, n);
   return smoothstep(0.63, 0.76, n);
 }
 
