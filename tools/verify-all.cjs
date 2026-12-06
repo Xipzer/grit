@@ -25,6 +25,7 @@ const BATTERIES = [
   'batch-test',
   'verify-survival',
   'verify-inventory-crafting',
+  'starter-journey-test',
   'verify-building',
   'verify-save-load',
   'verify-hud',
