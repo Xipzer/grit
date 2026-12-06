@@ -10,6 +10,8 @@ export interface Recipe {
   smelt?: boolean;
 }
 
+export const SMELT_BATCH_LIMIT = 10; // input units per button press on the current 1-ore recipes
+
 export const RECIPES: Recipe[] = [
   // ---- tier 0 (hands) ----
   { id: 'skiff_kit', level: 0, cost: { wood: 100, metal_fragment: 50, scrap: 10 } },

@@ -43,6 +43,7 @@ export class Hud {
   private compassHalf = 310;
   private hpVal: HTMLElement;
   private bleedingEl = document.getElementById('ci-bleeding')!;
+  private staminaLabel = document.querySelector<HTMLElement>('#ci-stamina .ci-label')!;
   private hpEl: HTMLElement;
   private bars: Record<string, HTMLElement> = {};
   private barVals: Record<string, HTMLElement> = {};
@@ -397,6 +398,7 @@ export class Hud {
     harvest: number,
     weather?: string,
     scoped = 0,
+    inRadiation = false,
   ): void {
     const inst = 1 / Math.max(dt, 1e-4);
     this.fps = this.fps * 0.95 + inst * 0.05;
@@ -436,6 +438,10 @@ export class Hud {
       this.bars[id].parentElement!.classList.toggle('low', pct < 25);
     };
     set('stamina', stats.stamina, 100);
+    const staminaLabel = stats.radiation > 0
+      ? (inRadiation ? 'STAMINA · RADIATION' : 'STAMINA · RECOVERING')
+      : 'STAMINA';
+    if (this.staminaLabel.textContent !== staminaLabel) this.staminaLabel.textContent = staminaLabel;
     set('hunger', stats.hunger, 100);
     set('thirst', stats.thirst, 100);
     set('temp', stats.temp, 50);
@@ -453,7 +459,7 @@ export class Hud {
     // Hunger/thirst tick down slowly, so only health and stamina count as
     // "activity"; the hunger/thirst thresholds still wake the panel.
     const sig = `${Math.round(stats.health)}|${Math.round(stats.stamina)}`;
-    const comfy = !stats.bleeding && stats.health >= 95 && stats.stamina >= 95 && stats.hunger >= 80 &&
+    const comfy = !stats.bleeding && !stats.radiation && stats.health >= 95 && stats.stamina >= 95 && stats.hunger >= 80 &&
       stats.thirst >= 80 && stats.temp >= 15 && stats.temp <= 38;
     if (!comfy || sig !== this.lastVitals) this.calm = 0;
     else this.calm += dt;

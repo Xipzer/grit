@@ -44,7 +44,7 @@ export const BLUEPRINTS: BlueprintDef[] = [
     book: 'book_1',
     name: 'Tier 1 Blueprint',
     pages: 2,
-    pageCost: { fragment: 8, wood: 400 },
+    pageCost: { fragment: 8, wood: 200 },
     pageTime: 45,
     requires: null,
   },

@@ -79,7 +79,10 @@ const placeWb = (type) => {
 
   await run('start: pays cost + sets active', `
     clearInv();
-    g.inventory.add('fragment', 8); g.inventory.add('wood', 400);
+    g.inventory.add('fragment', 8); g.inventory.add('wood', 199);
+    if (g.research.startResearch(BPS[0], g.inventory) || g.inventory.count('fragment') !== 8 || g.inventory.count('wood') !== 199)
+      return { ok: false, detail: 'one wood short must not start or debit the page' };
+    g.inventory.add('wood', 1);
     const started = g.research.startResearch(BPS[0], g.inventory);
     return { ok: started && g.research.active === 'bp1' && g.inventory.count('fragment') === 0 && g.inventory.count('wood') === 0,
       active: g.research.active, frag: g.inventory.count('fragment'), wood: g.inventory.count('wood') };
@@ -276,6 +279,20 @@ const placeWb = (type) => {
     // Loot it again: the hook's grantBook no-ops (already owned), so no 2nd item.
     g.interact.onBlueprintLoot('book_3');
     return { ok: g.inventory.count('book_3') === 1, book: g.inventory.count('book_3') };
+  `);
+
+  await run('menu: complete looted pages assemble only at the correct bench', `
+    clearInv(); g.research.books.clear(); g.research.cancel();
+    g.inventory.add('page_2', 3);
+    g.menus.toggle('craft');
+    const button = () => [...document.querySelectorAll('button[data-recipe="book_2"]')]
+      .find(b => b.textContent === 'Assemble book');
+    const denied = button()?.disabled && g.inventory.count('page_2') === 3;
+    placeWb('workbench2'); g.menus.refresh();
+    const b = button(); if (b && !b.disabled) b.click();
+    g.menus.close();
+    return { ok: denied && !g.research.hasBook('bp1') && g.research.hasBook('bp2') &&
+      g.inventory.count('page_2') === 0 && g.inventory.count('book_2') === 1 };
   `);
 
   console.log('\n=== SUMMARY ===');
