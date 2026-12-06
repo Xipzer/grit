@@ -390,6 +390,7 @@ export class Hud {
     harvest: number,
     weather?: string,
     scoped = 0,
+    inRadiation = false,
   ): void {
     const inst = 1 / Math.max(dt, 1e-4);
     this.fps = this.fps * 0.95 + inst * 0.05;
@@ -429,7 +430,9 @@ export class Hud {
       this.bars[id].parentElement!.classList.toggle('low', pct < 25);
     };
     set('stamina', stats.stamina, 100);
-    const staminaLabel = stats.radiation > 0 ? 'STAMINA · RADIATION' : 'STAMINA';
+    const staminaLabel = stats.radiation > 0
+      ? (inRadiation ? 'STAMINA · RADIATION' : 'STAMINA · RECOVERING')
+      : 'STAMINA';
     if (this.staminaLabel.textContent !== staminaLabel) this.staminaLabel.textContent = staminaLabel;
     set('hunger', stats.hunger, 100);
     set('thirst', stats.thirst, 100);

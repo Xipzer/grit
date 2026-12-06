@@ -268,10 +268,13 @@ const reset = () => { s.respawn(); };
     tick(60, { irradiated: true });
     const bounded = s.stats.radiation === 40 && s.stats.stamina === 60 && s.stats.health === 100 && !s.stats.bleeding;
     go(centre, centre.radius + 2);
-    const recovering = s.stats.radiation < 40;
+    const label = () => document.querySelector('#ci-stamina .ci-label').textContent;
+    const recovering = s.stats.radiation < 40 && label().includes('RECOVERING');
+    go(centre); const reentered = label().includes('RADIATION');
+    go(centre, centre.radius + 2);
     tick(11); steps(1);
     const recovered = s.stats.radiation === 0 && s.stats.stamina === 100 && document.querySelector('#ci-stamina .ci-label').textContent === 'STAMINA';
-    return { ok: safe && warned && bounded && recovering && recovered, safe, warned, bounded, recovering, recovered };
+    return { ok: safe && warned && bounded && recovering && reentered && recovered, safe, warned, bounded, recovering, reentered, recovered };
   `);
 
   await run('radiation: save dose, reset on respawn, accept legacy saves', `
