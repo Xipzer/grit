@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { World, Placed, ObjType } from '../world/World';
+import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
@@ -162,6 +162,8 @@ export class Game {
   /** Scratch vectors: raft seat / exit point and paddle intent. */
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
+  private frustum = new THREE.Frustum();
+  private viewProj = new THREE.Matrix4();
   private overlay: HTMLElement;
 
   constructor(
@@ -384,6 +386,10 @@ export class Game {
     sc.left = -80; sc.right = 80; sc.top = 80; sc.bottom = -80;
     sc.near = 10; sc.far = 500;
     this.sun.shadow.bias = -0.0004;
+    // The shadow camera also sees the shadow-only layer: off-screen near
+    // trees cast shadows into view without a main-pass draw.
+    this.sun.shadow.camera.layers.enable(0);
+    this.sun.shadow.camera.layers.enable(SHADOW_ONLY_LAYER);
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
     this.moon = new THREE.DirectionalLight(0x8899cc, 0);
@@ -1484,10 +1490,12 @@ export class Game {
       const dz = c.cz - pcz;
       if (dx * dx + dz * dz > maxD) this.world.removeChunk(c.cx, c.cz, this.scene);
     }
-    // Cheap detail (grass, decoration) only renders near the camera.
-    this.world.updateDetailLOD(pcx, pcz, DETAIL_DIST);
-    // Shadows only from near chunks: the shadow pass is camera-independent.
-    this.world.updateShadowLOD(pcx, pcz, Math.min(SHADOW_DIST, this.renderDist));
+    // Cross-chunk batches for this frame's view: detail near the camera,
+    // shadow casters near the player, far solids frustum-culled.
+    this.camera.updateMatrixWorld();
+    this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProj);
+    this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum);
   }
 
   // ------------------------------------------------------------ save

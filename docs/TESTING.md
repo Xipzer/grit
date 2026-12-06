@@ -41,6 +41,7 @@ other GRIT harnesses
 | Production build | `verify-build` | dist boots from the start menu and `?menu=0`, WebGL draw calls/triangles, scene + GLB set populated, HUD, no page errors or 404s, hashed bundle present |
 | World streaming | `verify-world` | the 49-chunk disc loads around the player, chunks unload after a long teleport, regeneration is deterministic |
 | World generation (finite island) | `worldgen-test` | deterministic WorldDef for a seed, island shape/land mask, biome assignment |
+| Vegetation batching | `batch-test` | compare source and batch instance multisets (model, matrix, tint, shadow route) at spawn's nearest seam, across it after a half turn, and after unload/reload. A specific felled tree must disappear and stay absent. |
 | Terrain | `verify-world` | height range, non-negative slope, unit normals, height is a pure function of (x,z,seed) whether or not the chunk is loaded, same-seed reload determinism, different seed differs |
 | World queries | `verify-world`, `mechanics-test` | `objectsNear` radius, `objectById`, terrain/object raycasts, DDA reach |
 | Survival | `verify-survival` | hunger/thirst rates, sprint hunger, temperature targets (day/night/fire/water/weather), stamina, starvation/dehydration/cold damage, regen, eat/drink caps, death + respawn |
