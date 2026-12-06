@@ -790,6 +790,7 @@ export class Interact {
     // A raft within boarding range (crosshair off it, e.g. swimming
     // alongside): board it before falling through to cook/eat.
     if (this.vehicles?.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
+    if (this.useVest()) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
@@ -802,6 +803,13 @@ export class Interact {
       return;
     }
     this.eat();
+  }
+
+  useVest(): boolean {
+    if (this.inventory.selectedId() !== 'hide_vest') return false;
+    this.inventory.toggleVest();
+    this.toast(this.inventory.equippedArmour ? 'Hide vest equipped' : 'Hide vest removed', { item: 'hide_vest' });
+    return true;
   }
 
   /** A selected bandage treats the player rather than the crosshair target. */

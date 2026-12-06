@@ -1,3 +1,5 @@
+import type { Armour } from './Inventory';
+
 /**
  * Rust-style survival stats: health, hunger, thirst, temperature, stamina.
  * Rates are per second.
@@ -74,9 +76,11 @@ export class Survival {
   }
 
   /** Take damage (creature attacks). Death is checked by the game loop. */
-  damage(n: number): void {
+  damage(n: number, armour: Armour = null): number {
+    if (armour === 'hide_vest') n -= Math.floor(n / 4);
     this.stats.health = clamp(this.stats.health - n, 0, 100);
     if (n >= 10 && !this.dead) this.stats.bleeding = true;
+    return n;
   }
 
   stopBleeding(): void {

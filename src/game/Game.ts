@@ -67,7 +67,7 @@ function smoothstep(a: number, b: number, x: number): number {
 interface SaveData {
   seed: number;
   vehicles?: FleetSave;
-  inventory: { slots: (string | null)[]; counts: number[]; selected: number };
+  inventory: ReturnType<Inventory['serialize']>;
   stats: Parameters<Survival['load']>[0];
   time: number;
   placed: Placed[];
@@ -714,10 +714,10 @@ export class Game {
     };
     this.creatures.onPlayerHit = (dmg, x, y, z) => {
       if (this.sandbox) return;
-      this.survival.damage(dmg);
+      const taken = this.survival.damage(dmg, this.inventory.equippedArmour);
       this.hud.damageFlash();
       this.particles.burst(x, y, z, 'blood');
-      this.hud.toast(`-${dmg} HP`, { kind: 'damage' });
+      this.hud.toast(`-${taken} HP`, { kind: 'damage' });
     };
 
     // Browsers block audio before a user gesture: start the engine on the
@@ -798,11 +798,12 @@ export class Game {
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
       if (e.code === 'KeyE') {
+        if (e.repeat && this.inventory.selectedId() === 'hide_vest') return;
         if (this.multiplayer) {
           const net = this.multiplayer.net;
           if (!e.repeat) {
             if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
-            else if (!this.interact.useBandage() && !net.useRaft()) net.sendAction('harvest', {});
+            else if (!this.interact.useBandage() && !net.useRaft() && !this.interact.useVest()) net.sendAction('harvest', {});
           }
         }
         else this.interact.interact();

@@ -318,14 +318,17 @@ const speedOf = (v) => Math.hypot(v.state.vx, v.state.vz);
       feetMinusWLOnExit: r3(feet0), feetMinusWLAfter: r3(g.player.pos.y - WL) };
   `);
 
-  await run('re-board + exit round trip (E toggles)', `
+  await run('selected vest yields E to nearby boarding and exit', `
     const v = g.vehicles.list.find((r) => r.id === window.__raftId);
+    const inv = g.inventory;
+    inv.slots[0] = 'hide_vest'; inv.counts[0] = 1; inv.setSelected(0);
     swimTo(v); steps(2);
+    g.interact.hit = null; // exercise the proximity cue without targeting the hull
     press('KeyE');
-    const on = g.vehicles.boarded === v;
+    const on = g.vehicles.boarded === v && !inv.equippedArmour;
     steps(30);
     press('KeyE');
-    const off = g.vehicles.boarded === null && g.player.inWater;
+    const off = g.vehicles.boarded === null && g.player.inWater && !inv.equippedArmour;
     return { ok: on && off, on, off };
   `);
 

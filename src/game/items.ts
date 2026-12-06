@@ -8,7 +8,7 @@
 import type { ObjType } from '../world/World';
 export type { ObjType };
 
-export type ItemKind = 'resource' | 'tool' | 'weapon' | 'building' | 'consumable' | 'blueprint';
+export type ItemKind = 'resource' | 'tool' | 'weapon' | 'building' | 'consumable' | 'blueprint' | 'armour';
 
 /** Rust-style rarity ladder: drives toast colour-coding. */
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic';
@@ -110,6 +110,7 @@ export const ITEMS: Record<string, ItemDef> = {
   dart: I({ id: 'dart', name: 'Dart', icon: '📍', max: 100, kind: 'resource', rarity: 'common', desc: '1 wood + 1 feather. Blowpipe ammo.' }),
 
   // ---- creature resources (fauna layer) ----
+  hide_vest: I({ id: 'hide_vest', name: 'Hide Vest', icon: '🦺', max: 1, kind: 'armour', desc: 'Select and press E to wear or remove. Blocks 1 HP per 4 creature damage before bleeding is checked.' }),
   meat: I({ id: 'meat', name: 'Raw Meat', icon: '🍖', max: 50, kind: 'consumable', rarity: 'common', desc: 'From creatures. Cook at a lit campfire (E) or eat raw: +15 hunger.' }),
   cooked_meat: I({ id: 'cooked_meat', name: 'Cooked Meat', icon: '🥩', max: 50, kind: 'consumable', rarity: 'common', desc: 'Cooked at a campfire. Eat (E): +60 hunger, +10 health.' }),
   hide: I({ id: 'hide', name: 'Hide', icon: '🟤', max: 50, kind: 'resource', rarity: 'common', desc: 'From creatures. Leather and clothing.' }),

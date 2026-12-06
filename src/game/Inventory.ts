@@ -1,5 +1,13 @@
 import { ITEMS } from './items';
 
+export type Armour = 'hide_vest' | null;
+export interface InventorySave {
+  slots: (string | null)[];
+  counts: number[];
+  selected: number;
+  equippedArmour?: Armour; // absent in older saves
+}
+
 /**
  * Slot inventory: 6 hotbar + the rest backpack (24 slots in survival,
  * 48 in sandbox). Slots hold an item id; counts are parallel.
@@ -10,6 +18,14 @@ export class Inventory {
   slots: (string | null)[];
   counts: number[];
   selected = 0;
+  private worn: Armour = null;
+  get equippedArmour(): Armour { return this.worn; }
+
+  toggleVest(): void {
+    if (this.selectedId() !== 'hide_vest' || !this.has('hide_vest')) return;
+    this.worn = this.worn ? null : 'hide_vest';
+    this.emit();
+  }
   onChange: (() => void) | null = null;
 
   constructor(size = 24) {
@@ -70,6 +86,7 @@ export class Inventory {
         this.counts[i] = 0;
       }
     }
+    if (id === this.worn && !this.has(id)) this.worn = null;
     this.emit();
     return n - left;
   }
@@ -105,11 +122,11 @@ export class Inventory {
     this.emit();
   }
 
-  serialize(): { slots: (string | null)[]; counts: number[]; selected: number } {
-    return { slots: [...this.slots], counts: [...this.counts], selected: this.selected };
+  serialize(): InventorySave {
+    return { slots: [...this.slots], counts: [...this.counts], selected: this.selected, equippedArmour: this.worn };
   }
 
-  load(data: { slots: (string | null)[]; counts: number[]; selected: number }): void {
+  load(data: InventorySave): void {
     if (!Array.isArray(data.slots) || data.slots.length !== this.size) return;
     for (let i = 0; i < this.size; i++) {
       const id = data.slots[i];
@@ -122,6 +139,7 @@ export class Inventory {
       }
     }
     this.selected = Math.max(0, Math.min(this.hotbar - 1, data.selected ?? 0));
+    this.worn = data.equippedArmour === 'hide_vest' && this.has('hide_vest') ? 'hide_vest' : null;
     this.emit();
   }
 }
