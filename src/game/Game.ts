@@ -773,12 +773,14 @@ export class Game {
       }
       if (!this.input.locked) return;
       // Fly is a sandbox-only dev tool: it must not leak into survival runs.
-      if (e.code === 'KeyF' && this.sandbox) {
+      if (e.code === 'KeyF' && this.sandbox && !this.multiplayer) {
         this.player.flying = !this.player.flying;
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
       if (e.code === 'KeyE') {
-        if (this.multiplayer) this.multiplayer.net.sendAction('harvest', {});
+        if (this.multiplayer) {
+          if (!e.repeat && !this.multiplayer.net.useRaft()) this.multiplayer.net.sendAction('harvest', {});
+        }
         else this.interact.interact();
       }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
@@ -811,6 +813,7 @@ export class Game {
     const serverUrl = params.get('server');
     if (serverUrl) {
       this.multiplayer = new Multiplayer({
+        assets: this.assets,
         url: serverUrl,
         name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
         world: this.world,
@@ -828,8 +831,7 @@ export class Game {
     }
 
     if (!serverUrl) {
-      // Until the server owns hulls and seats, don't introduce local-only
-      // colliders or offer a boarding prompt in a network session.
+      // Network hulls arrive in interest-filtered snapshots instead.
       this.vehicles.spawnWorld();
       this.interact.vehicles = this.vehicles;
     }
@@ -1038,6 +1040,14 @@ export class Game {
     this.vehicles.sea.ox = this.water.position.x;
     this.vehicles.sea.oz = this.water.position.z;
     this.vehicles.sea.t = this.time;
+    // A menu/blur must stop the paddle without freezing snapshots or leaving
+    // a held input on the server. Network hulls never run the local raft step.
+    if (!playing && this.multiplayer) {
+      this.multiplayer.net.setInput({ forward: 0, strafe: 0, jump: false, sprint: false, fire: false, aim: false });
+      this.multiplayer.update(dt, this.vehicles.sea);
+      const state = this.multiplayer.net.predictor?.state;
+      if (state) this.player.pos.set(state.x, state.y, state.z);
+    }
     this.vehicles.update(dt, this.paddle);
     this.paddle.throttle = 0;
     this.paddle.steer = 0;
@@ -1096,11 +1106,14 @@ export class Game {
           fire: this.input.harvestHeld,
           aim: this.input.aimHeld,
         });
-        this.multiplayer.update(dt);
+        this.multiplayer.update(dt, this.vehicles.sea);
         const st = this.multiplayer.net.predictor.state;
         this.player.pos.set(st.x, st.y, st.z);
+        const hull = this.multiplayer.hulls.get(this.multiplayer.net.raftId);
+        if (hull) hull.seatPosition(this.player.pos); // swell is cosmetic
         this.player.vel.set(st.vx, st.vy, st.vz);
         this.player.onGround = st.onGround;
+        this.player.flying = false;
         this.player.inWater = st.inWater;
         this.player.yaw = this.input.yaw;
         this.player.pitch = this.input.pitch;

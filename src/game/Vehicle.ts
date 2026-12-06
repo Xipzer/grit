@@ -103,7 +103,7 @@ export class Vehicle {
 
   /** Place the hull on the rendered sea: heave with the swell, pitch and
    *  roll with its slope along / across the heading. */
-  private sync(sea: SeaFrame): void {
+  sync(sea: SeaFrame): void {
     const s = this.state;
     const w = seaSwell(s.x - sea.ox, s.z - sea.oz, sea.t, this.sw);
     this.heave = WATER_SURFACE_OFFSET + w.h * HEAVE;

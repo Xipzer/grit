@@ -31,7 +31,7 @@ via `src/net/NetClient.ts`.
 Verification and load:
 
 ```bash
-node tools/verify-net.cjs                     # 52 checks: protocol, movement, prediction, interest, sim,
+node tools/verify-net.cjs                     # protocol, movement, prediction, interest, sim, raft authority,
                                               # WorldDef, lag compensation, loot bags, persistence, sessions
 node tools/verify-multiplayer-browser.cjs     # two headless Chrome clients (needs npm run build)
 node tools/net-load.cjs --bots 128 --duration 15            # spread over 2 km
@@ -90,15 +90,15 @@ quantised at 1/64 m (`int32`), angles as `u16` over 0..2π, unit axes as
 | Op | Dir | Message | Body |
 | --- | --- | --- | --- |
 | `0x01` | C→S | HELLO | `u16 version, str name, str authToken` |
-| `0x02` | C→S | INPUT | `u32 seq, u8 dtMs, i8 strafe, i8 forward, u16 yaw, i16 pitch(×10⁴), u16 buttons, u32 renderTick` |
+| `0x02` | C→S | INPUT | `u32 seq, u8 dtMs, i8 strafe, i8 forward, u16 yaw, i16 pitch(×10⁴), u16 buttons, u32 renderTick, u8 raftId` |
 | `0x03` | C→S | ACTION | `u32 actionId, str type, str json payload` |
 | `0x04` | C→S | PING | `u32 t` |
 | `0x81` | S→C | WELCOME | `u16 version, u16 playerId, i32 seed, u8 tickRate, u32 tick, 3×i32 spawn, u16 maxPlayers` |
-| `0x82` | S→C | SNAPSHOT | `u32 tick, u32 ackedSeq, u32 ackedAction, self(3×i32, i16 vy, u16 yaw, u8 flags, u8 hp, u8 stamina), u16 n, n×entity` |
+| `0x82` | S→C | SNAPSHOT | `u32 tick, u32 ackedSeq, u32 ackedAction, self(3×i32, i16 vy, u16 yaw, u8 flags, u8 hp, u8 stamina), u16 n, n×entity, u8 raftCount, raftCount×raft` |
 | `0x83` | S→C | EVENT | `u32 eventId, str type, str json payload` |
 | `0x84` | S→C | PONG | `u32 t, u32 serverTimeMs` |
 
-Protocol version **3**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
+Protocol version **4**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
 3×i16 pos (offset from the viewer's own position, 1/64 m), u8 yaw (256 bins),
 u8 hp, u8 aux`. Offsets fit because interest management bounds every
 entity to ~362 m (i16 covers ±512 m). `kind`: 0 player, 1 placed,
@@ -108,6 +108,30 @@ for structures. v1 used 20-byte absolute records; v2→v3 added `renderTick`.
 Buttons: jump `1`, sprint `2`, fire `4`, aim `8`, reload `16`, use `32`,
 place `64`. Entity flags: on-ground `1`, in-water `2`, flying `4`, dead `8`,
 sprinting `16`, firing `32`.
+
+### Rafts
+
+Each snapshot carries the complete visible raft list within the normal chunk
+interest radius. Each 18-byte record is `u8 raftId, u16 driver, u8 grounded,
+3×i32 absolute position (1/64 m), u16 heading`. Hull IDs start at 1 in
+`raftSites(seed)` order; driver 0 means empty. The world clock advances each
+shared `VehicleState` once per tick using `stepVehicle`, even when coasting.
+
+E sends a reliable `boardRaft` or `exitRaft` action with `{raftId}`. The server
+checks the live player's horizontal/vertical reach and grants a single seat
+in arrival order. Only the confirmed driver's matching INPUT axes steer it;
+four ticks without paddle input return it to neutral. The client suspends
+walking prediction aboard. Exit places the player to starboard. Death,
+disconnect, timeout and wipe release seats before an ID can be reused.
+Hulls are session state. The network renderer never inserts them in the solo
+fleet, and the wire protocol never reads or writes a local vehicle save.
+
+The fixture spawns clients beside a real seeded hull on loopback:
+
+```sh
+node tools/verify-raft-multiplayer.cjs        # after build: two Chrome tabs, same-tick agreement
+node tools/net-load.cjs --raft --bots 128 --duration 15
+```
 
 ### Reliability split
 

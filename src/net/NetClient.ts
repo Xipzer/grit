@@ -15,6 +15,7 @@ import {
 import { MoveWorld, MoveState } from '../game/movement';
 import { Predictor } from './prediction';
 import { Interpolator } from './interpolation';
+import { withinBoardReach } from '../game/vehicles';
 
 export interface ClientInput {
   forward: number;
@@ -62,6 +63,8 @@ export class NetClient {
   predictor: Predictor | null = null;
   entities = new Map<number, Interpolator>();
   lastSnapshot: Snapshot | null = null;
+  /** Confirmed by a snapshot, never set optimistically on E. */
+  raftId = 0;
 
   private inputSeq = 0;
   private actionSeq = 0;
@@ -93,7 +96,13 @@ export class NetClient {
         : new Uint8Array(ev.data as ArrayBuffer);
       this.handle(data);
     };
-    ws.onclose = () => this.options.onClose?.();
+    ws.onclose = () => {
+      this.lastSnapshot = null;
+      this.raftId = 0;
+      this.predictor = null;
+      this.pendingActions.clear();
+      this.options.onClose?.();
+    };
   }
 
   close(): void {
@@ -108,6 +117,26 @@ export class NetClient {
   /** Set the current local intent (call every frame with fresh input). */
   setInput(input: Partial<ClientInput>): void {
     Object.assign(this.input, input);
+  }
+
+  nearestRaft() {
+    const feet = this.predictor?.state;
+    if (!feet) return undefined;
+    let nearest: Snapshot['rafts'][number] | undefined;
+    let distance = Infinity;
+    for (const raft of this.lastSnapshot?.rafts ?? []) {
+      const d = Math.hypot(raft.x - feet.x, raft.z - feet.z);
+      if (d < distance && withinBoardReach(raft, feet)) { nearest = raft; distance = d; }
+    }
+    return nearest;
+  }
+
+  /** True if E targets a hull (even if the server refuses the seat). */
+  useRaft(): boolean {
+    const raftId = this.raftId || this.nearestRaft()?.id;
+    if (!raftId) return false;
+    this.sendAction(this.raftId ? 'exitRaft' : 'boardRaft', { raftId });
+    return true;
   }
 
   /**
@@ -136,10 +165,11 @@ export class NetClient {
         yaw: i.yaw,
         pitch: i.pitch,
         buttons,
+        raftId: this.raftId,
         // Lag compensation: the tick remote entities are drawn at.
         renderTick: Math.max(0, this.serverTick - INTERP_DELAY_TICKS),
       };
-      this.predictor.predict(cmd);
+      if (!this.raftId) this.predictor.predict(cmd);
       this.ws!.send(toBuffer(encodeInput(cmd)));
     }
     // Reliable actions: resend anything unacked after 1 s.
@@ -220,6 +250,9 @@ export class NetClient {
     const p = this.predictor;
     if (!p) return;
     const s = snap.self;
+    const raftId = snap.rafts.find((r) => r.driver === this.playerId)?.id ?? 0;
+    if (raftId !== this.raftId) p.pending.length = 0; // no replay across a seat transition
+    this.raftId = raftId;
     const auth: MoveState = {
       x: s.x, y: s.y, z: s.z,
       vx: 0, vy: s.vy, vz: 0,
