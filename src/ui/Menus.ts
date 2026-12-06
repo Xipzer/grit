@@ -21,6 +21,7 @@ export class Menus {
     private opts: {
       craftLevel: () => number;
       nearFurnace: () => boolean;
+      smeltCounts?: () => Record<string, number> | undefined;
       onCraft: (r: Recipe, batch: boolean) => void;
       research: Research;
       nearWorkbench: () => boolean;
@@ -138,20 +139,22 @@ export class Menus {
     const inv = this.inventory;
     const research = this.opts.research;
 
+    const serverCounts = this.opts.smeltCounts?.();
+    const count = (r: Recipe, id: string) => r.smelt && serverCounts ? serverCounts[id] ?? 0 : inv.count(id);
     const canAfford = (r: Recipe): boolean =>
-      Object.entries(r.cost).every(([id, n]) => inv.has(id, n));
+      Object.entries(r.cost).every(([id, n]) => count(r, id) >= n);
 
     const costHtml = (r: Recipe): string =>
       Object.entries(r.cost)
         .map(([id, n]) => {
-          const ok = inv.has(id, n);
+          const ok = count(r, id) >= n;
           return `<span class="cost ${ok ? '' : 'lack'}">${iconHtml(id)} ${n}</span>`;
         })
         .join(' ');
 
-    const shortage = (cost: Record<string, number>): string => Object.entries(cost)
-      .filter(([id, n]) => !inv.has(id, n))
-      .map(([id, n]) => `${n - inv.count(id)} ${item(id).name}`).join(' + ');
+    const shortage = (cost: Record<string, number>, have = (id: string) => inv.count(id)): string => Object.entries(cost)
+      .filter(([id, n]) => have(id) < n)
+      .map(([id, n]) => `${n - have(id)} ${item(id).name}`).join(' + ');
 
     const row = (r: Recipe, tag: string): string => {
       const def = item(r.id);
@@ -166,12 +169,12 @@ export class Menus {
       if (level < r.level) steps.push(`Stand near Workbench ${r.level} or higher`);
       if (r.smelt && !furnace) steps.push('Stand near a placed Furnace');
       if (!bookOk) steps.push(`Research pages and assemble the ${item(gate!.book).name}, or find it in loot`);
-      if (!afford) steps.push(`${isBook ? 'Research or find' : 'Gather'} ${shortage(r.cost)}`);
+      if (!afford) steps.push(`${isBook ? 'Research or find' : 'Gather'} ${shortage(r.cost, id => count(r, id))}`);
       const cls = unlocked && afford ? '' : 'dim';
       return (
         `<div class="recipe ${cls}" data-item="${r.id}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
-        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
+        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${count(r, r.id)}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         (r.smelt ? `<button data-smelt-batch="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Smelt up to ${SMELT_BATCH_LIMIT}</button>` : '') +
@@ -191,7 +194,7 @@ export class Menus {
     let html = `<div class="menu-head">
       <h2>Crafting</h2>
       <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''}${nearWb ? ' · at workbench' : ''} — Q to close</div>
-    </div>`;
+    </div><div class="craft-list" tabindex="0" aria-label="Research and recipes">`;
 
     // ---- Blueprint research (roadmap 1.1): fragment -> page -> book ----
     html += `<div class="tier">Blueprint Research</div><p class="bp-guide">Find fragments in loot or creature drops. Research pages at a workbench, then craft the book to unlock its tier.</p>`;
@@ -265,10 +268,12 @@ export class Menus {
     html += `<div class="tier">Furnace ${furnace ? '' : '(stand next to one)'}</div>` +
       smelts.map((r) => row(r, 'smelt')).join('');
 
-    const first = RECIPES.find((r) => r.level === 0) ?? RECIPES[0];
-    html += `<div class="item-detail">${this.detailHtml(first.id, Object.entries(first.cost).map(([cid, n]) => `${item(cid).name} x${n}`).join('<br>'))}</div>`;
+    html += '</div><div class="item-detail"><span class="id-empty">Inspect a recipe to see its field notes.</span></div>';
 
-    this.craftEl.querySelector('.menu-body')!.innerHTML = html;
+    const body = this.craftEl.querySelector('.menu-body')!;
+    const offset = body.querySelector('.craft-list')?.scrollTop ?? 0;
+    body.innerHTML = html;
+    body.querySelector('.craft-list')!.scrollTop = offset;
   }
 
   // ------------------------------------------------------------ inventory

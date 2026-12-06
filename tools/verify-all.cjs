@@ -41,6 +41,7 @@ const BATTERIES = [
   'island-save-test',
   'verify-net',
   'verify-net-generation',
+  'verify-net-smelt',
   'verify-multiplayer-browser',
   'verify-raft-multiplayer',
   'mechanics-test',
@@ -63,6 +64,8 @@ const BATTERIES = [
   'raft-hud-test',
   'raft-save-journey-test',
   'raft-save-test',
+  'skiff-sim-test',
+  'skiff-journey-test',
 ];
 
 const args = process.argv.slice(2);

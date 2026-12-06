@@ -16,6 +16,8 @@ import { MoveWorld, MoveState } from '../game/movement';
 import { Predictor } from './prediction';
 import { Interpolator } from './interpolation';
 import { withinBoardReach } from '../game/vehicles';
+import { placedTypeAt } from './placedTypes';
+import { ENTITY_KIND } from './protocol';
 
 export interface ClientInput {
   forward: number;
@@ -30,6 +32,8 @@ export interface ClientInput {
 }
 
 export interface NetClientOptions {
+  /** Browser supplies tab-scoped storage. Headless clients can keep this in memory. */
+  resume?: { get(): string; set(key: string): void };
   identity: WorldIdentity;
   url: string;
   name: string;
@@ -64,6 +68,8 @@ export class NetClient {
   predictor: Predictor | null = null;
   entities = new Map<number, Interpolator>();
   lastSnapshot: Snapshot | null = null;
+  /** Private count mirror. Never used to authorise a server transaction. */
+  inventory: Record<string, number> = {};
   /** Confirmed by a snapshot, never set optimistically on E. */
   raftId = 0;
 
@@ -88,7 +94,7 @@ export class NetClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => {
-      const hello = encodeHello(this.options.name, this.options.identity, this.options.authToken ?? '');
+      const hello = encodeHello(this.options.name, this.options.identity, this.options.authToken ?? '', this.options.resume?.get() ?? '');
       ws.send(toBuffer(hello));
     };
     ws.onmessage = (ev: MessageEvent) => {
@@ -100,6 +106,7 @@ export class NetClient {
     };
     ws.onclose = (event) => {
       this.lastSnapshot = null;
+      this.inventory = {};
       this.raftId = 0;
       this.predictor = null;
       this.playerId = 0;
@@ -134,6 +141,16 @@ export class NetClient {
       if (d < distance && withinBoardReach(raft, feet)) { nearest = raft; distance = d; }
     }
     return nearest;
+  }
+
+  nearFurnace(): boolean {
+    const snap = this.lastSnapshot;
+    return !!snap?.entities.some(e => e.kind === ENTITY_KIND.PLACED && placedTypeAt(e.aux) === 'furnace'
+      && Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8);
+  }
+
+  smelt(recipeId: string, batches = 1): number {
+    return this.sendAction('smelt', { recipeId, batches });
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */
@@ -237,7 +254,14 @@ export class NetClient {
       }
       case OP.EVENT: {
         const e = decodeEvent(r);
+        if (e.type === 'session') {
+          this.actionSeq = Math.max(this.actionSeq, Number(e.payload.ackedAction) || 0);
+          if (typeof e.payload.resumeKey === 'string') this.options.resume?.set(e.payload.resumeKey);
+          return; // private transport metadata, never forward to HUD/log callbacks
+        }
+        if (e.type === 'inventory') this.inventory = e.payload.counts as Record<string, number>;
         if (e.type === 'action') {
+          if (e.payload.action === 'smelt') this.inventory = e.payload.inventory as Record<string, number>;
           const actionId = Number(e.payload.actionId ?? 0);
           if (actionId) this.pendingActions.delete(actionId);
         }

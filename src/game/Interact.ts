@@ -18,6 +18,7 @@ import {
   Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
 } from '../world/building';
 import * as THREE from 'three';
+import { radTown } from '../world/radTown';
 
 const REACH = 6;
 
@@ -26,7 +27,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop', raft: 'Raft',
+  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -247,7 +248,7 @@ export class Interact {
       const o = h.obj;
       if (o.hp <= 0) return null;
       // A ray hit alone does not make a distant hull boardable.
-      if (o.type === 'raft') {
+      if (o.type === 'raft' || o.type === 'skiff') {
         return null;
       }
       const hint = LOOT_ONLY.has(o.type) ? 'Press E to open' : undefined;
@@ -465,7 +466,7 @@ export class Interact {
       return;
     }
     // Loot containers: one roll, then gone.
-    const loot = rollLoot(o.type);
+    const loot = this.containerLoot(o);
     for (const [it, n] of loot) {
       if (bookForItem(it)) continue; // books are added by the blueprint hook
       const left = this.inventory.add(it, n);
@@ -485,6 +486,13 @@ export class Interact {
 
   /** Right-click: relight a campfire or place the selected building. */
   place(): void {
+    if (this.inventory.selectedId() === 'skiff_kit' && this.vehicles) {
+      if (this.vehicles.launchSkiff(this.player.pos, this.input.yaw)) {
+        this.inventory.remove('skiff_kit', 1);
+        this.toast('Skiff launched. Board and press G to fuel with wood.');
+      } else this.toast('Face clear water from shore or the surface to launch');
+      return;
+    }
     const h = this.hit;
     if (!h) return;
 
@@ -679,6 +687,7 @@ export class Interact {
   /** Target 1x1 cell for placement, snapped to the terrain. */
   private placeCell(h: NonNullable<ReturnType<World['raycast']>>): { x: number; y: number; z: number } | null {
     let x: number, y: number, z: number;
+    if (h.kind === 'obstacle') return null;
     if (h.kind === 'terrain') {
       x = Math.floor(h.x);
       y = h.y;
@@ -826,7 +835,7 @@ export class Interact {
 
   /** One full loot roll, then the container is gone (parity with melee). */
   private openContainer(o: WorldObject): void {
-    const loot = rollLoot(o.type);
+    const loot = this.containerLoot(o);
     // Monument containers pay bonus loot scaled by the monument's tier
     // (higher tier = farther from spawn): guaranteed supply plus a
     // blueprint skip-ahead chance.
@@ -851,6 +860,13 @@ export class Interact {
   }
 
   // ------------------------------------------------------------ eat/drink
+
+  private containerLoot(o: WorldObject): [string, number][] {
+    const rolls = rollLoot(o.type);
+    const socket = radTown(this.world.seed)?.sockets.find(s => s.type === o.type && s.x === o.x && s.z === o.z);
+    if (socket?.manifest) rolls.push(socket.manifest);
+    return rolls;
+  }
 
   eat(): void {
     const sel = this.inventory.selectedId();

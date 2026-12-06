@@ -35,6 +35,8 @@ export interface SimPlaced {
   hp: number;
   maxHp: number;
   ownerId: number;
+  /** Authoritative station state. Absent on ordinary/unpowered placements. */
+  powered?: boolean;
 }
 
 /**

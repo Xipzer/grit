@@ -74,6 +74,8 @@ const url = require('./preview-url.cjs');
 
   // ---------------------------------------------------------- direct start
   const page2 = await browser.newPage();
+  let displayRequests = 0;
+  page2.on('request', r => { if (new URL(r.url()).pathname.endsWith('/models/pistol.glb')) displayRequests++; });
   await page2.setViewport({ width: 1280, height: 720 });
   page2.on('pageerror', (e) => errors.push(e.message));
   page2.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('favicon')) errors.push('console: ' + m.text()); });
@@ -90,6 +92,16 @@ const url = require('./preview-url.cjs');
     return { calls: g.renderer.info.render.calls, chunks: [...g.world.entries()].length, seed: g.seed };
   });
   check('direct start: ?menu=0 builds and streams the world', direct.calls > 0 && direct.chunks >= 2 && direct.seed === 123, direct);
+
+  const demand = await page2.evaluate(async () => {
+    const a = window.__game.assets;
+    const emptyAtSpawn = Object.keys(a.displayProtos).length === 0;
+    const [icon] = await Promise.all([window.__renderIcon('pistol', 64), a.loadDisplay('pistol')]);
+    return { emptyAtSpawn, fp: !!a.fp.models.pistol, loaded: !!a.displayProtos.pistol,
+      icon: icon.startsWith('data:image/png;') };
+  });
+  check('survival: first-person gear ready; icon bake loads one display GLB',
+    demand.emptyAtSpawn && demand.fp && demand.loaded && demand.icon && displayRequests === 1, { ...demand, displayRequests });
 
   check('network: no page errors', errors.length === 0, errors.slice(0, 5));
   check('network: no 404s (all dist assets referenced exist)', missing.length === 0, missing.slice(0, 5));
