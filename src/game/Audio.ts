@@ -1,3 +1,5 @@
+import type { Biome } from '../world/terrain';
+
 /**
  * GRIT audio engine (Web Audio) over CC0 Mixkit samples
  * (public/assets/audio/, see public/assets/audio/LICENSES.md).
@@ -150,13 +152,17 @@ export class Audio {
    * night in [0,1] (1 = full night), nearWater enables the water bed,
    * rain in [0,1] drives the synthesized rain bed.
    */
-  update(night: number, nearWater: boolean, rain = 0): void {
+  update(night: number, nearWater: boolean, rain: number, wind: number, biome: Biome): void {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
+    // Wind follows the same blended weather strength as the treetops.
+    // A canopy shelters the listener; keep the loop running and use the
+    // bed's existing gain fade rather than restarting it at biome edges.
+    const exposure = biome === 'jungle' ? 0.62 : biome === 'forest' ? 0.78 : 1;
     const targets: Record<string, number> = {
       amb_day: 0.5 * (1 - night),
       amb_night: 0.55 * night,
-      amb_wind: 0.28,
+      amb_wind: (0.12 + 0.28 * wind) * exposure,
       amb_water: nearWater ? 0.5 : 0,
       fire: this.fireOn ? 0.55 : 0,
       rain: 0.55 * rain,
