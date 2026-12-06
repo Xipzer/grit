@@ -131,9 +131,15 @@ const openSea = () => {
       hullY: +(v.group.position.y - WL).toFixed(3), pitch: +v.group.rotation.x.toFixed(3), roll: +v.group.rotation.z.toFixed(3) };
   `);
 
-  await shot('moored', `
+  await shot('exit', `
     g.input.keys.delete('KeyW');
-    press('KeyE'); // exit
+    steps(1); // restore player camera after external chase shot
+    press('KeyE'); steps(9);
+    g.render();
+    return { swimming: g.player.inWater, visualOffset: g.camera.position.distanceTo(g.player.eyePosition(new T.Vector3())) };
+  `);
+
+  await shot('moored', `
     // A deterministic world raft, viewed from the beach behind it.
     const s = window.__s.site;
     const w = g.vehicles.list.find((r) => Math.hypot(r.state.x - s.x, r.state.z - s.z) < 1);

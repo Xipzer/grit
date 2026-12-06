@@ -329,6 +329,38 @@ const speedOf = (v) => Math.hypot(v.state.vx, v.state.vz);
     return { ok: on && off, on, off };
   `);
 
+  await run('quiet exits: bounded rendered step at 60 Hz, including held ADS', `
+    const v = g.vehicles.list.find((r) => r.id === window.__raftId);
+    const canvas = document.querySelector('canvas');
+    g.inventory.add('rifle', 1);
+    g.inventory.setSelected(g.inventory.slots.indexOf('rifle'));
+    const peaks = [];
+    let instantSwim = true, minClearance = Infinity, lastOffset = 0, zoomFov = 75;
+    for (let n = 0; n < 4; n++) {
+      swimTo(v); steps(1); press('KeyE');
+      if (n === 0) canvas.dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+      steps(60);
+      if (g.vehicles.boarded !== v) throw Error('setup: not seated');
+      if (n === 0) zoomFov = g.camera.fov;
+      const prev = g.camera.position.clone();
+      key('KeyE', true); key('KeyE', false);
+      instantSwim &&= !g.vehicles.boarded && g.player.inWater;
+      minClearance = Math.min(minClearance, Math.hypot(g.player.pos.x-v.state.x,g.player.pos.z-v.state.z));
+      let peak = 0;
+      for (let i = 0; i < 30; i++) {
+        const logical = g.player.eyePosition(new T.Vector3());
+        steps(1);
+        peak = Math.max(peak, prev.distanceTo(g.camera.position));
+        prev.copy(g.camera.position);
+        if (i === 29) lastOffset = Math.max(lastOffset, logical.distanceTo(prev));
+      }
+      peaks.push(peak);
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+    }
+    return { ok: instantSwim && minClearance > 1.9 && Math.max(...peaks) < 0.2 && lastOffset < 1e-6 && zoomFov < 60,
+      peaks: peaks.map(r3), instantSwim, minClearance: r3(minClearance), lastOffset, zoomFov: r3(zoomFov) };
+  `);
+
   await run('sim: pure + serializable (deterministic replay, JSON round-trip)', `
     const world = { heightAt: (x, z) => g.world.heightAt(x, z) };
     const site = window.__site;

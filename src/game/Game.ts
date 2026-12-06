@@ -45,6 +45,7 @@ const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at
 const GEN_BUDGET_MS = 6;
 const DAY_LENGTH = 600; // seconds per full day/night cycle
 const SAVE_KEY = 'grit-save-v1';
+const EXIT_VIEW_SECONDS = 0.35;
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
 // Preetham scattering model from the three.js Sky addon.
@@ -161,6 +162,9 @@ export class Game {
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
+  // Residual deck-to-swimmer translation, applied only to the drawn eye.
+  private exitViewOffset = new THREE.Vector3();
+  private exitViewRemaining = 0;
   /** Scratch vectors: raft seat / exit point and paddle intent. */
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
@@ -565,6 +569,9 @@ export class Game {
       // momentum so the exit does not stop dead.
       v.exitPosition(this.seat);
       this.player.pos.copy(this.seat);
+      this.player.eyePosition(this.eye);
+      this.exitViewOffset.subVectors(this.camera.position, this.eye);
+      this.exitViewRemaining = EXIT_VIEW_SECONDS;
       this.player.vel.set(v.state.vx, 0, v.state.vz);
       this.player.inWater = true;
       this.player.onGround = false;
@@ -605,6 +612,7 @@ export class Game {
       return out;
     };
     this.weapon.onShot = (shots) => {
+      this.exitViewRemaining = 0;
       for (const s of shots) this.projectiles.fire(s);
       this.audio.gunshot(this.weapon.id);
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
@@ -1150,6 +1158,9 @@ export class Game {
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
+        // Fresh RMB intent wants a true sight picture immediately; an ADS
+        // hold carried over from the deck can ride the visual step-down.
+        this.exitViewRemaining = 0;
         if (this.multiplayer) {
           const type = this.inventory.selectedId();
           if (type) {
@@ -1170,9 +1181,11 @@ export class Game {
       }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
       // Weapon: fire / reload / draw / swing + viewmodel state.
+      const triggerEdge = this.input.consumeTriggerEdge();
+      if (this.input.harvestHeld || triggerEdge) this.exitViewRemaining = 0;
       this.weapon.update(dt, {
         triggerHeld: this.input.harvestHeld,
-        triggerEdge: this.input.consumeTriggerEdge(),
+        triggerEdge,
         aiming: this.input.aimHeld,
         moving,
         sprinting: sprinting && this.player.sprinting,
@@ -1324,6 +1337,15 @@ export class Game {
       this.character.scopeAmount,
     );
     this.hud.updateResearch(this.research);
+
+    // Aim, interaction and projectiles above always sampled the swimmer's
+    // real transform. Only the view sent to render crosses the gunwale.
+    if (this.exitViewRemaining > 0) {
+      this.exitViewRemaining = Math.max(0, this.exitViewRemaining - dt);
+      const u = this.exitViewRemaining / EXIT_VIEW_SECONDS;
+      this.camera.position.addScaledVector(this.exitViewOffset, u * u * (3 - 2 * u));
+      this.camera.updateMatrixWorld(true);
+    }
 
     this.saveTimer += dt;
     if (this.saveTimer > 5) {
