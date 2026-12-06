@@ -1,5 +1,5 @@
-// Seeded survival journey, two documents in one browser profile. Rafts are
-// regenerated at their moorings. Only grown saplings belong in save.extra.
+// Replay one dismounted seam-crossing autosave in two fresh documents. Only
+// a legacy save without vehicles should regenerate rafts at their moorings.
 const assert = require('node:assert/strict');
 const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
@@ -52,14 +52,18 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
         if (data && data.inventory.slots.some((s,j) => s === 'scrap' && data.inventory.counts[j] === 37)) break;
       }
       if (!data || !data.inventory.slots.some((s,j) => s === 'scrap' && data.inventory.counts[j] === 37)) throw Error('missing post-exit autosave');
-      return { from, to, paddled, tree, savedExtras: data.extra, sites: window.__vehicles.raftSites(w.seed),
-        oldHull: { x: boat.state.x, z: boat.state.z } };
+      return { from, to, paddled, tree, data, id: boat.id, sites: window.__vehicles.raftSites(w.seed),
+        mooring: { x: start.x, z: start.z }, moved: { x: boat.state.x, z: boat.state.z } };
     });
     const coords = o => ({ x: o.x, z: o.z });
-    assert.deepEqual(trip.savedExtras.map(coords), [trip.tree], 'serialized extras must contain precisely the grown oak');
+    assert.deepEqual(trip.data.extra.map(coords), [trip.tree], 'serialized extras must contain precisely the grown oak');
+    assert.equal(trip.data.vehicles?.version, 1, 'post-exit autosave missing v1 fleet');
+    const saved = trip.data.vehicles.hulls.find(h => h.id === trip.id);
+    assert.deepEqual(coords(saved.state), trip.moved, 'autosave lost the paddled position');
+    assert.deepEqual(saved.state.occupants, [], 'autosave retained the dismounted rider');
     const resume = new URL(url); resume.searchParams.delete('fresh');
-    await page.goto(resume.href); await ready();
-    const after = await page.evaluate(({oldHull, tree}) => {
+    await page.close();
+    const inspect = clearSite => {
       const g = window.__game, w = g.world;
       g.input.locked = true; g.creatures.setEnabled(false);
       const pos = o => ({ x:o.x, z:o.z });
@@ -69,7 +73,13 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
         for (let i=0; i<n; i++) tick();
         window.dispatchEvent(new KeyboardEvent('keyup', { code:'KeyW' }));
       };
-      const hulls = g.vehicles.list.map(v => pos(v.state));
+      const hulls = g.vehicles.list.map(v => {
+        const ref = w.vehicles.get(v.id), obj = w.objectById(v.id);
+        for (const other of [ref, obj, v.group.position]) {
+          if (!other || Math.hypot(v.state.x-other.x, v.state.z-other.z) > 1e-6) throw Error(`stale hull registration: ${v.id}`);
+        }
+        return { id: v.id, ...pos(v.state) };
+      });
       const expectedIds = g.vehicles.list.map(v => v.id).sort();
       const objects = w.extraObjects;
       const oaks = objects.filter(o => o.type === 'tree_oak');
@@ -81,19 +91,40 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
       g.input.yaw = 0; forward(30);
       const walked = Math.hypot(start.x-g.player.pos.x,start.z-g.player.pos.z);
       const onFoot = g.player.onGround && !g.player.inWater && !g.player.flying;
-      // Revisit the travelled site. Cross its former centre using normal swim
-      // physics, so an invisible collider there cannot pass a visual-only test.
-      g.player.pos.set(oldHull.x, window.__vehicles.WATER_LEVEL - 0.3, oldHull.z+3);
+      // Legacy: swim through the vacated travelled site. Current: swim through
+      // the original mooring. An invisible stale hull must not block movement.
+      g.player.pos.set(clearSite.x, window.__vehicles.WATER_LEVEL - 0.3, clearSite.z+3);
       g.player.vel.set(0,0,0); g.input.yaw = 0;
       forward(90);
       return { hulls, oaks: oaks.map(pos), scrap:g.inventory.count('scrap'), walked, onFoot,
-        swimming:g.player.inWater && !g.vehicles.boarded, pastHull:oldHull.z-g.player.pos.z };
-    }, trip);
-    assert.deepEqual(after.hulls, trip.sites.map(coords), 'seeded hulls should remoor once per site');
-    assert.deepEqual(after.oaks, [trip.tree], 'legitimate tree missing or phantom tree restored');
-    assert.equal(after.scrap, 37, 'save was discarded');
-    assert.ok(after.onFoot && after.walked > 1 && after.swimming && after.pastHull > 1, JSON.stringify(after));
+        swimming:g.player.inWater && !g.vehicles.boarded, pastHull:clearSite.z-g.player.pos.z };
+    };
+    for (const format of ['current', 'legacy']) {
+      const data = { ...trip.data };
+      if (format === 'legacy') delete data.vehicles; // missing key, not an empty or invalid fleet
+      const ctx = await browser.createBrowserContext();
+      try {
+        const reader = await ctx.newPage();
+        reader.on('pageerror', e => errors.push(e.message));
+        // Install the exact payload before the app starts. No previous game's
+        // beforeunload save can replace the legacy fixture with a v1 fleet.
+        await reader.evaluateOnNewDocument(raw => {
+          window.requestAnimationFrame = () => 1;
+          localStorage.setItem('grit-save-v1', raw);
+        }, JSON.stringify(data));
+        await reader.goto(resume.href);
+        await reader.waitForFunction('window.__game && window.__vehicles', { polling: 100, timeout: 120000 });
+        const after = await reader.evaluate(inspect, format === 'current' ? trip.mooring : trip.moved);
+        const expected = trip.sites.map((s,i) => ({ id:`raft:${i}`, ...coords(s) }));
+        if (format === 'current') Object.assign(expected.find(h => h.id === trip.id), trip.moved);
+        const byId = (a,b) => a.id.localeCompare(b.id);
+        assert.deepEqual(after.hulls.sort(byId), expected.sort(byId), `${format}: missing, misplaced or duplicate hull`);
+        assert.deepEqual(after.oaks, [trip.tree], `${format}: missing or phantom oak`);
+        assert.equal(after.scrap, 37, `${format}: save discarded`);
+        assert.ok(after.onFoot && after.walked > 1 && after.swimming && after.pastHull > 1, JSON.stringify(after));
+        console.log(`PASS ${format}: ${trip.id} ${format === 'current' ? 'restored at saved position' : 'remoored'}, ${after.hulls.length} hulls, 1 oak, 37 scrap, swam ${after.pastHull.toFixed(2)} m beyond vacant site`);
+      } finally { await ctx.close(); }
+    }
     assert.deepEqual(errors, []);
-    console.log(`PASS ${trip.from} -> ${trip.to}, paddled ${trip.paddled.toFixed(2)} m; restored ${after.hulls.length} moorings, ${after.oaks.length} oak; walked ${after.walked.toFixed(2)} m, swam ${after.pastHull.toFixed(2)} m beyond former hull`);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
