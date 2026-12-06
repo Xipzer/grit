@@ -286,13 +286,16 @@ export function decodeWorld(r: ByteReader): WorldIdentity {
   return { seed: r.i32(), generationVersion: readGeneration(r.u8()) };
 }
 
-export function encodeHello(name: string, world: WorldIdentity, authToken = ''): Uint8Array {
-  return new ByteWriter(64).u8(OP.HELLO).u16(PROTOCOL_VERSION).str(name).str(authToken)
-    .i32(world.seed).u8(world.generationVersion).finish();
+export function encodeHello(name: string, world: WorldIdentity, authToken = '', resumeKey = ''): Uint8Array {
+  const w = new ByteWriter(64).u8(OP.HELLO).u16(PROTOCOL_VERSION).str(name).str(authToken)
+    .i32(world.seed).u8(world.generationVersion);
+  if (resumeKey) w.str(resumeKey);
+  return w.finish();
 }
 
 export function decodeHello(r: ByteReader) {
-  return { version: r.u16(), name: r.str(), authToken: r.str(), seed: r.i32(), generationVersion: readGeneration(r.u8()) };
+  return { version: r.u16(), name: r.str(), authToken: r.str(), seed: r.i32(), generationVersion: readGeneration(r.u8()),
+    resumeKey: r.remaining ? r.str() : '' };
 }
 
 export function encodePing(t: number): Uint8Array {

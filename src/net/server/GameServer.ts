@@ -16,6 +16,7 @@ import type { SimWorldDef } from '../sim/SimWorld.ts';
 import type { SimEvent } from '../sim/Simulation.ts';
 import type { SimPlayer } from '../sim/SimPlayer.ts';
 import type { InputCmd } from '../protocol.ts';
+import { ReconnectCache } from './ReconnectCache.ts';
 
 export interface Transport {
   send(bytes: Uint8Array): void;
@@ -31,6 +32,9 @@ export interface ClientConn {
   bytesOut: number;
   messagesIn: number;
   windowStart: number;
+  inventoryRevision: number;
+  resumeKey: string;
+  joinedWipe: number;
 }
 
 export interface GameServerOptions {
@@ -68,6 +72,7 @@ export class GameServer {
   };
 
   private nextClientId = 1;
+  private reconnect = new ReconnectCache();
   private snapEnc = new SnapshotEncoder();
   private eventSeq = 1;
 
@@ -93,6 +98,8 @@ export class GameServer {
       bytesOut: 0,
       messagesIn: 0,
       windowStart: Date.now(),
+      inventoryRevision: -1,
+      resumeKey: '', joinedWipe: -1,
     };
     this.clients.set(c.id, c);
     return c;
@@ -102,7 +109,13 @@ export class GameServer {
     const c = this.clients.get(clientId);
     if (!c) return;
     c.closed = true;
-    if (c.playerId !== null) this.sim.removePlayer(c.playerId);
+    if (c.playerId !== null) {
+      const p = this.sim.players.get(c.playerId);
+      this.sim.removePlayer(c.playerId);
+      if (p && c.resumeKey && c.joinedWipe === this.sim.wipeSerial) {
+        this.reconnect.park(c.resumeKey, p, c.joinedWipe);
+      }
+    }
     this.clients.delete(clientId);
   }
 
@@ -182,6 +195,11 @@ export class GameServer {
       return;
     }
     const admin = !!this.options.adminToken && h.authToken === this.options.adminToken;
+    if (h.resumeKey && [...this.clients.values()].some(peer => peer.resumeKey === h.resumeKey
+        && peer.joinedWipe === this.sim.wipeSerial)) {
+      c.transport.close(1008, 'Session is still connected');
+      return;
+    }
     const p = this.sim.addPlayer(name, admin);
     if (!p) {
       c.transport.close(1013, 'server full');
@@ -190,6 +208,10 @@ export class GameServer {
     }
     c.playerId = p.id;
     c.name = name;
+    const restored = this.reconnect.take(h.resumeKey, this.sim.wipeSerial);
+    if (restored) Object.assign(p, restored);
+    c.resumeKey = crypto.randomUUID();
+    c.joinedWipe = this.sim.wipeSerial;
     const spawn = { x: p.ms.x, y: p.ms.y, z: p.ms.z };
     this.send(c, encodeWelcome({
       playerId: p.id,
@@ -200,6 +222,11 @@ export class GameServer {
       spawn,
       maxPlayers: this.sim.maxPlayers,
     }));
+    this.send(c, encodeEvent({ type: 'session', eventId: this.eventSeq++, payload: {
+      resumeKey: c.resumeKey, ackedAction: p.ackedAction, resumed: !!restored,
+    } }));
+    if (restored && p.lastSmelt) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
+      payload:{...p.lastSmelt, recovered:true, inventory:{...p.inventory}}}));
     // Join events are drained by the next tick; keep them visible even if
     // the new client is the only one connected.
     this.sim.events.push({ type: 'welcome', payload: { id: p.id, name }, to: p.id });
@@ -228,6 +255,11 @@ export class GameServer {
       if (c.closed || c.playerId === null) continue;
       const p = this.sim.players.get(c.playerId);
       if (!p) continue;
+      if (p.inventoryRevision !== c.inventoryRevision) {
+        this.send(c, encodeEvent({ type: 'inventory', eventId: this.eventSeq++,
+          payload: { counts: p.inventory } }));
+        c.inventoryRevision = p.inventoryRevision;
+      }
       bytesOut += this.send(c, this.sim.encodeSnapshotInto(p, this.snapEnc));
       snapshots++;
     }
@@ -245,6 +277,7 @@ export class GameServer {
   }
 
   private routeEvent(e: SimEvent): void {
+    if (e.recipient && this.sim.players.get(e.recipient.id) !== e.recipient) return;
     const msg = encodeEvent({ eventId: this.eventSeq++, type: e.type, payload: e.payload });
     if (e.to === 'all') {
       for (const c of this.clients.values()) this.send(c, msg);
