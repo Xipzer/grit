@@ -32,7 +32,30 @@ streaming stalls are hardware-independent and are what we optimise against.
 Visual changes are checked with `tools/perf-shots.cjs` (same view with and
 without the detail LOD).
 
-## Budget table
+## Phase 3: dense-jungle cross-chunk batching
+
+Seed 123, jungle chunk (-14, -3), all 64 sampled cells jungle, R=4 (49
+resident chunks), fauna frozen, 1280×720 at DPR 1. Compared with `970b981`
+using the same probe and camera. These are `renderer.info` world-render
+submission counters including the sun shadow pass, excluding the viewmodel.
+
+| Metric | Per-chunk (`970b981`) | Batched | Change |
+|---|---:|---:|---:|
+| Draw calls | 601 | 170 | -71.7% |
+| Submitted triangles | 3,855,322 | 4,291,174 | +11.3% |
+
+Cross-chunk meshes share submissions, but the culling unit is coarser:
+accepting a chunk can submit instances a per-model sphere would reject.
+Near chunks outside the view still submit to the shadow camera. CPU: Intel
+Core i9-14900KS. Renderer: Chrome 133, ANGLE Vulkan SwiftShader (Subzero),
+software rasterisation. This comparison does not measure hardware GPU time.
+
+Reproduce with `node tools/perf-probe.cjs PORT result.json jungle --counts-only`
+against each build. For shadow review, run `GRIT_URL=<preview-base> node
+tools/shadow-shots.cjs PREFIX` on both. Compare forward/reverse views, the
+isolated receiver lit past an off-camera chunk, and its shadows-off control.
+
+## Historical budget table (v0.57 spawn)
 
 Targets for a browser build at 1280×720, render distance 4:
 

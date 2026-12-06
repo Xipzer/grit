@@ -6,10 +6,10 @@
 // docs/PERFORMANCE.md comes from this script, never an estimate.
 //
 // The GPU here is SwiftShader (software), so absolute render() ms is not a
-// real frame budget; draw calls / triangles / CPU update cost / chunk build
-// cost are hardware-independent and are what we optimise against.
+// real GPU frame budget. Draws and triangles are submission counters; the
+// CPU and streaming timings are specific to the browser and host.
 //
-// Usage: node tools/perf-probe.cjs [port] [outJson]
+// Usage: node tools/perf-probe.cjs [port] [outJson] [biome] [--counts-only]
 // Requires: npm run build && npm run preview (default port 4174).
 
 const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
@@ -17,12 +17,17 @@ const fs = require('fs');
 
 const PORT = process.argv[2] || '4174';
 const OUT = process.argv[3] || '/tmp/opencode/grit-perf-probe.json';
-const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
+// Optional 3rd arg: a biome to stand in the middle of (e.g. jungle, forest),
+// so the dense-vegetation worst case is measured, not only spawn.
+const BIOME = process.argv[4] || '';
+process.env.GRIT_URL ||= `http://localhost:${PORT}`;
+const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
 (async () => {
   const browser = await puppeteer.launch({
     executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--js-flags=--expose-gc'],
+    protocolTimeout: 900000,
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 720 });
@@ -35,9 +40,8 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
   await page.goto(URL, { waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!window.__game', { timeout: 90000, polling: 100 });
 
-  const result = await page.evaluate(() => {
+  const result = await page.evaluate((BIOME, countsOnly) => {
     const g = window.__game;
-    const T = window.__THREE;
     const DT = 1 / 60;
     const now = () => performance.now();
 
@@ -45,12 +49,34 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
     g.input.lock();
     g.input.yaw = 0;
     g.input.pitch = -0.05;
+    // Freeze fauna so creature spawns over simulated time don't skew counts.
+    g.creatures.update = () => {};
+
+    let biomeSpot = null;
+    if (BIOME) {
+      const T = window.__terrain;
+      // Chunk with the highest share of the biome within 16 chunks of spawn.
+      let best = null;
+      for (let cx = -16; cx <= 16; cx++) for (let cz = -16; cz <= 16; cz++) {
+        let hit = 0;
+        for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+          const x = cx * 64 + i * 8 + 4, z = cz * 64 + j * 8 + 4;
+          if (g.world.heightAt(x, z) > 13 && T.biomeAt(x, z, g.seed) === BIOME) hit++;
+        }
+        if (!best || hit > best.hit) best = { cx, cz, hit };
+      }
+      const x = best.cx * 64 + 32, z = best.cz * 64 + 32;
+      g.player.pos.set(x, g.world.heightAt(x, z) + 1, z);
+      g.player.vel.set(0, 0, 0);
+      if (g.player.flying !== undefined) g.player.flying = true; // hold position
+      biomeSpot = { biome: BIOME, cx: best.cx, cz: best.cz, share: best.hit / 64 };
+    }
 
     // Warm up: let the chunk ring stream in fully.
     for (let i = 0; i < 900; i++) g.update(DT);
     // Compile every shader and settle caches before measuring anything.
     g.renderer.compile(g.scene, g.camera);
-    for (let i = 0; i < 30; i++) g.render();
+    for (let i = 0; i < (countsOnly ? 1 : 30); i++) g.render();
 
     // ---- scene inventory -------------------------------------------------
     let meshes = 0, instanced = 0, instances = 0, groups = 0, lights = 0;
@@ -92,6 +118,9 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
     // scope passes, which reset info.render to their own (tiny) counts.
     g.renderer.render(g.scene, g.camera);
     const info = g.renderer.info;
+    const gl = g.renderer.getContext();
+    const debug = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
     const renderInfo = {
       calls: info.render.calls,
       triangles: info.render.triangles,
@@ -101,6 +130,7 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
       textures: info.memory.textures,
       programs: info.programs ? info.programs.length : -1,
     };
+    if (countsOnly) return { seed: g.seed, biomeSpot, chunkCount, renderer, renderInfo };
 
     // ---- CPU cost: update() and render() separately -----------------------
     const N = 120;
@@ -110,8 +140,8 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
     // Full-res software render is fill-bound and meaningless as an absolute
     // number; also measure at 320x180 to expose draw-submission cost.
     t0 = now();
-    for (let i = 0; i < N; i++) g.render();
-    const renderMs = (now() - t0) / N;
+    for (let i = 0; i < 30; i++) g.render();
+    const renderMs = (now() - t0) / 30;
     g.renderer.setSize(320, 180, false);
     g.camera.aspect = 320 / 180; g.camera.updateProjectionMatrix();
     const lowRes = [];
@@ -126,17 +156,30 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
     lowResNoShadow.sort((a, b) => a - b);
     const renderLowResNoShadowMs = lowResNoShadow[60];
     g.sun.castShadow = true;
-    // Diagnostic: with detail LOD disabled (every instanced mesh visible),
-    // how much does the low-res pass cost? Isolates the LOD's contribution.
-    const hidden = [];
-    g.scene.traverse((o) => { if (o.isInstancedMesh && !o.visible) { hidden.push(o); o.visible = true; } });
-    const lowResLodOff = [];
-    for (let i = 0; i < 120; i++) { const t = now(); g.renderer.render(g.scene, g.camera); lowResLodOff.push(now() - t); }
-    lowResLodOff.sort((a, b) => a - b);
-    const renderLowResLodOffMs = lowResLodOff[60];
-    for (const o of hidden) o.visible = false;
     g.renderer.setSize(1280, 720, false);
     g.camera.aspect = 1280 / 720; g.camera.updateProjectionMatrix();
+
+    // ---- turning: update() cost + draw calls while the camera spins -------
+    // View-dependent work (frustum-driven batching) only shows up here.
+    const turnMs = [], turnCalls = [];
+    const yaw0 = g.input.yaw;
+    for (let i = 0; i < 120; i++) {
+      g.input.yaw = yaw0 + (i / 120) * Math.PI * 2;
+      const t = now();
+      g.update(DT);
+      turnMs.push(now() - t);
+      g.renderer.render(g.scene, g.camera);
+      turnCalls.push(g.renderer.info.render.calls);
+    }
+    g.input.yaw = yaw0;
+    for (let i = 0; i < 5; i++) g.update(DT);
+    turnMs.sort((a, b) => a - b);
+    const turning = {
+      updateMedianMs: +turnMs[60].toFixed(3),
+      updateMaxMs: +turnMs[119].toFixed(3),
+      callsAvg: Math.round(turnCalls.reduce((a, b) => a + b, 0) / turnCalls.length),
+      callsMax: Math.max(...turnCalls),
+    };
 
     // ---- streaming stalls: controlled regeneration ------------------------
     // Teleport far away, drop the whole ring, then time every update() while
@@ -185,6 +228,8 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
 
     return {
       seed: g.seed,
+      renderer,
+      biomeSpot,
       chunkCount,
       scene: { meshes, instanced, instances, groups, lights, shadowCasters },
       kindBreakdown,
@@ -194,10 +239,10 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
         renderMs: +renderMs.toFixed(3),
         renderLowResMs: +renderLowResMs.toFixed(3),
         renderLowResNoShadowMs: +renderLowResNoShadowMs.toFixed(3),
-        renderLowResLodOffMs: +renderLowResLodOffMs.toFixed(3),
         frameMs: +(updateMs + renderMs).toFixed(3),
       },
       streaming,
+      turning,
       chunkBuildMs: {
         min: +builds[0].toFixed(2),
         median: +builds[2].toFixed(2),
@@ -207,7 +252,7 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
       heapMB: +heapMB.toFixed(1),
       viewport: { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio },
     };
-  });
+  }, BIOME, process.argv.includes('--counts-only'));
 
   fs.writeFileSync(OUT, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));

@@ -4,6 +4,7 @@ import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
+import { ChunkBatcher } from './batching';
 import { MONUMENT_MODELS } from './monuments';
 import { Assets, GlbName } from './assets';
 import {
@@ -23,6 +24,9 @@ export { OBJ_RADIUS };
  * Placed buildings and grown saplings are dynamic state, saved to
  * localStorage.
  */
+
+/** Layer seen only by the sun's shadow camera (shadow-only casters). */
+export const SHADOW_ONLY_LAYER = 2;
 
 export interface WorldObject {
   id: string;
@@ -130,8 +134,12 @@ interface Chunk {
   objects: Map<string, WorldObject>;
   /** Cheap detail meshes (grass, decoration) hidden beyond the detail radius. */
   detail: THREE.InstancedMesh[];
-  /** Shadow casters (trees, props) disabled beyond the shadow radius. */
+  /** Bounds of the detail layer, for chunk-level frustum culling of the batch. */
+  detailSphere: THREE.Sphere | null;
+  /** Solid instanced layer (trees, props): drawn through the solid batches. */
   casters: THREE.InstancedMesh[];
+  /** Bounds of the solid layer. */
+  solidSphere: THREE.Sphere | null;
   dirty: boolean;
 }
 
@@ -191,6 +199,22 @@ export class World {
   private extraObjects: WorldObject[] = [];
   private extraGroup = new THREE.Group();
 
+  /** Cross-chunk instance batches (see batching.ts). */
+  private batchRoot = new THREE.Group();
+  private detailBatch = new ChunkBatcher(this.batchRoot, { castShadow: false, receiveShadow: true });
+  /** Solid layer near the player and on screen: drawn, casts shadows. */
+  private nearBatch = new ChunkBatcher(this.batchRoot, { castShadow: true, receiveShadow: true });
+  /** Solid layer near the player but off screen: shadow pass only (layer
+   *  SHADOW_ONLY_LAYER), so trees behind the camera still shade the view
+   *  without being drawn in the main pass. */
+  private shadowOnlyBatch = new ChunkBatcher(this.batchRoot, {
+    castShadow: true, receiveShadow: false, layer: SHADOW_ONLY_LAYER,
+  });
+  /** Solid layer past the shadow radius: frustum-culled, no shadows. */
+  private farBatch = new ChunkBatcher(this.batchRoot, { castShadow: false, receiveShadow: true });
+  /** Bumped when chunks load/unload or an instance is hidden. */
+  private chunkVersion = 0;
+
   /** Live creatures (fauna layer) — filled by the CreatureManager. */
   creatures = new Map<string, CreatureRef>();
 
@@ -237,6 +261,8 @@ export class World {
     this.placedGroup.add(this.cableGroup);
     scene.add(this.placedGroup);
     scene.add(this.extraGroup);
+    this.batchRoot.name = 'chunk-batches';
+    scene.add(this.batchRoot);
   }
 
   // ---------------------------------------------------------------- terrain
@@ -268,30 +294,45 @@ export class World {
   }
 
   /**
-   * Toggle cheap detail (grass, biome decoration) by chunk distance from the
-   * player. These layers are sub-pixel past a couple of chunks but dominate
-   * the triangle count, so they only render near the camera.
+   * Rebuild the cross-chunk batches for this frame's view. Draw calls drop
+   * from one per model per chunk to one per model per batch.
+   *
+   *  - detail (grass, decoration): chunks within `detailR` and in the frustum
+   *  - near solid (trees, props): chunks within `shadowR` in the frustum
+   *  - shadow-only solid: chunks within `shadowR` outside the frustum; on
+   *    SHADOW_ONLY_LAYER so they cast shadows into view but are not drawn
+   *  - far solid: chunks past `shadowR`, in the frustum, no shadows
+   *
+   * Each batch only re-copies when its chunk set (or a hidden instance)
+   * changes, so a still camera costs a signature string per frame.
    */
-  updateDetailLOD(pcx: number, pcz: number, radius: number): void {
-    const r2 = radius * radius;
+  updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum): void {
+    const detail: THREE.InstancedMesh[] = [];
+    const near: THREE.InstancedMesh[] = [];
+    const hidden: THREE.InstancedMesh[] = [];
+    const far: THREE.InstancedMesh[] = [];
+    const v = `${this.chunkVersion}|`;
+    let sigD = v, sigN = v, sigH = v, sigF = v;
+    const dR2 = detailR * detailR, sR2 = shadowR * shadowR;
     for (const c of this.chunks.values()) {
-      const on = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz) <= r2;
-      for (const m of c.detail) m.visible = on;
+      const d2 = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz);
+      const key = `${c.cx},${c.cz};`;
+      if (c.detailSphere && d2 <= dR2 && frustum.intersectsSphere(c.detailSphere)) {
+        detail.push(...c.detail); sigD += key;
+      }
+      if (!c.solidSphere) continue;
+      const inView = frustum.intersectsSphere(c.solidSphere);
+      if (d2 <= sR2) {
+        if (inView) { near.push(...c.casters); sigN += key; }
+        else { hidden.push(...c.casters); sigH += key; }
+      } else if (inView) { far.push(...c.casters); sigF += key; }
     }
+    this.detailBatch.update(sigD, detail);
+    this.nearBatch.update(sigN, near);
+    this.shadowOnlyBatch.update(sigH, hidden);
+    this.farBatch.update(sigF, far);
   }
 
-  /**
-   * Only near chunks cast shadows. The shadow pass ignores the camera
-   * direction, so every caster in the light's box is drawn even when it is
-   * behind the player; this trims it to the chunks that matter.
-   */
-  updateShadowLOD(pcx: number, pcz: number, radius: number): void {
-    const r2 = radius * radius;
-    for (const c of this.chunks.values()) {
-      const on = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz) <= r2;
-      for (const m of c.casters) m.castShadow = on;
-    }
-  }
 
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
@@ -303,7 +344,7 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], casters: [], dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, casters: [], solidSphere: null, dirty: false };
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
@@ -325,6 +366,9 @@ export class World {
     c.casters.push(...treeData.meshes);
     treeObjs.forEach((o, i) => {
       o.hide = treeData.hide(i);
+      // Without the index, deplete() fell through to removeObject() and a
+      // felled tree stayed visible until its chunk reloaded.
+      o.inst = treeData.index(i);
     });
 
     // Props: one InstancedMesh per type present.
@@ -421,8 +465,25 @@ export class World {
       c.detail.push(im);
     }
 
+    // Per-chunk meshes are sources only; the batches draw them.
+    const bounds = (list: THREE.InstancedMesh[]): THREE.Sphere | null => {
+      let out: THREE.Sphere | null = null;
+      for (const m of list) {
+        m.visible = false;
+        if (m.count === 0) continue;
+        m.computeBoundingSphere();
+        const bs = m.boundingSphere!;
+        if (!out) out = bs.clone();
+        else out.union(bs);
+      }
+      return out;
+    };
+    c.detailSphere = bounds(c.detail);
+    c.solidSphere = bounds(c.casters);
+
     scene.add(c.group);
     this.chunks.set(k, c);
+    this.chunkVersion++;
     return c;
   }
 
@@ -439,6 +500,7 @@ export class World {
       if (o instanceof THREE.InstancedMesh) o.dispose();
     });
     this.chunks.delete(this.key(cx, cz));
+    this.chunkVersion++;
   }
 
   /** Hide a depleted instanced object (zero-scale its instances). */
@@ -450,6 +512,7 @@ export class World {
       im.setMatrixAt(o.inst, m);
       im.instanceMatrix.needsUpdate = true;
     }
+    this.chunkVersion++; // re-copy the batches without this instance
   }
 
   /** Remove a standalone object (grown sapling) from the world. */
