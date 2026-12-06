@@ -52,6 +52,7 @@ const BATTERIES = [
   'verify-polish',
   'vehicle-test',
   'raft-dismount-test',
+  'raft-save-journey-test',
 ];
 
 const args = process.argv.slice(2);
