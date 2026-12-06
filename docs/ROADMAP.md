@@ -115,6 +115,11 @@ feed crafting and blueprint research (1.1).
   own game, and the AI/entity layer is reused by livestock (1.4) and
   multiplayer (2.x).
 
+**Status (done, verified in verify-all):** 21 species across the biome
+roster (the 10 core + farm animals + extras), state-machine AI with
+sight/hearing senses, pack behavior, day/night activity, and DNA drops
+feeding blueprint research. Covered by `tools/creature-test.cjs`.
+
 ### 1.7 Jungle biome
 - A **jungle biome** (dense vegetation, darker light, humidity) with its
   own flora and fauna (jungle species join the 1.6 roster) and new tools:

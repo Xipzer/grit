@@ -38,6 +38,22 @@ const TILT: TLKey['gun'] = [-0.06, 0.075, 0.03, 0.2, 0.22, -0.42];
 const TILT_LOW: TLKey['gun'] = [-0.07, 0.065, 0.035, 0.16, 0.26, -0.5];
 const ZERO: TLKey['gun'] = [0, 0, 0, 0, 0, 0];
 
+const SINGLE_SHELL_FEED: TLKey[] = [
+  { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip' },
+  { t: 0.12, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },
+  { t: 0.2, ev: 'shell' },
+  { t: 0.24, lh: 'pouch', fl: 'pinch' },
+  { t: 0.46, lh: 'port' },
+  { t: 0.5, ev: 'load' },
+  { t: 0.52, ev: 'jolt' },
+];
+const EMPTY_PUMP_FINISH: TLKey[] = [
+  { t: 0.7, lh: 'pump', fl: 'foregrip', gun: ZERO, part: 0 },
+  { t: 0.78, part: 1 },
+  { t: 0.86, part: 0, ev: 'jolt' },
+  { t: 1, gun: ZERO, lh: 'pump', part: 0 },
+];
+
 export const TIMELINES: Record<string, TLKey[]> = {
   // Rifle / SMG tactical: strip the mag into the hand, stow it, fetch a new
   // one, seat it with a slap (round still chambered: no charge).
@@ -102,8 +118,8 @@ export const TIMELINES: Record<string, TLKey[]> = {
     { t: 0.46, lh: 'magOut' },
     { t: 0.55, lh: 'mag', part: 1 },
     { t: 0.555, ev: 'seat' },
-    { t: 0.66, lh: 'charge', fl: 'pinch', gun: [-0.02, 0.01, 0.015, 0.03, 0.3, 0.15] },
-    { t: 0.72, lh: 'chargeBack', part: 1.15 },
+    { t: 0.66, lh: 'charge', fl: 'pinch', gun: [-0.07, -0.05, 0.03, 0.22, 0.5, 0.35] },
+    { t: 0.72, lh: 'chargeBack', part: 1.15, gun: [-0.06, -0.05, 0.035, 0.24, 0.5, 0.35] },
     { t: 0.74, part: 0, ev: 'jolt' },
     { t: 0.9, lh: 'cup', fl: 'wrap', gun: ZERO },
     { t: 1, gun: ZERO, lh: 'cup', part: 0 },
@@ -125,6 +141,13 @@ export const TIMELINES: Record<string, TLKey[]> = {
     { t: 0.8, lh: 'pump', fl: 'foregrip', gun: ZERO },
     { t: 1, gun: ZERO, lh: 'pump' },
   ],
+  // One shell short: a single feed, then back onto the pump.
+  shells1: [
+    ...SINGLE_SHELL_FEED,
+    { t: 0.78, lh: 'pump', fl: 'foregrip', gun: ZERO },
+    { t: 1, gun: ZERO, lh: 'pump' },
+  ],
+  shells1Empty: [...SINGLE_SHELL_FEED, ...EMPTY_PUMP_FINISH],
   shellsEmpty: [
     { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip', part: 0 },
     { t: 0.08, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },
@@ -138,10 +161,7 @@ export const TIMELINES: Record<string, TLKey[]> = {
     { t: 0.55, lh: 'port' },
     { t: 0.57, ev: 'load' },
     { t: 0.59, ev: 'jolt' },
-    { t: 0.7, lh: 'pump', fl: 'foregrip', gun: ZERO, part: 0 },
-    { t: 0.78, part: 1 },
-    { t: 0.86, part: 0, ev: 'jolt' },
-    { t: 1, gun: ZERO, lh: 'pump', part: 0 },
+    ...EMPTY_PUMP_FINISH,
   ],
   // Bolt-action: lift + pull the bolt, thumb rounds in through the top,
   // close the bolt.
@@ -151,11 +171,11 @@ export const TIMELINES: Record<string, TLKey[]> = {
     { t: 0.1, rh: 'bolt', fr: 'pinch' },
     { t: 0.2, rh: 'boltBack', part: 1 },
     { t: 0.24, ev: 'shell' },
-    { t: 0.3, lh: 'pouch', fl: 'pinch' },
+    { t: 0.3, lh: 'pouch', fl: 'pinch', gun: [-0.05, -0.01, 0.04, 0.1, 0.2, -0.45] },
     { t: 0.46, lh: 'port' },
     { t: 0.5, ev: 'load' },
     { t: 0.52, ev: 'jolt' },
-    { t: 0.66, lh: 'grip', fl: 'foregrip' },
+    { t: 0.66, lh: 'grip', fl: 'foregrip', gun: [-0.015, 0.0, 0.02, 0.02, 0.1, 0.25] },
     { t: 0.72, rh: 'bolt', part: 0 },
     { t: 0.74, ev: 'jolt' },
     { t: 0.86, rh: 'grip', fr: 'trigger', gun: ZERO },
@@ -169,7 +189,7 @@ export const CYCLES: Record<string, { dur: number; keys: TLKey[] }> = {
   pump: {
     dur: 0.62,
     keys: [
-      { t: 0, part: 0, lh: 'pump' },
+      { t: 0, part: 0, lh: 'pump', gun: [0, 0, 0, 0, 0, 0] },
       { t: 0.22, part: 0 },
       { t: 0.45, part: 1, gun: [0, -0.01, 0.01, -0.03, 0, -0.05] },
       { t: 0.46, ev: 'jolt' },

@@ -145,6 +145,8 @@ export class FPBody {
     }
     // Slightly smaller hands than the mannequin's (they read huge at 30 cm).
     for (const n of ['hand_r', 'hand_l']) this.bone(n)?.scale.setScalar(0.86);
+    // The mannequin thumb is oversized for a glove: slim it.
+    for (const n of ['thumb_01_r', 'thumb_01_l']) this.bone(n)?.scale.setScalar(0.82);
     pivot.updateMatrixWorld(true);
     for (const b of this.bones) this.bind.set(b, b.quaternion.clone());
     this.spine = this.bone('spine_03');

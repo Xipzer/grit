@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType } from '../world/World';
 import { Assets } from '../world/assets';
-import { makeWaterSurface, WaterUniforms } from '../world/water';
+import { makeWaterSurface, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt } from '../world/terrain';
 import { Player } from './Player';
 import { Input } from './Input';
@@ -24,15 +24,23 @@ import { Airdrop } from './Airdrop';
 import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
+import { Vehicles } from './Vehicle';
+import { VehicleInput } from './vehicles';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 
-const RENDER_DIST = 4; // chunks (64 m each)
+const RENDER_DIST_MAX = 4; // chunks (64 m each)
+const RENDER_DIST_MIN = 2;
+/** Frame-time (ms) thresholds for the adaptive render distance. */
+const PERF_DOWN_MS = 22; // below ~45 fps: shrink the view
+const PERF_UP_MS = 13.5; // above ~74 fps: grow it back
+const PERF_ADAPT_SEC = 1.5; // how long a trend must hold before changing
 /** Chunks around the player that render cheap detail (grass, decoration). */
 const DETAIL_DIST = 2;
-/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
+/** Chunks around the player that cast shadows. */
+const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
 const GEN_BUDGET_MS = 6;
 const DAY_LENGTH = 600; // seconds per full day/night cycle
 const SAVE_KEY = 'grit-save-v1';
@@ -79,6 +87,10 @@ export class Game {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private vmCamera: THREE.PerspectiveCamera;
+  /** Recoil punch already applied to the aim (pitch, yaw). */
+  private lastPunch = new THREE.Vector3();
+  /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
+  private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
    *  top of the world + viewmodel when a scoped weapon is at full ADS. */
   private scopeScene: THREE.Scene;
@@ -127,6 +139,8 @@ export class Game {
   readonly upkeep: Upkeep;
   /** Livestock & farming (roadmap 1.4). */
   readonly farm: Farm;
+  /** Vehicles (Naval Update): rafts, boarding and the paddle sim. */
+  readonly vehicles: Vehicles;
   /** Multiplayer session when launched with ?server=ws://... . */
   multiplayer: Multiplayer | null = null;
 
@@ -140,7 +154,14 @@ export class Game {
   private cableVersion = -1;
   private stepAcc = 0;
   private wasInWater = false;
+  /** Adaptive render distance: chunk radius scaled by measured frame time. */
+  private renderDist = RENDER_DIST_MAX;
+  private frameEma = 1 / 60;
+  private adaptTimer = 0;
   private eye = new THREE.Vector3();
+  /** Scratch vectors: raft seat / exit point and paddle intent. */
+  private seat = new THREE.Vector3();
+  private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private overlay: HTMLElement;
 
   constructor(
@@ -351,7 +372,7 @@ export class Game {
 
     this.scene.background = new THREE.Color();
     // Fog fully closes at the render boundary so chunk edges never show.
-    this.scene.fog = new THREE.Fog(0x87c7eb, 100, RENDER_DIST * CHUNK - 8);
+    this.scene.fog = new THREE.Fog(0x87c7eb, 100, this.renderDist * CHUNK - 8);
 
     // Hemisphere light (sky/ground bounce) reads more natural than a flat ambient.
     this.hemi = new THREE.HemisphereLight(0x87c7eb, 0x5a4a3a, 0.5);
@@ -375,7 +396,7 @@ export class Game {
     const water = makeWaterSurface(900, 160);
     this.water = water.mesh;
     this.waterUniforms = water.uniforms;
-    this.water.position.y = WATER_LEVEL + 0.35;
+    this.water.position.y = WATER_LEVEL + WATER_SURFACE_OFFSET;
     this.scene.add(this.water);
 
     // Rain: a 70 m box of short streaks that follows the player (like the
@@ -521,6 +542,36 @@ export class Game {
       }
     };
 
+    // Vehicles (Naval Update): rafts on the sea near the shore. Boarding
+    // snaps the camera body onto the raft's deck; exiting drops the player
+    // into the water beside the hull. Deterministic sites from the seed.
+    this.vehicles = new Vehicles(this.world, this.assets, this.seed);
+    this.vehicles.onLocalBoard = (v) => {
+      this.player.vel.set(0, 0, 0);
+      this.player.sprinting = false;
+      this.audio.splash();
+      this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
+      this.hud.toast('Boarded the raft — W/S paddle, A/D steer, E to exit');
+    };
+    this.vehicles.onLocalExit = (v) => {
+      // Drop over the side into the swim state, carrying the boat's
+      // momentum so the exit does not stop dead.
+      v.exitPosition(this.seat);
+      this.player.pos.copy(this.seat);
+      this.player.vel.set(v.state.vx, 0, v.state.vz);
+      this.player.inWater = true;
+      this.player.onGround = false;
+      this.audio.splash();
+      this.particles.burst(this.seat.x, v.state.y + 0.1, this.seat.z, 'splash');
+    };
+    this.vehicles.onDestroyed = (v, wasAboard) => {
+      if (!wasAboard) return;
+      this.player.pos.set(v.state.x, v.state.y - 0.3, v.state.z);
+      this.player.vel.set(0, 0, 0);
+      this.player.inWater = true;
+      this.hud.toast('Your raft was destroyed');
+    };
+
     // Weapon state machine + pooled projectiles. Ammo is owned by the
     // inventory; the weapon borrows it through getAmmo/spendAmmo so a
     // future server can take authority over it.
@@ -561,9 +612,11 @@ export class Game {
     this.weapon.onDryClick = () => this.audio.emptyClick();
     this.weapon.aimPitch = () => this.input.pitch;
     this.weapon.onKick = (pitch, yaw) => {
-      // Aim punch: the shot pattern moves the actual aim (Rust-style climb).
-      this.input.pitch = Math.min(1.55, this.input.pitch + pitch);
-      this.input.yaw += yaw;
+      // Aim recoil (pattern climb + recovery) moves the real aim, but it is
+      // queued and applied at the END of the frame with the punch, so a shot
+      // fired this frame leaves exactly along the camera axis the player sees.
+      this.pendingKick.x += pitch;
+      this.pendingKick.y += yaw;
     };
     this.weapon.onReloadStart = (duration) => {
       this.audio.reload();
@@ -774,6 +827,12 @@ export class Game {
       });
     }
 
+    if (!serverUrl) {
+      // Until the server owns hulls and seats, don't introduce local-only
+      // colliders or offer a boarding prompt in a network session.
+      this.vehicles.spawnWorld();
+      this.interact.vehicles = this.vehicles;
+    }
     this.start();
   }
 
@@ -950,6 +1009,7 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    this.adaptQuality(dt);
     // Look deltas drive the viewmodel sway spring.
     const dYaw = this.input.yaw - this.lastYaw;
     const dPitch = this.input.pitch - this.lastPitch;
@@ -965,14 +1025,43 @@ export class Game {
     this.updateRain(dt);
     if (this.weather.lightningEdge) this.audio.thunder();
 
+    const playing = this.input.locked && !this.menus.open;
+
+    // Vehicles (Naval Update): step the rafts on the world clock (they
+    // drift while menus are open), then ride the boarded one. Aboard, the
+    // player body IS the raft's deck: W/S paddle, A/D steer, and the
+    // camera follows the boat this frame (no teleport pop).
+    if (this.vehicles.boarded && playing) {
+      this.paddle.throttle = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
+      this.paddle.steer = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+    }
+    this.vehicles.sea.ox = this.water.position.x;
+    this.vehicles.sea.oz = this.water.position.z;
+    this.vehicles.sea.t = this.time;
+    this.vehicles.update(dt, this.paddle);
+    this.paddle.throttle = 0;
+    this.paddle.steer = 0;
+    if (this.vehicles.boarded) {
+      const v = this.vehicles.boarded;
+      this.vehicles.occupantFeet(this.seat);
+      this.player.pos.copy(this.seat);
+      this.player.vel.set(v.state.vx, 0, v.state.vz);
+      this.player.inWater = false;
+      this.player.onGround = false;
+      // Mouse look keeps working aboard (player.update is skipped below).
+      this.player.yaw = this.input.yaw;
+      this.player.pitch = this.input.pitch;
+    }
+
     // Camera follows the eye. This runs before the weapon update so the
     // muzzle/nock world transforms see this frame's view.
     this.player.eyePosition(this.eye);
     this.camera.position.copy(this.eye);
-    // Camera punch (presentation only): the aim lives in input yaw/pitch, so
-    // bullets never follow this offset.
-    const pu = this.character.punch.x;
-    this.camera.rotation.set(this.player.pitch + pu.x, this.player.yaw + pu.y, pu.z);
+    // The camera looks exactly along the aim (input yaw/pitch, which already
+    // carries the recoil punch, see below), so the crosshair, the ADS sight,
+    // the scope reticle and the bullets always agree. Only the punch's ROLL is
+    // presentation: a roll about the view axis never moves the centre.
+    this.camera.rotation.set(this.input.pitch, this.input.yaw, this.character.punch.x.z);
     this.camera.updateMatrixWorld(true);
 
     // ADS: zoom the FOV toward the weapon's zoom factor (75 when idle).
@@ -982,7 +1071,6 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
 
-    const playing = this.input.locked && !this.menus.open;
     if (playing) {
       const sprinting =
         (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight')) &&
@@ -991,7 +1079,9 @@ export class Game {
       // (the weapon then takes its sprint-out time before the first shot).
       const ranged = this.weapon.kind === 'gun' || this.weapon.kind === 'bow';
       this.player.noSprint = ranged && (this.input.aimHeld || this.input.harvestHeld);
-      if (this.multiplayer?.net.predictor) {
+      if (this.vehicles.boarded) {
+        // Aboard a raft: the vehicle sim drives the body (handled above).
+      } else if (this.multiplayer?.net.predictor) {
         // Server-authoritative movement with client prediction: feed the
         // local intent, then copy the predicted state into the camera body.
         const f = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
@@ -1054,6 +1144,16 @@ export class Game {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
       });
+      // Recoil punch is folded INTO the aim (review B2): the spring's
+      // per-frame change in pitch/yaw is applied to the real aim, so it kicks
+      // up and settles back while bullets, crosshair and sight stay in step.
+      {
+        const pu = this.character.punch.x;
+        this.input.pitch = Math.max(-1.55, Math.min(1.55, this.input.pitch + pu.x - this.lastPunch.x + this.pendingKick.x));
+        this.input.yaw += pu.y - this.lastPunch.y + this.pendingKick.y;
+        this.lastPunch.copy(pu);
+        this.pendingKick.set(0, 0);
+      }
       this.projectiles.update(dt);
       // Fauna: stream + simulate around the player (paused while the menu
       // is open, like everything else in the playing gate).
@@ -1096,6 +1196,7 @@ export class Game {
 
         if (this.survival.dead) {
           this.survival.respawn();
+          this.vehicles.release();
           this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
           this.hud.toast('You died. Respawning at spawn.');
         }
@@ -1140,6 +1241,7 @@ export class Game {
 
     // Void safety.
     if (this.player.pos.y < -12) {
+      this.vehicles.release();
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
     }
 
@@ -1248,8 +1350,9 @@ export class Game {
     (this.scene.background as THREE.Color).copy(hor);
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(hor);
-    fog.near = inJungle ? 40 : 100;
-    fog.far = inJungle ? 170 : RENDER_DIST * CHUNK - 8;
+    const viewFar = this.renderDist * CHUNK - 8;
+    fog.near = inJungle ? 40 : Math.min(100, viewFar * 0.45);
+    fog.far = inJungle ? Math.min(170, viewFar) : viewFar;
     (this.stars.material as THREE.PointsMaterial).opacity = Math.pow(night, 1.5);
 
     // Ocean surface follows the same light: fresnel sky tint, sun glint.
@@ -1325,11 +1428,36 @@ export class Game {
     attr.needsUpdate = true;
   }
 
+  /**
+   * Scale the chunk radius to the measured frame time, so a weak GPU holds
+   * the frame budget instead of rendering a fixed 256 m view. Hysteresis:
+   * a trend must hold for PERF_ADAPT_SEC, and each change adds a cooldown.
+   */
+  private adaptQuality(dt: number): void {
+    const ms = Math.min(dt, 0.1) * 1000;
+    this.frameEma = this.frameEma * 0.9 + ms * 0.1;
+    this.adaptTimer += dt;
+    if (this.adaptTimer < PERF_ADAPT_SEC) return;
+    if (this.frameEma > PERF_DOWN_MS && this.renderDist > RENDER_DIST_MIN) {
+      this.renderDist--;
+      this.adaptTimer = -PERF_ADAPT_SEC;
+    } else if (this.frameEma < PERF_UP_MS && this.renderDist < RENDER_DIST_MAX) {
+      this.renderDist++;
+      this.adaptTimer = -PERF_ADAPT_SEC;
+    } else {
+      this.adaptTimer = 0;
+    }
+  }
+
+  /** Current chunk radius (adaptive); exposed for tooling and HUD. */
+  get renderDistance(): number {
+    return this.renderDist;
+  }
+
   /** Stream chunks around the player; unload far ones. */
-  private updateChunks(): void {
-    const pcx = Math.floor(this.player.pos.x / CHUNK);
+  private updateChunks(): void {    const pcx = Math.floor(this.player.pos.x / CHUNK);
     const pcz = Math.floor(this.player.pos.z / CHUNK);
-    const R = RENDER_DIST;
+    const R = this.renderDist;
 
     const genQueue: { cx: number; cz: number; d: number }[] = [];
     for (let dx = -R; dx <= R; dx++) {
@@ -1358,6 +1486,8 @@ export class Game {
     }
     // Cheap detail (grass, decoration) only renders near the camera.
     this.world.updateDetailLOD(pcx, pcz, DETAIL_DIST);
+    // Shadows only from near chunks: the shadow pass is camera-independent.
+    this.world.updateShadowLOD(pcx, pcz, Math.min(SHADOW_DIST, this.renderDist));
   }
 
   // ------------------------------------------------------------ save

@@ -40,18 +40,22 @@ other GRIT harnesses
 | --- | --- | --- |
 | Production build | `verify-build` | dist boots from the start menu and `?menu=0`, WebGL draw calls/triangles, scene + GLB set populated, HUD, no page errors or 404s, hashed bundle present |
 | World streaming | `verify-world` | the 49-chunk disc loads around the player, chunks unload after a long teleport, regeneration is deterministic |
+| World generation (finite island) | `worldgen-test` | deterministic WorldDef for a seed, island shape/land mask, biome assignment |
 | Terrain | `verify-world` | height range, non-negative slope, unit normals, height is a pure function of (x,z,seed) whether or not the chunk is loaded, same-seed reload determinism, different seed differs |
 | World queries | `verify-world`, `mechanics-test` | `objectsNear` radius, `objectById`, terrain/object raycasts, DDA reach |
 | Survival | `verify-survival` | hunger/thirst rates, sprint hunger, temperature targets (day/night/fire/water/weather), stamina, starvation/dehydration/cold damage, regen, eat/drink caps, death + respawn |
 | Inventory | `verify-inventory-crafting` | stacking across slots, overflow leftover, partial remove, atomic pay, swap, hotbar selection bounds, serialize/load clamping |
 | Crafting | `verify-inventory-crafting`, `verify-research` | hands recipe, workbench tier gate, blueprint book gate, furnace smelting, book assembly grants the permanent unlock, disabled rows do nothing, research progress/pause/completion |
-| Building / placement | `verify-building`, `mechanics-test` | right-click placement, Too close / Cell occupied, structure HP + mesh removal, campfire burn-down/relight, sapling growth, placed heights, wall collision |
+| Building / placement | `verify-building`, `building-test`, `mechanics-test` | right-click placement, Too close / Cell occupied, structure HP + mesh removal, campfire burn-down/relight, sapling growth, placed heights, wall collision |
 | Weapons | `verify-weapons`, `verify-tiers` | magazine drain, semi/auto cadence, pellets, reload timing + reserve, dry click, bow draw, melee swing, projectiles, ADS, every tier gun/melee |
 | Damage model | `damage-test` | distance falloff, headshot multipliers + body-plan regions, sprint-to-fire stagger, sprint spread |
 | Melee contact | `melee-contact-test`, `tool-sway-test` | hits land on the authored contact beat, tool sway/bob |
 | Creatures / fauna | `creature-test`, `verify-flyers` | 21 species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
 | Flyers | `verify-flyers` | terrain-relative spawn altitude (eagle, bat, dragon), home orbit, stoop lunge + pull-away, attackOnce mixer loop state |
 | Swimmers | `verify-flyers` | fish, piranha and whale body centres stay above the river/lake bed |
+| Power grid | `verify-power` | wire links form grids, a fuelled generator powers consumers, batteries store charge |
+| Jungle biome | `verify-jungle` | deterministic jungle mask, biome appears, jungle flora/fauna |
+| Multiplayer | `verify-net`, `verify-multiplayer-browser` | protocol roundtrips, movement isomorphism, reconciliation, interest radius, combat/clans/building/wipe; two browser clients see each other and prediction follows the server |
 | Farming / livestock | `verify-farming` | crops, pens, milk/wool and the farm items |
 | Base upkeep / power | `verify-upkeep` | decay/repair, generator/battery wiring, powered structures |
 | Audio | `verify-audio` | all buffers decode, 9 loops start, day/night/wind/water/fire beds, harvest SFX energy, every one-shot API |
@@ -69,6 +73,8 @@ run them:
 
 - `verify-icon-ui.cjs` — captures HUD/inventory/crafting screenshots.
 - `verify-weapon-poses.cjs` — captures first-person viewmodel poses.
+- `perf-probe.cjs`, `fp-probe.cjs`, `ui-shots.cjs`, `world-map-shot.cjs` — probes and screenshots.
+- `net-load.cjs` — multiplayer load test (`--bots N`), not a pass/fail battery.
 
 ## Writing a battery
 
