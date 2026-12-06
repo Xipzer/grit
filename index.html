@@ -783,6 +783,16 @@
         #charinfo { bottom: 84px; }
         #ammo { bottom: 186px; }
       }
+      #menu-craft .recipe.dim { opacity: 1; }
+      #menu-craft .recipe.dim .r-icon { opacity: .7; }
+      .bp-guide, .r-guide { color: #d3cbbd; font: 600 13px/1.35 var(--font); letter-spacing: .015em; text-transform: none; }
+      .bp-guide { margin: 8px 18px; padding-left: 10px; border-left: 2px solid var(--amber); }
+      .r-guide { display: block; margin-top: 2px; }
+      @media (max-width: 600px) {
+        #menu-craft .recipe { grid-template-columns: 36px 1fr auto; row-gap: 4px; }
+        #menu-craft .r-name { grid-column: 2 / -1; }
+        #menu-craft .r-cost { grid-column: 2; flex-wrap: wrap; }
+      }
     </style>
   </head>
   <body>
