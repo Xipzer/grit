@@ -36,6 +36,7 @@ uniform vec3 uSky;
 uniform vec3 uDeep;
 uniform vec3 uShallow;
 uniform vec3 uCamPos;
+uniform bool uSubmerged;
 uniform float uDay;
 uniform float uTime;
 varying vec3 vWorld;
@@ -44,6 +45,14 @@ varying vec3 vNormal;
 void main() {
   vec3 V = normalize(uCamPos - vWorld);
   vec3 N = normalize(vNormal);
+  if (uSubmerged) {
+    // Looking up through a nearby wave admits light; grazing rays converge
+    // to the same horizon colour as the fog and the clear background.
+    float up = max(dot(-V, N), 0.0);
+    gl_FragColor = vec4(uSky * (1.0 + 1.8 * up), 1.0);
+    #include <colorspace_fragment>
+    return;
+  }
   float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
   vec3 col = mix(uDeep, uShallow, 0.35);
   col = mix(col, uSky, clamp(fres * 0.85, 0.0, 0.9));
@@ -94,6 +103,7 @@ export interface WaterUniforms {
   uShallow: { value: THREE.Color };
   uCamPos: { value: THREE.Vector3 };
   uDay: { value: number };
+  uSubmerged: { value: boolean };
 }
 
 export interface WaterSurface {
@@ -113,6 +123,7 @@ export function makeWaterSurface(size = 900, segments = 160): WaterSurface {
     uShallow: { value: new THREE.Color(0x1d5f8a) },
     uCamPos: { value: new THREE.Vector3() },
     uDay: { value: 1 },
+    uSubmerged: { value: false },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms: uniforms as unknown as { [uniform: string]: THREE.IUniform },
