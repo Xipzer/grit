@@ -38,6 +38,22 @@ const TILT: TLKey['gun'] = [-0.06, 0.075, 0.03, 0.2, 0.22, -0.42];
 const TILT_LOW: TLKey['gun'] = [-0.07, 0.065, 0.035, 0.16, 0.26, -0.5];
 const ZERO: TLKey['gun'] = [0, 0, 0, 0, 0, 0];
 
+const SINGLE_SHELL_FEED: TLKey[] = [
+  { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip' },
+  { t: 0.12, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },
+  { t: 0.2, ev: 'shell' },
+  { t: 0.24, lh: 'pouch', fl: 'pinch' },
+  { t: 0.46, lh: 'port' },
+  { t: 0.5, ev: 'load' },
+  { t: 0.52, ev: 'jolt' },
+];
+const EMPTY_PUMP_FINISH: TLKey[] = [
+  { t: 0.7, lh: 'pump', fl: 'foregrip', gun: ZERO, part: 0 },
+  { t: 0.78, part: 1 },
+  { t: 0.86, part: 0, ev: 'jolt' },
+  { t: 1, gun: ZERO, lh: 'pump', part: 0 },
+];
+
 export const TIMELINES: Record<string, TLKey[]> = {
   // Rifle / SMG tactical: strip the mag into the hand, stow it, fetch a new
   // one, seat it with a slap (round still chambered: no charge).
@@ -127,16 +143,11 @@ export const TIMELINES: Record<string, TLKey[]> = {
   ],
   // One shell short: a single feed, then back onto the pump.
   shells1: [
-    { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip' },
-    { t: 0.12, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },
-    { t: 0.2, ev: 'shell' },
-    { t: 0.24, lh: 'pouch', fl: 'pinch' },
-    { t: 0.46, lh: 'port' },
-    { t: 0.5, ev: 'load' },
-    { t: 0.52, ev: 'jolt' },
+    ...SINGLE_SHELL_FEED,
     { t: 0.78, lh: 'pump', fl: 'foregrip', gun: ZERO },
     { t: 1, gun: ZERO, lh: 'pump' },
   ],
+  shells1Empty: [...SINGLE_SHELL_FEED, ...EMPTY_PUMP_FINISH],
   shellsEmpty: [
     { t: 0, gun: ZERO, lh: 'pump', fl: 'foregrip', part: 0 },
     { t: 0.08, gun: [-0.02, -0.01, 0.02, 0.05, 0.1, -0.55] },
@@ -150,10 +161,7 @@ export const TIMELINES: Record<string, TLKey[]> = {
     { t: 0.55, lh: 'port' },
     { t: 0.57, ev: 'load' },
     { t: 0.59, ev: 'jolt' },
-    { t: 0.7, lh: 'pump', fl: 'foregrip', gun: ZERO, part: 0 },
-    { t: 0.78, part: 1 },
-    { t: 0.86, part: 0, ev: 'jolt' },
-    { t: 1, gun: ZERO, lh: 'pump', part: 0 },
+    ...EMPTY_PUMP_FINISH,
   ],
   // Bolt-action: lift + pull the bolt, thumb rounds in through the top,
   // close the bolt.

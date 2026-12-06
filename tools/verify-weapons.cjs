@@ -941,22 +941,23 @@ const findFlat = () => {
     return { ok: a.length >= 10 && bad.length === 0, n: a.length, bad };
   `);
 
-  // Review nice-to-have: a pump gun one shell short loads ONE shell.
-  await run('shotgun: one shell short animates one load, two short animates two', `
-    const loads = (missingOne) => {
-      arm('shotgun', ['ammo_12', 20]);
+  await run('shotgun: visible loads match the rounds transferred, including the last reserve shell', `
+    const reload = (mag, reserve) => {
+      arm('shotgun', ['ammo_12', reserve]);
       steps(30);
-      g.weapon.mag = missingOne ? 1 : 0;
+      g.weapon.mag = mag;
       let n = 0;
-      const ch = g.character; const f = ch.fire.bind(ch);
-      ch.fire = (ev) => { if (ev === 'load') n++; f(ev); };
-      g.weapon.startReload();
-      while (g.weapon.reloading) g.update(1 / 60);
-      ch.fire = f;
-      return n;
+      const ch = g.character, fire = ch.fire;
+      try {
+        ch.fire = (ev) => { if (ev === 'load') n++; fire.call(ch, ev); };
+        g.weapon.startReload();
+        for (let i = 0; i < 360 && g.weapon.reloading; i++) steps(1);
+      } finally { ch.fire = fire; }
+      return [n, g.weapon.mag, g.weapon.reserve(), g.weapon.reloading];
     };
-    const one = loads(true), two = loads(false);
-    return { ok: one === 1 && two === 2, one, two };
+    const topUp = reload(1, 20), full = reload(0, 20), last = reload(0, 1);
+    const matches = ([loads, mag, reserve, running], l, m, r) => loads === l && mag === m && reserve === r && !running;
+    return { ok: matches(topUp, 1, 2, 19) && matches(full, 2, 2, 18) && matches(last, 1, 1, 0), topUp, full, last };
   `);
 
   await run('vmfade: no world mesh shares viewmodel materials', `

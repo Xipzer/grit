@@ -656,11 +656,10 @@ export class Character {
     const reloading = !!w?.reloading;
     if (reloading && !this.wasReloading) {
       const empty = !!w?.reloadEmpty;
-      const base = g.reload;
-      // A pump gun one shell short loads one shell, not the two-shell feed.
-      const missing = w ? w.magSize() - w.mag : 2;
-      const name = empty && TIMELINES[base + 'Empty'] ? base + 'Empty'
-        : base === 'shells' && missing <= 1 ? 'shells1' : base;
+      // Choose the feed count first; starting empty changes the finish.
+      const base = g.reload === 'shells' && w && Math.min(w.magSize() - w.mag, w.reserve()) === 1
+        ? 'shells1' : g.reload;
+      const name = empty && TIMELINES[base + 'Empty'] ? base + 'Empty' : base;
       this.reloadKeys = TIMELINES[name] ?? TIMELINES.mag;
       this.prevPhase = 0;
       this.cycle = null;
