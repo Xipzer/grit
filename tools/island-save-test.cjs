@@ -68,7 +68,14 @@ async function solo(browser, old) {
 async function network(browser) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(),'grit-island-qa-'));
   const save = path.join(dir,'world.json');
-  await fs.copyFile(path.join(__dirname,'fixtures/pre-island-server.json'),save);
+  try {
+    await fs.copyFile(path.join(__dirname,'fixtures/pre-island-server.json'),save);
+    await joinAndShutdown(browser, save, 'legacy boot');
+    await joinAndShutdown(browser, save, 'restart'); // same migrated file, new process and client
+  } finally { await fs.rm(dir,{recursive:true,force:true}); }
+}
+
+async function joinAndShutdown(browser, save, phase) {
   const ctx = await browser.createBrowserContext();
   const child = fork(path.join(__dirname,'island-save-server-probe.mjs'),[], {
     cwd:process.env.GRIT_SERVER_ROOT || path.resolve(__dirname,'..'),
@@ -92,7 +99,7 @@ async function network(browser) {
       return { seed:g.world.seed, welcomeSeed:g.multiplayer.net.seed,
         ground:g.world.heightAt(2224.5,.5), bed:g.world.heightAt(2136.5,.5) };
     });
-    console.log('old server / joined client:', JSON.stringify({authoritative:[auth.seed,auth.ground,auth.bed],joined}));
+    console.log(`${phase} / joined client:`, JSON.stringify({authoritative:[auth.seed,auth.ground,auth.bed],joined}));
     assert.equal(joined.seed,auth.seed); assert.equal(joined.welcomeSeed,auth.seed);
     near(joined.ground,auth.ground,'joined client foundation support'); near(joined.bed,auth.bed,'joined client harbour bed');
     child.kill('SIGTERM'); await exited;
@@ -100,7 +107,6 @@ async function network(browser) {
     assert.equal(upgraded.world.generationVersion,1,'server resave marker');
   } finally {
     await ctx.close(); child.kill('SIGTERM'); await exited;
-    await fs.rm(dir,{recursive:true,force:true});
   }
 }
 
