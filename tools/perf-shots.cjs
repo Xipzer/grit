@@ -41,7 +41,10 @@ const URL = `http://localhost:${PORT}/?menu=0&fresh=1&seed=123&time=12`;
 
   await page.evaluate(() => {
     const g = window.__game;
-    g.scene.traverse((o) => { if (o.isInstancedMesh) o.visible = true; });
+    // Ask the production batcher for the full detail ring. Forcing source
+    // meshes visible would draw them on top of their batched copies.
+    g.world.updateBatches(Math.floor(g.player.pos.x / 64), Math.floor(g.player.pos.z / 64),
+      Infinity, Math.min(2, g.renderDistance), g.frustum);
     g.render();
   });
   await page.screenshot({ path: OUT + '-lod-off.png' });
