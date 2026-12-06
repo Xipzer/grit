@@ -785,13 +785,17 @@ export class Game {
       }
       if (!this.input.locked) return;
       // Fly is a sandbox-only dev tool: it must not leak into survival runs.
-      if (e.code === 'KeyF' && this.sandbox) {
+      if (e.code === 'KeyF' && this.sandbox && !this.multiplayer) {
         this.player.flying = !this.player.flying;
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
       if (e.code === 'KeyE') {
         if (this.multiplayer) {
-          if (!this.interact.useBandage()) this.multiplayer.net.sendAction('harvest', {});
+          const net = this.multiplayer.net;
+          if (!e.repeat) {
+            if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
+            else if (!this.interact.useBandage() && !net.useRaft()) net.sendAction('harvest', {});
+          }
         }
         else this.interact.interact();
       }
@@ -823,6 +827,7 @@ export class Game {
     // the rest of the single-player systems keep running locally for now.
     if (serverUrl) {
       this.multiplayer = new Multiplayer({
+        assets: this.assets,
         url: serverUrl,
         name: params.get('name') ?? `player-${Math.floor(Math.random() * 900 + 100)}`,
         world: this.world,
@@ -840,8 +845,7 @@ export class Game {
     }
 
     if (!serverUrl) {
-      // Until the server owns hulls and seats, don't introduce local-only
-      // colliders or offer a boarding prompt in a network session.
+      // Network hulls and seats come from snapshots, never the solo save.
       this.vehicles.restore(fleet);
       const aboard = this.vehicles.boarded;
       if (aboard) {
@@ -1055,13 +1059,22 @@ export class Game {
     // drift while menus are open), then ride the boarded one. Aboard, the
     // player body IS the raft's deck: W/S paddle, A/D steer, and the
     // camera follows the boat this frame (no teleport pop).
-    if (this.vehicles.boarded && playing) {
+    const ridingRaft = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
+    if (ridingRaft && playing) {
       this.paddle.throttle = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
       this.paddle.steer = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
     }
     this.vehicles.sea.ox = this.water.position.x;
     this.vehicles.sea.oz = this.water.position.z;
     this.vehicles.sea.t = this.time;
+    // A menu/blur must stop the paddle without freezing snapshots or leaving
+    // a held input on the server. Network hulls never run the local raft step.
+    if (!playing && this.multiplayer) {
+      this.multiplayer.net.setInput({ forward: 0, strafe: 0, jump: false, sprint: false, fire: false, aim: false });
+      this.multiplayer.update(dt, this.vehicles.sea);
+      const state = this.multiplayer.net.predictor?.state;
+      if (state) this.player.pos.set(state.x, state.y, state.z);
+    }
     this.vehicles.update(dt, this.paddle);
     const raftThrottle = this.paddle.throttle;
     this.paddle.throttle = 0;
@@ -1121,11 +1134,14 @@ export class Game {
           fire: this.input.harvestHeld,
           aim: this.input.aimHeld,
         });
-        this.multiplayer.update(dt);
+        this.multiplayer.update(dt, this.vehicles.sea);
         const st = this.multiplayer.net.predictor.state;
         this.player.pos.set(st.x, st.y, st.z);
+        const hull = this.multiplayer.hulls.get(this.multiplayer.net.raftId);
+        if (hull) hull.seatPosition(this.player.pos); // swell is cosmetic
         this.player.vel.set(st.vx, st.vy, st.vz);
         this.player.onGround = st.onGround;
+        this.player.flying = false;
         this.player.inWater = st.inWater;
         this.player.yaw = this.input.yaw;
         this.player.pitch = this.input.pitch;
@@ -1168,7 +1184,7 @@ export class Game {
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
-        raftThrottle: this.vehicles.boarded?.kind === 'raft' ? raftThrottle : undefined,
+        raftThrottle: ridingRaft ? raftThrottle : undefined,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's
@@ -1274,9 +1290,10 @@ export class Game {
 
     // Respawn can release the mount late. Menus can change the held item
     // while aboard; let a paused stroke settle or yield before rendering.
-    if (this.character.paddle.root.visible && (!playing || !this.vehicles.boarded)) {
+    const atHelm = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
+    if (this.character.paddle.root.visible && (!playing || !atHelm)) {
       this.character.update(playing ? 0 : dt, false, false, this.weapon, {
-        speed: 0, dYaw: 0, dPitch: 0, raftThrottle: this.vehicles.boarded?.kind === 'raft' ? 0 : undefined,
+        speed: 0, dYaw: 0, dPitch: 0, raftThrottle: atHelm ? 0 : undefined,
       });
     }
 
@@ -1285,9 +1302,14 @@ export class Game {
     this.water.position.z = Math.round(this.player.pos.z);
 
     this.updateChunks();
-    const helm = playing && !this.multiplayer && !!this.vehicles.boarded && !this.survival.dead;
+    const helm = playing && atHelm && !this.survival.dead;
     this.hud.setRaftHelm(helm);
-    const target = this.interact.target;
+    let target = this.interact.target;
+    if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
+      const networkHull = this.multiplayer?.net.nearestRaft();
+      if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
+        hint: networkHull.driver ? 'Occupied' : 'E · Board' };
+    }
     this.hud.updateAmmo(this.weapon);
     this.hud.update(
       dt,

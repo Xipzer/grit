@@ -63,7 +63,7 @@ async function waitFor(port, route, label) {
   if (!process.env.GRIT_WS_PORT) WS_PORT = await freePort();
   const server = spawn(process.execPath, ['server/server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, GRIT_PORT: String(WS_PORT), GRIT_SEED: String(SEED), GRIT_STATS_MS: '0' },
+    env: { ...process.env, GRIT_PORT: String(WS_PORT), GRIT_SEED: String(SEED), GRIT_STATS_MS: '0', GRIT_SAVE: '' },
     stdio: ['ignore', 'ignore', 'inherit'],
     detached: true,
   });

@@ -149,9 +149,19 @@ reconciliation, interpolation, chunk-grid interest management, PvP deaths
 and respawns, building/raiding damage, clans, wipe, and a 128-bot load
 harness. Measured: 128 bots at 20 Hz, tick p95 6.8 ms spread / 9.6 ms
 stacked (50 ms budget), input-to-ack p95 53 ms. Protocol in
-`docs/NETWORKING.md`. Remaining: region sharding, snapshot delta
-compression, and moving the rest of the single-player systems (creatures,
-full inventory/crafting UI) under server authority.
+`docs/NETWORKING.md`.
+
+**Status (multiplayer branch, after v0.62):** WorldDef boundary (spawn and
+bounds from the finite island), protocol v3 with 12-byte relative entity
+records (stacked bandwidth 56 → 31 KB/s per client), allocation-free
+snapshot encoder, budgeted chunk pregeneration, lag-compensated hitscan
+(250 ms cap), death loot bags, server-side recipe payment on build, and
+world persistence across restarts. Fixed on the way: the server could not
+boot on master (Vite-style imports in shared modules; now a Node load hook)
+and actions arriving between ticks lost their ack/chat events. Measured on
+the island world: 128 bots, tick p95 18.7 ms spread / 11.7 ms stacked, ack
+p95 ≤ 58 ms. Remaining: region sharding, creatures and the full
+inventory/crafting UI under server authority.
 
 ### 2.1 Server-authoritative simulation
 - A **server** (Node.js + a shared simulation core) owns the source of

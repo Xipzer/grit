@@ -4,7 +4,9 @@ import { Assets } from '../world/assets';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
+  RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach,
 } from './vehicles';
+export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
 /**
  * A boat in the world (Naval Update): the isomorphic VehicleState plus its
@@ -19,15 +21,8 @@ import {
 
 /** Hull bottom below the rendered waterline (the raft floats this deep). */
 export const RAFT_DRAFT = 0.3;
-/** Occupant feet relative to the rendered waterline: kneeling in the hull,
- *  so the eye sits ~1.1 m above the water (paddling posture). */
-export const RAFT_SEAT = -0.45;
-/** Collision radius of the hull (movement push-out + raycast). */
-export const RAFT_RADIUS = 1.6;
 /** Raft hull HP (projectiles chip it; no drops). */
 export const RAFT_HP = 40;
-/** Horizontal range to board with E. */
-export const BOARD_RANGE = 4.5;
 /** Seconds the camera body eases between the water and the deck. */
 export const BOARD_EASE = 0.35;
 /** The hull spans several metres, so it averages the swell: heave and tilt
@@ -131,17 +126,12 @@ export class Vehicle {
    *  side (right of the heading), feet a little under the surface so the
    *  swim branch takes over. */
   exitPosition(out: THREE.Vector3): THREE.Vector3 {
-    const s = this.state;
-    const rx = Math.cos(s.heading);
-    const rz = -Math.sin(s.heading);
-    const off = RAFT_RADIUS + 0.4;
-    out.set(s.x + rx * off, s.y - 0.2, s.z + rz * off);
-    return out;
+    return out.copy(raftExit(this.state));
   }
 
   /** Place the hull on the rendered sea: heave with the swell, pitch and
    *  roll with its slope along / across the heading. */
-  private sync(sea: SeaFrame): void {
+  sync(sea: SeaFrame): void {
     const s = this.state;
     const w = seaSwell(s.x - sea.ox, s.z - sea.oz, sea.t, this.sw);
     this.heave = WATER_SURFACE_OFFSET + w.h * HEAVE;
@@ -279,7 +269,7 @@ export class Vehicles {
       const s = v.state;
       const d = Math.hypot(s.x - x, s.z - z);
       if (d > bestD) continue;
-      if (Math.abs(feetY - s.y) > 2.5) continue; // cliff top / sea floor
+      if (!withinBoardReach(s, { x, y: feetY, z })) continue;
       best = v;
       bestD = d;
     }

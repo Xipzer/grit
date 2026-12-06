@@ -37,6 +37,7 @@ const BATTERIES = [
   'worldgen-test',
   'verify-net',
   'verify-multiplayer-browser',
+  'verify-raft-multiplayer',
   'mechanics-test',
   'verify-weapons',
   'verify-tiers',

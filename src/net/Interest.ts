@@ -7,8 +7,9 @@
  */
 import { CHUNK_SIZE, INTEREST_CHUNKS } from './protocol.ts';
 
-function key(cx: number, cz: number): string {
-  return `${cx}:${cz}`;
+/** Numeric cell key: chunk coords packed into one double (no string churn). */
+function key(cx: number, cz: number): number {
+  return (cx + 32768) * 65536 + (cz + 32768);
 }
 
 export function chunkOf(v: number): number {
@@ -16,8 +17,8 @@ export function chunkOf(v: number): number {
 }
 
 export class SpatialGrid {
-  private cells = new Map<string, Set<number>>();
-  private at = new Map<number, string>();
+  private cells = new Map<number, Set<number>>();
+  private at = new Map<number, number>();
 
   set(id: number, x: number, z: number): void {
     const k = key(chunkOf(x), chunkOf(z));
