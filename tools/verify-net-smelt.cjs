@@ -73,6 +73,15 @@ async function until(fn) {
     assert.equal((await result(a,a.net.smelt('metal_fragment',1))).produced,1);
     assert.deepEqual(a.net.inventory,{rock:22,metal_ore:2,metal_fragment:100});
     console.log('PASS: no ore lost on full bag; input slot freed by payment counts; 99/100 output stack fits exactly one.');
+    a.p.inventory = { rock:22, sulfur_ore:8, sulfur:98 }; a.p.inventoryRevision++;
+    const partial = await result(a,a.net.smelt('sulfur',10,true));
+    assert.equal(partial.produced,2);
+    assert.deepEqual(a.net.inventory,{rock:22,sulfur_ore:6,sulfur:100});
+    a.p.inventory = { metal_ore:3 }; a.p.inventoryRevision++;
+    assert.equal((await result(a,a.net.smelt('metal_fragment',11,true))).ok,false);
+    assert.equal((await result(a,a.net.smelt('metal_fragment',10,true))).produced,3);
+    assert.deepEqual(a.net.inventory,{metal_fragment:3});
+    console.log('PASS: up-to-ten stops at capacity or available ore; an oversized request is rejected.');
     // Close after the server commits but before the next event flush. Joining
     // with the same display name must not deliver the missing private result.
     a.p.inventory = { metal_ore:4 }; a.p.inventoryRevision++;

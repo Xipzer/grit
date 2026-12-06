@@ -137,6 +137,25 @@ node tools/net-load.cjs --raft --bots 128 --duration 15
 
 ### Reliability split
 
+**Furnace transactions.** `ACTION smelt {recipeId, batches, upTo?}` is resolved against the
+requester's live server inventory and a live server furnace within 8 m (3D).
+`batches` is an integer from 1 to `SMELT_BATCH_LIMIT` (10). Exact requests commit
+all or none; the Q menu's *Smelt up to 10* commits as many successive whole units
+as ore and post-payment capacity allow. Capacity uses 24 packed slots and each
+item's stack limit. Dedicated furnaces yield one item per unit; the dedicated
+world has no authoritative power grid yet. Only the requester gets the `action`
+receipt (`actionId, action, ok, reason, recipeId, produced, inventory`). The private
+`inventory` event supplies current `counts` at join and on change. Network furnace
+buttons read this mirror and the latest station snapshot.
+
+**Reconnect.** HELLO can append `str resumeKey` after the world identity. The
+server issues a rotated key and action watermark via a private `session` event.
+The browser stores the key per server and world in tab-scoped session storage.
+During a five-minute grace period (up to 256 disconnected players), a reconnect
+can recover the bag, player state and last smelt receipt. Recovered receipts have
+`recovered: true`. Replays at or below the watermark do not repeat a transaction.
+Restart or wipe ends the grace period. Names do not identify a bag.
+
 - **Movement** (INPUT) is latest-state: unreliable by nature; the snapshot's
   `ackedSeq` tells the client what the server simulated.
 - **Actions** (ACTION) are reliable: each has an `actionId`, is resent by

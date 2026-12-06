@@ -149,8 +149,8 @@ export class NetClient {
       && Math.hypot(e.x - snap.self.x, e.y - snap.self.y, e.z - snap.self.z) <= 8);
   }
 
-  smelt(recipeId: string, batches = 1): number {
-    return this.sendAction('smelt', { recipeId, batches });
+  smelt(recipeId: string, batches = 1, upTo = false): number {
+    return this.sendAction('smelt', { recipeId, batches, upTo });
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */
