@@ -50,7 +50,7 @@ async function until(fn) {
     assert(ok.ok); assert.equal(ok.produced,2); assert.equal(a.net.inventory.metal_ore,1);
     assert.equal(a.p.inventory.metal_fragment,2); assert.equal(b.net.inventory.metal_ore,3);
     assert(!b.events.some(e => e.payload.action === 'smelt'));
-    b.p.ms.y += 20; // same horizontal cell, wrong vertical level
+    Object.assign(b.p.ms,{ x:x+8.1, z, y:b.p.ms.y+20 });
     const denied = await result(b,b.net.sendAction('smelt',{recipeId:'metal_fragment',batches:1,
       x,y:a.p.ms.y,z,powered:true,produced:999}));
     assert.equal(denied.ok,false); assert.equal(denied.produced,0); assert.equal(b.p.inventory.metal_ore,3);
@@ -59,29 +59,50 @@ async function until(fn) {
     a.net.ws.send(dup);
     await result(a,a.net.smelt('pistol',1)); // barrier after duplicate
     assert.equal(a.p.inventory.metal_fragment,2);
-    console.log('PASS: two WS clients see one furnace; Alice paid 2 ore for 2 fragments; Bob received no private ack, and his out-of-range request paid nothing; retry did not reapply.');
-    // 23 one-per-slot rocks and 2 ore occupy 24 slots. A partial smelt
-    // needs slot 25, but consuming the last ore stack frees its own slot.
+    b.p.ms.x = x+8; // exactly 8 horizontal metres is in range regardless of height
+    assert.equal((await result(b,b.net.smelt('metal_fragment',1))).produced,1);
+    console.log('PASS: private receipts, horizontal 8 m boundary, out-of-range rejection, duplicate suppression.');
+    // Two ore keep their slot after the first payment. A bulk request cannot
+    // skip over that first unit's capacity failure by paying both up front.
     a.p.inventory = { rock:23, metal_ore:2 }; a.p.inventoryRevision++;
     const full = await result(a,a.net.smelt('metal_fragment',1));
     assert.equal(full.reason,'Inventory full'); assert.equal(full.produced,0);
     assert.deepEqual(a.p.inventory,{rock:23,metal_ore:2});
+    assert.equal((await result(a,a.net.smelt('metal_fragment',2))).produced,0);
+    assert.deepEqual(a.net.inventory,{rock:23,metal_ore:2});
+    a.p.inventory = {rock:23,metal_ore:1}; a.p.inventoryRevision++;
     const fits = await result(a,a.net.smelt('metal_fragment',2));
-    assert.equal(fits.produced,2); assert.deepEqual(a.net.inventory,{rock:23,metal_fragment:2});
+    assert.equal(fits.produced,1); assert.deepEqual(a.net.inventory,{rock:23,metal_fragment:1});
     a.p.inventory = { rock:22, metal_ore:3, metal_fragment:99 }; a.p.inventoryRevision++;
-    assert.equal((await result(a,a.net.smelt('metal_fragment',2))).reason,'Inventory full');
-    assert.equal((await result(a,a.net.smelt('metal_fragment',1))).produced,1);
+    assert.equal((await result(a,a.net.smelt('metal_fragment',2))).produced,1);
     assert.deepEqual(a.net.inventory,{rock:22,metal_ore:2,metal_fragment:100});
     console.log('PASS: no ore lost on full bag; input slot freed by payment counts; 99/100 output stack fits exactly one.');
     a.p.inventory = { rock:22, sulfur_ore:8, sulfur:98 }; a.p.inventoryRevision++;
-    const partial = await result(a,a.net.smelt('sulfur',10,true));
+    const partial = await result(a,a.net.smelt('sulfur',10));
     assert.equal(partial.produced,2);
     assert.deepEqual(a.net.inventory,{rock:22,sulfur_ore:6,sulfur:100});
     a.p.inventory = { metal_ore:3 }; a.p.inventoryRevision++;
-    assert.equal((await result(a,a.net.smelt('metal_fragment',11,true))).ok,false);
-    assert.equal((await result(a,a.net.smelt('metal_fragment',10,true))).produced,3);
+    assert.equal((await result(a,a.net.smelt('metal_fragment',11))).ok,false);
+    assert.equal((await result(a,a.net.smelt('metal_fragment',10))).produced,3);
     assert.deepEqual(a.net.inventory,{metal_fragment:3});
     console.log('PASS: up-to-ten stops at capacity or available ore; an oversized request is rejected.');
+    // Only the nearest station's server-owned state decides yield. Provision
+    // a powered station in the fixture; a payload cannot set station power.
+    const powered = game.sim.world.addPlaced('furnace',x+4,z,a.p.id);
+    powered.powered = true;
+    Object.assign(a.p.ms,{x,z});
+    a.p.inventory = {sulfur_ore:4}; a.p.inventoryRevision++;
+    assert.equal((await result(a,a.net.sendAction('smelt',{recipeId:'sulfur',batches:1,powered:true}))).produced,1);
+    a.p.ms.x = powered.x;
+    assert.equal((await result(a,a.net.smelt('sulfur',10))).produced,6);
+    assert.deepEqual(a.net.inventory,{sulfur:7});
+    a.p.inventory = {rock:22,sulfur_ore:4,sulfur:97}; a.p.inventoryRevision++;
+    assert.equal((await result(a,a.net.smelt('sulfur',4))).produced,2);
+    assert.deepEqual(a.net.inventory,{rock:22,sulfur_ore:3,sulfur:99});
+    assert.equal((await result(a,a.net.smelt('sulfur',1))).produced,0);
+    assert.deepEqual(a.net.inventory,{rock:22,sulfur_ore:3,sulfur:99});
+    a.p.ms.x = x;
+    console.log('PASS: 3 powered units produced 6 items; insufficient room for the whole two-item yield preserved ore.');
     // Close after the server commits but before the next event flush. Joining
     // with the same display name must not deliver the missing private result.
     a.p.inventory = { metal_ore:4 }; a.p.inventoryRevision++;

@@ -307,8 +307,8 @@ export class Simulation {
     };
     switch (cmd.type) {
       case 'smelt': {
-        const { recipeId, batches, upTo } = cmd.payload ?? {};
-        const result = smelt(p, this.world, recipeId, batches, upTo === true);
+        const { recipeId, batches } = cmd.payload ?? {};
+        const result = smelt(p, this.world, recipeId, batches);
         p.lastSmelt = {
           action: 'smelt', actionId: cmd.actionId, recipeId: typeof recipeId === 'string' ? recipeId.slice(0, 32) : '',
           ok: !result.reason, ...result, inventory: { ...p.inventory },

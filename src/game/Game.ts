@@ -879,7 +879,7 @@ export class Game {
 
   private craft(r: Recipe, batch = false): void {
     if (r.smelt && this.multiplayer) {
-      if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1, batch)) this.hud.toast('Not connected');
+      if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
       return;
     }
     const placed = this.world.placedList();

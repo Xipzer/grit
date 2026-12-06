@@ -146,11 +146,11 @@ export class NetClient {
   nearFurnace(): boolean {
     const snap = this.lastSnapshot;
     return !!snap?.entities.some(e => e.kind === ENTITY_KIND.PLACED && placedTypeAt(e.aux) === 'furnace'
-      && Math.hypot(e.x - snap.self.x, e.y - snap.self.y, e.z - snap.self.z) <= 8);
+      && Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8);
   }
 
-  smelt(recipeId: string, batches = 1, upTo = false): number {
-    return this.sendAction('smelt', { recipeId, batches, upTo });
+  smelt(recipeId: string, batches = 1): number {
+    return this.sendAction('smelt', { recipeId, batches });
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */

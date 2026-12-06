@@ -137,13 +137,14 @@ node tools/net-load.cjs --raft --bots 128 --duration 15
 
 ### Reliability split
 
-**Furnace transactions.** `ACTION smelt {recipeId, batches, upTo?}` is resolved against the
-requester's live server inventory and a live server furnace within 8 m (3D).
-`batches` is an integer from 1 to `SMELT_BATCH_LIMIT` (10). Exact requests commit
-all or none; the Q menu's *Smelt up to 10* commits as many successive whole units
-as ore and post-payment capacity allow. Capacity uses 24 packed slots and each
-item's stack limit. Dedicated furnaces yield one item per unit; the dedicated
-world has no authoritative power grid yet. Only the requester gets the `action`
+**Furnace transactions.** `ACTION smelt {recipeId, batches}` selects the nearest
+live furnace within 8 horizontal metres of the server player, using placed cell
+coordinates. `batches` is the requested number of complete input units, from 1
+to `SMELT_BATCH_LIMIT` (10). Metal ore makes fragments and sulfur ore makes sulfur.
+Each unit pays its cost before checking whether the full yield fits the 24-slot
+bag. The server commits the longest successful prefix; zero leaves the bag unchanged.
+A furnace marked powered by the server yields two output items per unit; ordinary
+placements yield one. The client never supplies the power state. Only the requester gets the `action`
 receipt (`actionId, action, ok, reason, recipeId, produced, inventory`). The private
 `inventory` event supplies current `counts` at join and on change. Network furnace
 buttons read this mirror and the latest station snapshot.
