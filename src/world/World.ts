@@ -594,6 +594,7 @@ export class World {
     const seed = this.seed;
     const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
+    const gs: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
 
     for (let i = 0; i < 32; i++) {
@@ -607,7 +608,7 @@ export class World {
         const biome = biomeAt(wx, wz, seed);
         // Coherent pockets of dense cover separated by walkable-looking gaps.
         const patch = valueNoise2(wx * 0.105, wz * 0.105, seed ^ 0x765);
-        let p = 0.12 + 0.87 * patch;
+        let p = 0.45 + 0.5 * patch;
         if (biome === 'forest') p = 0.3;
         else if (biome === 'jungle') p = 0.62;
         else if (biome === 'desert') p = 0.06;
@@ -615,12 +616,16 @@ export class World {
         else if (biome === 'rock') p = 0.05;
         const r = hash2(wx, wz, seed ^ 0x6a5);
         if (r < p) {
+          const kind = hash2(wx, wz, seed ^ 0x6d5);
           const g = {
             x: wx, y: h, z: wz,
-            scale: 0.7 + 0.7 * hash2(wx, wz, seed ^ 0x6b5),
+            scale: kind < 0.7
+              ? 0.6 + 0.4 * hash2(wx, wz, seed ^ 0x6b5)
+              : 0.55 + 0.45 * hash2(wx, wz, seed ^ 0x6b5),
             rot: hash2(wx, wz, seed ^ 0x6c5) * Math.PI * 2,
           };
-          if (hash2(wx, wz, seed ^ 0x6d5) < 0.85) g1.push(g);
+          if (kind < 0.7) gs.push(g);
+          else if (kind < 0.88) g1.push(g);
           else g2.push(g);
         }
         if (biome === 'forest' && hash2(wx, wz, seed ^ 0x6e5) < 0.05) {
@@ -639,6 +644,7 @@ export class World {
         }
       }
     }
+    if (gs.length) out.push(['grass_short', gs]);
     if (g1.length) out.push(['grass', g1]);
     if (g2.length) out.push(['grass_2', g2]);
     if (fern.length) out.push(['plant_1', fern]);

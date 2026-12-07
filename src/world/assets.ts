@@ -430,8 +430,8 @@ void main() {`,
   await MeshoptSimplifier.ready;
   await Promise.all(
     WORLD_MODELS.map(async (name) => {
-      if (name === 'grass' || name === 'grass_2') {
-        const geo = meadowGeometry(name === 'grass_2');
+      if (name === 'grass' || name === 'grass_2' || name === 'grass_short') {
+        const geo = meadowGeometry(name === 'grass_2' ? 'rosette' : name === 'grass_short' ? 'short' : 'tall');
         const mat = new THREE.MeshStandardMaterial({ vertexColors:true, side:THREE.DoubleSide,
           roughness:1, emissive:0x263017, emissiveIntensity:0.32 });
         mat.onBeforeCompile = grassSway;
