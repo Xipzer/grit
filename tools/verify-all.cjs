@@ -68,6 +68,7 @@ const BATTERIES = [
   'skiff-sim-test',
   'skiff-journey-test',
   'skiff-coast-test',
+  'skiff-beach-test',
 ];
 
 const args = process.argv.slice(2);
