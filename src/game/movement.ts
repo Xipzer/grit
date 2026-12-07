@@ -243,7 +243,9 @@ function pushOutOfObjects(s: MoveState, world: MoveWorld): void {
     let yTop: number;
     let yBot: number;
     if (o.type === 'tree_oak' || o.type === 'tree_pine') {
-      r = 0.45 * o.scale;
+      // Trunk-only footprint. It grows with the tree but far slower than the
+      // canopy, so a giant is not a 4 m-wide wall.
+      r = 0.3 + 0.08 * o.scale;
       yTop = o.y + 2.9 * o.scale;
       yBot = o.y - 0.6;
     } else {

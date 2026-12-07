@@ -126,9 +126,9 @@ const aimAt = (x, y, z) => {
     const n = scales.length;
     const min = scales[0], max = scales[n - 1];
     const med = scales[Math.floor(n / 2)];
-    const saplings = scales.filter((s) => s < 0.76).length;
-    const giants = scales.filter((s) => s > 1.9).length;
-    return { ok: n > 20 && min < 0.6 && max > 1.9 && saplings > 0 && giants > 0,
+    const saplings = scales.filter((s) => s < 2.3).length;
+    const giants = scales.filter((s) => s > 5.6).length;
+    return { ok: n > 20 && min < 1.6 && max > 5.6 && saplings > 0 && giants > 0,
              n, min: +min.toFixed(2), max: +max.toFixed(2), med: +med.toFixed(2), saplings, giants };
   `);
 

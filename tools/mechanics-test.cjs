@@ -356,7 +356,7 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
       minDist = Math.min(minDist, dist(g.player.pos.x, g.player.pos.z, t.x, t.z));
     }
     clearKeys();
-    const rMin = 0.45 * t.scale + 0.3;
+    const rMin = 0.3 + 0.08 * t.scale + 0.3;
     return { ok: minDist >= rMin - 0.15, tree: { x: +t.x.toFixed(1), z: +t.z.toFixed(1), scale: +t.scale.toFixed(2) }, minDist: +minDist.toFixed(2), rMin: +rMin.toFixed(2) };
   `);
 
@@ -527,7 +527,7 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
     if (!t) return { ok: false, detail: 'no tree' };
     const ang = Math.atan2(t.z - SZ, t.x - SX);
     teleport(t.x - Math.cos(ang) * 3, t.z - Math.sin(ang) * 3);
-    aimAt(t.x, t.y + 1.2, t.z);
+    aimAt(t.x, t.y + t.radius * 0.8 * t.scale, t.z);
     steps(1);
     const hit = g.interact.hit;
     return { ok: hit && hit.kind === 'object' && hit.obj.id === t.id, hitKind: hit && hit.kind, hitId: hit && hit.obj && hit.obj.id, treeId: t.id };
@@ -589,7 +589,7 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
     if (!t) return { ok: false, detail: 'no tree' };
     const ang = Math.atan2(t.z - SZ, t.x - SX);
     teleport(t.x - Math.cos(ang) * 3, t.z - Math.sin(ang) * 3);
-    aimAt(t.x, t.y + 1.2, t.z);
+    aimAt(t.x, t.y + t.radius * 0.8 * t.scale, t.z);
     steps(1);
     g.inventory.add('stone_hatchet', 1);
     g.inventory.setSelected(g.inventory.slots.indexOf('stone_hatchet'));

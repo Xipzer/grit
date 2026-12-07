@@ -192,7 +192,7 @@ async function windTransition(page) {
     if (!t) return { ok: false, detail: 'no tree' };
     const ang = Math.atan2(t.z - g.player.pos.z, t.x - g.player.pos.x);
     teleport(t.x - Math.cos(ang) * 3, t.z - Math.sin(ang) * 3);
-    aimAt(t.x, t.y + 1.2, t.z);
+    aimAt(t.x, t.y + t.radius * 0.8 * t.scale, t.z);
     steps(2);
     g.inventory.add('stone_hatchet', 1);
     g.inventory.setSelected(g.inventory.slots.indexOf('stone_hatchet'));

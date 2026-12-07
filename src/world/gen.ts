@@ -146,14 +146,16 @@ export function generateChunkObjects(
         }
         else if ((biome === 'grass' || biome === 'forest') && vr > 0.8) variant = `birchtree_${1 + Math.floor(hash2(wx, wz, seed ^ 0x45) * 5)}`;
         else variant = `commontree_${1 + Math.floor(vr * 5)}`;
-        // Size variation: 8% saplings (0.5–0.75×), 7% giants (1.9–3.2×,
-        // well above the player), the rest 0.7–1.7×.
+        // Size variation: 8% saplings (1.5–2.25×), 7% giants (5.7–9.6×,
+        // far above the player), the rest 2.1–5.1×. The authored tree models
+        // are ~2.5–3.5 m tall, so this puts ordinary oaks at about a house
+        // and giants well above the canopy.
         const sr = hash2(wx, wz, seed ^ 0x31);
         const size = sr < 0.08
-          ? 0.5 + 0.25 * hash2(wx, wz, seed ^ 0x9d)
+          ? 1.5 + 0.75 * hash2(wx, wz, seed ^ 0x9d)
           : sr < 0.15
-            ? 1.9 + 1.3 * hash2(wx, wz, seed ^ 0x9f)
-            : 0.7 + 1.0 * hash2(wx, wz, seed ^ 0x9c);
+            ? 5.7 + 3.9 * hash2(wx, wz, seed ^ 0x9f)
+            : 2.1 + 3.0 * hash2(wx, wz, seed ^ 0x9c);
         push(type, wx, h, wz, size, hash2(wx, wz, seed ^ 0x5d) * Math.PI * 2, variant);
         continue;
       }
