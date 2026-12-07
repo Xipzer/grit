@@ -28,7 +28,7 @@ import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
-import type { FleetSave } from './Vehicle';
+import { HOLD_SLOTS, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
 import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
@@ -824,6 +824,13 @@ export class Game {
           this.hud.toast(`Loaded 1 Wood · ${Math.ceil(s.fuel)}s fuel`);
         } else this.hud.toast('Need 1 Wood for the boiler');
       }
+      // T stows the selected supply stack in the skiff's hold; Shift+T
+      // takes the oldest hold stack back. Only the pilot touches the hold.
+      if (e.code === 'KeyT' && !e.repeat && !this.multiplayer && this.vehicles.boarded?.kind === 'skiff') {
+        const v = this.vehicles.boarded;
+        if (v.state.occupants.length !== 1) this.hud.toast('Only the pilot can reach the hold');
+        else this.hud.toast(transferCargo(v, this.inventory, e.shiftKey ? 'bag' : 'hold'));
+      }
       // Fly is a sandbox-only dev tool: it must not leak into survival runs.
       if (e.code === 'KeyF' && this.sandbox && !this.multiplayer && !this.carts.pushing) {
         this.player.flying = !this.player.flying;
@@ -1389,7 +1396,8 @@ export class Game {
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
     const driver = this.vehicles.boarded;
-    this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined);
+    this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
+      driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;

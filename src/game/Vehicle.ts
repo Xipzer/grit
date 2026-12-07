@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { World, WorldObject } from '../world/World';
 import { Assets } from '../world/assets';
+import { ITEMS } from './items';
+import type { Inventory } from './Inventory';
 import { skiffModel } from './skiffModel';
 import { WATER_LEVEL } from '../world/terrain';
 import { WORLD_EXTENT } from '../world/worldgen';
@@ -47,7 +49,19 @@ export interface SeaFrame {
 export interface FleetSave {
   version: 1;
   nextId: number;
-  hulls: { id: string; hp: number; state: VehicleState }[];
+  hulls: HullSave[];
+}
+
+/** One stack in a hull's hold (resources only, one slot per item). */
+export interface CargoSlot { id: string; count: number }
+/** Hold width of the skiff: a few stacks of expedition loot. */
+export const HOLD_SLOTS = 4;
+export interface HullSave {
+  id: string;
+  hp: number;
+  state: VehicleState;
+  /** Skiff cargo hold. Absent on old saves and on rafts. */
+  cargo?: CargoSlot[];
 }
 
 function validFleet(f: FleetSave): boolean {
@@ -62,6 +76,15 @@ function validFleet(f: FleetSave): boolean {
     if (!s || s.kind !== h.id.split(':')[0] || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
         h.hp <= 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
     if (s.kind === 'skiff' && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > SKIFF_TANK)) return false;
+    if (h.cargo !== undefined) {
+      if (!Array.isArray(h.cargo) || h.cargo.length > HOLD_SLOTS || (h.cargo.length && s.kind !== 'skiff')) return false;
+      const held = new Set<string>();
+      for (const c of h.cargo) {
+        const def = c && ITEMS[c.id];
+        if (!def || def.kind !== 'resource' || held.has(c.id) || !Number.isInteger(c.count) || c.count <= 0 || c.count > def.max) return false;
+        held.add(c.id);
+      }
+    }
     if (!s.occupants.length) return true;
     if (occupied || s.occupants.length !== 1 || s.occupants[0] !== 'local') return false;
     occupied = true;
@@ -74,6 +97,8 @@ export class Vehicle {
   get kind(): VehicleKind { return this.state.kind; }
   readonly state: VehicleState;
   readonly group: THREE.Group;
+  /** Expedition loot in the hold (skiff only). */
+  cargo: CargoSlot[] = [];
   /** Display name (HUD target readout). */
   get name(): string { return this.kind === 'skiff' ? 'Steam Skiff' : 'Raft'; }
   /** Current rendered heave (m) above the logical waterline, swell and the
@@ -206,7 +231,8 @@ export class Vehicles {
       const hull = this.world.objectById(v.id);
       // Damage can remove the WorldObject before our next simulation tick.
       if (hull && hull.hp > 0) hulls.push({ id: v.id, hp: hull.hp,
-        state: { ...v.state, occupants: [...v.state.occupants] } });
+        state: { ...v.state, occupants: [...v.state.occupants] },
+        ...(v.kind === 'skiff' ? { cargo: v.cargo.map(c => ({ ...c })) } : {}) });
     }
     return { version: 1, nextId: this.seq, hulls };
   }
@@ -215,8 +241,9 @@ export class Vehicles {
   restore(saved?: FleetSave): void {
     if (!saved || !validFleet(saved)) { this.spawnWorld(); return; }
     this.seq = saved.nextId;
-    for (const { id, hp, state } of saved.hulls) {
+    for (const { id, hp, state, cargo } of saved.hulls) {
       const v = this.addHull(id, state, hp);
+      v.cargo = (cargo ?? []).map(c => ({ ...c }));
       if (state.occupants.includes('local')) {
         this.boarded = v;
         this.world.raycastIgnore = id;
@@ -402,4 +429,37 @@ export class Vehicles {
     // it (deplete has already run on the killing blow; this is a no-op then).
     this.world.removeObject(v.id);
   }
+}
+
+/**
+ * Move one stack between the bag and a hull's hold. All-or-nothing: a
+ * stack that only partly fits is refused and neither side changes.
+ * Loading stows the selected bag stack; unloading takes the oldest hold
+ * stack back into the bag.
+ */
+export function transferCargo(v: Vehicle, bag: Inventory, into: 'hold' | 'bag'): string {
+  if (v.kind !== 'skiff') return 'Only the skiff has a hold';
+  if (into === 'hold') {
+    const id = bag.selectedId();
+    const n = id ? bag.counts[bag.selected] : 0;
+    const def = id ? ITEMS[id] : undefined;
+    if (!id || !n || def?.kind !== 'resource') return 'Select a supply stack to stow';
+    const slot = v.cargo.find((c) => c.id === id);
+    if (!slot && v.cargo.length >= HOLD_SLOTS) return 'Hold full';
+    if (slot && slot.count + n > def.max) return `Hold already has ${slot.count} ${def.name}`;
+    if (slot) slot.count += n;
+    else v.cargo.push({ id, count: n });
+    bag.takeSelectedStack();
+    return `Stowed ${n} ${def.name} · hold ${v.cargo.length}/${HOLD_SLOTS}`;
+  }
+  const slot = v.cargo[0];
+  if (!slot) return 'Hold empty';
+  const def = ITEMS[slot.id];
+  if (!bag.canFit(slot.id, slot.count)) return `No room for ${slot.count} ${def.name}`;
+  // canFit guarantees the full stack; keep any remainder in the hold so an
+  // item can never be lost.
+  const left = bag.add(slot.id, slot.count);
+  if (left) slot.count = left;
+  else v.cargo.shift();
+  return `Took ${slot.count} ${def.name} · hold ${v.cargo.length}/${HOLD_SLOTS}`;
 }
