@@ -39,6 +39,14 @@ uniform vec3 uCamPos;
 uniform bool uSubmerged;
 uniform float uDay;
 uniform float uTime;
+// Depth absorption / shore foam prototype (all default off).
+uniform sampler2D uFloorTex;
+uniform vec2 uFloorOrigin;
+uniform float uFloorSize;
+uniform float uWaterY;
+uniform float uAbsorb;
+uniform float uFoam;
+uniform float uReflect;
 varying vec3 vWorld;
 varying vec3 vNormal;
 
@@ -55,7 +63,26 @@ void main() {
   }
   float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
   vec3 col = mix(uDeep, uShallow, 0.5);
-  col = mix(col, uSky, clamp(fres * 0.85, 0.0, 0.9));
+  // Directional sky reflection: the reflected ray tips toward the zenith
+  // colour instead of a flat horizon tint.
+  vec3 Rv = reflect(-V, N);
+  vec3 skyRefl = mix(uSky, uSky * 1.3 + vec3(0.02, 0.04, 0.06), smoothstep(0.0, 0.7, Rv.y));
+  col = mix(col, mix(uSky, skyRefl, uReflect), clamp(fres * 0.85, 0.0, 0.9));
+
+  // Depth absorption: sea-floor height from the coarse field, path length
+  // along the view ray through the water column (Beer-Lambert).
+  float floorH = texture2D(uFloorTex, (vWorld.xz - uFloorOrigin) / uFloorSize).r * 64.0;
+  float depth = max(0.0, uWaterY - floorH);
+  float path = depth / max(abs(V.y), 0.08);
+  float trans = exp(-path * 0.05);
+  vec3 body = mix(uShallow * 0.55, uDeep, 1.0 - trans);
+  col = mix(col, body, uAbsorb * 0.85);
+
+  // Shore foam: only where the water column is thin, broken by swell.
+  float shore = 1.0 - smoothstep(0.05, 0.5, depth);
+  float n = sin(vWorld.x * 0.9 + uTime * 0.8) * sin(vWorld.z * 1.1 - uTime * 0.6)
+          + sin((vWorld.x + vWorld.z) * 0.37 - uTime * 1.1) * 0.6;
+  col = mix(col, vec3(0.92, 0.96, 0.98), shore * smoothstep(0.25, 0.85, n * 0.5 + 0.5) * uFoam * 0.55);
 
   // Sun glint.
   vec3 R = reflect(-uSunDir, N);
@@ -104,6 +131,13 @@ export interface WaterUniforms {
   uCamPos: { value: THREE.Vector3 };
   uDay: { value: number };
   uSubmerged: { value: boolean };
+  uFloorTex: { value: THREE.Texture };
+  uFloorOrigin: { value: THREE.Vector2 };
+  uFloorSize: { value: number };
+  uWaterY: { value: number };
+  uAbsorb: { value: number };
+  uFoam: { value: number };
+  uReflect: { value: number };
 }
 
 export interface WaterSurface {
@@ -124,6 +158,13 @@ export function makeWaterSurface(size = 900, segments = 160): WaterSurface {
     uCamPos: { value: new THREE.Vector3() },
     uDay: { value: 1 },
     uSubmerged: { value: false },
+    uFloorTex: { value: new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat) },
+    uFloorOrigin: { value: new THREE.Vector2() },
+    uFloorSize: { value: 1 },
+    uWaterY: { value: 0 },
+    uAbsorb: { value: 1 },
+    uFoam: { value: 0 },
+    uReflect: { value: 0 },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms: uniforms as unknown as { [uniform: string]: THREE.IUniform },

@@ -41,6 +41,9 @@ import { Menus } from '../ui/Menus';
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
+/** Coarse sea-floor field: 256 m square, 16 m texels, one row per frame. */
+const WATER_FLOOR_N = 16;
+const WATER_FLOOR_SIZE = 256;
 /** Frame-time (ms) thresholds for the adaptive render distance. */
 const PERF_DOWN_MS = 22; // below ~45 fps: shrink the view
 const PERF_UP_MS = 13.5; // above ~74 fps: grow it back
@@ -119,6 +122,10 @@ export class Game {
   private stars: THREE.Points;
   private water: THREE.Mesh;
   private waterUniforms: WaterUniforms;
+  /** Coarse sea-floor height field for depth absorption, sampled lazily. */
+  private waterFloor = new THREE.DataTexture(new Uint8Array(WATER_FLOOR_N * WATER_FLOOR_N), WATER_FLOOR_N, WATER_FLOOR_N, THREE.RedFormat);
+  private waterFloorOrigin = new THREE.Vector2(1e9, 1e9);
+  private waterFloorRow = WATER_FLOOR_N;
   private eyeWave = { h: 0, dx: 0, dz: 0 };
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
@@ -429,6 +436,10 @@ export class Game {
     this.waterUniforms = water.uniforms;
     this.water.position.y = WATER_LEVEL + WATER_SURFACE_OFFSET;
     this.scene.add(this.water);
+    this.waterUniforms.uFloorTex.value = this.waterFloor;
+    this.waterFloor.minFilter = this.waterFloor.magFilter = THREE.LinearFilter;
+    this.waterUniforms.uFloorSize.value = WATER_FLOOR_SIZE;
+    this.waterUniforms.uWaterY.value = this.water.position.y;
 
     // Rain: a 70 m box of short streaks that follows the player (like the
     // water plane). CPU-updated wraparound; opacity and tilt follow the
@@ -1578,6 +1589,8 @@ export class Game {
     wu.uDay.value = day;
     wu.uSky.value.copy(hor);
     wu.uCamPos.value.copy(this.camera.position);
+    this.updateWaterFloor();
+    wu.uFloorOrigin.value.copy(this.waterFloorOrigin);
 
     // Sky dome and stars follow the camera so they always surround the view.
     this.sky.position.copy(this.camera.position);
@@ -1668,6 +1681,31 @@ export class Game {
   /** Current chunk radius (adaptive); exposed for tooling and HUD. */
   get renderDistance(): number {
     return this.renderDist;
+  }
+
+  /**
+   * Refresh the coarse sea-floor field around the player, one texture row
+   * per frame after a 24 m move, so depth absorption costs no streaming
+   * hitch. Reads the same authoritative heightAt as collision.
+   */
+  private updateWaterFloor(): void {
+    const x = this.player.pos.x, z = this.player.pos.z;
+    if (Math.abs(x - this.waterFloorOrigin.x - WATER_FLOOR_SIZE / 2) > 24 ||
+        Math.abs(z - this.waterFloorOrigin.y - WATER_FLOOR_SIZE / 2) > 24) {
+      this.waterFloorOrigin.set(x - WATER_FLOOR_SIZE / 2, z - WATER_FLOOR_SIZE / 2);
+      this.waterFloorRow = 0;
+    }
+    if (this.waterFloorRow >= WATER_FLOOR_N) return;
+    const data = this.waterFloor.image.data as Uint8Array;
+    const cell = WATER_FLOOR_SIZE / WATER_FLOOR_N;
+    for (let i = 0; i < WATER_FLOOR_N; i++) {
+      const wx = this.waterFloorOrigin.x + (i + 0.5) * cell;
+      const wz = this.waterFloorOrigin.y + (this.waterFloorRow + 0.5) * cell;
+      const h = this.world.heightAt(wx, wz);
+      data[this.waterFloorRow * WATER_FLOOR_N + i] = Math.max(0, Math.min(255, Math.round((h / 64) * 255)));
+    }
+    this.waterFloorRow++;
+    this.waterFloor.needsUpdate = true;
   }
 
   /** Stream chunks around the player; unload far ones. */
