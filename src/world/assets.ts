@@ -236,6 +236,8 @@ export interface Assets {
   loadDisplay(id: string): Promise<void>;
   /** Wind-sway uniforms shared by all swaying vegetation materials. */
   swayUniforms: SwayUniforms;
+  /** Foliage-shading prototype switches: 0 = shipped look, 1 = enabled. */
+  foliageUniforms: { uBacklight: { value: number }; uContactAO: { value: number } };
   /**
    * First-person viewmodel set (docs/ASSETS.md), loaded as raw scenes so the
    * skeleton, named moving parts (mag / slide / pump / bolt / head / string)
@@ -427,6 +429,11 @@ void main() {`,
   addSurfaceDetail(swayMat);
 
   const glbs = {} as Assets['glbs'];
+  // Prototype levers for foliage shading, toggled at runtime for matched
+  // before/after frames: cheap sun backlight through thin leaves and contact
+  // ambient occlusion toward the trunk base. Alpha-to-coverage is a material
+  // flag (see tools/foliage-shots.cjs), not a uniform.
+  const foliageUniforms = { uBacklight: { value: 0 }, uContactAO: { value: 0 } };
   let liveTreeMaterial: THREE.MeshStandardMaterial | undefined;
   await MeshoptSimplifier.ready;
   await Promise.all(
@@ -452,11 +459,32 @@ void main() {`,
           liveTreeMaterial = source;
           liveTreeMaterial.onBeforeCompile = (shader, renderer) => {
             grassSway.call(source, shader, renderer);
+            shader.uniforms.uBacklight = foliageUniforms.uBacklight;
+            shader.uniforms.uContactAO = foliageUniforms.uContactAO;
+            shader.vertexShader = shader.vertexShader
+              .replace('#include <common>', '#include <common>\nvarying float vFoliageY;')
+              .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFoliageY = position.y;');
             // Sprays use canopy-facing normals on both sides. A leaf seen
             // from below still transmits skylight; reversing its normal
             // makes every other spray almost black. Leave the bark alone.
-            shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
-              '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nif (vMapUv.x > 0.12) normal *= faceDirection;\n#endif');
+            shader.fragmentShader = shader.fragmentShader
+              .replace('#include <common>',
+                '#include <common>\nvarying float vFoliageY;\nuniform float uBacklight;\nuniform float uContactAO;')
+              .replace('#include <normal_fragment_begin>',
+                '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nif (vMapUv.x > 0.12) normal *= faceDirection;\n#endif')
+              .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#if NUM_DIR_LIGHTS > 0
+  {
+    vec3 sunDir = directionalLights[0].direction;
+    vec3 viewDir = normalize(vViewPosition);
+    float toward = pow(clamp(dot(-viewDir, sunDir), 0.0, 1.0), 2.0);
+    float thin = 1.0 - abs(dot(normal, sunDir));
+    reflectedLight.directDiffuse += directionalLights[0].color
+      * vec3(0.45, 0.55, 0.18) * (uBacklight * 0.5 * toward * (0.35 + 0.65 * thin));
+  }
+#endif
+  float foliageAO = mix(0.55, 1.0, smoothstep(0.0, 0.7, vFoliageY));
+  reflectedLight.indirectDiffuse *= mix(1.0, foliageAO, uContactAO);`);
           };
         }
         glbs[name].mat = liveTreeMaterial;
@@ -500,6 +528,7 @@ void main() {`,
     glb: (name) => glbs[name],
     loadDisplay, displayProtos,
     swayUniforms,
+    foliageUniforms,
     fp,
   };
 }
