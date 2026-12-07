@@ -9,6 +9,7 @@ import type { Assets } from '../world/assets';
 
 export interface MultiplayerHooks {
   onInventory?(): void;
+  onStationSnapshot?(): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -62,7 +63,10 @@ export class Multiplayer {
       onWelcome: (playerId) => {
         this.hooks.toast(`Connected as #${playerId}`);
       },
-      onSnapshot: (s) => this.onSnapshot(s),
+      onSnapshot: (s) => {
+        this.onSnapshot(s);
+        this.hooks.onStationSnapshot?.();
+      },
       onEvent: (e) => this.onEvent(e),
       onClose: (reason) => {
         for (const hull of this.hulls.values()) this.group.remove(hull.group);
@@ -73,6 +77,7 @@ export class Multiplayer {
         for (const mesh of this.placed.values()) this.group.remove(mesh);
         this.placed.clear();
         this.names.clear();
+        this.hooks.onInventory?.(); // disconnect cleared both authoritative stock and reach
         this.hooks.toast(reason || 'Disconnected from server', { kind: 'damage' });
       },
     });

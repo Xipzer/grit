@@ -853,6 +853,7 @@ export class Game {
         scene: this.scene,
         hooks: {
           onInventory: () => { if (this.menus.open === 'craft') this.menus.refresh(); },
+          onStationSnapshot: () => this.menus.refreshFurnaceReach(),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
         },

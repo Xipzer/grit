@@ -16,6 +16,7 @@ export class Menus {
   private invEl: HTMLElement;
   private invSel = -1;
   private inspectedRecipe: string | null = null;
+  private renderedFurnaceReach = false;
 
   constructor(
     private inventory: Inventory,
@@ -140,9 +141,17 @@ export class Menus {
 
   // ------------------------------------------------------------ crafting
 
-  private renderCraft(): void {
+  /** Inventory receipts already refresh stock. Position-only snapshots need a
+   * new view only when they change the station gate the player can see. */
+  refreshFurnaceReach(): void {
+    if (this.open !== 'craft') return;
+    const near = this.opts.nearFurnace();
+    if (near !== this.renderedFurnaceReach) this.renderCraft(near);
+  }
+
+  private renderCraft(furnace = this.opts.nearFurnace()): void {
     const level = this.opts.craftLevel();
-    const furnace = this.opts.nearFurnace();
+    this.renderedFurnaceReach = furnace;
     const inv = this.inventory;
     const research = this.opts.research;
 
