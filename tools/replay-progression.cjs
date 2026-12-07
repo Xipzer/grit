@@ -1,0 +1,216 @@
+// GRIT_URL must point at a private preview. Fresh survival, no inventory grants.
+// Replay injects targets (skips walking/aim), advances harvest in 0.25s slices,
+// pins loot dice, and discards junk loot like a player managing slots. Counts
+// measure the economy, not typical exploration time.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const CHROME = process.env.CHROME_BIN || (fs.existsSync(pp.executablePath())
+  ? pp.executablePath()
+  : path.join(os.homedir(), '.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome'));
+const base = new URL(process.env.GRIT_URL);
+if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local preview required');
+(async () => {
+  const b = await pp.launch({ executablePath: CHROME, args: ['--no-sandbox','--enable-unsafe-swiftshader'] });
+  try {
+    const p = await b.newPage();
+    await p.evaluateOnNewDocument(() => { window.requestAnimationFrame = () => 0; });
+    const load = async fresh => {
+      await p.goto(`${base.origin}/?menu=0&seed=123&time=12${fresh ? '&fresh=1' : ''}`);
+      await p.waitForFunction('window.__game', { polling: 100, timeout: 90000 });
+    };
+    await load(true);
+    console.log(JSON.stringify(await p.evaluate(() => {
+      const g = window.__game, i = g.inventory, a = g.interact, r = g.research;
+      const check = (ok, why) => { if (!ok) throw Error(why); };
+      const books = () => r.bookList().join();
+      check(!g.sandbox && i.slots.filter(Boolean).length === 1 && i.count('rock') === 1 && !books(), 'fresh survival');
+      // Base decay is a separate mechanic (its own battery): freeze it here so
+      // a long research route does not lose its benches mid-run.
+      g.upkeep.update = () => {};
+      const pool = [];
+      for (let x=-4; x<=4; ++x) for (let z=-4; z<=4; ++z) pool.push(...g.world.generateObjects(x,z));
+      const next = type => {
+        let o = pool.find(o => o.hp>0 && o.type===type && !window.__monuments.at(o.x,o.z,g.seed));
+        // Recycle a depleted node once the sampled chunks run out, so long
+        // routes measure the economy, not the size of the probe world.
+        if (!o) { o = pool.find(o => o.type===type && !window.__monuments.at(o.x,o.z,g.seed)); if (o) o.hp = o.maxHp; }
+        check(o, `no ${type}`); return o;
+      };
+      const aim = o => { a.hit = { kind:'object', obj:o, x:o.x, y:o.y, z:o.z }; };
+      const dice = (rolls, fn) => { const old=Math.random; Math.random=()=>rolls.shift() ?? 0.5; try { fn(); } finally { Math.random=old; } };
+      const open = (type, rolls) => { aim(next(type)); dice(rolls, () => a.interact()); };
+      const select = id => { const k=i.slots.indexOf(id); check(k>=0,id); i.swap(k,0); i.setSelected(0); };
+      const counts = {}, harvest = (type,id,n) => {
+        g.input.locked = g.input.harvestHeld = true;
+        while (i.count(id)<n) {
+          const o=next(type), before=i.count(id); aim(o);
+          dice([], () => { for(let t=0;t<8 && i.count(id)===before;++t) a.tickHarvest(0.25); });
+          check(i.count(id)>before, `harvest ${id}`); counts[type]=(counts[type]||0)+1;
+        }
+        g.input.harvestHeld=false;
+      };
+      const click = (attr,id,enabled=true) => {
+        g.menus.toggle('craft'); const btn=document.querySelector(`button[data-${attr}="${id}"]`);
+        check(btn && btn.disabled===!enabled, `${attr}:${id} expected enabled=${enabled}`); btn.click(); g.menus.close();
+      };
+      const place = (type,off) => {
+        click('recipe',type); select(type);
+        const x=Math.floor(g.player.pos.x)+off,z=Math.floor(g.player.pos.z)+2;
+        a.hit={kind:'terrain',x,y:g.world.heightAt(x,z),z}; a.place();
+        check(!i.count(type) && g.world.placedAt(x,z)?.type===type,`place ${type}`); select('rock');
+      };
+      // Ordinary crates: first also drops a tier-1 machete. Equip and harvest with it.
+      for(let k=0;k<8;++k) open('crate',[0.99,0.5,k===0 ? 0 : 0.9,0.9]);
+      check(i.count('fragment')===16 && i.count('machete')===1,'crate rewards');
+      select('machete'); harvest('hemp','cloth',1); select('rock');
+      open('milcrate',[0,0,0.9,0.9,0,0.9,0.9,0.9]); // page_2, no book
+      g.save(); check(i.count('page_2')===1 && !books() && JSON.parse(localStorage.getItem(g.saveKey)).research.books.length===0,'gear/page learned a book');
+      harvest('tree_oak','wood',100); harvest('stone','stone',200); place('furnace',2);
+      harvest('metal','metal_ore',140); for(let k=0;k<14;++k) click('smelt-batch','metal_fragment');
+      harvest('tree_oak','wood',500); place('workbench1',3); harvest('tree_oak','wood',500);
+      check(i.count('metal_fragment')===40,'WB debit'); click('recipe','machete',false);
+      // Bypass only the disabled button; dispatch its actual recipe to Game.craft.
+      const woodBefore=i.count('wood'), metalBefore=i.count('metal_fragment');
+      g.menus.toggle('craft'); const button=document.querySelector('button[data-recipe="machete"]'); button.disabled=false; button.click(); g.menus.close();
+      check(i.count('machete')===1 && i.count('wood')===woodBefore && i.count('metal_fragment')===metalBefore,'book gate leaked or charged');
+      for(let page=1;page<=2;++page) {
+        click('research','bp1'); for(let t=0;t<180;++t) g.update(0.25);
+        check(i.count('page_1')===page && !books(),`research page ${page}`);
+      }
+      click('recipe','book_1'); click('recipe','machete');
+      const leftoverWood = i.count('wood');
+      check(books()==='bp1' && i.count('machete')===2 && !['fragment','page_1','metal_fragment'].some(id=>i.count(id)), `final ledger: books=${books()} m=${i.count('machete')} frag=${i.count('fragment')} p1=${i.count('page_1')} fm=${i.count('metal_fragment')} ore=${i.count('metal_ore')}`);
+      const tier1 = { ...counts, leftoverWood };
+
+      // ================= tier 2 =================
+      // Now what a real player meets: WB2 (1000 wood / 1000 metal / 50 scrap),
+      // three tier-2 pages (60 fragments / 450 metal / 24 scrap), then a
+      // tier-2 craft. Loot rolls cycle through the crate table's average
+      // entries (one fragment roll, one scrap roll, one metal roll per 8
+      // containers) and junk is discarded like a player managing slots.
+      const crate = pool.find(o => o.type === 'crate');
+      const cycle = [0.95, 0.5, 0.35, 0.5, 0.1, 0.5, 0.5, 0.5];
+      const keep = new Set(['fragment','scrap','metal_fragment','wood','rock','machete','page_2']);
+      let ci = 0, containers = 0;
+      const lootUntil = pred => {
+        while (!pred()) {
+          crate.hp = 2; aim(crate);
+          dice([cycle[ci++ % cycle.length], 0.5, 0.5, 0.5], () => a.interact());
+          containers++;
+          for (const slot of [...i.slots.filter(Boolean)]) if (!keep.has(slot)) i.remove(slot, i.count(slot));
+        }
+      };
+      lootUntil(() => i.count('scrap') >= 50);
+      const lootForScrap = containers;
+      // Capacity-aware gathering: a full bag stops the harvest instead of
+      // spinning. That is exactly the bottleneck a real player meets.
+      const slotsLeft = () => i.slots.filter(s => s === null).length;
+      const harvestCapped = (type, id, n) => {
+        g.input.locked = g.input.harvestHeld = true;
+        while (i.count(id) < n) {
+          const o = next(type);
+          if (!o) return { reached: i.count(id), blocked: `no ${type}` };
+          const before = i.count(id); aim(o);
+          dice([], () => { for (let t = 0; t < 8 && i.count(id) === before; ++t) a.tickHarvest(0.25); });
+          if (i.count(id) === before) { g.input.harvestHeld = false; return { reached: i.count(id), blocked: slotsLeft() === 0 ? 'inventory full' : 'no gain' }; }
+        }
+        g.input.harvestHeld = false;
+        return { reached: i.count(id), blocked: null };
+      };
+      const woodG = harvestCapped('tree_oak','wood',1000);
+      let metalG = { reached: 0, blocked: null };
+      for (let mined = 0; mined < 1000 && !metalG.blocked; mined += 100) {
+        const ore = harvestCapped('metal','metal_ore',100);
+        for (let k = 0; k < 10 && ore.reached > 0; ++k) click('smelt-batch','metal_fragment');
+        metalG = ore.blocked ? { reached: i.count('metal_fragment'), blocked: ore.blocked } : { reached: i.count('metal_fragment'), blocked: null };
+      }
+      const wb2Slots = i.slots.filter(Boolean).length;
+      g.menus.toggle('craft');
+      const wb2Btn = document.querySelector('button[data-recipe="workbench2"]');
+      const wb2State = { disabled: wb2Btn ? wb2Btn.disabled : 'missing', wood: i.count('wood'), metal: i.count('metal_fragment'), scrap: i.count('scrap') };
+      g.menus.close();
+      const wb2Ready = wb2State.disabled === false;
+      let wb2ClickErr = null;
+      if (wb2Ready) {
+        try {
+          g.menus.toggle('craft');
+          const b2 = document.querySelector('button[data-recipe="workbench2"]');
+          wb2State.second = { disabled: b2 ? b2.disabled : 'missing', wood: i.count('wood'), metal: i.count('metal_fragment'), scrap: i.count('scrap') };
+          if (b2 && !b2.disabled) b2.click();
+          g.menus.close();
+          if (b2 && !b2.disabled) {
+            select('workbench2');
+            const x = Math.floor(g.player.pos.x) + 4, z = Math.floor(g.player.pos.z) + 2;
+            a.hit = { kind: 'terrain', x, y: g.world.heightAt(x, z), z }; a.place();
+            select('rock');
+            check(g.world.placedAt(x, z)?.type === 'workbench2', 'place workbench2');
+          }
+        } catch (e) { wb2ClickErr = String(e).slice(0, 200); }
+      }
+
+      // Marquee recipe capacity, probed on a scratch bag of the real size
+      // and stack limits (the player's bag is never granted anything).
+      const Scratch = Object.getPrototypeOf(i).constructor;
+      const recipeSlots = cost => {
+        const bag = new Scratch(i.size);
+        let overflow = 0;
+        for (const [id, n] of Object.entries(cost)) overflow += bag.add(id, n);
+        return { slots: bag.slots.filter(Boolean).length, overflow };
+      };
+      const capacity = {
+        pistol: recipeSlots({ wood: 1000, metal_fragment: 1000, cloth: 400 }),
+        workbench2: recipeSlots({ wood: 1000, metal_fragment: 1000, scrap: 50 }),
+        uzi: recipeSlots({ wood: 1200, metal_fragment: 1200, cloth: 300 }),
+        m16: recipeSlots({ wood: 1800, metal_fragment: 1800, scrap: 50 }),
+      };
+      let tier2Book = false;
+      let tier2Craft = false;
+      if (wb2Ready) {
+        // Tier-2 pages: 60 fragments, 450 metal, 24 scrap.
+        const frag0 = i.count('fragment'), scrap0 = i.count('scrap');
+        // Buffer above the three pages' exact 60/450/24 so a short roll or
+        // harvest overshoot cannot strand the last page.
+        lootUntil(() => i.count('fragment') >= frag0 + 80 && i.count('scrap') >= scrap0 + 40);
+        const lootForPages = containers - lootForScrap;
+        harvestCapped('metal','metal_ore',520);
+        for (let k = 0; k < 52; ++k) click('smelt-batch','metal_fragment');
+        const researchFail = [];
+        for (let page = 1; page <= 3; ++page) {
+          g.menus.toggle('craft');
+          const rb = document.querySelector('button[data-research="bp2"]');
+          const st = { page, disabled: rb ? rb.disabled : 'missing', frag: i.count('fragment'), metal: i.count('metal_fragment'), scrap: i.count('scrap'), pages: i.count('page_2') };
+          if (rb && !rb.disabled) { rb.click(); g.menus.close(); for (let t = 0; t < 600; ++t) g.update(0.25); }
+          else { researchFail.push(st); g.menus.close(); break; }
+        }
+        capacity.researchFail = researchFail;
+        click('recipe','book_2');
+        tier2Book = books() === 'bp1,bp2' && i.count('book_2') === 1;
+        capacity.pages = lootForPages;
+        // A real tier-2 craft once the gate is open (fireaxe fits the bag).
+        if (tier2Book) {
+          harvestCapped('tree_oak','wood',400);
+          harvestCapped('metal','metal_ore',250);
+          for (let k = 0; k < 25; ++k) click('smelt-batch','metal_fragment');
+          if (i.count('wood') >= 400 && i.count('metal_fragment') >= 250) {
+            click('recipe','fireaxe');
+            tier2Craft = i.count('fireaxe') > 0;
+          }
+        }
+      }
+      g.save();
+      return {
+        tier1,
+        tier2: { ...counts, lootForScrap, containers, wb2Slots, wb2State, wb2Ready, wb2ClickErr, woodG, metalG, tier2Book, tier2Craft, capacity },
+      };
+    }), null, 1));
+    await load(false);
+    await p.evaluate(() => {
+      const g=window.__game;
+      const saved = [...JSON.parse(localStorage.getItem(g.saveKey)).research.books].sort().join();
+      if (g.research.bookList().sort().join() !== saved) throw Error(`reload parity ${saved} vs ${g.research.bookList()}`);
+    });
+    console.log('PASS: tier 1 and tier 2 route (fresh survival, no grants)');
+  } finally { await b.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1;});

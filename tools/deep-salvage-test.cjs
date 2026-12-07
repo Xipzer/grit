@@ -99,9 +99,9 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     assert.equal(await page.evaluate(()=>window.__game.interact.target?.name),'Sunken survey cache');
     await shot('cache');
     // Leave exactly one unit of scrap capacity; E cannot lose the rest.
-    await page.evaluate(()=>{ const g=window.__game,i=g.inventory;i.add('scrap',99);i.add('rock',i.size); });
+    await page.evaluate(()=>{ const g=window.__game,i=g.inventory;i.add('scrap',499);i.add('rock',i.size); });
     await page.keyboard.press('e'); await tick(1);
-    assert.deepEqual(await page.evaluate(()=>[window.__game.inventory.count('scrap'), window.__game.interact.target?.hint]),[100,'Loot remains · E to collect']);
+    assert.deepEqual(await page.evaluate(()=>[window.__game.inventory.count('scrap'), window.__game.interact.target?.hint]),[500,'Loot remains · E to collect']);
     assert.equal(await note(),''); await shot('partial');
     await page.evaluate(()=>window.__game.inventory.remove('rock',12)); await page.keyboard.press('e'); await tick(1);
     const readLoot=()=>page.evaluate(()=>{const i=window.__game.inventory;return [i.count('fragment'),i.count('scrap'),i.serialize()];});

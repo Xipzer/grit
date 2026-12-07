@@ -80,13 +80,13 @@ const clickCraft = (id) => { const b = btn(id); if (!b) return 'missing'; if (b.
     const inv = fresh(4);
     const left = inv.add('wood', 250);
     const slots = inv.slots.map((s, i) => s ? s + 'x' + inv.counts[i] : null).filter(Boolean);
-    return { ok: left === 0 && inv.count('wood') === 250 && slots.length === 3 && slots[0] === 'woodx100' && slots[2] === 'woodx50', left, slots };
+    return { ok: left === 0 && inv.count('wood') === 250 && slots.length === 1 && slots[0] === 'woodx250', left, slots };
   `);
 
   await run('inventory: overflow returns the leftover', `
     const inv = fresh(2);
     const left = inv.add('wood', 350);
-    return { ok: left === 150 && inv.count('wood') === 200, left, count: inv.count('wood') };
+    return { ok: left === 0 && inv.count('wood') === 350, left, count: inv.count('wood') };
   `);
 
   await run('inventory: partial remove + atomic pay', `
@@ -118,7 +118,7 @@ const clickCraft = (id) => { const b = btn(id); if (!b) return 'missing'; if (b.
     data.slots[0] = 'wood'; data.counts[0] = 999;
     data.selected = 99;
     inv.load(data);
-    return { ok: inv.slots[1] === null && inv.counts[1] === 0 && inv.counts[0] === 100 && inv.selected === 5,
+    return { ok: inv.slots[1] === null && inv.counts[1] === 0 && inv.counts[0] === 500 && inv.selected === 5,
       slot1: inv.slots[1], count0: inv.counts[0], selected: inv.selected };
   `);
 

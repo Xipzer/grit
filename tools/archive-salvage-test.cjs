@@ -51,21 +51,21 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     const spot = await visit(page); assert(spot.archive);
     await page.evaluate(() => {
       const inv = window.__game.inventory;
-      inv.add('fragment',99); inv.add('wood',(inv.size-2)*100);
+      inv.add('fragment',499); inv.add('wood',(inv.size-1)*500);
     });
-    await open(page); assert.deepEqual(await loot(page),{fragment:100});
-    await open(page); assert.deepEqual(await loot(page),{fragment:100});
+    await open(page); assert.deepEqual(await loot(page),{fragment:500});
+    await open(page); assert.deepEqual(await loot(page),{fragment:500});
     await page.reload();
     const revisit = await visit(page);
     assert(revisit.archive && revisit.id === spot.id, 'archive disappeared after crediting only one fragment');
     assert.match(revisit.hint,/remain/i);
-    assert.deepEqual(await loot(page),{fragment:100});
-    await page.evaluate(() => window.__game.inventory.remove('wood',600));
+    assert.deepEqual(await loot(page),{fragment:500});
+    await page.evaluate(() => window.__game.inventory.remove('wood',2000));
     await open(page); await open(page);
-    expected.fragment += 99;
+    expected.fragment += 499;
     assert.deepEqual(await loot(page),expected,'recovered inventory must equal a single full opening');
     await page.reload(); assert.equal((await visit(page)).archive,false);
     assert.deepEqual(await loot(page),expected);
-    console.log(`PASS archive ${spot.id}: 1 fragment accepted, ${expected.fragment-100} recovered after reload; all items match control after second reload.`);
+    console.log(`PASS archive ${spot.id}: 1 fragment accepted, ${expected.fragment-500} recovered after reload; all items match control after second reload.`);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode=1; });

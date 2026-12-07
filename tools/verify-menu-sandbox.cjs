@@ -241,7 +241,7 @@ const stubLock = () => {
     return {
       ok: g.sandbox === true && g.inventory.size === 64 &&
         JSON.stringify(hot) === JSON.stringify(['pistol', 'rifle', 'sniper', 'shotgun', 'spear', 'bow']) &&
-        counts.wood === 100 && counts.stone === 100 && counts.ammo_12 === 100 &&
+        counts.wood === 500 && counts.stone === 100 && counts.ammo_12 === 100 &&
         counts.campfire === 5 && counts.foundation === 50 && counts.food === 10,
       hot, counts,
     };

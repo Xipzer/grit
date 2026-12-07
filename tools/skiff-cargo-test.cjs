@@ -6,7 +6,7 @@ const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/pupp
 const url = require('./preview-url.cjs');
 
 // Stack caps of the fixture resources (src/game/items.ts).
-const MAX = { wood: 100, stone: 100, metal_fragment: 100, cloth: 100, hide: 50, bone: 50 };
+const MAX = { wood: 500, stone: 100, metal_fragment: 500, cloth: 500, hide: 50, bone: 50 };
 
 (async () => {
   const browser = await p.launch({ executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome', args: ['--no-sandbox','--enable-unsafe-swiftshader'] });
@@ -84,7 +84,7 @@ const MAX = { wood: 100, stone: 100, metal_fragment: 100, cloth: 100, hide: 50, 
     const refusedTake = await read();
     assert.deepEqual(refusedTake.cargo, beforeTake.cargo);
     assert.deepEqual(refusedTake.totals, beforeTake.totals);
-    await page.evaluate(() => window.__game.inventory.remove('wood', 100));
+    await page.evaluate(() => window.__game.inventory.remove('wood', 500));
     await page.keyboard.down('Shift'); await page.keyboard.press('t'); await page.keyboard.up('Shift'); await step(1);
     assert.deepEqual((await read()).cargo.map(c => c.id), ['stone','metal_fragment','cloth']);
 

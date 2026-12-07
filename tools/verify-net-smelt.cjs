@@ -73,10 +73,10 @@ async function until(fn) {
     a.p.inventory = {rock:23,metal_ore:1}; a.p.inventoryRevision++;
     const fits = await result(a,a.net.smelt('metal_fragment',2));
     assert.equal(fits.produced,1); assert.deepEqual(a.net.inventory,{rock:23,metal_fragment:1});
-    a.p.inventory = { rock:22, metal_ore:3, metal_fragment:99 }; a.p.inventoryRevision++;
+    a.p.inventory = { rock:22, metal_ore:3, metal_fragment:499 }; a.p.inventoryRevision++;
     assert.equal((await result(a,a.net.smelt('metal_fragment',2))).produced,1);
-    assert.deepEqual(a.net.inventory,{rock:22,metal_ore:2,metal_fragment:100});
-    console.log('PASS: no ore lost on full bag; input slot freed by payment counts; 99/100 output stack fits exactly one.');
+    assert.deepEqual(a.net.inventory,{rock:22,metal_ore:2,metal_fragment:500});
+    console.log('PASS: no ore lost on full bag; input slot freed by payment counts; 499/500 output stack fits exactly one.');
     a.p.inventory = { rock:22, sulfur_ore:8, sulfur:98 }; a.p.inventoryRevision++;
     const partial = await result(a,a.net.smelt('sulfur',10));
     assert.equal(partial.produced,2);

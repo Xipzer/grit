@@ -36,8 +36,8 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Use a loca
         if(JSON.stringify(i.serialize())!==batch) throw Error('single/batch ledger mismatch: '+label);
       };
       compare('sulfur',[['sulfur_ore',3]],'sulfur_ore',0,6,'3 sulfur ore -> 6 powered');
-      compare('metal_fragment',[['metal_ore',10],['metal_fragment',95],['rock',22]],'metal_ore',8,99,'stop before partial powered yield');
-      compare('metal_fragment',[['metal_ore',3],['metal_fragment',99],['rock',22]],'metal_ore',3,99,'no room: no charge');
+      compare('metal_fragment',[['metal_ore',10],['metal_fragment',499],['rock',22]],'metal_ore',10,499,'stop before partial powered yield');
+      compare('metal_fragment',[['metal_ore',3],['metal_fragment',500],['rock',22]],'metal_ore',3,500,'no room: no charge');
       compare('metal_fragment',[['metal_ore',1],['rock',23]],'metal_ore',0,2,'last ore frees its own output slot');
       station('workbench1',4); reset([['wood',100],['metal_fragment',40]]);
       btn('metal_hatchet',false).disabled=false; btn('metal_hatchet',false).click();

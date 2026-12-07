@@ -58,6 +58,7 @@ const BATTERIES = [
   'archive-salvage-test',
   'archive-capacity-test',
   'verify-research',
+  'replay-progression',
   'research-resume-test',
   'verify-menu-sandbox',
   'verify-audio',
