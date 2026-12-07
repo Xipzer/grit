@@ -4,7 +4,7 @@ import type { DiveSite } from './diveSite';
 import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
-import { hash2 } from './noise';
+import { hash2, valueNoise2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher } from './batching';
@@ -605,7 +605,9 @@ export class World {
         if (h < WATER_LEVEL + 0.3) continue;
         if (shoreSandAt(wx, wz, seed) > 0.5) continue;
         const biome = biomeAt(wx, wz, seed);
-        let p = 0.45;
+        // Coherent pockets of dense cover separated by walkable-looking gaps.
+        const patch = valueNoise2(wx * 0.105, wz * 0.105, seed ^ 0x765);
+        let p = 0.12 + 0.87 * patch;
         if (biome === 'forest') p = 0.3;
         else if (biome === 'jungle') p = 0.62;
         else if (biome === 'desert') p = 0.06;
@@ -686,6 +688,8 @@ export class World {
           else if (r < 0.119) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.122) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.3 * s, rot);
           else if (r < 0.125) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.5 * s, rot);
+          else if (r < 0.15) push('ph_stone_01', wx, h-0.025, wz, 0.19 + s*0.12, rot);
+          else if (r < 0.167) push('ph_dry_branches_medium_01', wx, h, wz, 0.48 + s*0.2, rot);
         } else if (biome === 'forest') {
           if (r < 0.035) push('ph_fern_02', wx, h, wz, 0.8 + 0.5 * s, rot);
           else if (r < 0.08) push('ph_shrub_04', wx, h, wz, 0.7 + 0.5 * s, rot);
