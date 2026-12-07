@@ -336,6 +336,13 @@ export class Interact {
   }
 
   update(dt: number): void {
+    if (this.carts?.pushing) {
+      this.hit = this.targetId = null;
+      this.progress = this.prevSwing = 0;
+      this.ghost.visible = false;
+      this.onBuildPreview?.(null, true);
+      return;
+    }
     this.player.eyePosition(this.eye);
     this.input.viewDirection(this.dir);
     this.hit = this.world.raycast(

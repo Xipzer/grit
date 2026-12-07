@@ -803,7 +803,13 @@ export class Game {
       if (!this.multiplayer && !this.vehicles.boarded && (e.code === 'KeyG' || e.code === 'KeyH')) {
         const cart = this.carts.target(this.player,this.input.yaw);
         if (cart) {
-          if (!e.repeat) this.hud.toast(this.carts.use(cart,e.code));
+          if (!e.repeat) {
+            this.hud.toast(this.carts.use(cart,e.code));
+            if (e.code === 'KeyH') {
+              this.input.discardHandActions();
+              if (this.carts.pushing) this.weapon.cancelHandAction();
+            }
+          }
           return;
         }
       }
@@ -823,6 +829,7 @@ export class Game {
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
       if (e.code === 'KeyE') {
+        if (this.carts.pushing) return;
         if (e.repeat && this.inventory.selectedId() === 'hide_vest') return;
         if (this.multiplayer) {
           const net = this.multiplayer.net;
@@ -1060,6 +1067,9 @@ export class Game {
    *  exactly what the player sees. */
   render(): void {
     this.cartPose.bind(this.carts.pushing?.model, this.camera.position);
+    if (this.character.held && !this.character.paddle.root.visible) {
+      this.character.held.visible = !this.carts.pushing;
+    }
     this.renderer.render(this.scene, this.camera);
     // While pushing, hands have already rendered with the cart. The normal
     // item stays up to date so parking/switching needs no re-equip snapshot.
@@ -1109,6 +1119,7 @@ export class Game {
     if (this.weather.lightningEdge) this.audio.thunder();
 
     const playing = this.input.locked && !this.menus.open;
+    if (this.carts.pushing) this.input.discardHandActions();
 
     // Vehicles (Naval Update): step the rafts on the world clock (they
     // drift while menus are open), then ride the boarded one. Aboard, the

@@ -201,6 +201,13 @@ export class Weapon {
     }
   }
 
+  /** Taking the cart handles interrupts the held action without reloading
+   * the magazine or releasing a drawn arrow. */
+  cancelHandAction(): void {
+    this.drawT = this.swingT = this.reloadT = this.ads = 0;
+    this.pendingEdge = false;
+  }
+
   update(dt: number, f: WeaponFrame): void {
     const s = this.stats;
     // Viewmodel state decays regardless of weapon kind.

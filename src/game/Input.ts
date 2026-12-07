@@ -110,6 +110,13 @@ export class Input {
     });
   }
 
+  /** Changing hand ownership consumes both held buttons and buffered edges.
+   * Walking, looking and hotbar selection remain available. */
+  discardHandActions(): void {
+    this.harvestHeld = this.aimHeld = false;
+    this.triggerEdge = this.releaseEdge = this.placeQueued = this.reloadQueued = false;
+  }
+
   consumePlace(): boolean {
     const v = this.placeQueued;
     this.placeQueued = false;
