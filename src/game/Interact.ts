@@ -257,7 +257,8 @@ export class Interact {
       const hint = this.world.containerRemainders[o.id] ? 'Loot remains · E to collect'
         : LOOT_ONLY.has(o.type) ? 'Press E to open'
         : woodSource && this.harvestMult(o) > 0 ? 'Hold LMB: gather wood' : undefined;
-      return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
+      const name = o.id === this.world.diveSite?.id ? 'Sunken survey cache' : OBJ_NAMES[o.type];
+      return { name, hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
     if (h.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       return {
@@ -330,6 +331,7 @@ export class Interact {
 
   /** Speed multiplier of the selected item on the given object type. */
   private harvestMult(o: WorldObject): number {
+    if (o.id === this.world.diveSite?.id) return 0;
     const heldId = this.inventory.selectedId();
     const def = heldId ? ITEMS[heldId] : null;
     return def?.harvest?.[o.type] ?? 0;
@@ -440,6 +442,7 @@ export class Interact {
    * the same loot pacing as melee harvesting.
    */
   damageObject(o: WorldObject, dmg: number, x: number, y: number, z: number): void {
+    if (o.id === this.world.diveSite?.id) return; // salvage by diving, not by shooting from deck
     if (o.hp <= 0) return;
     if (LOOT_ONLY.has(o.type) && dmg > 0) {
       this.onHit?.(o, x, y, z);
@@ -874,6 +877,8 @@ export class Interact {
   /** Roll once. A fixed container stays in the world until its final stack fits. */
   private openContainer(o: WorldObject, openedWithE = true): void {
     if (o.hp <= 0) return;
+    if (o.id === this.world.diveSite?.id && (!this.player.inWater ||
+        Math.hypot(o.x-this.player.pos.x, o.y-this.player.pos.y, o.z-this.player.pos.z) > REACH)) return;
     let loot = this.world.containerRemainders[o.id];
     if (!loot) {
       loot = this.containerLoot(o);
@@ -908,6 +913,7 @@ export class Interact {
 
   private containerLoot(o: WorldObject): [string, number][] {
     const rolls = rollLoot(o.type);
+    if (o.id === this.world.diveSite?.id) rolls.push(['fragment', 8], ['scrap', 5]);
     const socket = radTown(this.world.seed)?.sockets.find(s => s.type === o.type && s.x === o.x && s.z === o.z);
     if (socket?.manifest) rolls.push(socket.manifest);
     return rolls;

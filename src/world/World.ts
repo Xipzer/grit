@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { panelHit, radTown } from './radTown';
+import type { DiveSite } from './diveSite';
+import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
 import { hash2 } from './noise';
@@ -191,6 +193,7 @@ export class World {
   private annexGeo = new THREE.BoxGeometry(1, 1, 1);
   private annexMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
   readonly seed: number;
+  diveSite: DiveSite | null = null;
   readonly terrainMat: THREE.MeshStandardMaterial;
 
   private chunks = new Map<string, Chunk>();
@@ -358,6 +361,12 @@ export class World {
     scene.add(c.mesh);
 
     const objects = this.generateObjects(cx, cz);
+    const dive = this.diveSite;
+    if (dive && dive.cx === cx && dive.cz === cz) {
+      c.group.add(markerMesh(dive));
+      if (this.objHp[dive.id] !== 0) objects.push({ id: dive.id, type: 'milcrate', x: dive.x, y: dive.y, z: dive.z,
+        radius: OBJ_RADIUS.milcrate, hp: 1, maxHp: 1, scale: 1.2, rot: 0, inst: -1 });
+    }
     for (const o of objects) c.objects.set(o.id, o);
 
     // Trees: instanced GLB variants (one InstancedMesh per variant).
