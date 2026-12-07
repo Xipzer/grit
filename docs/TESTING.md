@@ -36,6 +36,12 @@ other GRIT harnesses
 
 ## Coverage matrix
 
+### Starter progression (single-player)
+
+`npm run verify:all -- --only starter-journey` starts a fresh seed-123 survivor with just the rock. The driver walks to streamed nodes, harvests with LMB, crafts from Q, builds by raycast/RMB, and uses E on the finished workbench. It must complete the foundation/wall/roof chain, first unpowered smelt, and workbench without dying. Fauna is disabled and the driver knows node locations; times are simulated route measurements, not novice completion times.
+
+The default spawn on this seed is inland. To measure the same journey from the dry beach shelf, run `node tools/starter-journey-test.cjs --beach` against a preview. This variant moves the initial spawn once, before the first step, to `(2148.5, 0.5)` in X/Z. Neither route grants materials. Both print milestone times, walking distance, harvest hits and resources.
+
 | System | Battery(s) | What is asserted |
 | --- | --- | --- |
 | Production build | `verify-build` | dist boots from the start menu and `?menu=0`, WebGL draw calls/triangles, scene + GLB set populated, HUD, no page errors or 404s, hashed bundle present |
