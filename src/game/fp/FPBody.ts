@@ -45,6 +45,8 @@ export const FINGER_POSES: Record<string, FingerPose> = {
 const FINGER_NAMES = ['index', 'middle', 'ring', 'pinky', 'thumb'] as const;
 
 interface Arm {
+  forearmOffset: THREE.Vector3;
+  handOffset: THREE.Vector3;
   clav: THREE.Bone;
   upper: THREE.Bone;
   lower: THREE.Bone;
@@ -195,6 +197,7 @@ export class FPBody {
     });
     return {
       clav: b('clavicle'), upper: b('upperarm'), lower: b('lowerarm'), hand,
+      forearmOffset: b('lowerarm').position.clone(), handOffset: hand.position.clone(),
       fingers, curlAxis, basisInv, k, gripOffset,
       pose: { f: FINGER_POSES.relaxed.f.map((j) => [...j] as [number, number, number]), t: [...FINGER_POSES.relaxed.t] },
     };
@@ -228,13 +231,25 @@ export class FPBody {
    * Solve one arm so the grip centre lands on `grip` with the hand frame
    * (across, palm), elbow bent toward `pole`. All vectors in WORLD space.
    */
-  solve(side: Side, grip: THREE.Vector3, across: THREE.Vector3, palm: THREE.Vector3, pole: THREE.Vector3): void {
+  solve(side: Side, grip: THREE.Vector3, across: THREE.Vector3, palm: THREE.Vector3, pole: THREE.Vector3, reachWorldGrip = false): void {
     const arm = this.arms[side];
     const hq = this.handQuat(side, across, palm, new THREE.Quaternion());
     const wrist = arm.gripOffset.clone().applyQuaternion(hq).negate().add(grip);
+    if (reachWorldGrip) {
+      arm.lower.position.copy(arm.forearmOffset);
+      arm.hand.position.copy(arm.handOffset);
+    }
     const S = arm.upper.getWorldPosition(new THREE.Vector3());
     const E0 = arm.lower.getWorldPosition(new THREE.Vector3());
     const H0 = arm.hand.getWorldPosition(new THREE.Vector3());
+    // World handles may sit beyond the authored reach (walker's standoff
+    // varies). Lengthen just the sleeve links; keep glove size unchanged.
+    if (reachWorldGrip) {
+      const stretch = Math.max(1, S.distanceTo(wrist) * 1.04 / (S.distanceTo(E0) + E0.distanceTo(H0)));
+      arm.lower.position.multiplyScalar(stretch);
+      arm.hand.position.multiplyScalar(stretch);
+      arm.lower.getWorldPosition(E0); arm.hand.getWorldPosition(H0);
+    }
     const a = S.distanceTo(E0);
     const b = E0.distanceTo(H0);
     const toT = wrist.clone().sub(S);

@@ -29,6 +29,7 @@ import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
 import type { FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
+import { CartPushPose } from './fp/CartPushPose';
 import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
@@ -154,6 +155,7 @@ export class Game {
   /** Vehicles (Naval Update): rafts, boarding and the paddle sim. */
   readonly vehicles: Vehicles;
   readonly carts: Handcarts;
+  private cartPose: CartPushPose;
   /** Multiplayer session when launched with ?server=ws://... . */
   multiplayer: Multiplayer | null = null;
 
@@ -496,6 +498,7 @@ export class Game {
     setHeldProtos(assets.displayProtos);
 
     this.character = new Character(gender, assets.fp);
+    this.cartPose = new CartPushPose(assets.fp?.body, gender === 'f' ? 0.95 : 1);
     this.camera.add(this.character.group);
     this.character.group.traverse((o) => o.layers.set(1));
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
@@ -1056,7 +1059,11 @@ export class Game {
    *  with its own FOV and near plane). Public so headless harnesses capture
    *  exactly what the player sees. */
   render(): void {
+    this.cartPose.bind(this.carts.pushing?.model, this.camera.position);
     this.renderer.render(this.scene, this.camera);
+    // While pushing, hands have already rendered with the cart. The normal
+    // item stays up to date so parking/switching needs no re-equip snapshot.
+    if (this.carts.pushing) return;
     const scopeAmt = this.character.scopeAmount;
     this.renderer.autoClear = false;
     if (scopeAmt < 0.999) {
@@ -1389,7 +1396,7 @@ export class Game {
       !playing || (helm && target?.hint?.startsWith('Press E')) ? null : target,
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
-      this.character.scopeAmount,
+      this.carts.pushing ? 0 : this.character.scopeAmount,
       this.inRadiation,
     );
     this.hud.updateResearch(this.research);
