@@ -125,6 +125,12 @@ normally.
 
 ## Monuments
 
+Generation-2 solo islands have one offshore survey buoy. Look for the orange
+spar with a white stripe and flag. Stop alongside, press E to leave the skiff,
+and follow its line down to the survey cache. Open it for salvage including
+8 blueprint fragments and 5 scrap. Hold Space to swim up and E to reboard.
+Items that do not fit stay in the cache, including after reload.
+
 `monumentSites(seed)` maps the WorldDef monuments to `MonumentSite`s.
 `monumentSiteAt(x, z, seed)` searches them (there are only a handful).
 Pads flatten the heightfield inside their radius and blend back over 10 m.

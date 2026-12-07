@@ -6,6 +6,7 @@ import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { WATER_LEVEL, CHUNK, biomeAt, inRadiationField } from '../world/terrain';
 import { Player } from './Player';
+import { diveSite } from '../world/diveSite';
 import { Input } from './Input';
 import { Character } from './Character';
 import { Interact } from './Interact';
@@ -885,6 +886,7 @@ export class Game {
 
     if (!serverUrl) {
       // Network hulls and seats come from snapshots, never the solo save.
+      this.world.diveSite = diveSite(seed);
       this.vehicles.restore(fleet);
       const aboard = this.vehicles.boarded;
       if (aboard) {

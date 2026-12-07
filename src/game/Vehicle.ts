@@ -264,6 +264,16 @@ export class Vehicles {
       }
       return true;
     }
+    const buoy = this.world.diveSite;
+    if (buoy) {
+      const overlap = (px: number, pz: number, h: number) => {
+        const dx = buoy.x - px, dz = buoy.z - pz;
+        return Math.min(3.0 - Math.abs(dx*Math.sin(h) + dz*Math.cos(h)),
+          1.85 - Math.abs(dx*Math.cos(h) - dz*Math.sin(h)));
+      };
+      const next = overlap(x,z,yaw);
+      if (next >= 0 && (!from || next >= overlap(from.x,from.z,from.heading))) return true;
+    }
     return false;
   }
 
