@@ -45,6 +45,8 @@ function handle(len: number, mat: THREE.Material = WOOD): THREE.Group {
 
 export function buildItemMesh(id: string): THREE.Object3D | null {
   switch (id) {
+    case 'wood': return box(0.07, 0.05, 0.25, WOOD, 0, 0, -0.06);
+    case 'stone':
     case 'rock': {
       const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.09, 0), STONE);
       m.position.z = -0.15;
