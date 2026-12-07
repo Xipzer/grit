@@ -177,12 +177,18 @@ export class Vehicles {
   readonly sea: SeaFrame = { ox: 0, oz: 0, t: 0 };
 
   private seq = 0;
+  private readonly skiffWorld: VehicleWorld;
 
   constructor(
     private world: World,
     private assets: Assets,
     private seed: number,
-  ) {}
+  ) {
+    this.skiffWorld = {
+      heightAt: (x,z) => world.heightAt(x,z),
+      blocksSkiff: (from,x,z,h) => this.structureBlocks(x,z,h,from),
+    };
+  }
 
   /** Spawn the deterministic world rafts (Naval Update increment 1). */
   spawnWorld(): void {
@@ -237,15 +243,28 @@ export class Vehicles {
       if (Math.max(Math.abs(px), Math.abs(pz)) > WORLD_EXTENT) return 'Face back into the bay';
       if (this.world.heightAt(px, pz) > WATER_LEVEL - 0.6) return 'Aim towards deeper water';
     }
-    // A 1 m placed cell can sit between sample points. Expand the launch
-    // footprint by its half diagonal, checking only cells at hull height.
+    if (this.structureBlocks(x,z,yaw)) return 'Move clear of structures';
+    if (this.list.some(v => Math.hypot(x-v.state.x,z-v.state.z) < 4.8)) return 'Move clear of other boats';
+    return { x, z };
+  }
+
+  private structureBlocks(x: number, z: number, yaw: number, from?: VehicleState): boolean {
+    // Conservative hull OBB vs 1 m cell; use the launch footprint underway
+    // too. If an old save starts overlapped, permit retreat out of contact.
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     for (const p of this.world.placedList()) {
       if (p.y > WATER_LEVEL + 2.2 || p.y + this.world.placedHeight(p.type) < WATER_LEVEL - 0.6) continue;
       const dx = p.x + 0.5 - x, dz = p.z + 0.5 - z;
-      if (Math.abs(dx * fx + dz * fz) <= 3.06 && Math.abs(-dx * fz + dz * fx) <= 1.91) return 'Move clear of structures';
+      const overlap = Math.min(3.06 - Math.abs(dx*fx + dz*fz), 1.91 - Math.abs(-dx*fz + dz*fx));
+      if (overlap < 0) continue;
+      if (from) {
+        const px = p.x + 0.5 - from.x, pz = p.z + 0.5 - from.z;
+        const a = -Math.sin(from.heading), b = -Math.cos(from.heading);
+        if (overlap < Math.min(3.06 - Math.abs(px*a + pz*b), 1.91 - Math.abs(-px*b + pz*a))) continue;
+      }
+      return true;
     }
-    if (this.list.some(v => Math.hypot(x-v.state.x,z-v.state.z) < 4.8)) return 'Move clear of other boats';
-    return { x, z };
+    return false;
   }
 
   launchSkiff(feet: THREE.Vector3, yaw: number): boolean {
@@ -258,7 +277,7 @@ export class Vehicles {
 
   private addHull(id: string, state: VehicleState, hp: number): Vehicle {
     const { x, z, heading } = state;
-    const v = new Vehicle(id, x, z, heading, this.assets, this.world, state.kind);
+    const v = new Vehicle(id, x, z, heading, this.assets, state.kind === 'skiff' ? this.skiffWorld : this.world, state.kind);
     Object.assign(v.state, state, { occupants: [...state.occupants] });
     this.list.push(v);
     // Hull collision for swimmers + crosshair target: a WorldObject that
