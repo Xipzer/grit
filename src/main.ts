@@ -127,6 +127,8 @@ function build(assets: Assets, seed: number): void {
   app.appendChild(canvas);
   const game = new Game(canvas, seed, startT, gender, assets, { sandbox: mode === 'sandbox' });
   (window as unknown as Record<string, unknown>).__game = game;
+  // Post-effect toggles for matched visual comparisons (not saved).
+  (window as unknown as Record<string, unknown>).__post = game.post;
   // Icon tooling: render any item's 3D model to a PNG data URL (used by
   // tools/gen-icons.cjs to bake public/assets/icons/<id>.png).
   (window as unknown as Record<string, unknown>).__renderIcon = async (id: string, size = 512): Promise<string> => {

@@ -4,6 +4,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
+import { PostFX } from './PostFX';
 import { WATER_LEVEL, CHUNK, biomeAt, inRadiationField } from '../world/terrain';
 import { Player } from './Player';
 import { diveSite } from '../world/diveSite';
@@ -97,6 +98,8 @@ interface SaveData {
  */
 export class Game {
   private renderer: THREE.WebGLRenderer;
+  /** Visual-only post stack (HDR MSAA, AO, bloom, ACES, grade). */
+  readonly post: PostFX;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private vmCamera: THREE.PerspectiveCamera;
@@ -212,6 +215,8 @@ export class Game {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.post = new PostFX(this.renderer);
+    this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
 
     this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 900);
     this.camera.rotation.order = 'YXZ';
@@ -773,6 +778,7 @@ export class Game {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
     });
 
     window.addEventListener('keydown', (e) => {
@@ -1079,7 +1085,8 @@ export class Game {
     if (this.character.held && !this.character.paddle.root.visible) {
       this.character.held.visible = !this.carts.pushing;
     }
-    this.renderer.render(this.scene, this.camera);
+    // Post draws the world; unsupported contexts keep the direct path.
+    if (!this.post.render(this.scene, this.camera)) this.renderer.render(this.scene, this.camera);
     // While pushing, hands have already rendered with the cart. The normal
     // item stays up to date so parking/switching needs no re-equip snapshot.
     if (this.carts.pushing) return;
