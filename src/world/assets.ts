@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { meadowGeometry } from './meadow';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
@@ -422,7 +423,7 @@ void main() {`,
     };
   };
   addSurfaceDetail(flatMat);
-  const cardSway = swayMat.onBeforeCompile;
+  const grassSway = swayMat.onBeforeCompile;
   addSurfaceDetail(swayMat);
 
   const glbs = {} as Assets['glbs'];
@@ -430,23 +431,13 @@ void main() {`,
   await MeshoptSimplifier.ready;
   await Promise.all(
     WORLD_MODELS.map(async (name) => {
-      if (name === 'grass' || name === 'grass_2') {
-        // Two crossing, two-sided cutouts. Upward normals keep a clump's
-        // lighting continuous as the camera turns around it.
-        const flowering = name === 'grass_2';
-        const map = await new THREE.TextureLoader().loadAsync(`assets/meadow/grass${flowering ? 2 : 3}.webp`);
-        map.colorSpace = THREE.SRGBColorSpace;
-        const width = flowering ? 1.05 : 1.65, height = flowering ? 0.48 : 0.39;
-        const planes = Array.from({length:4}, (_,i) => new THREE.PlaneGeometry(width,height)
-          .translate(0,height/2-0.035,0).rotateY(i*Math.PI/2));
-        const geo = mergeGeometries(planes)!;
-        planes.forEach(p => p.dispose());
-        const normal = geo.getAttribute('normal');
-        for (let i=0;i<normal.count;i++) normal.setXYZ(i,0,1,0);
-        const mat = new THREE.MeshStandardMaterial({ map, alphaTest:0.32, roughness:1 });
-        mat.onBeforeCompile = cardSway;
-        geo.userData.shared = true;
-        glbs[name] = { geo, mat, textured:true, size:{x:width,y:height,z:width} };
+      if (name === 'grass' || name === 'grass_2' || name === 'grass_short') {
+        const geo = meadowGeometry(name === 'grass_2' ? 'rosette' : name === 'grass_short' ? 'short' : 'tall');
+        const mat = new THREE.MeshStandardMaterial({ vertexColors:true, side:THREE.DoubleSide,
+          roughness:1, emissive:0x263017, emissiveIntensity:0.32 });
+        mat.onBeforeCompile = grassSway;
+        const size = geo.boundingBox!.getSize(new THREE.Vector3());
+        glbs[name] = { geo, mat, textured:false, size };
         tick();
         return;
       }
@@ -460,7 +451,7 @@ void main() {`,
         if (!liveTreeMaterial) {
           liveTreeMaterial = source;
           liveTreeMaterial.onBeforeCompile = (shader, renderer) => {
-            cardSway.call(source, shader, renderer);
+            grassSway.call(source, shader, renderer);
             // Sprays use canopy-facing normals on both sides. A leaf seen
             // from below still transmits skylight; reversing its normal
             // makes every other spray almost black. Leave the bark alone.

@@ -4,7 +4,7 @@ import type { DiveSite } from './diveSite';
 import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
-import { hash2 } from './noise';
+import { hash2, valueNoise2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher } from './batching';
@@ -172,7 +172,7 @@ const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
  *  Includes the grass/fern models — without these the instanced grass
  *  layer silently skipped every lookup. */
 const DECOR_MODELS: GlbName[] = [
-  'grass', 'grass_2', 'plant_1',
+  'grass', 'grass_2', 'grass_short', 'plant_1',
   'flowers', 'bushberries_2', 'treestump_moss', 'plant_3',
   'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
   'rock_4', 'rock_5', 'rock_7',
@@ -594,6 +594,7 @@ export class World {
     const seed = this.seed;
     const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
+    const gs: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
     const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
 
     for (let i = 0; i < 32; i++) {
@@ -605,7 +606,9 @@ export class World {
         if (h < WATER_LEVEL + 0.3) continue;
         if (shoreSandAt(wx, wz, seed) > 0.5) continue;
         const biome = biomeAt(wx, wz, seed);
-        let p = 0.45;
+        // Coherent pockets of dense cover separated by walkable-looking gaps.
+        const patch = valueNoise2(wx * 0.105, wz * 0.105, seed ^ 0x765);
+        let p = 0.6 + 0.38 * patch;
         if (biome === 'forest') p = 0.3;
         else if (biome === 'jungle') p = 0.62;
         else if (biome === 'desert') p = 0.06;
@@ -613,12 +616,27 @@ export class World {
         else if (biome === 'rock') p = 0.05;
         const r = hash2(wx, wz, seed ^ 0x6a5);
         if (r < p) {
+          const kind = hash2(wx, wz, seed ^ 0x6d5);
           const g = {
             x: wx, y: h, z: wz,
-            scale: 0.7 + 0.7 * hash2(wx, wz, seed ^ 0x6b5),
+            scale: kind < 0.5
+              ? 1.1 + 0.55 * hash2(wx, wz, seed ^ 0x6b5)
+              : 1.0 + 0.5 * hash2(wx, wz, seed ^ 0x6b5),
             rot: hash2(wx, wz, seed ^ 0x6c5) * Math.PI * 2,
           };
-          if (hash2(wx, wz, seed ^ 0x6d5) < 0.85) g1.push(g);
+          if (kind < 0.55) {
+            gs.push(g);
+            // A second, smaller tuft layers the sward instead of leaving
+            // one silhouette to carry the whole cell.
+            if (hash2(wx, wz, seed ^ 0x6f6) < 0.5) {
+              gs.push({ ...g,
+                x: wx + (hash2(wx, wz, seed ^ 0x6f7) - 0.5) * 1.2,
+                z: wz + (hash2(wx, wz, seed ^ 0x6f8) - 0.5) * 1.2,
+                scale: g.scale * (0.55 + 0.25 * hash2(wx, wz, seed ^ 0x6f9)),
+                rot: g.rot + 1.9 });
+            }
+          }
+          else if (kind < 0.85) g1.push(g);
           else g2.push(g);
         }
         if (biome === 'forest' && hash2(wx, wz, seed ^ 0x6e5) < 0.05) {
@@ -637,6 +655,7 @@ export class World {
         }
       }
     }
+    if (gs.length) out.push(['grass_short', gs]);
     if (g1.length) out.push(['grass', g1]);
     if (g2.length) out.push(['grass_2', g2]);
     if (fern.length) out.push(['plant_1', fern]);
@@ -686,6 +705,8 @@ export class World {
           else if (r < 0.119) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.122) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.3 * s, rot);
           else if (r < 0.125) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.5 * s, rot);
+          else if (r < 0.15) push('ph_stone_01', wx, h-0.025, wz, 0.19 + s*0.12, rot);
+          else if (r < 0.167) push('ph_dry_branches_medium_01', wx, h, wz, 0.48 + s*0.2, rot);
         } else if (biome === 'forest') {
           if (r < 0.035) push('ph_fern_02', wx, h, wz, 0.8 + 0.5 * s, rot);
           else if (r < 0.08) push('ph_shrub_04', wx, h, wz, 0.7 + 0.5 * s, rot);
