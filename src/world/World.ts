@@ -689,12 +689,18 @@ export class World {
         const s = 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x7b5);
         const rot = hash2(wx, wz, seed ^ 0x7c5) * Math.PI * 2;
         const r = hash2(wx, wz, seed ^ 0x7a5);
+        // 8 m patch mask: flowers and ferns cluster instead of dotting evenly.
+        const patch = hash2(Math.floor(wx / 8), Math.floor(wz / 8), seed ^ 0x91a);
         /** Hash-pick a model variant: `rock_1`..`rock_7`, etc. */
         const pick = (prefix: string, n: number, salt: number): GlbName =>
           `${prefix}${1 + Math.floor(hash2(wx, wz, seed ^ salt) * n)}` as GlbName;
 
         if (beach) {
-          // Bare sand: only shore driftwood below.
+          // Bare sand gets its own quiet band: pebbles, wrack and dune grass.
+          if (r < 0.014) push('ph_stone_01', wx, h - 0.02, wz, 0.12 + 0.12 * s, rot);
+          else if (r < 0.024) push('ph_dead_tree_trunk', wx, h, wz, 0.45 + 0.25 * s, rot);
+          else if (r < 0.032) push('ph_dry_branches_medium_01', wx, h, wz, 0.4 + 0.2 * s, rot);
+          else if (r < 0.095) push('grass_short', wx, h, wz, 0.5 + 0.4 * s, rot);
         } else if (biome === 'grass') {
           if (r < 0.035) push('ph_dandelion_01', wx, h, wz, 0.8 + 0.5 * s, rot);
           else if (r < 0.05) push('flowers', wx, h, wz, s, rot);
@@ -707,6 +713,11 @@ export class World {
           else if (r < 0.125) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.5 * s, rot);
           else if (r < 0.15) push('ph_stone_01', wx, h-0.025, wz, 0.19 + s*0.12, rot);
           else if (r < 0.167) push('ph_dry_branches_medium_01', wx, h, wz, 0.48 + s*0.2, rot);
+          else if (r < 0.18) push('bush_1', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.189) push('woodlog', wx, h, wz, 0.5 + 0.3 * s, rot);
+          else if (r < 0.197) push('ph_shrub_02', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.205 && patch > 0.45) push('flowers', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.21) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.55 + 0.4 * s, rot);
         } else if (biome === 'forest') {
           if (r < 0.035) push('ph_fern_02', wx, h, wz, 0.8 + 0.5 * s, rot);
           else if (r < 0.08) push('ph_shrub_04', wx, h, wz, 0.7 + 0.5 * s, rot);
@@ -716,14 +727,25 @@ export class World {
           else if (r < 0.121) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.131) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 2.1 + 1.2 * s, rot);
+          else if (r < 0.148) push('woodlog_moss', wx, h, wz, 0.55 + 0.3 * s, rot);
+          else if (r < 0.16) push('bush_2', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.17) push('ph_shrub_03', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.176 && patch > 0.55) push('flowers', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.181) push(pick('rock_moss_', 4, 0x7f2), wx, h, wz, 0.55 + 0.4 * s, rot);
         } else if (biome === 'jungle') {
-          // Dense undergrowth: big leaves, berries, the odd flower.
+          // Dense undergrowth: big leaves, berries, ferns and rotting logs.
           if (r < 0.1) push('plant_1', wx, h, wz, 1 + 0.6 * s, rot);
           else if (r < 0.18) push('plant_2', wx, h, wz, 1 + 0.5 * s, rot);
           else if (r < 0.24) push('plant_3', wx, h, wz, 0.9 + 0.5 * s, rot);
           else if (r < 0.28) push('bushberries_2', wx, h, wz, 0.8 + 0.5 * s, rot);
           else if (r < 0.3) push('flowers', wx, h, wz, s, rot);
           else if (r < 0.31) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.345) push('ph_fern_02', wx, h, wz, 1 + 0.6 * s, rot);
+          else if (r < 0.365) push('bush_1', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.38) push('woodlog_moss', wx, h, wz, 0.6 + 0.35 * s, rot);
+          else if (r < 0.394) push('ph_shrub_04', wx, h, wz, 0.8 + 0.5 * s, rot);
+          else if (r < 0.402) push(pick('rock_moss_', 4, 0x7f3), wx, h, wz, 0.55 + 0.45 * s, rot);
+          else if (r < 0.407 && patch > 0.5) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.4 * s, rot);
         } else if (biome === 'desert') {
           if (r < 0.012) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.8 * s, rot);
           else if (r < 0.022) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.5 * s, rot);
@@ -748,11 +770,13 @@ export class World {
         // Willows line the water's edge in grass and forest.
         if (!beach && h > WATER_LEVEL + 1 && (biome === 'grass' || biome === 'forest' || biome === 'jungle') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
           push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
-        } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.012) {
-          // Driftwood and dead willows line every shore.
+        } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.028) {
+          // Driftwood, wrack and pebbles line every shore.
           const dr = hash2(wx, wz, seed ^ 0x7d7);
-          if (dr < 0.45) push('ph_dead_tree_trunk', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (dr < 0.8) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
+          if (dr < 0.3) push('ph_dead_tree_trunk', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (dr < 0.5) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (dr < 0.66) push('woodlog_moss', wx, h, wz, 0.5 + 0.3 * s, rot);
+          else if (dr < 0.82) push('ph_stone_01', wx, h - 0.02, wz, 0.15 + 0.15 * s, rot);
           else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 2.1 + 1.2 * s, rot);
         }
       }
