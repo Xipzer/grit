@@ -715,7 +715,7 @@ export class World {
           else if (r < 0.113) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.121) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
           else if (r < 0.131) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 2.1 + 1.2 * s, rot);
         } else if (biome === 'jungle') {
           // Dense undergrowth: big leaves, berries, the odd flower.
           if (r < 0.1) push('plant_1', wx, h, wz, 1 + 0.6 * s, rot);
@@ -735,8 +735,8 @@ export class World {
         } else if (biome === 'snow') {
           if (r < 0.012) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
           else if (r < 0.018) push('ph_stone_01', wx, h, wz, 0.6 + 0.6 * s, rot);
-          else if (r < 0.026) push('dead_pine_tree', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.032) push('sm_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
+          else if (r < 0.026) push('dead_pine_tree', wx, h, wz, 2.1 + 1.0 * s, rot);
+          else if (r < 0.032) push('sm_pine_tree', wx, h, wz, 1.8 + 0.8 * s, rot);
           else if (r < 0.036) push('ph_tree_stump_02', wx, h, wz, 0.7 + 0.4 * s, rot);
         } else if (biome === 'rock') {
           if (r < 0.02) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.7 * s, rot);
@@ -753,7 +753,7 @@ export class World {
           const dr = hash2(wx, wz, seed ^ 0x7d7);
           if (dr < 0.45) push('ph_dead_tree_trunk', wx, h, wz, 0.7 + 0.4 * s, rot);
           else if (dr < 0.8) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 0.8 + 0.4 * s, rot);
+          else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 2.1 + 1.2 * s, rot);
         }
       }
     }
