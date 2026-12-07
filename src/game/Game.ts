@@ -1268,6 +1268,7 @@ export class Game {
         raftThrottle: ridingRaft && this.vehicles.boarded?.kind !== 'skiff' ? raftThrottle : undefined,
         swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
+        aspect: this.camera.aspect,
       });
       // Recoil punch is folded INTO the aim (review B2): the spring's
       // per-frame change in pitch/yaw is applied to the real aim, so it kicks
@@ -1385,6 +1386,7 @@ export class Game {
     if (this.character.paddle.root.visible && (!playing || !atHelm)) {
       this.character.update(playing ? 0 : dt, false, false, this.weapon, {
         speed: 0, dYaw: 0, dPitch: 0, raftThrottle: atHelm ? 0 : undefined,
+        aspect: this.camera.aspect,
       });
     }
 
