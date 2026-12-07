@@ -196,10 +196,22 @@ async function waitFor(port, route, label) {
       && alice.avatars >= 1 && bob.avatars >= 1 && errors.length === 0;
     // A real close must remove both the server slot and each presentation's ghosts.
     await bobPage.evaluate(() => window.__game.multiplayer.net.close());
-    await Promise.all(clients.map(({page}) => page.waitForFunction(() => {
-      const m = window.__game.multiplayer;
-      return !m.net.entities.size && !m.avatars.size;
-    }, { polling: 100, timeout: 10000 })));
+    // Poll from Node, not with an in-page timer: a background/frozen page can
+    // stop observing its own already-cleared state, which timed out despite
+    // entities = avatars = 0. The 10 s budget is unchanged.
+    for (const { page, name } of clients) {
+      const deadline = Date.now() + 10000;
+      let st;
+      do {
+        st = await page.evaluate(() => {
+          const m = window.__game.multiplayer;
+          return { e: m.net.entities.size, a: m.avatars.size };
+        });
+        if (!st.e && !st.a) break;
+        await sleep(100);
+      } while (Date.now() < deadline);
+      if (st.e || st.a) throw Error(`${name} view not cleared within 10 s: ${JSON.stringify(st)}`);
+    }
     if (JSON.parse(await get(WS_PORT, '/health')).players !== 1) throw Error('slot not released');
     console.log(`Idle ${bob.tick - idle.tick} ticks, ${bob.seq - idle.seq} extra inputs; explicit disconnect cleaned both views`);
     console.log(ok
