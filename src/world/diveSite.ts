@@ -5,6 +5,12 @@ import { CHUNK, terrainHeight, WATER_LEVEL } from './terrain';
 
 export interface DiveSite { id: string; x: number; y: number; z: number; cx: number; cz: number }
 
+/** Seabed predator at the survey cache (generation 2 only). */
+export function siteGuard(seed: number): { x: number; y: number; z: number; species: string } | null {
+  const s = diveSite(seed);
+  return s && { x: s.x + 4, y: s.y + 1, z: s.z, species: 'piranha' };
+}
+
 /** One mooring just offshore. Start on dry coast, then look beyond the
  * skiff's shallows for a short open-water approach and a reachable bed. */
 export function diveSite(seed: number): DiveSite | null {

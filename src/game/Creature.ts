@@ -75,6 +75,8 @@ export class Creature {
     z: number,
     seed: number,
     onHit: (dmg: number, x: number, y: number, z: number) => void,
+    /** Explicit spawn height (dive-site guard); defaults to the depth band. */
+    spawnY?: number,
   ) {
     this.id = id;
     this.species = species;
@@ -121,7 +123,9 @@ export class Creature {
       const depth = WATER_LEVEL - lo - ((x * 13 + z * 7) % 100) / 100 * (hi - lo);
       // Never sink through the bed in shallow water (a whale's 2-3 m depth
       // band is deeper than some rivers); stay under the surface.
-      this.y = Math.min(WATER_LEVEL - 0.2, Math.max(depth, bed + 0.5));
+      this.y = spawnY === undefined
+        ? Math.min(WATER_LEVEL - 0.2, Math.max(depth, bed + 0.5))
+        : Math.min(WATER_LEVEL - 0.2, Math.max(spawnY + species.size * 0.4, bed + 0.5));
       g.position.set(x, this.y - proto.centerOff, z);
     } else {
       this.y = terrainHeight(x, z, seed);

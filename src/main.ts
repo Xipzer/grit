@@ -20,7 +20,7 @@ import {
 } from './world/worldgen';
 import { wetness, riverStrength, lakeMask } from './world/hydro';
 import { decayScale, decayPerSecond, repairCost, repairAmount } from './game/upkeep';
-import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
+import { diveSite, siteGuard } from './world/diveSite';import { CROPS, PENS, cropGrowth, PEN_CAP, MAX_FEED } from './game/farm';
 import * as vehicleSim from './game/vehicles';
 import { WATER_LEVEL } from './world/terrain';
 import { discoverServerWorld } from './net/worldIdentity';
@@ -165,6 +165,8 @@ function build(assets: Assets, seed: number): void {
   (window as unknown as Record<string, unknown>).__terrain = {
     biomeAt, jungleZoneAt, jungleZoneAngle, mainRadius: MAIN_ISLAND_RADIUS,
   };
+  // Deep-water survey site + its guard (generation 2 only) for tooling.
+  (window as unknown as Record<string, unknown>).__dive = { site: diveSite, guard: siteGuard };
   // Vehicles (Naval Update) for headless verification: the isomorphic sim
   // (stepVehicle, raftSites, tuning) and the sea surface height.
   (window as unknown as Record<string, unknown>).__vehicles = { ...vehicleSim, WATER_LEVEL };
