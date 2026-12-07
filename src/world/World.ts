@@ -598,8 +598,9 @@ export class World {
 
     for (let i = 0; i < 32; i++) {
       for (let j = 0; j < 32; j++) {
-        const wx = cx * CHUNK + i * 2 + 1;
-        const wz = cz * CHUNK + j * 2 + 1;
+        const gx = cx * CHUNK + i * 2 + 1, gz = cz * CHUNK + j * 2 + 1;
+        const wx = gx + (hash2(gx,gz,seed ^ 0x48) - 0.5) * 1.6;
+        const wz = gz + (hash2(gx,gz,seed ^ 0x49) - 0.5) * 1.6;
         const h = terrainHeight(wx, wz, seed);
         if (h < WATER_LEVEL + 0.3) continue;
         if (shoreSandAt(wx, wz, seed) > 0.5) continue;
@@ -617,7 +618,7 @@ export class World {
             scale: 0.7 + 0.7 * hash2(wx, wz, seed ^ 0x6b5),
             rot: hash2(wx, wz, seed ^ 0x6c5) * Math.PI * 2,
           };
-          if (hash2(wx, wz, seed ^ 0x6d5) < 0.5) g1.push(g);
+          if (hash2(wx, wz, seed ^ 0x6d5) < 0.85) g1.push(g);
           else g2.push(g);
         }
         if (biome === 'forest' && hash2(wx, wz, seed ^ 0x6e5) < 0.05) {

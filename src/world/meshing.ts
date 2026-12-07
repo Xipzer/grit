@@ -266,6 +266,10 @@ const FRAG_MAP = `
   float gritMacro = sin(vGritPos.x * 0.011 + sin(vGritPos.z * 0.007) * 2.0)
                   * sin(vGritPos.z * 0.013 + sin(vGritPos.x * 0.005) * 2.0);
   gritAlbedo *= 0.92 + 0.08 * gritMacro;
+  // Broad sun-dried and cool green patches carry beyond the card ring.
+  float meadow = vSplatA.x + vSplatA.y;
+  gritAlbedo *= mix(vec3(1.0), mix(vec3(0.88,1.18,1.12), vec3(1.17,1.05,0.88),
+    smoothstep(-0.65,0.65,gritMacro)), meadow);
   diffuseColor.rgb *= gritAlbedo;
 `;
 
