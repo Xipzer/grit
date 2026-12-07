@@ -7,6 +7,11 @@ creatures, sail the coast, and can play with other people on one server.
 
 Built with TypeScript, [three.js](https://threejs.org) and [Vite](https://vite.dev).
 
+| | |
+|---|---|
+| ![Meadow at noon](docs/images/world-meadow.png) | ![Dawn](docs/images/world-dawn.png) |
+| ![Crafting](docs/images/crafting.png) | ![Inventory](docs/images/inventory.png) |
+
 ## Run it
 
 You need [Node.js](https://nodejs.org) 22 or newer (the dedicated server uses 24).
@@ -53,6 +58,11 @@ Browser batteries use Puppeteer. This repo does not depend on it: install it
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones
 - [docs/ASSETS.md](docs/ASSETS.md): art sources and credit
 - [AGENTS.md](AGENTS.md): onboarding for AI agents
+
+## Credits
+
+Built by [Xipz](https://github.com/Xipzer) with AI coding agents running on
+SubQ Savant 1.4.
 
 ## License
 

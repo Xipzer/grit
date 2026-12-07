@@ -207,6 +207,12 @@ are decimated at load with meshoptimizer to a game triangle budget; alpha
 foliage keeps its source mesh and is only drawn within two chunks of the
 viewer through `World.updateBatches`, shared with the menu flyover.
 
+Grass shells (`World.buildShells`, Citadel Downhill-style layering): three
+terrain-following rings at small vertical offsets carry the same patch
+density and colour as the near blades, with a distance fade and translucent
+alpha. They are front-facing only, drawn only inside the detail ring, and
+never enter collision or save data.
+
 Asset provenance: the fetch scripts above list each original Poly Haven ID.
 The source page for each is `https://polyhaven.com/a/<id>`; both texture and
 model sets use [Poly Haven's CC0 licence](https://polyhaven.com/license).

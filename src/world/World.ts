@@ -139,6 +139,9 @@ interface Chunk {
   detail: THREE.InstancedMesh[];
   /** Bounds of the detail layer, for chunk-level frustum culling of the batch. */
   detailSphere: THREE.Sphere | null;
+  /** Terrain-following grass shell meshes (drawn only inside the detail ring). */
+  shells: THREE.Mesh[];
+  shellSphere: THREE.Sphere | null;
   /** Solid instanced layer (trees, props): drawn through the solid batches. */
   casters: THREE.InstancedMesh[];
   /** Bounds of the solid layer. */
@@ -188,6 +191,11 @@ const DECOR_MODELS: GlbName[] = [
   'ph_quiver_tree_02', 'ph_dead_quiver_trunk', 'ph_crystalline_iceplant',
   'ph_wild_rooibos_bush', 'ph_dead_quiver_branch_01',
 ];
+
+const smoothstep = (a: number, b: number, x: number): number => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 
 export class World {
   private annexGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -242,6 +250,8 @@ export class World {
   private leafMat: THREE.MeshStandardMaterial;
   private propMats = new Map<string, THREE.Material | THREE.Material[]>();
   private propGeos = new Map<string, THREE.BufferGeometry>();
+  /** Dithered grass-shell material, shared by every chunk. */
+  private shellMat: THREE.MeshLambertMaterial;
 
   constructor(seed: number, assets: Assets, scene: THREE.Scene) {
     this.seed = seed;
@@ -258,6 +268,21 @@ export class World {
     // leafy green; the raw source reads as brown moss).
     const leaf = assets.leafTexture;
     this.leafMat = new THREE.MeshStandardMaterial({ map: leaf, color: 0xd8e8a8, roughness: 0.95, emissive: 0x2a4418, emissiveIntensity: 0.4 });
+    // Grass shells: front-facing only, so from below they never ceiling the
+    // view. The screen-door dither thins each higher ring without blending.
+    this.shellMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    this.shellMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float shellAlpha; varying float vShellAlpha; varying vec3 vShellPos;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n vShellAlpha = shellAlpha; vShellPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vShellAlpha; varying vec3 vShellPos;')
+        .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        float shellDist = distance(vShellPos, cameraPosition);
+        float shellFade = smoothstep(8.0, 24.0, shellDist) * (1.0 - smoothstep(105.0, 132.0, shellDist));
+        float shellGrain = 0.6 + 0.4 * fract(sin(dot(floor(vShellPos.xz * 3.0), vec2(127.1, 311.7))) * 43758.5453);
+        gl_FragColor.a *= vShellAlpha * shellGrain * shellFade;`);
+    };
 
     // Prop geometry/materials from the GLB catalog (harvestable + decor
     // + monument structures).
@@ -329,6 +354,8 @@ export class World {
       if (c.detailSphere && d2 <= dR2 && frustum.intersectsSphere(c.detailSphere)) {
         detail.push(...c.detail); sigD += key;
       }
+      const shellsOn = d2 <= dR2 && !!c.shellSphere && frustum.intersectsSphere(c.shellSphere);
+      for (const m of c.shells) m.visible = shellsOn;
       if (!c.solidSphere) continue;
       const inView = frustum.intersectsSphere(c.solidSphere);
       if (d2 <= sR2) {
@@ -353,7 +380,7 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, casters: [], solidSphere: null, dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, dirty: false };
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
@@ -507,6 +534,12 @@ export class World {
     };
     c.detailSphere = bounds(c.detail);
     c.solidSphere = bounds(c.casters);
+    const shell = this.buildShells(cx, cz);
+    if (shell) {
+      c.group.add(shell);
+      c.shells.push(shell);
+      c.shellSphere = shell.geometry.boundingSphere;
+    }
 
     scene.add(c.group);
     this.chunks.set(k, c);
@@ -522,6 +555,7 @@ export class World {
       scene.remove(c.mesh);
       c.mesh.geometry.dispose();
     }
+    for (const m of c.shells) m.geometry.dispose();
     scene.remove(c.group);
     c.group.traverse((o) => {
       if (o instanceof THREE.InstancedMesh) o.dispose();
@@ -588,6 +622,72 @@ export class World {
   }
 
 
+  /** Shared cover density for the near blades and the shell rings. */
+  private grassDensity(x: number, z: number, biome: Biome): number {
+    const patch = valueNoise2(x * 0.105, z * 0.105, this.seed ^ 0x765);
+    let p = 0.6 + 0.38 * patch;
+    if (biome === 'forest') p = 0.3;
+    else if (biome === 'jungle') p = 0.62;
+    else if (biome === 'desert') p = 0.06;
+    else if (biome === 'snow') p = 0.12;
+    else if (biome === 'rock') p = 0.05;
+    return p;
+  }
+
+  /** Three terrain-following shell rings with the same patch density and
+   *  colour as the near blades. Front faces only; the material dithers. */
+  private buildShells(cx: number, cz: number): THREE.Mesh | null {
+    if (this.chunkIsOcean(cx, cz)) return null;
+    const step = 8, n = CHUNK / step + 1;
+    const x0 = cx * CHUNK, z0 = cz * CHUNK;
+    const seed = this.seed;
+    const heights = new Float32Array(n * n);
+    for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
+      heights[iz * n + ix] = terrainHeight(x0 + ix * step, z0 + iz * step, seed);
+    }
+    const pos: number[] = [], col: number[] = [], alpha: number[] = [], idx: number[] = [];
+    const color = new THREE.Color();
+    const layers = [0.10, 0.22, 0.36];
+    layers.forEach((lift, layer) => {
+      const start = pos.length / 3;
+      for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
+        const x = x0 + ix * step, z = z0 + iz * step, h = heights[iz * n + ix];
+        let a = 0;
+        if (h >= WATER_LEVEL + 0.3 && shoreSandAt(x, z, seed) <= 0.5) {
+          const cover = this.grassDensity(x, z, biomeAt(x, z, seed));
+          a = smoothstep(0.25, 0.75, cover) * (1 - layer * 0.2) * 0.3
+            * (0.55 + 0.45 * valueNoise2(x * 0.31, z * 0.31, seed ^ 0x7e3));
+          if (h < WATER_LEVEL + 0.8) a *= 0.35;
+        }
+        pos.push(x, h + lift, z);
+        alpha.push(a);
+        const tint = valueNoise2(x * 0.02, z * 0.02, seed ^ 0x7e0);
+        const v = hash2(x, z, seed ^ 0x7e1);
+        color.setHex(0xa6c05c).multiplyScalar(0.8 + 0.25 * v);
+        color.r *= 0.82 + 0.3 * tint + 0.1 * v;
+        color.g *= 1 + 0.06 * (1 - tint);
+        color.b *= 0.74 + 0.22 * (1 - tint) + 0.08 * (1 - v);
+        col.push(color.r, color.g, color.b);
+      }
+      for (let iz = 0; iz < n - 1; iz++) for (let ix = 0; ix < n - 1; ix++) {
+        const a = start + iz * n + ix, b = a + 1, c = a + n, d = c + 1;
+        idx.push(a, c, b, b, c, d);
+      }
+    });
+    if (!alpha.some((a) => a > 0.02)) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(pos.length).fill(0).map((_, i) => i % 3 === 1 ? 1 : 0), 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('shellAlpha', new THREE.Float32BufferAttribute(alpha, 1));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.shellMat);
+    mesh.receiveShadow = true;
+    mesh.visible = false;
+    return mesh;
+  }
+
   private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
     const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
     if (this.chunkIsOcean(cx, cz)) return out;
@@ -607,13 +707,7 @@ export class World {
         if (shoreSandAt(wx, wz, seed) > 0.5) continue;
         const biome = biomeAt(wx, wz, seed);
         // Coherent pockets of dense cover separated by walkable-looking gaps.
-        const patch = valueNoise2(wx * 0.105, wz * 0.105, seed ^ 0x765);
-        let p = 0.6 + 0.38 * patch;
-        if (biome === 'forest') p = 0.3;
-        else if (biome === 'jungle') p = 0.62;
-        else if (biome === 'desert') p = 0.06;
-        else if (biome === 'snow') p = 0.12;
-        else if (biome === 'rock') p = 0.05;
+        const p = this.grassDensity(wx, wz, biome);
         const r = hash2(wx, wz, seed ^ 0x6a5);
         if (r < p) {
           const kind = hash2(wx, wz, seed ^ 0x6d5);
