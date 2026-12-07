@@ -104,6 +104,25 @@ export class Inventory {
     return this.slots[this.selected];
   }
 
+  /** Whole-stack transfers must be all-or-nothing, unlike ordinary pickups. */
+  canFit(id: string, n: number): boolean {
+    const max = ITEMS[id]?.max;
+    if (!max) return false;
+    let room = 0;
+    for (let i = 0; i < this.size; i++) {
+      if (this.slots[i] === null) room += max;
+      else if (this.slots[i] === id) room += max - this.counts[i];
+      if (room >= n) return true;
+    }
+    return false;
+  }
+
+  takeSelectedStack(): void {
+    this.slots[this.selected] = null;
+    this.counts[this.selected] = 0;
+    this.emit();
+  }
+
   setSelected(i: number): void {
     if (i < 0 || i >= this.hotbar) return;
     this.selected = i;

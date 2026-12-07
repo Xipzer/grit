@@ -71,6 +71,7 @@ const BATTERIES = [
   'skiff-sim-test',
   'skiff-journey-test',
   'skiff-coast-test',
+  'handcart-test',
   'skiff-beach-test',
 ];
 

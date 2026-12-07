@@ -28,6 +28,7 @@ import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
 import type { FleetSave } from './Vehicle';
+import { Handcarts, type CartSave } from './Handcarts';
 import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
@@ -72,6 +73,7 @@ interface SaveData {
   seed: number;
   generationVersion?: GenerationVersion;
   vehicles?: FleetSave;
+  carts?: CartSave[];
   inventory: ReturnType<Inventory['serialize']>;
   stats: Parameters<Survival['load']>[0];
   time: number;
@@ -151,6 +153,7 @@ export class Game {
   readonly farm: Farm;
   /** Vehicles (Naval Update): rafts, boarding and the paddle sim. */
   readonly vehicles: Vehicles;
+  readonly carts: Handcarts;
   /** Multiplayer session when launched with ?server=ws://... . */
   multiplayer: Multiplayer | null = null;
 
@@ -557,7 +560,9 @@ export class Game {
     // snaps the camera body onto the raft's deck; exiting drops the player
     // into the water beside the hull. Deterministic sites from the seed.
     this.vehicles = new Vehicles(this.world, this.assets, this.seed);
+    this.carts = new Handcarts(this.world,this.scene,this.inventory);
     this.vehicles.onLocalBoard = (v) => {
+      this.carts.pushing = null;
       this.player.vel.set(0, 0, 0);
       this.player.sprinting = false;
       this.audio.splash();
@@ -792,6 +797,13 @@ export class Game {
         return;
       }
       if (!this.input.locked) return;
+      if (!this.multiplayer && !this.vehicles.boarded && (e.code === 'KeyG' || e.code === 'KeyH')) {
+        const cart = this.carts.target(this.player,this.input.yaw);
+        if (cart) {
+          if (!e.repeat) this.hud.toast(this.carts.use(cart,e.code));
+          return;
+        }
+      }
       if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded?.kind === 'skiff') {
         const s = this.vehicles.boarded.state;
         if (Math.hypot(s.vx, s.vz) > SKIFF_SERVICE_SPEED || this.input.keys.has('KeyW') || this.input.keys.has('KeyS')) {
@@ -803,7 +815,7 @@ export class Game {
         } else this.hud.toast('Need 1 Wood for the boiler');
       }
       // Fly is a sandbox-only dev tool: it must not leak into survival runs.
-      if (e.code === 'KeyF' && this.sandbox && !this.multiplayer) {
+      if (e.code === 'KeyF' && this.sandbox && !this.multiplayer && !this.carts.pushing) {
         this.player.flying = !this.player.flying;
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
@@ -870,6 +882,7 @@ export class Game {
         this.player.yaw = this.input.yaw = aboard.state.heading;
       }
       this.interact.vehicles = this.vehicles;
+      this.interact.carts = this.carts;
     }
     this.start();
   }
@@ -884,6 +897,9 @@ export class Game {
   }
 
   private craft(r: Recipe, batch = false): void {
+    if (this.multiplayer && r.id === 'handcart_kit') {
+      this.hud.toast('Handcarts are available in solo worlds'); return;
+    }
     if (r.smelt && this.multiplayer) {
       if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
       return;
@@ -1178,7 +1194,8 @@ export class Game {
         this.player.yaw = this.input.yaw;
         this.player.pitch = this.input.pitch;
       } else {
-        this.player.update(dt, this.input, this.survival.stats.stamina);
+        if (this.carts.pushing) this.carts.walk(dt,this.player,this.input,this.survival.stats.stamina);
+        else this.player.update(dt, this.input, this.survival.stats.stamina);
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
@@ -1285,6 +1302,7 @@ export class Game {
         if (this.survival.dead) {
           this.survival.respawn();
           this.vehicles.release();
+          this.carts.pushing = null;
           this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
           this.hud.toast('You died. Respawning at spawn.');
         }
@@ -1330,6 +1348,7 @@ export class Game {
     // Void safety.
     if (this.player.pos.y < -12) {
       this.vehicles.release();
+      this.carts.pushing = null;
       this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
     }
 
@@ -1352,6 +1371,8 @@ export class Game {
     const driver = this.vehicles.boarded;
     this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined);
     let target = this.interact.target;
+    const cart = playing && !atHelm && !this.multiplayer && this.carts.target(this.player,this.input.yaw);
+    if (cart) target = { name:'Handcart', kind:'vehicle', hp:0, maxHp:0, hint:this.carts.hint(cart) };
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();
       if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
@@ -1637,6 +1658,7 @@ export class Game {
       research: this.research.serialize(),
       power: this.power.serialize(),
       vehicles: this.multiplayer ? undefined : this.vehicles.serialize(),
+      carts: this.multiplayer ? undefined : this.carts.serialize(),
     };
     try {
       localStorage.setItem(this.saveKey, JSON.stringify(data));
@@ -1666,6 +1688,7 @@ export class Game {
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
       this.power.load(data.power);
+      if (!new URLSearchParams(location.search).get('server')) this.carts.restore(data.carts);
       return data.vehicles;
     } catch {
       // corrupted save: start fresh

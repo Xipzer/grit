@@ -130,9 +130,11 @@ function bullet(long: boolean): THREE.Group {
  * representative props; campfire and workbench reuse their world GLBs.
  */
 import { skiffModel } from './skiffModel';
+import { handcartModel } from './handcartModel';
 
 export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null {
   if (id === 'skiff_kit') return skiffModel(assets);
+  if (id === 'handcart_kit') return handcartModel();
   switch (id) {
     case 'stone_hatchet': case 'metal_hatchet':
     case 'stone_pickaxe': case 'metal_pickaxe': case 'machete':
