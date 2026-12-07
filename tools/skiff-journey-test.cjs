@@ -39,10 +39,23 @@ const url = require('./preview-url.cjs');
       window.dispatchEvent(new MouseEvent('mouseup',{button:2}));
     }); await tick(1); };
     await deploy(); assert.equal((await read()).kits,1,'dry launch spent kit');
+    // Start at the east shelf and follow the cue into the shallows. Do not
+    // ask the placement algorithm for a test site: read the player's HUD.
+    await page.evaluate(() => { const g=window.__game; g.player.pos.set(2207,g.world.heightAt(2207,0),0); g.player.vel.set(0,0,0); g.input.yaw=-Math.PI/2; });
+    await tick(1);
+    const cue = () => page.$eval('#build-tag', el => el.style.display === 'none' ? '' : el.querySelector('.bt-state').textContent);
+    assert.equal(await cue(),'Aim towards deeper water');
+    await deploy(); assert.equal((await read()).kits,1);
+    await page.keyboard.down('w');
+    for (let i=0; i<20 && await cue() !== 'Launch'; i++) await tick(10);
+    await page.keyboard.up('w'); assert.equal(await cue(),'Launch');
+    // Keep the kit for the dock obstruction check below.
     await page.evaluate(() => { const g=window.__game; g.player.pos.set(4000,11.9,4000); g.player.vel.set(0,0,0); g.input.yaw=0; g.input.pitch=-0.3; });
     await page.evaluate(() => window.__game.world.setPlaced({id:'fixture:dock', type:'foundation', x:4001, z:3996, y:12}));
+    await tick(1); assert.equal(await cue(),'Move clear of structures');
     await deploy(); assert.equal((await read()).kits,1,'dock clipping the gunwale spent kit');
     await page.evaluate(() => window.__game.world.removePlaced('fixture:dock'));
+    await tick(1); assert.equal(await cue(),'Launch');
     await deploy(); assert.equal((await read()).kits,0); await snap('launch');
     await page.keyboard.press('e'); await tick(30); const empty = await read(); assert.equal(empty.state.kind,'skiff');
     assert.match(empty.label,/Tank empty/); await snap('empty');

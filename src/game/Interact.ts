@@ -707,6 +707,12 @@ export class Interact {
 
   private updateGhost(dt = 1 / 60): void {
     const sel = this.inventory.selectedId();
+    if (this.input.locked && sel === 'skiff_kit' && this.vehicles) {
+      const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
+      this.ghost.visible = false;
+      this.onBuildPreview?.('Steam skiff', typeof site !== 'string', typeof site === 'string' ? site : 'Launch');
+      return;
+    }
     const def = sel ? ITEMS[sel] : null;
     const placeable = def?.placeable;
     const show = this.input.locked && !!placeable && !!this.hit

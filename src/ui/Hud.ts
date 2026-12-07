@@ -383,7 +383,7 @@ export class Hud {
     this.buildTag.style.display = 'flex';
     this.buildTag.classList.toggle('bad', !valid);
     if (this.buildName.textContent !== name) this.buildName.textContent = name;
-    const state = valid ? 'PLACE' : reason || 'BLOCKED';
+    const state = reason || (valid ? 'PLACE' : 'BLOCKED');
     if (this.buildState.textContent !== state) this.buildState.textContent = state;
   }
 

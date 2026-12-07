@@ -225,24 +225,33 @@ export class Vehicles {
   }
 
   /** Launch from shore with enough water under both ends and room at the helm. */
-  launchSkiff(feet: THREE.Vector3, yaw: number): boolean {
-    if (this.boarded || Math.abs(feet.y - WATER_LEVEL) > 3) return false;
+  skiffLaunchSite(feet: THREE.Vector3, yaw: number): string | { x: number; z: number } {
+    if (this.boarded) return 'Step off your boat';
+    if (Math.abs(feet.y - WATER_LEVEL) > 3) return 'Approach the waterline';
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     const x = feet.x + fx * 4, z = feet.z + fz * 4;
     // Test the beam as well as the keel; a bank or dock can clip the
     // gunwale while the centre line still reads as clear water.
     for (const along of [-2.35, 0, 2.35]) for (const across of [-1.2, 0, 1.2]) {
       const px = x + fx * along - fz * across, pz = z + fz * along + fx * across;
-      if (Math.max(Math.abs(px), Math.abs(pz)) > WORLD_EXTENT || this.world.heightAt(px, pz) > WATER_LEVEL - 0.6) return false;
+      if (Math.max(Math.abs(px), Math.abs(pz)) > WORLD_EXTENT) return 'Face back into the bay';
+      if (this.world.heightAt(px, pz) > WATER_LEVEL - 0.6) return 'Aim towards deeper water';
     }
     // A 1 m placed cell can sit between sample points. Expand the launch
     // footprint by its half diagonal, checking only cells at hull height.
     for (const p of this.world.placedList()) {
       if (p.y > WATER_LEVEL + 2.2 || p.y + this.world.placedHeight(p.type) < WATER_LEVEL - 0.6) continue;
       const dx = p.x + 0.5 - x, dz = p.z + 0.5 - z;
-      if (Math.abs(dx * fx + dz * fz) <= 3.06 && Math.abs(-dx * fz + dz * fx) <= 1.91) return false;
+      if (Math.abs(dx * fx + dz * fz) <= 3.06 && Math.abs(-dx * fz + dz * fx) <= 1.91) return 'Move clear of structures';
     }
-    if (this.list.some(v => Math.hypot(x-v.state.x,z-v.state.z) < 4.8)) return false;
+    if (this.list.some(v => Math.hypot(x-v.state.x,z-v.state.z) < 4.8)) return 'Move clear of other boats';
+    return { x, z };
+  }
+
+  launchSkiff(feet: THREE.Vector3, yaw: number): boolean {
+    const site = this.skiffLaunchSite(feet, yaw);
+    if (typeof site === 'string') return false;
+    const { x, z } = site;
     this.addHull(`skiff:${this.seq++}`, createVehicleState('skiff', x, z, yaw), RAFT_HP);
     return true;
   }
