@@ -55,6 +55,7 @@ const BATTERIES = [
   'creature-test',
   'verify-monuments',
   'verify-research',
+  'research-resume-test',
   'verify-menu-sandbox',
   'verify-audio',
   'verify-atmosphere',
