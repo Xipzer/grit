@@ -31,6 +31,7 @@ const BATTERIES = [
   'verify-building',
   'verify-save-load',
   'verify-hud',
+  'post-effects-test',
   'verify-flyers',
   'verify-farming',
   'verify-upkeep',
