@@ -25,6 +25,11 @@ export class Hud {
   private toasts: HTMLElement;
   private target: HTMLElement;
   private raftHelm = document.getElementById('raft-helm')!;
+  private surveyNote = document.getElementById('survey-note')!;
+
+  setSurveyNote(text: string): void {
+    if (this.surveyNote.textContent !== text) this.surveyNote.textContent = text;
+  }
 
   private readonly raftControls = this.raftHelm.innerHTML;
   private helmFuel?: number;

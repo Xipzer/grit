@@ -778,6 +778,12 @@
         color: #f0f3f1; font-size: 12px; font-weight: 600; white-space: nowrap;
       }
       #raft-helm strong { color: var(--amber); text-transform: uppercase; letter-spacing: .12em; }
+      #survey-note:not(:empty) {
+        position: absolute; left: 50%; top: 64px; transform: translateX(-50%);
+        padding: 4px 10px; background: rgba(7,16,19,.86); border-left: 2px solid var(--amber);
+        color: #f0f3f1; font-size: 13px; font-weight: 600; white-space: nowrap;
+      }
+      #raft-helm:not([hidden]) + #survey-note { top: 94px; }
       #raft-helm kbd { font: inherit; font-weight: 700; border-bottom: 1px solid var(--amber); }
       @media (max-width: 720px) {
         #charinfo { bottom: 84px; }
@@ -828,6 +834,7 @@
       </div>
       <div id="target"></div>
       <div id="raft-helm" hidden><strong>Raft</strong><span><kbd>W/S</kbd> Paddle</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span></div>
+      <div id="survey-note"></div>
       <div id="pickup"></div>
       <div id="hotbar"><div id="hotbar-name"></div></div>
       <div id="build-tag"><span class="bt-key">RMB</span><span class="bt-name">BUILD</span><span class="bt-state">READY</span></div>

@@ -1390,6 +1390,18 @@ export class Game {
     const helm = playing && atHelm && !this.survival.dead;
     const driver = this.vehicles.boarded;
     this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined);
+    // The spar stays after collection. Identify it on approach; once down
+    // the line, the cache's own open/remaining-loot prompt takes over.
+    const site = this.world.diveSite;
+    let surveyNote = '';
+    if (site && playing && !this.multiplayer && !this.survival.dead && (helm || this.player.inWater) &&
+        Math.hypot(this.player.pos.x - site.x, this.player.pos.z - site.z) <= 16) {
+      if (this.world.objHp[site.id] === 0) surveyNote = 'Survey buoy · Cache emptied';
+      else if (this.player.pos.y > site.y + 5) surveyNote = this.world.containerRemainders[site.id]
+        ? 'Survey buoy · Loot remains below the line'
+        : 'Survey buoy · Follow the line down to the cache';
+    }
+    this.hud.setSurveyNote(surveyNote);
     let target = this.interact.target;
     const cart = playing && !atHelm && !this.multiplayer && this.carts.target(this.player,this.input.yaw);
     if (cart) target = { name:'Handcart', kind:'vehicle', hp:0, maxHp:0, hint:this.carts.hint(cart) };

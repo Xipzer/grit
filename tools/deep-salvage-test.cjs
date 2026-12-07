@@ -8,10 +8,22 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
   const browser = await pp.launch({ executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`, args:['--no-sandbox','--enable-unsafe-swiftshader'] });
   try {
     const page = await browser.newPage();
-    await page.evaluateOnNewDocument(() => { window.requestAnimationFrame = () => 1; });
+    await page.evaluateOnNewDocument(() => { window.captureFrame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = () => 1; });
     const ready = () => page.waitForFunction('!!window.__game',{polling:100,timeout:90000});
     await page.goto(url); await ready();
     const tick = n => page.evaluate(n => { for(let i=0;i<n;i++) window.__game.update(1/60); },n);
+    const note = () => page.$eval('#survey-note',el=>el.textContent);
+    // Optional review frames of this trip, taken before the next input.
+    const shot = async phase => {
+      const dir = process.env.SALVAGE_SHOTS;
+      if (!dir) return;
+      require('node:fs').mkdirSync(dir,{recursive:true});
+      for (const [width,height] of [[480,640],[1440,810]]) {
+        await page.setViewport({width,height});
+        await page.evaluate(()=>new Promise(resolve=>window.captureFrame(()=>{window.__game.render(); resolve();})));
+        await page.screenshot({path:`${dir}/${width}-${phase}.png`});
+      }
+    };
     const site = await page.evaluate(() => {
       const g=window.__game, s=g.world.diveSite, r=Math.hypot(s.x,s.z), dx=s.x/r, dz=s.z/r;
       g.creatures.setEnabled(false); g.input.locked=true;
@@ -29,7 +41,9 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
       return { kind:v?.state.kind, distance:v && Math.hypot(v.state.x-s.x,v.state.z-s.z), marker:!!g.world.getChunk(s.cx,s.cz)?.group.getObjectByName('salvage-spar') };
     });
     assert(approach.kind==='skiff' && approach.marker && approach.distance>=2.9 && approach.distance<=4,JSON.stringify(approach));
+    assert.match(await note(), /Survey buoy.*line down/); await shot('helm');
     await page.keyboard.press('e');
+    await tick(1); assert.match(await note(), /line down/); await shot('water');
     // Swim towards the descent line. Stop alongside the cache, not inside it.
     await page.evaluate(()=>{
       const g=window.__game,s=g.world.diveSite;
@@ -42,13 +56,16 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
       g.input.keys.delete('KeyW');
     });
     assert.deepEqual(await page.evaluate(()=>[window.__game.player.inWater,window.__game.interact.target?.name]),[true,'Sunken survey cache']);
+    await shot('cache');
     // Leave exactly one unit of scrap capacity; E cannot lose the rest.
     await page.evaluate(()=>{ const g=window.__game,i=g.inventory;i.add('scrap',99);i.add('rock',i.size); });
     await page.keyboard.press('e'); await tick(1);
     assert.deepEqual(await page.evaluate(()=>[window.__game.inventory.count('scrap'), window.__game.interact.target?.hint]),[100,'Loot remains · E to collect']);
+    assert.equal(await note(),''); await shot('partial');
     await page.evaluate(()=>window.__game.inventory.remove('rock',12)); await page.keyboard.press('e'); await tick(1);
     const readLoot=()=>page.evaluate(()=>{const i=window.__game.inventory;return [i.count('fragment'),i.count('scrap'),i.serialize()];});
     const bag=await readLoot(); assert(bag[0]>=8 && bag[1]>=104);
+    assert.match(await note(),/Cache emptied/); await shot('emptied');
     await page.keyboard.down(' ');
     const surfaced=await page.evaluate(()=>{
       const g=window.__game,v=g.vehicles.list.find(v=>v.state.kind==='skiff');
@@ -67,6 +84,8 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     assert.deepEqual(await readLoot(),bag);
     const loaded=await page.evaluate(()=>{const g=window.__game,s=g.world.diveSite;return [g.vehicles.boarded?.state.kind,s.id,g.world.objHp[s.id],!!g.world.objectById(s.id),!!g.world.getChunk(s.cx,s.cz)];});
     assert.deepEqual(loaded,['skiff',site.id,0,false,true]);
+    await page.evaluate(()=>{window.__game.input.locked=true;}); await tick(1);
+    assert.match(await note(),/Cache emptied/); await shot('return');
     await page.evaluate(()=>{const g=window.__game,d=JSON.parse(localStorage.getItem(g.saveKey));d.generationVersion=1;localStorage.setItem(g.saveKey,JSON.stringify(d));});
     // Use a fresh page so the previous game's unload save cannot overwrite the fixture.
     const legacy=await browser.newPage(); await legacy.goto(url); await legacy.waitForFunction('!!window.__game');
