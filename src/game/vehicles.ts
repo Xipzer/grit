@@ -55,6 +55,8 @@ export interface VehicleInput {
 /** The world surface a vehicle sits on. */
 export interface VehicleWorld {
   heightAt(x: number, z: number): number;
+  /** Placed structures can obstruct powered hulls independently of bed depth. */
+  blocksSkiff?(from: VehicleState, x: number, z: number, heading: number): boolean;
   /** Sea surface height at (x, z). Flat WATER_LEVEL today; deep-sea areas
    *  can vary it later. */
   waterLevelAt?(x: number, z: number): number;
@@ -170,12 +172,12 @@ export function stepVehicle(
   const dir = fwd < -0.2 ? -1 : 1;
   const targetRate = -steer * RAFT_TURN * authority * dir;
   s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-RAFT_YAW_RESPONSE * dt));
-  s.heading += s.yawRate * dt;
+  const nextHeading = s.heading + s.yawRate * dt;
 
   // Recompose in the new heading frame: momentum carries through the turn
   // and the sideslip drag pulls it onto the nose.
-  const nfx = -Math.sin(s.heading);
-  const nfz = -Math.cos(s.heading);
+  const nfx = -Math.sin(nextHeading);
+  const nfz = -Math.cos(nextHeading);
   s.vx = nfx * fwd - nfz * lat;
   s.vz = nfz * fwd + nfx * lat;
 
@@ -183,6 +185,12 @@ export function stepVehicle(
   // is cancelled (the hull stops at the shore; reverse paddles it off).
   const nx = s.x + s.vx * dt;
   const nz = s.z + s.vz * dt;
+  if (s.kind === 'skiff' && (nx !== s.x || nz !== s.z || nextHeading !== s.heading) &&
+      world.blocksSkiff?.(s, nx, nz, nextHeading)) {
+    s.vx = s.vz = s.yawRate = 0;
+    return;
+  }
+  s.heading = nextHeading;
   const nDepth = waterAt(world, nx, nz) - world.heightAt(nx, nz);
   if (nDepth < RAFT_AGROUND && nDepth < depth) {
     s.vx = 0;
