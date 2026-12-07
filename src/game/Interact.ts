@@ -86,7 +86,7 @@ const PLACED_DROPS: Record<string, [string, number][]> = {
   recycler: [['metal_fragment', 40]],
 };
 
-const rand = (a: number, b: number): number => a + Math.floor(Math.random() * (b - a + 1));
+const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
 
 /** Bonus loot spec for a monument tier (1..3): guaranteed rolls plus
  *  skip-ahead chances. Pure so the scaling is verifiable; the rolls happen
@@ -475,11 +475,13 @@ export class Interact {
   }
 
   /** Roll the object's drop table once (public for projectile kills). */
+  harvestRandom = Math.random;
+
   dropFor(o: WorldObject): void {
     const drops = DROPS[o.type];
     if (drops) {
       for (const [it, a, b] of drops) {
-        const n = rand(a, b);
+        const n = rand(a, b, this.harvestRandom);
         const left = this.inventory.add(it, n);
         const got = n - left;
         if (got <= 0) continue;
