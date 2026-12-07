@@ -30,7 +30,11 @@ const OUT = process.argv[2] || '/tmp/opencode/meadow-shots';
         }
         return null;
       };
-      return { grass: find('grass'), forest: find('forest'), jungle: find('jungle'), shore: find('grass', true) };
+      return {
+        grass: find('grass'), forest: find('forest'), jungle: find('jungle'),
+        snow: find('snow'), desert: find('desert'), rock: find('rock'),
+        shore: find('grass', true),
+      };
     });
     for (const [name, v] of Object.entries(views)) {
       if (!v) throw new Error(`no ${name} spot`);

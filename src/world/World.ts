@@ -747,24 +747,33 @@ export class World {
           else if (r < 0.402) push(pick('rock_moss_', 4, 0x7f3), wx, h, wz, 0.55 + 0.45 * s, rot);
           else if (r < 0.407 && patch > 0.5) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.4 * s, rot);
         } else if (biome === 'desert') {
-          if (r < 0.012) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.8 * s, rot);
-          else if (r < 0.022) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.032) push('ph_wild_rooibos_bush', wx, h, wz, 0.6 + 0.5 * s, rot);
-          else if (r < 0.038) push('ph_dead_quiver_branch_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.042) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.0445) push('ph_quiver_tree_02', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.0465) push('ph_dead_quiver_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
+          // Succulent dune garden: quiver trees, dry brush, bright glasswort.
+          if (r < 0.015) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.8 * s, rot);
+          else if (r < 0.03) push('ph_wild_rooibos_bush', wx, h, wz, 0.6 + 0.5 * s, rot);
+          else if (r < 0.042) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.052) push('ph_dead_quiver_branch_01', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.06) push('ph_dry_branches_medium_01', wx, h, wz, 0.6 + 0.3 * s, rot);
+          else if (r < 0.066) push('ph_quiver_tree_02', wx, h, wz, 0.7 + 0.5 * s, rot);
+          else if (r < 0.071) push('ph_dead_quiver_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
+          else if (r < 0.074) push('ph_stone_01', wx, h - 0.02, wz, 0.16 + 0.12 * s, rot);
         } else if (biome === 'snow') {
-          if (r < 0.012) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
-          else if (r < 0.018) push('ph_stone_01', wx, h, wz, 0.6 + 0.6 * s, rot);
-          else if (r < 0.026) push('dead_pine_tree', wx, h, wz, 2.1 + 1.0 * s, rot);
-          else if (r < 0.032) push('sm_pine_tree', wx, h, wz, 1.8 + 0.8 * s, rot);
-          else if (r < 0.036) push('ph_tree_stump_02', wx, h, wz, 0.7 + 0.4 * s, rot);
+          // Boreal tundra: clustered small pines, frost succulents, grey stone.
+          if (r < 0.02) push('sm_pine_tree', wx, h, wz, 1.8 + 0.8 * s, rot);
+          else if (r < 0.03) push('dead_pine_tree', wx, h, wz, 2.1 + 1.0 * s, rot);
+          else if (r < 0.038) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
+          else if (r < 0.045) push('ph_stone_01', wx, h - 0.02, wz, 0.18 + 0.12 * s, rot);
+          else if (r < 0.05) push('ph_crystalline_iceplant', wx, h, wz, 0.6 + 0.4 * s, rot);
+          else if (r < 0.054) push('ph_tree_stump_02', wx, h, wz, 0.7 + 0.4 * s, rot);
+          else if (r < 0.06 && patch > 0.55) push('grass_short', wx, h, wz, 0.4 + 0.3 * s, rot);
         } else if (biome === 'rock') {
-          if (r < 0.02) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.7 * s, rot);
-          else if (r < 0.04) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
-          else if (r < 0.055) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.6 * s, rot);
-          else if (r < 0.06) push('dead_pine_tree', wx, h, wz, 0.6 + 0.4 * s, rot);
+          // Lichen-crusted crags: moss mats, boulders, a few wind-bent pines.
+          if (r < 0.03) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.7 * s, rot);
+          else if (r < 0.06) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
+          else if (r < 0.085) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.6 * s, rot);
+          else if (r < 0.1) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.55 + 0.4 * s, rot);
+          else if (r < 0.108) push('dead_pine_tree', wx, h, wz, 2.1 + 1.0 * s, rot);
+          else if (r < 0.112) push('sm_pine_tree', wx, h, wz, 1.8 + 0.8 * s, rot);
+          else if (r < 0.116) push('ph_stone_01', wx, h - 0.02, wz, 0.2 + 0.14 * s, rot);
         }
 
         // Willows line the water's edge in grass and forest.
