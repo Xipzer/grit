@@ -45,6 +45,9 @@ const RENDER_DIST_MIN = 2;
 /** Coarse sea-floor field: 256 m square, 16 m texels, one row per frame. */
 const WATER_FLOOR_N = 16;
 const WATER_FLOOR_SIZE = 256;
+/** Fine shoreline ring: 96 m square, 2 m texels, one row per frame. */
+const WATER_NEAR_N = 48;
+const WATER_NEAR_SIZE = 96;
 /** Frame-time (ms) thresholds for the adaptive render distance. */
 const PERF_DOWN_MS = 22; // below ~45 fps: shrink the view
 const PERF_UP_MS = 13.5; // above ~74 fps: grow it back
@@ -129,6 +132,10 @@ export class Game {
   private waterFloor = new THREE.DataTexture(new Uint8Array(WATER_FLOOR_N * WATER_FLOOR_N), WATER_FLOOR_N, WATER_FLOOR_N, THREE.RedFormat);
   private waterFloorOrigin = new THREE.Vector2(1e9, 1e9);
   private waterFloorRow = WATER_FLOOR_N;
+  /** Fine shoreline ring for foam, same lazy row-by-row refresh. */
+  private waterNear = new THREE.DataTexture(new Uint8Array(WATER_NEAR_N * WATER_NEAR_N), WATER_NEAR_N, WATER_NEAR_N, THREE.RedFormat);
+  private waterNearOrigin = new THREE.Vector2(1e9, 1e9);
+  private waterNearRow = WATER_NEAR_N;
   private eyeWave = { h: 0, dx: 0, dz: 0 };
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
@@ -399,6 +406,9 @@ export class Game {
     this.waterUniforms.uFloorTex.value = this.waterFloor;
     this.waterFloor.minFilter = this.waterFloor.magFilter = THREE.LinearFilter;
     this.waterUniforms.uFloorSize.value = WATER_FLOOR_SIZE;
+    this.waterUniforms.uNearTex.value = this.waterNear;
+    this.waterNear.minFilter = this.waterNear.magFilter = THREE.LinearFilter;
+    this.waterUniforms.uNearSize.value = WATER_NEAR_SIZE;
     this.waterUniforms.uWaterY.value = this.water.position.y;
 
     // Rain: a 70 m box of short streaks that follows the player (like the
@@ -1562,6 +1572,8 @@ export class Game {
     wu.uCamPos.value.copy(this.camera.position);
     this.updateWaterFloor();
     wu.uFloorOrigin.value.copy(this.waterFloorOrigin);
+    this.updateWaterNear();
+    wu.uNearOrigin.value.copy(this.waterNearOrigin);
 
     // Sky dome and stars follow the camera so they always surround the view.
     this.sky.position.copy(this.camera.position);
@@ -1677,6 +1689,32 @@ export class Game {
     }
     this.waterFloorRow++;
     this.waterFloor.needsUpdate = true;
+  }
+
+  /**
+   * Fine shoreline ring for foam. It only restarts once the previous ring is
+   * complete, so a moving player gets a consistent (at most ~1 s stale)
+   * coastline instead of a permanently half-written one.
+   */
+  private updateWaterNear(): void {
+    const x = this.player.pos.x, z = this.player.pos.z;
+    const moved = Math.abs(x - this.waterNearOrigin.x - WATER_NEAR_SIZE / 2) > 8 ||
+                  Math.abs(z - this.waterNearOrigin.y - WATER_NEAR_SIZE / 2) > 8;
+    if (this.waterNearRow >= WATER_NEAR_N && moved) {
+      this.waterNearOrigin.set(x - WATER_NEAR_SIZE / 2, z - WATER_NEAR_SIZE / 2);
+      this.waterNearRow = 0;
+    }
+    if (this.waterNearRow >= WATER_NEAR_N) return;
+    const data = this.waterNear.image.data as Uint8Array;
+    const cell = WATER_NEAR_SIZE / WATER_NEAR_N;
+    for (let i = 0; i < WATER_NEAR_N; i++) {
+      const wx = this.waterNearOrigin.x + (i + 0.5) * cell;
+      const wz = this.waterNearOrigin.y + (this.waterNearRow + 0.5) * cell;
+      const h = this.world.heightAt(wx, wz);
+      data[this.waterNearRow * WATER_NEAR_N + i] = Math.max(0, Math.min(255, Math.round((h / 64) * 255)));
+    }
+    this.waterNearRow++;
+    this.waterNear.needsUpdate = true;
   }
 
   /** Stream chunks around the player; unload far ones. */

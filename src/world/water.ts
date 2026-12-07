@@ -47,6 +47,10 @@ uniform float uWaterY;
 uniform float uAbsorb;
 uniform float uFoam;
 uniform float uReflect;
+// Fine near-field ring around the camera, for the shoreline foam band.
+uniform sampler2D uNearTex;
+uniform vec2 uNearOrigin;
+uniform float uNearSize;
 varying vec3 vWorld;
 varying vec3 vNormal;
 
@@ -72,17 +76,26 @@ void main() {
   // Depth absorption: sea-floor height from the coarse field, path length
   // along the view ray through the water column (Beer-Lambert).
   float floorH = texture2D(uFloorTex, (vWorld.xz - uFloorOrigin) / uFloorSize).r * 64.0;
+  // Near field: a small high-resolution ring refines the shoreline so foam
+  // can hug the actual coast; outside it the coarse field stays in charge.
+  vec2 nearUv = (vWorld.xz - uNearOrigin) / uNearSize;
+  float inNear = step(0.0, nearUv.x) * step(nearUv.x, 1.0) * step(0.0, nearUv.y) * step(nearUv.y, 1.0);
+  float nearH = texture2D(uNearTex, nearUv).r * 64.0;
+  floorH = mix(floorH, nearH, inNear);
   float depth = max(0.0, uWaterY - floorH);
   float path = depth / max(abs(V.y), 0.08);
   float trans = exp(-path * 0.05);
   vec3 body = mix(uShallow * 0.55, uDeep, 1.0 - trans);
   col = mix(col, body, uAbsorb * 0.85);
 
-  // Shore foam: only where the water column is thin, broken by swell.
-  float shore = 1.0 - smoothstep(0.05, 0.5, depth);
+  // Shore foam: a thin breaking band where the refined column is shallow,
+  // broken by swell, plus a sparse outer wash.
+  float shore = 1.0 - smoothstep(0.0, 0.55, depth);
+  float wash = (1.0 - smoothstep(0.2, 1.4, depth)) * 0.35;
   float n = sin(vWorld.x * 0.9 + uTime * 0.8) * sin(vWorld.z * 1.1 - uTime * 0.6)
           + sin((vWorld.x + vWorld.z) * 0.37 - uTime * 1.1) * 0.6;
-  col = mix(col, vec3(0.92, 0.96, 0.98), shore * smoothstep(0.25, 0.85, n * 0.5 + 0.5) * uFoam * 0.55);
+  float breakMask = smoothstep(0.15, 0.8, n * 0.5 + 0.5);
+  col = mix(col, vec3(0.92, 0.96, 0.98), (shore * breakMask + wash * 0.4) * uFoam * 0.75);
 
   // Sun glint.
   vec3 R = reflect(-uSunDir, N);
@@ -138,6 +151,9 @@ export interface WaterUniforms {
   uAbsorb: { value: number };
   uFoam: { value: number };
   uReflect: { value: number };
+  uNearTex: { value: THREE.Texture };
+  uNearOrigin: { value: THREE.Vector2 };
+  uNearSize: { value: number };
 }
 
 export interface WaterSurface {
@@ -163,8 +179,11 @@ export function makeWaterSurface(size = 900, segments = 160): WaterSurface {
     uFloorSize: { value: 1 },
     uWaterY: { value: 0 },
     uAbsorb: { value: 1 },
-    uFoam: { value: 0 },
+    uFoam: { value: 1 },
     uReflect: { value: 0 },
+    uNearTex: { value: new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat) },
+    uNearOrigin: { value: new THREE.Vector2() },
+    uNearSize: { value: 1 },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms: uniforms as unknown as { [uniform: string]: THREE.IUniform },
