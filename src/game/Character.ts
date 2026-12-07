@@ -4,6 +4,7 @@ import { item } from './items';
 import type { Weapon } from './Weapon';
 import { FPBody, type Side } from './fp/FPBody';
 import { Paddle } from './fp/Paddle';
+import { upgradeHeldMaterial } from './fp/materials';
 import { BOW, DEFAULT_SWING, GUN_DEFS, TOOL_DEFS, type GunDef, type ToolDef, type ToolKey, type V3 } from './fp/defs';
 import {
   CYCLES, TIMELINES, sampleChannel, sampleFingers, sampleHand,
@@ -171,6 +172,9 @@ const MAG_MAT = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.6
 
 export class Character {
   readonly group = new THREE.Group();
+  /** Visual arms/item frame. Shifted inward on narrow screens; gameplay's
+   *  muzzle frame stays on `group`. */
+  readonly presentation = new THREE.Group();
   readonly paddle = new Paddle();
   private lastThrottle: number | undefined;
   private yieldedPaddle = false;
@@ -247,10 +251,11 @@ export class Character {
 
   constructor(gender: 'm' | 'f', fp?: { body: THREE.Object3D; models: Record<string, THREE.Object3D> }) {
     this.models = fp?.models ?? {};
-    this.group.add(this.paddle.root);
+    this.group.add(this.presentation);
+    this.presentation.add(this.paddle.root);
     this.body = fp ? new FPBody(fp.body, gender === 'f' ? 0.95 : 1) : null;
     if (this.body) {
-      this.group.add(this.body.root);
+      this.presentation.add(this.body.root);
       this.body.root.visible = false;
     }
     this.flashSprite = new THREE.Sprite(
@@ -264,12 +269,15 @@ export class Character {
     this.group.add(this.flashSprite, this.flashLight);
     // Viewmodel-only fill (layer 1): AAA viewmodels carry their own soft
     // key/fill so the gun never sinks into the world's shadow side.
-    const fill = new THREE.HemisphereLight(0xdfe6ee, 0x3a3630, 0.55);
+    const fill = new THREE.HemisphereLight(0xcdd8e8, 0x4a3b30, 0.45);
     fill.layers.set(1);
-    const key = new THREE.DirectionalLight(0xfff2e0, 0.5);
+    const key = new THREE.DirectionalLight(0xffe6cc, 0.85);
     key.position.set(0.6, 1, 0.4);
     key.layers.set(1);
-    this.group.add(fill, key, key.target);
+    const rim = new THREE.DirectionalLight(0x9fc4ff, 0.9);
+    rim.position.set(-0.7, 0.4, 0.8);
+    rim.layers.set(1);
+    this.group.add(fill, key, key.target, rim, rim.target);
     this.shell = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.0095, 0.06, 8), SHELL_RED);
     this.shell.visible = false;
     for (let i = 0; i < 10; i++) {
@@ -350,7 +358,7 @@ export class Character {
               const l = std.color.r + std.color.g + std.color.b;
               if (l < 0.3) std.color.multiplyScalar(2.6).addScalar(0.025);
             }
-            return c;
+            return upgradeHeldMaterial(c);
           });
           o.material = Array.isArray(o.material) ? cl : cl[0];
         }
@@ -390,7 +398,7 @@ export class Character {
     }
     m.traverse((o) => o.layers.set(1));
     this.held = m;
-    this.group.add(m);
+    this.presentation.add(m);
     if (this.body) this.body.root.visible = true;
     if (this.gun) {
       this.kind = 'gun';
@@ -573,7 +581,7 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; raftThrottle?: number; usingItem?: boolean },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; raftThrottle?: number; usingItem?: boolean; aspect?: number },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
@@ -641,8 +649,19 @@ export class Character {
     this.updateCasings(dt);
 
     const held = this.held;
+    // Portrait crops the right-hand item and both hands off the narrow
+    // horizontal FOV. Pull only the visual frame inward; aim/muzzle math
+    // still reads the unshifted group below.
+    const narrow = 1 - smooth(0.95, 1.5, vm?.aspect ?? 1.78);
+    // A small zoom-out around a point just ahead of the eye keeps both hands
+    // and the item in a portrait frame without changing the aim frame.
+    const zoom = 1 - 0.28 * narrow;
+    const pivot = new THREE.Vector3(0, -0.04, -0.38);
+    this.presentation.scale.setScalar(zoom);
+    this.presentation.position.copy(pivot).multiplyScalar(1 - zoom)
+      .add(new THREE.Vector3(-0.06 * narrow, 0.02 * narrow, 0));
     this.group.updateMatrixWorld(true);
-    this.camToWorld.copy(this.group.matrixWorld);
+    this.camToWorld.copy(this.presentation.matrixWorld);
     // A selected item takes the hands until a fresh paddle command. Keep
     // weapon actions on their regular timeline (including reload cleanup).
     const throttle = vm?.raftThrottle;

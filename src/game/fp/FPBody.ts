@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { viewmodelEnv } from './materials';
 
 /**
  * Rigged first-person body (Quaternius Universal Animation Library mannequin,
@@ -44,9 +45,28 @@ export const FINGER_POSES: Record<string, FingerPose> = {
 
 const FINGER_NAMES = ['index', 'middle', 'ring', 'pinky', 'thumb'] as const;
 
+/** Warm, slightly waxy skin for the bare first-person hand. */
+function skinMaterial(): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({
+    name: 'fp_skin',
+    color: 0xcf9577,
+    roughness: 0.52,
+    metalness: 0,
+    sheen: 0.5,
+    sheenColor: new THREE.Color(0xffc7ae),
+    sheenRoughness: 0.7,
+    clearcoat: 0.07,
+    clearcoatRoughness: 0.6,
+    envMap: viewmodelEnv(),
+    envMapIntensity: 0.45,
+  });
+}
+
 interface Arm {
   forearmOffset: THREE.Vector3;
   handOffset: THREE.Vector3;
+  /** Hand-local palm normal (points from the palm into the grip). */
+  palmLocal: THREE.Vector3;
   clav: THREE.Bone;
   upper: THREE.Bone;
   lower: THREE.Bone;
@@ -119,8 +139,9 @@ export class FPBody {
         sm.receiveShadow = false;
         // Own materials: the scope fade mutates opacity per frame.
         const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
-        sm.material = mats.map((m) => m.clone()) as unknown as THREE.Material;
+        sm.material = mats.map((m) => m.name === 'fp_glove' ? skinMaterial() : m.clone()) as unknown as THREE.Material;
         if (mats.length === 1) sm.material = (sm.material as unknown as THREE.Material[])[0];
+        if (mats.some((m) => m.name === 'fp_glove')) this.tintHandGeometry(sm);
         this.meshes.push(sm);
       }
       if ((o as THREE.Bone).isBone) this.bones.push(o as THREE.Bone);
@@ -153,6 +174,92 @@ export class FPBody {
     for (const b of this.bones) this.bind.set(b, b.quaternion.clone());
     this.spine = this.bone('spine_03');
     this.arms = { r: this.calibrate('r'), l: this.calibrate('l') };
+    this.detailHands();
+  }
+
+  /** Joint-aware tint: knuckle creases darker, fingertips warmer. */
+  private tintHandGeometry(sm: THREE.SkinnedMesh): void {
+    const geo = sm.geometry = sm.geometry.clone();
+    const pos = geo.attributes.position, si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight;
+    if (!si || !sw) return;
+    // The exported hand has split vertices with faceted normals. Average by
+    // position (topology untouched) so the small skin blobs read as one form.
+    const nrm = geo.attributes.normal;
+    if (nrm) {
+      const sums = new Map<string, THREE.Vector3>();
+      const key = (i: number) => `${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+      for (let i = 0; i < pos.count; i++) {
+        const k = key(i);
+        sums.set(k, (sums.get(k) ?? new THREE.Vector3()).add(new THREE.Vector3(nrm.getX(i), nrm.getY(i), nrm.getZ(i))));
+      }
+      for (let i = 0; i < pos.count; i++) {
+        const n = sums.get(key(i))!.clone().normalize();
+        nrm.setXYZ(i, n.x, n.y, n.z);
+      }
+      nrm.needsUpdate = true;
+    }
+    const names = sm.skeleton.bones.map((b) => b.name);
+    const col = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      let k = 0;
+      for (let j = 1; j < 4; j++) if (sw.getComponent(i, j) > sw.getComponent(i, k)) k = j;
+      const name = names[si.getComponent(i, k)] ?? '';
+      const f = /^(index|middle|ring|pinky|thumb)_0([123])_/.exec(name);
+      let v = 1;
+      if (f) {
+        const j = +f[2];
+        v = f[1] === 'thumb' ? [0, 0.9, 0.86, 1.05][j] : j === 1 ? 0.68 : j === 2 ? 0.8 : 1.04;
+      } else if (name.startsWith('hand')) v = 1.02;
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      v *= 0.975 + 0.05 * (0.5 + 0.5 * Math.sin(x * 91 + y * 47 + z * 73));
+      col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = v;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    for (const m of [sm.material].flat()) {
+      m.vertexColors = true;
+      m.needsUpdate = true;
+    }
+  }
+
+  /** Nail plates on the distal joints: real detail that curls with the grip. */
+  private detailHands(): void {
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: 0xe3b7a5, roughness: 0.38, clearcoat: 0.4, clearcoatRoughness: 0.3,
+      envMap: viewmodelEnv(), envMapIntensity: 0.6,
+    });
+    const outline = new THREE.Shape();
+    const w = 0.5, h = 0.72, r = 0.22;
+    outline.moveTo(-w + r, -h);
+    outline.lineTo(w - r, -h); outline.quadraticCurveTo(w, -h, w, -h + r);
+    outline.lineTo(w, h - r); outline.quadraticCurveTo(w, h, w - r, h);
+    outline.lineTo(-w + r, h); outline.quadraticCurveTo(-w, h, -w, h - r);
+    outline.lineTo(-w, -h + r); outline.quadraticCurveTo(-w, -h, -w + r, -h);
+    const geo = new THREE.ExtrudeGeometry(outline, { depth: 0.12, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.04, bevelSegments: 1 });
+    geo.translate(0, 0, -0.06);
+    for (const side of ['l', 'r'] as const) {
+      const arm = this.arms[side];
+      const handQ = arm.hand.getWorldQuaternion(new THREE.Quaternion());
+      const dorsal = arm.palmLocal.clone().applyQuaternion(handQ).normalize().negate();
+      arm.fingers.forEach((chain, fi) => {
+        const p1 = chain[1].getWorldPosition(new THREE.Vector3());
+        const p2 = chain[2].getWorldPosition(new THREE.Vector3());
+        const len = p1.distanceTo(p2);
+        const dir = p2.sub(p1).normalize();
+        const across = new THREE.Vector3().crossVectors(dir, dorsal).normalize();
+        const centre = chain[2].worldToLocal(
+          chain[1].getWorldPosition(new THREE.Vector3()).addScaledVector(dir, len * 1.28).addScaledVector(dorsal, 0.0035),
+        );
+        const qW = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, dir, dorsal));
+        const nail = new THREE.Mesh(geo, mat);
+        nail.name = 'nail_' + side + '_' + fi;
+        nail.position.copy(centre);
+        nail.quaternion.copy(chain[2].getWorldQuaternion(new THREE.Quaternion()).invert().multiply(qW));
+        nail.scale.setScalar(fi === 4 ? 0.0042 : 0.0048);
+        nail.layers.set(1);
+        nail.frustumCulled = false;
+        chain[2].add(nail);
+      });
+    }
   }
 
   private bone(name: string): THREE.Bone | null {
@@ -198,6 +305,7 @@ export class FPBody {
     return {
       clav: b('clavicle'), upper: b('upperarm'), lower: b('lowerarm'), hand,
       forearmOffset: b('lowerarm').position.clone(), handOffset: hand.position.clone(),
+      palmLocal: N.clone().applyQuaternion(hqi),
       fingers, curlAxis, basisInv, k, gripOffset,
       pose: { f: FINGER_POSES.relaxed.f.map((j) => [...j] as [number, number, number]), t: [...FINGER_POSES.relaxed.t] },
     };
