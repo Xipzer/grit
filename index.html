@@ -175,12 +175,13 @@
         width: 1px; height: 22px; background: linear-gradient(180deg, rgba(232, 163, 61, 0.55), transparent);
       }
       #compass-bearing {
-        position: absolute; left: 50%; bottom: 1px; transform: translateX(-50%);
-        display: flex; align-items: baseline; gap: 6px; white-space: nowrap;
+        position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
+        display: flex; align-items: baseline; gap: 5px; white-space: nowrap; padding: 0 12px 1px;
+        background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.5) 22%, rgba(0, 0, 0, 0.5) 78%, transparent);
         font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #000;
       }
-      #compass-bearing b { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; color: var(--amber); }
-      #compass-bearing span { font-size: 9px; font-weight: 700; letter-spacing: 0.2em; color: rgba(255, 255, 255, 0.55); }
+      #compass-bearing b { font-size: 11px; font-weight: 700; letter-spacing: 0.16em; color: var(--amber); }
+      #compass-bearing span { font-size: 8px; font-weight: 700; letter-spacing: 0.24em; color: rgba(255, 255, 255, 0.5); }
 
       /* Hotbar (bottom-centre, 6 slots, selected item name above). */
       #hotbar {
@@ -198,7 +199,7 @@
       .slot {
         position: relative; width: 56px; height: 56px;
         background: linear-gradient(180deg, rgba(20, 24, 29, 0.82), rgba(7, 9, 12, 0.9));
-        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.06);
         clip-path: var(--cut-sm);
         display: flex; align-items: center; justify-content: center;
       }
@@ -215,16 +216,16 @@
         background: var(--amber); box-shadow: 0 0 8px rgba(232, 163, 61, 0.7);
       }
       .slot-idx {
-        position: absolute; top: 2px; left: 4px; z-index: 2;
-        font-size: 9px; font-weight: 700; letter-spacing: 0.05em;
+        position: absolute; top: 3px; left: 5px; z-index: 2;
+        font-size: 8px; font-weight: 700; letter-spacing: 0.1em;
         color: rgba(255, 255, 255, 0.38); text-shadow: 0 1px 1px #000;
       }
       .slot.selected .slot-idx { color: var(--amber); }
       .slot .icon { display: flex; align-items: center; justify-content: center; }
       .slot .icon img { width: 40px; height: 40px; object-fit: contain; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.6)); }
       .slot .count {
-        position: absolute; bottom: 2px; right: 5px; z-index: 2;
-        font-size: 12px; font-weight: 700; color: #fff; text-shadow: 0 1px 2px #000;
+        position: absolute; bottom: 3px; right: 6px; z-index: 2;
+        font-size: 11px; font-weight: 700; color: #fff; text-shadow: 0 1px 2px #000;
         font-variant-numeric: tabular-nums;
       }
       /* Gain flash: a slot whose count went up glows briefly. */
@@ -249,9 +250,13 @@
       #charinfo.idle .ci-row { width: 150px; }
       .ci-row { transition: width 0.4s ease; }
       #ci-hp {
-        display: flex; align-items: center; gap: 7px; margin-bottom: 2px;
+        position: relative; display: flex; align-items: center; gap: 7px; margin-bottom: 2px; padding-bottom: 4px;
         font-size: 30px; font-weight: 700; line-height: 1;
         text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9); font-variant-numeric: tabular-nums;
+      }
+      #ci-hp::after {
+        content: ''; position: absolute; right: 0; bottom: 0; width: 104px; height: 1px;
+        background: linear-gradient(90deg, transparent, rgba(232, 163, 61, 0.45));
       }
       #ci-hp .ci-heart { display: flex; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.8)); }
       #ci-hp .ci-heart svg { width: 18px; height: 18px; fill: var(--red); }
@@ -260,11 +265,17 @@
       #ci-hp.low .ci-heart svg { animation: hp-pulse 0.8s ease-in-out infinite; }
       @keyframes hp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
       .ci-row {
-        position: relative; width: 190px; height: 16px;
+        position: relative; width: 190px; height: 17px;
         background: rgba(5, 7, 9, 0.72);
         box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
         clip-path: var(--cut-sm);
         overflow: hidden;
+      }
+      /* Right-edge graduations give the bars an instrument face. */
+      .ci-row::after {
+        content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: 24px; z-index: 1;
+        background: repeating-linear-gradient(90deg, transparent 0 3px, rgba(0, 0, 0, 0.28) 3px 4px);
+        pointer-events: none;
       }
       .ci-row .bar-fill {
         position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
@@ -275,20 +286,20 @@
         background: repeating-linear-gradient(90deg, transparent 0 9px, rgba(0, 0, 0, 0.32) 9px 10px);
       }
       .ci-ico {
-        position: absolute; left: 0; top: 0; bottom: 0; width: 20px; z-index: 2;
+        position: absolute; left: 0; top: 0; bottom: 0; width: 22px; z-index: 2;
         display: flex; align-items: center; justify-content: center;
         background: rgba(0, 0, 0, 0.4); border-right: 1px solid rgba(255, 255, 255, 0.12);
         color: rgba(255, 255, 255, 0.92);
       }
       .ci-ico svg { display: block; }
       .ci-label {
-        position: absolute; left: 27px; top: 50%; transform: translateY(-50%); z-index: 2;
-        font-size: 9px; font-weight: 700; letter-spacing: 0.16em;
-        color: rgba(255, 255, 255, 0.9); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        position: absolute; left: 30px; top: 50%; transform: translateY(-50%); z-index: 2;
+        font-size: 9px; font-weight: 700; letter-spacing: 0.18em;
+        color: rgba(255, 255, 255, 0.82); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
       }
       .ci-val {
-        position: absolute; right: 5px; top: 50%; transform: translateY(-50%); z-index: 2;
-        font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums;
+        position: absolute; right: 6px; top: 50%; transform: translateY(-50%); z-index: 2;
+        font-size: 10px; font-weight: 700; letter-spacing: 0.04em; font-variant-numeric: tabular-nums;
         color: #fff; text-shadow: 0 1px 2px #000;
       }
       #ci-stamina .bar-fill { background: #6f9e58; }
@@ -301,18 +312,23 @@
       /* Ammo readout (bottom-right, above the vitals). */
       #ammo {
         position: absolute; right: 20px; bottom: 116px;
-        display: none; flex-direction: column; align-items: flex-end;
+        display: none; flex-direction: column; align-items: stretch; min-width: 112px;
         padding: 6px 12px 7px;
         background: linear-gradient(180deg, rgba(14, 17, 21, 0.82), rgba(6, 8, 10, 0.8));
         box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
         clip-path: var(--cut-sm);
         pointer-events: none;
       }
+      #ammo::after {
+        content: ''; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px;
+        border-top: 1px solid rgba(232, 163, 61, 0.55); border-right: 1px solid rgba(232, 163, 61, 0.55);
+      }
       .ammo-name {
+        text-align: right;
         font-size: 9px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase;
         color: var(--amber); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
       }
-      .ammo-row { display: flex; align-items: baseline; gap: 4px; }
+      .ammo-row { display: flex; align-items: baseline; justify-content: flex-end; gap: 4px; }
       .ammo-mag {
         font-size: 38px; font-weight: 700; line-height: 0.95; color: #fff;
         text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
@@ -323,9 +339,11 @@
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); font-variant-numeric: tabular-nums;
       }
       .ammo-caption {
-        display: flex; gap: 10px; font-size: 8px; font-weight: 700;
+        display: flex; justify-content: flex-end; gap: 8px;
+        font-size: 8px; font-weight: 700;
         letter-spacing: 0.18em; color: rgba(255, 255, 255, 0.32); text-transform: uppercase;
       }
+      .ammo-caption span { min-width: 28px; text-align: right; }
       .ammo-caption span:first-child { color: rgba(255, 255, 255, 0.55); }
       #ammo.low .ammo-mag { color: var(--red); text-shadow: 0 0 12px rgba(224, 96, 80, 0.5); }
       .ammo-reload {
@@ -341,9 +359,18 @@
         position: absolute; left: 50%; top: calc(50% + 40px); transform: translateX(-50%);
         font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
         color: #fff; white-space: nowrap;
-        background: rgba(5, 7, 9, 0.6); padding: 3px 14px;
-        clip-path: var(--cut-sm);
-        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+        padding: 4px 16px; clip-path: var(--cut-sm);
+        background:
+          linear-gradient(var(--amber), var(--amber)) left top / 9px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) left top / 1px 9px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right top / 9px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right top / 1px 9px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) left bottom / 9px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) left bottom / 1px 9px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right bottom / 9px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right bottom / 1px 9px no-repeat,
+          rgba(5, 7, 9, 0.62);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); display: none;
         font-variant-numeric: tabular-nums;
       }
@@ -351,10 +378,6 @@
       #target[data-kind="object"] { color: #ffd9a0; }
       #target[data-kind="station"] { color: #bcdcff; }
       #target[data-kind="vehicle"] { color: #a8e8d8; }
-      #target::before, #target::after {
-        content: ''; position: absolute; top: 2px; bottom: 2px; width: 2px; background: var(--amber);
-      }
-      #target::before { left: 0; } #target::after { right: 0; }
 
       /* Pickup feedback above the crosshair. */
       #pickup {
@@ -771,28 +794,40 @@
         .r-cost { gap: 8px; }
         .inv-grid { gap: 3px; padding: 10px 14px; }
       }
-      #raft-helm:not([hidden]) {
+      #top-cues {
         position: absolute; top: 64px; left: 50%; transform: translateX(-50%);
-        display: flex; gap: 12px; align-items: center; padding: 5px 12px;
-        background: rgba(7,16,19,.84); clip-path: var(--cut-sm);
-        color: #f0f3f1; font-size: 12px; font-weight: 600; white-space: nowrap;
+        display: flex; flex-direction: column; align-items: center; gap: 5px;
+        max-width: calc(100vw - 16px);
+      }
+      #raft-helm:not([hidden]) {
+        display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
+        gap: 1px 10px; max-width: 100%; padding: 5px 12px;
+        background: linear-gradient(180deg, rgba(12, 16, 20, 0.92), rgba(5, 8, 10, 0.88));
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10), inset 2px 0 0 var(--amber);
+        clip-path: var(--cut-sm);
+        color: #f0f3f1; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; line-height: 1.25;
+        text-shadow: 0 1px 2px #000;
       }
       #raft-helm strong { color: var(--amber); text-transform: uppercase; letter-spacing: .12em; }
-      #survey-note:not(:empty) {
-        position: absolute; left: 50%; top: 64px; transform: translateX(-50%);
-        padding: 4px 10px; background: rgba(7,16,19,.86); border-left: 2px solid var(--amber);
-        color: #f0f3f1; font-size: 13px; font-weight: 600; white-space: nowrap;
+      #raft-helm span { white-space: nowrap; }
+      #survey-note:not(:empty), #dive-aid:not(:empty) {
+        padding: 4px 12px;
+        background: linear-gradient(180deg, rgba(12, 16, 20, 0.92), rgba(5, 8, 10, 0.88));
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10), inset 2px 0 0 var(--amber);
+        clip-path: var(--cut-sm);
+        color: #eef1f2; font-size: 11px; font-weight: 600; letter-spacing: 0.1em;
+        text-transform: uppercase; white-space: nowrap; text-shadow: 0 1px 2px #000;
+        font-variant-numeric: tabular-nums;
       }
-      #raft-helm:not([hidden]) + #survey-note { top: 94px; }
       #dive-aid:not(:empty) {
         position: absolute; left: 50%; top: calc(50% + 66px); transform: translateX(-50%);
-        padding: 3px 14px; background: rgba(5,7,9,.6); clip-path: var(--cut-sm);
-        box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
-        color: #fff; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
-        white-space: nowrap; font-variant-numeric: tabular-nums;
       }
-      #raft-helm kbd { font: inherit; font-weight: 700; border-bottom: 1px solid var(--amber); }
+      #raft-helm kbd { font: inherit; font-weight: 700; color: #fff; border-bottom: 1px solid var(--amber); }
       @media (max-width: 720px) {
+        #top-cues { top: 58px; }
+        #raft-helm:not([hidden]) { gap: 0 8px; padding: 4px 9px; font-size: 11px; }
+        #survey-note:not(:empty) { font-size: 10px; padding: 3px 9px; }
+        #toasts { bottom: 84px; max-width: 44vw; }
         #charinfo { bottom: 84px; }
         #ammo { bottom: 186px; }
       }
@@ -809,6 +844,19 @@
         #menu-craft .recipe { grid-template-columns: 36px 1fr auto; row-gap: 4px; }
         #menu-craft .r-name { grid-column: 2 / -1; }
         #menu-craft .r-cost { grid-column: 2; flex-wrap: wrap; }
+      }
+
+      /* Premium pass: typographic and edge refinements only, no new meaning. */
+      #stats { font-size: 9.5px; letter-spacing: 0.1em; }
+      #pickup { letter-spacing: 0.14em; }
+      .tier { letter-spacing: 0.26em; }
+      .recipe button { min-width: 82px; }
+      .item-detail { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.04); }
+      @media (min-width: 721px) { .r-cost { min-width: 156px; justify-content: flex-end; } }
+      @media (max-width: 380px) {
+        .slot { width: 42px; height: 42px; }
+        .slot .icon img { width: 30px; height: 30px; }
+        #compass { width: 340px; }
       }
     </style>
   </head>
@@ -840,8 +888,10 @@
         <div class="ch-dot"></div>
       </div>
       <div id="target"></div>
-      <div id="raft-helm" hidden><strong>Raft</strong><span><kbd>W/S</kbd> Paddle</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span></div>
-      <div id="survey-note"></div>
+      <div id="top-cues">
+        <div id="raft-helm" hidden><strong>Raft</strong><span><kbd>W/S</kbd> Paddle</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span></div>
+        <div id="survey-note"></div>
+      </div>
       <div id="dive-aid"></div>
       <div id="pickup"></div>
       <div id="hotbar"><div id="hotbar-name"></div></div>
