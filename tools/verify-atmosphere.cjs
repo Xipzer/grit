@@ -6,7 +6,7 @@
 // Usage: node tools/verify-atmosphere.cjs [outDir]
 // Requires: npm run build && preview on port 4173.
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const fs = require('fs');
 const path = require('path');
 

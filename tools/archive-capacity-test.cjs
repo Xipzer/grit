@@ -1,7 +1,7 @@
 // Seed-123 archive: compare the SAME real E pickup in three fresh profiles.
 // Use an ample-space control as the payout oracle, not the loot implementation.
 const assert = require('node:assert/strict');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
 async function trial(browser, free) {

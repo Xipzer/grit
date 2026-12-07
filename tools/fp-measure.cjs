@@ -3,7 +3,7 @@
 // and prints screen % (x from the left, y from the top), plus kick peaks,
 // ADS grip depth, melee contact points and the bow cant.
 // Usage: GRIT_PORT=4190 node tools/fp-measure.cjs [json]
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const URL = 'http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12';
 (async () => {
   const browser = await puppeteer.launch({

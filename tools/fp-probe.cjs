@@ -1,7 +1,7 @@
 // GRIT first-person rig probe: arms an item and runs a page-side snippet
 // (argv[3]) with `g`, `T`, `ch` (character), `body` available; prints JSON.
 // Usage: GRIT_PORT=4190 node tools/fp-probe.cjs <item> '<js returning a value>'
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const URL = 'http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12';
 const AMMO = { pistol: 'ammo_9', luger: 'ammo_9', uzi: 'ammo_9', suomi: 'ammo_9', rifle: 'ammo_556', m16: 'ammo_556', ak47: 'ammo_762', sniper: 'ammo_556', shotgun: 'ammo_12', bow: 'arrow' };
 (async () => {

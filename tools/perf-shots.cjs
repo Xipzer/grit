@@ -8,7 +8,7 @@
 // Usage: node tools/perf-shots.cjs [port] [outPrefix]
 // Requires: npm run build && npm run preview (default port 4174).
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const PORT = process.argv[2] || '4174';
 const OUT = process.argv[3] || '/tmp/opencode/grit-lod';

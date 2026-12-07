@@ -1,7 +1,7 @@
 // Beach a fuelled skiff on the seed-123 east shelf, save it against the
 // bank and reverse out with the real helm controls, with and without a dock.
 const assert = require('node:assert/strict');
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
 
 (async () => {

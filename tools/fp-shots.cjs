@@ -8,7 +8,7 @@
 //           reload@<phase> | reloadEmpty@<phase> | swing@<swingT> | draw@<0..1> |
 //           walk | look (mid yaw sway)
 // Example: node tools/fp-shots.cjs /tmp/opencode/fp rifle:hip rifle:ads rifle:reload@0.3
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const URL = 'http://localhost:' + (process.env.GRIT_PORT || 4173) + '/?menu=0&fresh=1&seed=123&time=12';
 const OUT = process.argv[2] || '/tmp/opencode/grit-fp';
 const SHOTS = process.argv.slice(3);

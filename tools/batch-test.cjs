@@ -1,6 +1,6 @@
 // Exercise the production streamer and renderer on both sides of a real
 // chunk seam. GRIT_URL is the preview chosen by verify-all.
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
 (async () => {

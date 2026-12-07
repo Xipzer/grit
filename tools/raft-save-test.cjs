@@ -2,7 +2,7 @@
 // advance the simulation. Compare the actual localStorage document to live
 // state on BOTH sides of navigation, not serialize() to itself.
 const assert = require('node:assert/strict');
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
 
 (async () => {

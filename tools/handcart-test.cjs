@@ -1,7 +1,7 @@
 // Production-page transaction: only the initial materials, shoreline spawn,
 // wall and inventory congestion are fixtures. Drive the cart with real keys.
 const assert = require('node:assert/strict');
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
 
 (async () => {

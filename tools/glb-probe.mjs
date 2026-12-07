@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 globalThis.self = globalThis;
 
-const DIR = '/home/xipz/WebstormProjects/grit/public/assets/models';
+const DIR = new URL('../public/assets/models/', import.meta.url).pathname;
 const names = readFileSync('/tmp/opencode/grit-glb-list.txt', 'utf8')
   .split('\n').map(s => s.trim()).filter(Boolean);
 

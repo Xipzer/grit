@@ -13,7 +13,7 @@
 // Requires: npm run build && a preview server for dist (GRIT_URL or :4173).
 
 const fs = require('fs');
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const url = require('./preview-url.cjs');
 

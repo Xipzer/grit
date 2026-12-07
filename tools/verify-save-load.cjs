@@ -11,7 +11,7 @@
 // Usage: node tools/verify-save-load.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const BASE = '?menu=0&seed=123&time=12';
 const FRESH = '?menu=0&fresh=1&seed=123&time=12';

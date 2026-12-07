@@ -3,7 +3,7 @@
 // (hip) pose, so the reload poses can be designed relative to where the gun
 // normally sits.
 // Usage: node tools/gun-idle-shots.cjs [out-prefix]
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-gun-idle';
 const H = `

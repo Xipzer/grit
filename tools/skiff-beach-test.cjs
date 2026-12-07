@@ -1,7 +1,7 @@
 // Fresh gen-2 east coast. Provision only the launch position, kit and fuel.
 // From RMB onwards neither the avatar nor the hull is placed by the test.
 const assert = require('node:assert/strict');
-const p = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 (async () => {
   const b = await p.launch({executablePath:process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader']});

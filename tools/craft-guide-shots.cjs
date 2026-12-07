@@ -1,5 +1,5 @@
 // GRIT_URL=<preview> node tools/craft-guide-shots.cjs <local output dir>
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');

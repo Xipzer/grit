@@ -2,7 +2,7 @@
 // from scratch and reports chunk build times + decoration instance counts.
 // Usage: node tools/meadow-cost.cjs [outJson]
 const fs = require('node:fs');
-const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/meadow-cost.json';
 

@@ -1,7 +1,7 @@
 // Replay one dismounted seam-crossing autosave in two fresh documents. Only
 // a legacy save without vehicles should regenerate rafts at their moorings.
 const assert = require('node:assert/strict');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
 (async () => {

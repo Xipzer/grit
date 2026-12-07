@@ -1,7 +1,7 @@
 // Matched first-person material review: same flat spot, aim and step counts
 // at portrait 480x640 and desktop 1440x810 for idle, swing contact and reload.
 // Usage: node tools/fp-material-shots.cjs [outDir]
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');

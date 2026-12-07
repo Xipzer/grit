@@ -1,3 +1,4 @@
+// xipzer · GRIT
 import * as THREE from 'three';
 import { generationForSave, selectGeneration } from './world/generation';
 import { Game } from './game/Game';

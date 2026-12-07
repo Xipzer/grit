@@ -1,7 +1,7 @@
 // Seed only the expedition kit and departure position. Drive, dive, use the
 // cache, swim back and reboard through the real game input/simulation paths.
 const assert = require('node:assert/strict');
-const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
 
 (async () => {

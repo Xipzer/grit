@@ -19,7 +19,7 @@
 // Usage: node tools/vehicle-test.cjs
 // Requires: npm run build && a preview (GRIT_URL or :4173).
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 

@@ -1,5 +1,5 @@
 // Local browser gate; optionally save the actual two-pass renders in argv[2].
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=10&gender=' + (process.env.GRIT_GENDER === 'f' ? 'f' : 'm'));

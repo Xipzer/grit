@@ -32,7 +32,7 @@ let WEB_PORT = Number(process.env.GRIT_WEB_PORT ?? 4319);
 let WS_PORT = Number(process.env.GRIT_WS_PORT ?? 8092);
 const SEED = Number(process.env.GRIT_SEED ?? 12345);
 const PUPPETEER_PATH = process.env.PUPPETEER_PATH
-  ?? '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer';
+  ?? './puppeteer.cjs';
 const CHROME_PATH = process.env.CHROME_PATH
   ?? path.join(os.homedir(), '.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome');
 

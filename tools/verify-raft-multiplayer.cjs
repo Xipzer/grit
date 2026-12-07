@@ -22,7 +22,7 @@ const until = async (f) => {
   try {
     const fixture = await listen(); server = fixture.server;
     const game = fixture.game;
-    const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+    const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
     browser = await pp.launch({ executablePath: process.env.CHROME_PATH || path.join(os.homedir(),
       '.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome'),
       args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--mute-audio'] });

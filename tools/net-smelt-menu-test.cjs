@@ -1,7 +1,7 @@
 // Two isolated Chromium profiles, real Q menus and real loopback GameServer.
 // Only the fixture provisions inventory and moves players at the range boundary.
 const assert = require('node:assert/strict');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const { listen } = require('./raft-test-server.cjs');
 const preview = require('./preview-url.cjs');
 const until = (p, fn, ...args) => p.waitForFunction(fn, { polling:50, timeout:12000 }, ...args);

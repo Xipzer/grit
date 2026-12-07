@@ -1,6 +1,6 @@
 // GRIT_URL=<preview> node tools/hud-review-shots.cjs <local output dir>
 // Matched survival and handcart HUD frames at narrow and wide sizes.
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const dir = process.argv[2] || '/tmp/opencode/grit-hud-review';

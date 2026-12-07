@@ -5,7 +5,7 @@
 // Usage: GRIT_PORT=4191 node tools/ui-shots.cjs [outPrefix]
 // Requires: npm run build && npx vite preview --port <port> running.
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const OUT = process.argv[2] || '/tmp/opencode/grit-ui';
 const PORT = process.env.GRIT_PORT || '4173';

@@ -1,5 +1,5 @@
 // GRIT_URL=http://127.0.0.1:<private preview port> node tools/verify-batch-smelt.cjs
-const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const base = new URL(require('./preview-url.cjs')(''));
 if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Use a local build');
 (async () => {

@@ -2,7 +2,7 @@
 // empty browser profile at the same seed. Never mutate the fixture on disk.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const P = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const P = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&seed=123');
 const raw = fs.readFileSync(require.resolve('./fixtures/fa00bd2-coast.json'), 'utf8');
 

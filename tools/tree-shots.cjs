@@ -4,7 +4,7 @@
 // orientation and lights as the runtime instance. Capture both in isolation
 // and the actual stand in the gameplay scene at two fixed distances.
 // GRIT_URL=http://localhost:4189 node tools/tree-shots.cjs OUT_PREFIX
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const fs = require('fs');
 const out = process.argv[2];
 (async () => {

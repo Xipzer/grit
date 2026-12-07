@@ -2,7 +2,7 @@
 // unload at base. Fixtures: launch site, an overfull bag and a full hold.
 // Loading, refusals, save/reload and unloading all use the helm key path.
 const assert = require('node:assert/strict');
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
 
 // Stack caps of the fixture resources (src/game/items.ts).

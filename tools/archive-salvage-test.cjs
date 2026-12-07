@@ -3,7 +3,7 @@
 // through a browser reload; no calls to save/load or the loot handler.
 const assert = require('node:assert/strict');
 const os = require('node:os');
-const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
 
 (async () => {

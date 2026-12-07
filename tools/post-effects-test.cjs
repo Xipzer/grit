@@ -1,6 +1,6 @@
 // Post stack: every effect toggle changes the frame, the unsupported
 // fallback is pixel-identical to the direct path, and no save is written.
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const assert = require('node:assert/strict');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 

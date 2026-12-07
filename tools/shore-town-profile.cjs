@@ -2,7 +2,7 @@
 // fixed simulation step so adaptive quality cannot trade detail for time.
 // GRIT_URL=<built preview> node tools/shore-town-profile.cjs OUTPUT.json [runs]
 const fs = require('fs');
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 (async () => {
   const out = [];

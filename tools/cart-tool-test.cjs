@@ -2,7 +2,7 @@
 // Same standing tree, one held LMB interval pushing and one after parking.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs');
 (async () => {
   const b=await puppeteer.launch({executablePath:process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader']});

@@ -31,7 +31,7 @@ async function server(save, envSeed) {
   const {discoverServerWorld} = await import('../src/net/worldIdentity.ts');
   const P = await import('../src/net/protocol.ts');
   const {preview} = await import('vite');
-  const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+  const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grit-net-generation-'));
   const save = path.join(dir, 'save.json');
   let browser, web, proc;

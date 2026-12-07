@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const CHROME = process.env.CHROME_BIN || (fs.existsSync(pp.executablePath())
   ? pp.executablePath()
   : path.join(os.homedir(), '.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome'));

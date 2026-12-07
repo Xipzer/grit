@@ -2,7 +2,7 @@
 // Modes: off, back (sun backlight through thin leaves), ao (contact AO),
 // both, and a2c (alpha-to-coverage material flag, recompiled).
 // GRIT_URL=<built preview> node tools/foliage-shots.cjs OUT_PREFIX
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const fs = require('fs');
 const OUT = process.argv[2] || '/tmp/opencode/grit-foliage';
 const SWIFT = process.argv.includes('--swift');

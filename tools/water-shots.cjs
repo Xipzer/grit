@@ -1,7 +1,7 @@
 // Water shading prototype captures + frame cost. Same loaded coast frame for
 // every mode; only the water uniforms change.
 // GRIT_URL=<built preview> node water-shots.cjs OUT_PREFIX [--swift]
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const fs = require('fs');
 const OUT = process.argv[2] || '/tmp/opencode/grit-water';
 const SWIFT = process.argv.includes('--swift');

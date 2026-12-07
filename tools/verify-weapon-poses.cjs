@@ -6,7 +6,7 @@
 //     the long guns; for the pistol the whole gun may stay in frame
 //   - hands: in frame
 // Also writes a first-person screenshot per gun to /tmp/opencode/grit-weapon-*.png
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const fs = require('fs');
 const OUT = '/tmp/opencode/grit-weapon';
 const GUNS = ['pistol', 'rifle', 'sniper', 'shotgun'];

@@ -12,7 +12,7 @@
 // Usage: node tools/worldgen-test.cjs
 // Requires: npm run build && npm run preview (see GRIT_URL).
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 

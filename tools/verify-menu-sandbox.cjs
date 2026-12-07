@@ -12,7 +12,7 @@
 // Usage: node tools/verify-menu-sandbox.cjs [outPrefix]
 // Requires: npm run build && npm run preview (port 4173) running.
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const OUT = process.argv[2] || '/tmp/opencode/grit-menu';
 

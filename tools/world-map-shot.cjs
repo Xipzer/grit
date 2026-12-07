@@ -5,7 +5,7 @@
 // Requires: npm run build && npm run preview (see GRIT_URL).
 
 const fs = require('fs');
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 
 const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/grit-world-map.png';

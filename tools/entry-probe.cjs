@@ -1,7 +1,7 @@
 // GRIT_URL=http://localhost:4174 node tools/entry-probe.cjs swift|hardware [pairs]
 // Normal menu, click immediately on enable. Each fresh Chrome profile is visited
 // twice (new tab, same HTTP cache). No simulated frames or gameplay shortcut.
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs')('?fresh=1&seed=123&time=12');
 const hardware = process.argv[2] === 'hardware';
 const pairs = Number(process.argv[3] || 3);

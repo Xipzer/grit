@@ -1,89 +1,59 @@
+<!-- xipzer -->
 # GRIT
 
-**Survive the wild.** A voxel survival sandbox for the browser — Rust/Minecraft-style
-open world, built with [three.js](https://threejs.org), [Vite](https://vite.dev) and TypeScript.
+A survival game that runs in the browser. You wake on a seeded island chain
+with a rock, gather resources, craft tools and weapons, build a base, hunt
+creatures, sail the coast, and can play with other people on one server.
 
-## Why "GRIT"
-
-One word, four letters. Grit is the stubbornness to keep going when the world is
-trying to kill you — exactly the feeling a survival game should sell. No fire, no
-water, no shelter in the name; just the attitude of the survivor.
+Built with TypeScript, [three.js](https://threejs.org) and [Vite](https://vite.dev).
 
 ## Run it
 
+You need [Node.js](https://nodejs.org) 22 or newer (the dedicated server uses 24).
+
 ```bash
 npm install
-npm run dev        # http://localhost:5173
+npm run dev
 ```
 
-Other scripts: `npm run build` (typecheck + production build), `npm run preview`,
-`npm run typecheck`.
+Open http://localhost:5173. Click the play area to capture the mouse.
 
-Use `?seed=123` in the URL for a reproducible world; without it a random seed is used.
+## Multiplayer
 
-## Controls
+The dedicated server needs no build step.
 
-| Key | Action |
-| --- | --- |
-| WASD | move |
-| Mouse | look |
-| Space | jump / fly up |
-| Shift | sprint / fly down |
-| F | toggle fly |
-| Left click | break block |
-| Right click | place block |
-| 1–7 | select block |
-| Esc | release mouse |
-
-## What's in the box (v0.1)
-
-- Infinite procedural terrain: fBm hills, masked mountains, beaches, lakes,
-  deterministic per-column trees (seeded, chunk-independent)
-- Chunked voxel engine (16×64×16): face-culled meshing with per-vertex
-  ambient occlusion, streamed around the player (5-chunk radius)
-- First-person controller: pointer lock, AABB voxel collision, gravity, jump,
-  sprint, fly mode
-- Block breaking/placing with DDA voxel raycast, 7-block hotbar
-- Day/night cycle: moving sun, warm horizon light, sky/fog colour blending
-- HUD: crosshair, FPS/position/clock/seed readout, hotbar
-
-## Architecture
-
-```
-src/
-  main.ts            entry: canvas, seed, boot
-  game/
-    Game.ts          loop, chunk streaming, day/night, interactions
-    Player.ts        physics + collision
-    Input.ts         pointer lock, keys, mouse
-    blocks.ts        block IDs, colours, hotbar list
-  world/
-    World.ts         chunk map, voxel get/set, DDA raycast, generation
-    Chunk.ts         16x64x16 voxel data + mesh handle
-    meshing.ts       face culling + AO → BufferGeometry
-    terrain.ts       height function (fBm + ridged)
-    noise.ts         seeded value noise / fBm / ridged (pure integer math)
-  ui/
-    Hud.ts           stats readout + hotbar
+```bash
+node server/server.mjs
 ```
 
-Design notes:
+Then open the game with `?server=ws://127.0.0.1:8080`. Environment variables
+(port, seed, save file, admin token) are listed in
+[docs/NETWORKING.md](docs/NETWORKING.md).
 
-- **Generation is a pure function of (world coords, seed).** Any chunk can be
-  generated on demand; neighbours always agree, trees included (placed from
-  world-column hashes with a 3-block margin scan).
-- **Meshing is per-chunk with face culling + vertex AO.** One draw call per
-  chunk; vertex colours bake tint × face shade × occlusion, so the scene uses a
-  single `MeshLambertMaterial` and one directional sun light.
-- **Physics is per-axis AABB resolution** against solid voxels — simple,
-  robust, and fast enough for a browser.
+## Checks
 
-## Roadmap (survival loop)
+```bash
+npm run typecheck
+npm run verify:all      # every battery; starts its own preview server
+```
 
-- [ ] Hunger / thirst / health bars
-- [ ] Crafting (wood → planks → tools)
-- [ ] Inventory with gathered resources (breaking gives items)
-- [ ] Campfires, shelters, night threats
-- [ ] Weather (rain, fog, storms)
-- [ ] Save/load world edits (seed + edit list)
-- [ ] Mobile / touch controls
+Browser batteries use Puppeteer. This repo does not depend on it: install it
+(`npm i -D puppeteer`) or point `PUPPETEER_PATH` at an existing install.
+`CHROME_PATH` selects the browser binary.
+
+## Documentation
+
+- [docs/MISSION.md](docs/MISSION.md): what GRIT is, where it came from, where it is going
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organised
+- [docs/DESIGN.md](docs/DESIGN.md): game design
+- [docs/WORLD.md](docs/WORLD.md): terrain, biomes and monuments
+- [docs/NETWORKING.md](docs/NETWORKING.md): multiplayer protocol and authority
+- [docs/TESTING.md](docs/TESTING.md): the check batteries
+- [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured budgets
+- [docs/ROADMAP.md](docs/ROADMAP.md): milestones
+- [docs/ASSETS.md](docs/ASSETS.md): art sources and credit
+- [AGENTS.md](AGENTS.md): onboarding for AI agents
+
+## License
+
+MIT. See [LICENSE](LICENSE).

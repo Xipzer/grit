@@ -2,7 +2,7 @@
 // page, deterministic targets only. Baseline/candidate comparison is done by
 // replaying this exact file against each checkout (see verify-meadow-all.cjs).
 const assert = require('node:assert/strict');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs');
 
 (async () => {

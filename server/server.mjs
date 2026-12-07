@@ -1,3 +1,4 @@
+// xipzer · GRIT
 // GRIT multiplayer server entry point.
 //
 // Usage:

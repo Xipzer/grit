@@ -10,7 +10,7 @@
 # route_conflict flap, the same failure mode as clusters-tunnel).
 set -uo pipefail
 
-ROOT=/home/xipz/WebstormProjects/grit
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TUNNEL_ID=45dba12b6cbb68bcf92e
 PORT=4176
 URL="https://${TUNNEL_ID}.vuqjxhw2htns.opentunnel.xyz"
@@ -18,9 +18,9 @@ URL="https://${TUNNEL_ID}.vuqjxhw2htns.opentunnel.xyz"
 cd "$ROOT"
 
 # Kimaki (and thus the opentunnel client) needs a sane PATH.
-export PATH="/home/xipz/.kimaki/bin:/home/xipz/.bun/bin:/home/xipz/.nvm/versions/node/v24.22.3/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="${HOME}/.kimaki/bin:${HOME}/.bun/bin:${PATH}:/usr/local/bin:/usr/bin:/bin"
 
-/home/xipz/.kimaki/bin/kimaki tunnel -p "$PORT" -t "$TUNNEL_ID" \
+kimaki tunnel -p "$PORT" -t "$TUNNEL_ID" \
   -- npx vite preview --host 0.0.0.0 --port "$PORT" --bypass-lock &
 TPID=$!
 

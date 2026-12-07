@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const preview = require('./preview-url.cjs');
 const legacy = require('./fixtures/fa00bd2-coast.json');
 const foundation = legacy.placed[0], key = 'grit-save-v1';

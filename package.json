@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "GRIT — a voxel survival sandbox for the browser (three.js + Vite + TypeScript)",
+  "description": "GRIT: a browser survival game on a seeded island chain (TypeScript, three.js, Vite)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

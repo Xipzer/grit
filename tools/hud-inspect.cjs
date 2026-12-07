@@ -5,7 +5,7 @@
 // Usage: node tools/hud-inspect.cjs [outPrefix]
 // Requires: npm run build && npm run preview (port 4173) running.
 
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 

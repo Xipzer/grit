@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
 const dir = process.argv[2] || '/tmp/opencode/grit-raft-hud';
 const before = process.argv.includes('--before');
