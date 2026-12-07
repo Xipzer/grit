@@ -18,7 +18,7 @@ URL="https://${TUNNEL_ID}.vuqjxhw2htns.opentunnel.xyz"
 cd "$ROOT"
 
 # Kimaki (and thus the opentunnel client) needs a sane PATH.
-export PATH="${HOME}/.kimaki/bin:${HOME}/.bun/bin:${PATH}:/usr/local/bin:/usr/bin:/bin"
+export PATH="${HOME}/.kimaki/bin:${HOME}/.bun/bin:${HOME}/.nvm/versions/node/v24.22.3/bin:${PATH}:/usr/local/bin:/usr/bin:/bin"
 
 kimaki tunnel -p "$PORT" -t "$TUNNEL_ID" \
   -- npx vite preview --host 0.0.0.0 --port "$PORT" --bypass-lock &
