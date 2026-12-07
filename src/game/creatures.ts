@@ -1,4 +1,5 @@
 import { radTown } from '../world/radTown';
+import { siteGuard } from '../world/diveSite';
 import {
   Biome, CHUNK, WATER_LEVEL,
   biomeAt, terrainHeight, terrainSlopeCoarse,
@@ -333,6 +334,10 @@ export function spawnForChunk(cx: number, cz: number, seed: number): Spawn[] {
   }
   for (const guard of radTown(seed)?.guards ?? []) {
     if (Math.floor(guard.x / CHUNK) === cx && Math.floor(guard.z / CHUNK) === cz) out.unshift({ ...guard, guard: true });
+  }
+  const diver = siteGuard(seed);
+  if (diver && Math.floor(diver.x / CHUNK) === cx && Math.floor(diver.z / CHUNK) === cz) {
+    out.unshift({ species: diver.species, x: diver.x, z: diver.z, guard: true });
   }
   return out;
 }

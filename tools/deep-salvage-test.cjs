@@ -26,7 +26,7 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     };
     const site = await page.evaluate(() => {
       const g=window.__game, s=g.world.diveSite, r=Math.hypot(s.x,s.z), dx=s.x/r, dz=s.z/r;
-      g.creatures.setEnabled(false); g.input.locked=true;
+      g.input.locked=true;
       g.player.spawn(s.x-39*dx,12,s.z-39*dz); g.input.yaw=Math.atan2(-dx,-dz);
       g.inventory.add('wood',1); g.inventory.add('skiff_kit',1); g.inventory.setSelected(2);
       document.querySelector('canvas').dispatchEvent(new MouseEvent('mousedown',{button:2}));
@@ -56,6 +56,42 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
       g.input.keys.delete('KeyW');
     });
     assert.deepEqual(await page.evaluate(()=>[window.__game.player.inWater,window.__game.interact.target?.name]),[true,'Sunken survey cache']);
+    // Combat dive: the cache is guarded. Let the piranha engage, then beat it
+    // with the real semi-auto weapon path (mouse events + g.update).
+    await page.waitForFunction(()=>window.__game.creatures.protos.has('piranha'),{timeout:60000});
+    const fight=await page.evaluate(()=>{
+      const g=window.__game,s=g.world.diveSite,DT=1/60,canvas=document.querySelector('canvas');
+      const live=()=>[...g.creatures.live.values()].find(l=>l.c.species.id==='piranha'&&l.c.state!=='dead'&&Math.hypot(l.c.group.position.x-s.x,l.c.group.position.z-s.z)<20);
+      let guard=null; for(let i=0;i<600&&!guard;i++){g.update(DT);guard=live();}
+      if(!guard) return {ok:false,why:'no guard'};
+      g.inventory.add('pistol',1); g.inventory.add('ammo_9',20);
+      g.inventory.setSelected(g.inventory.slots.indexOf('pistol')); g.weapon.set('pistol');
+      g.survival.stats.health=100;
+      const stand=()=>{const l=live();if(!l)return null;const p=l.c.group.position;
+        g.player.pos.set(p.x+1.5,p.y-0.6,p.z);g.player.vel.set(0,0,0);
+        const ex=g.player.pos.x,ey=g.player.pos.y+g.player.eyeHeight,ez=g.player.pos.z;
+        const dx=p.x-ex,dy=p.y-ey,dz=p.z-ez,d=Math.hypot(dx,dy,dz);
+        g.input.yaw=Math.atan2(-dx,-dz);g.input.pitch=Math.asin(dy/d);return l;};
+      let attacked=false;
+      for(let i=0;i<240&&!attacked;i++){if(!stand())break;g.update(DT);if(g.survival.stats.health<100)attacked=true;}
+      let shots=0;
+      for(let i=0;i<8&&live();i++){
+        if(!stand())break;
+        canvas.dispatchEvent(new MouseEvent('mousedown',{button:0}));g.update(DT);shots++;
+        window.dispatchEvent(new MouseEvent('mouseup',{button:0}));
+        for(let k=0;k<14;k++)g.update(DT);
+      }
+      return {ok:attacked&&!live()&&g.survival.stats.health>0,attacked,killed:!live(),shots,hp:g.survival.stats.health};
+    });
+    assert(fight.ok,JSON.stringify(fight));
+    await shot('combat');
+    // Back alongside the cache for the loot phases (the fight moved us).
+    await page.evaluate(()=>{const g=window.__game,s=g.world.diveSite;
+      g.player.pos.set(s.x-1.7,s.y+0.4,s.z);g.player.vel.set(0,0,0);
+      g.input.yaw=-Math.PI/2;
+      g.input.pitch=Math.atan2(s.y+0.6-(g.player.pos.y+g.player.eyeHeight),1.7);
+      for(let i=0;i<3;i++)g.update(1/60);});
+    assert.equal(await page.evaluate(()=>window.__game.interact.target?.name),'Sunken survey cache');
     await shot('cache');
     // Leave exactly one unit of scrap capacity; E cannot lose the rest.
     await page.evaluate(()=>{ const g=window.__game,i=g.inventory;i.add('scrap',99);i.add('rock',i.size); });
@@ -90,6 +126,7 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     // Use a fresh page so the previous game's unload save cannot overwrite the fixture.
     const legacy=await browser.newPage(); await legacy.goto(url); await legacy.waitForFunction('!!window.__game');
     assert.equal(await legacy.evaluate(()=>window.__game.world.diveSite),null);
-    console.log(`PASS: skiff stopped ${approach.distance.toFixed(1)}m from survey spar, dived ${(12-site.y).toFixed(1)}m, recovered leftover loot, resurfaced and reboarded. Reload: same hull, same bag, empty site. Generation 1 clear.`);
+    assert.equal(await legacy.evaluate(()=>window.__dive.guard(window.__game.seed)),null);
+    console.log(`PASS: skiff stopped ${approach.distance.toFixed(1)}m from survey spar, dived ${(12-site.y).toFixed(1)}m, guard engaged and was killed with the pistol (${fight.shots} shots, ${fight.hp.toFixed(0)} HP left), cleared cache, resurfaced and reboarded. Reload: same hull, same bag, empty site. Generation 1 clear.`);
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

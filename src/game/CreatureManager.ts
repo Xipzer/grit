@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { radTown } from '../world/radTown';
+import { siteGuard } from '../world/diveSite';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
@@ -180,6 +181,9 @@ export class CreatureManager {
     const p = this.player.pos;
     const reserve = annex && Math.abs(p.x - annex.x) < (STREAM_R + 1) * CHUNK &&
       Math.abs(p.z - annex.z) < (STREAM_R + 1) * CHUNK ? 2 : 0;
+    const diver = siteGuard(this.seed);
+    const diveReserve = diver && Math.abs(p.x - diver.x) < (STREAM_R + 1) * CHUNK &&
+      Math.abs(p.z - diver.z) < (STREAM_R + 1) * CHUNK ? 1 : 0;
     const rest: Pending[] = [];
     while (this.pending.length > 0) {
       const e = this.pending.shift()!;
@@ -187,14 +191,15 @@ export class CreatureManager {
       const proto = this.protos.get(e.s.species);
       // Leave two slots for the authored encounter even when wildlife fills
       // the streaming budget first. Guards still wait for a safe spawn distance.
-      if (!proto || n <= 0 || this.live.size >= MAX_ACTIVE - (e.s.guard ? 0 : reserve)) {
+      if (!proto || n <= 0 || this.live.size >= MAX_ACTIVE - (e.s.guard ? 0 : reserve + diveReserve)) {
         rest.push(e);
         continue;
       }
       n--;
-      // Don't pop a creature in on top of the player.
+      // Don't pop a creature in on top of the player. Guards are anchored to
+      // their site (the diver is already beside it), so they need less room.
       const ddx = e.s.x - p.x, ddz = e.s.z - p.z;
-      if (ddx * ddx + ddz * ddz < 100) {
+      if (ddx * ddx + ddz * ddz < (e.s.guard ? 9 : 100)) {
         if (e.s.guard) rest.push(e);
         continue;
       }
@@ -203,6 +208,7 @@ export class CreatureManager {
       const c = new Creature(
         id, sp, proto, e.s.x, e.s.z, this.seed,
         (dmg, x, y, z) => this.onPlayerHit(dmg, x, y, z),
+        diver && e.s.guard && e.s.x === diver.x && e.s.z === diver.z ? diver.y : undefined,
       );
       this.scene.add(c.group);
       this.live.set(id, { c, chunk: e.chunk });

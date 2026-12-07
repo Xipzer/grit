@@ -128,7 +128,8 @@ normally.
 Generation-2 solo islands have one offshore survey buoy. Look for the orange
 spar with a white stripe and flag. Stop alongside, press E to leave the skiff,
 and follow its line down to the survey cache. Open it for salvage including
-8 blueprint fragments and 5 scrap. Hold Space to swim up and E to reboard.
+8 blueprint fragments and 5 scrap. A piranha patrols the cache, so bring a
+weapon. Hold Space to swim up and E to reboard.
 Items that do not fit stay in the cache, including after reload.
 
 `monumentSites(seed)` maps the WorldDef monuments to `MonumentSite`s.
