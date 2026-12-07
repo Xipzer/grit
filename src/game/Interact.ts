@@ -252,7 +252,8 @@ export class Interact {
         return null;
       }
       const woodSource = o.type === 'tree_oak' || o.type === 'tree_pine' || o.type === 'stump';
-      const hint = LOOT_ONLY.has(o.type) ? 'Press E to open'
+      const hint = this.world.containerRemainders[o.id] ? 'Loot remains · E to collect'
+        : LOOT_ONLY.has(o.type) ? 'Press E to open'
         : woodSource && this.harvestMult(o) > 0 ? 'Hold LMB: gather wood' : undefined;
       return { name: OBJ_NAMES[o.type], hp: o.hp, maxHp: o.maxHp, hint, kind: 'object' };
     }
@@ -409,8 +410,13 @@ export class Interact {
     if (this.progress < 1) return;
     this.progress = 0;
 
-    o.hp -= 1;
     if (this.onHit) this.onHit(o, h.x, h.y, h.z);
+    if (LOOT_ONLY.has(o.type)) {
+      this.openContainer(o, false);
+      this.targetId = null;
+      return;
+    }
+    o.hp -= 1;
     this.dropFor(o);
     if (o.hp <= 0) {
       this.world.deplete(o);
@@ -426,6 +432,11 @@ export class Interact {
    */
   damageObject(o: WorldObject, dmg: number, x: number, y: number, z: number): void {
     if (o.hp <= 0) return;
+    if (LOOT_ONLY.has(o.type) && dmg > 0) {
+      this.onHit?.(o, x, y, z);
+      this.openContainer(o, false);
+      return;
+    }
     const before = o.hp;
     o.hp -= dmg;
     if (this.onHit) this.onHit(o, x, y, z);
@@ -843,30 +854,37 @@ export class Interact {
     return true;
   }
 
-  /** One full loot roll, then the container is gone (parity with melee). */
-  private openContainer(o: WorldObject): void {
-    const loot = this.containerLoot(o);
-    // Monument containers pay bonus loot scaled by the monument's tier
-    // (higher tier = farther from spawn): guaranteed supply plus a
-    // blueprint skip-ahead chance.
-    const site = monumentSiteAt(o.x, o.z, this.world.seed);
-    if (site) loot.push(...rollMonumentLoot(monumentTier(site)));
-    o.hp = 0;
-    this.world.deplete(o);
-    this.world.objHp[o.id] = 0;
-    if (this.onOpen) this.onOpen(o.x, o.y + 1, o.z);
-    if (loot.length === 0) {
-      this.toast('Empty', { kind: 'item' });
-      return;
+  /** Roll once. A fixed container stays in the world until its final stack fits. */
+  private openContainer(o: WorldObject, openedWithE = true): void {
+    if (o.hp <= 0) return;
+    let loot = this.world.containerRemainders[o.id];
+    if (!loot) {
+      loot = this.containerLoot(o);
+      // Keep the existing bonus for opening (rather than smashing) a crate.
+      const site = openedWithE && monumentSiteAt(o.x, o.z, this.world.seed);
+      if (site) loot.push(...rollMonumentLoot(monumentTier(site)));
+      if (openedWithE) this.onOpen?.(o.x, o.y + 1, o.z);
     }
+    const remaining: [string, number][] = [];
     for (const [it, n] of loot) {
       if (bookForItem(it)) continue; // books are added by the blueprint hook
       const left = this.inventory.add(it, n);
+      if (left > 0) remaining.push([it, left]);
       const got = n - left;
       if (got <= 0) continue;
       this.toast(`+${got} ${item(it).name}`, { item: it });
     }
     this.fireBlueprintLoot(loot);
+    if (remaining.length && LOOT_ONLY.has(o.type)) {
+      this.world.containerRemainders[o.id] = remaining;
+      this.toast('Bag full · loot remains here', { kind: 'item' });
+      return;
+    }
+    delete this.world.containerRemainders[o.id];
+    o.hp = 0;
+    this.world.deplete(o);
+    this.world.objHp[o.id] = 0;
+    if (!loot.length) this.toast('Empty', { kind: 'item' });
   }
 
   // ------------------------------------------------------------ eat/drink

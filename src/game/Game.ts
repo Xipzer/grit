@@ -77,6 +77,7 @@ interface SaveData {
   time: number;
   placed: Placed[];
   objHp: Record<string, number>;
+  containerRemainders?: World['containerRemainders'];
   extra: { x: number; y: number; z: number; scale: number; rot: number }[];
   /** Blueprint research state (roadmap 1.1). */
   research?: import('./blueprints').ResearchSave;
@@ -1631,6 +1632,7 @@ export class Game {
       time: this.time,
       placed: this.world.savePlaced(),
       objHp: this.world.objHp,
+      containerRemainders: this.world.containerRemainders,
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
       power: this.power.serialize(),
@@ -1656,6 +1658,7 @@ export class Game {
       if (data.seed !== this.seed) return; // different world
       if ((data.generationVersion ?? 1) !== generationVersion) return;
       this.world.objHp = data.objHp ?? {};
+      this.world.containerRemainders = data.containerRemainders ?? {};
       this.world.loadPlaced(data.placed ?? []);
       this.world.loadExtra(data.extra ?? []);
       this.inventory.load(data.inventory);
