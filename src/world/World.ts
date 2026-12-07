@@ -172,7 +172,7 @@ const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
  *  Includes the grass/fern models — without these the instanced grass
  *  layer silently skipped every lookup. */
 const DECOR_MODELS: GlbName[] = [
-  'grass', 'grass_2', 'plant_1',
+  'grass', 'grass_2', 'grass_short', 'plant_1',
   'flowers', 'bushberries_2', 'treestump_moss', 'plant_3',
   'rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
   'rock_4', 'rock_5', 'rock_7',
@@ -608,7 +608,7 @@ export class World {
         const biome = biomeAt(wx, wz, seed);
         // Coherent pockets of dense cover separated by walkable-looking gaps.
         const patch = valueNoise2(wx * 0.105, wz * 0.105, seed ^ 0x765);
-        let p = 0.45 + 0.5 * patch;
+        let p = 0.6 + 0.38 * patch;
         if (biome === 'forest') p = 0.3;
         else if (biome === 'jungle') p = 0.62;
         else if (biome === 'desert') p = 0.06;
@@ -619,13 +619,24 @@ export class World {
           const kind = hash2(wx, wz, seed ^ 0x6d5);
           const g = {
             x: wx, y: h, z: wz,
-            scale: kind < 0.7
-              ? 0.6 + 0.4 * hash2(wx, wz, seed ^ 0x6b5)
-              : 0.55 + 0.45 * hash2(wx, wz, seed ^ 0x6b5),
+            scale: kind < 0.5
+              ? 1.1 + 0.55 * hash2(wx, wz, seed ^ 0x6b5)
+              : 1.0 + 0.5 * hash2(wx, wz, seed ^ 0x6b5),
             rot: hash2(wx, wz, seed ^ 0x6c5) * Math.PI * 2,
           };
-          if (kind < 0.7) gs.push(g);
-          else if (kind < 0.88) g1.push(g);
+          if (kind < 0.55) {
+            gs.push(g);
+            // A second, smaller tuft layers the sward instead of leaving
+            // one silhouette to carry the whole cell.
+            if (hash2(wx, wz, seed ^ 0x6f6) < 0.5) {
+              gs.push({ ...g,
+                x: wx + (hash2(wx, wz, seed ^ 0x6f7) - 0.5) * 1.2,
+                z: wz + (hash2(wx, wz, seed ^ 0x6f8) - 0.5) * 1.2,
+                scale: g.scale * (0.55 + 0.25 * hash2(wx, wz, seed ^ 0x6f9)),
+                rot: g.rot + 1.9 });
+            }
+          }
+          else if (kind < 0.85) g1.push(g);
           else g2.push(g);
         }
         if (biome === 'forest' && hash2(wx, wz, seed ^ 0x6e5) < 0.05) {

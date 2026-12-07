@@ -14,16 +14,16 @@ export function meadowGeometry(kind: MeadowKind): THREE.BufferGeometry {
   const rosette = kind === 'rosette';
   const short = kind === 'short';
   const leafCount = rosette ? 14 : short ? 22 : 26;
-  const spread = rosette ? 0.045 : short ? 0.5 : 0.6;
+  const spread = rosette ? 0.045 : short ? 0.55 : 0.6;
   for (let i = 0; i < leafCount; i++) {
     const r = (salt: number) => hash2(i, salt, 0x7ab);
     const angle = i * 2.4 + r(1), dx = Math.cos(angle), dz = Math.sin(angle);
     const rootAngle = r(2) * 2 * Math.PI;
     const radius = spread * Math.sqrt(r(3));
     const x = radius * Math.cos(rootAngle), z = radius * Math.sin(rootAngle);
-    const h = rosette ? 0.1 + r(4) * 0.1 : short ? 0.07 + r(4) * 0.1 : 0.16 + r(4) * 0.22;
+    const h = rosette ? 0.1 + r(4) * 0.1 : short ? 0.13 + r(4) * 0.16 : 0.22 + r(4) * 0.26;
     const bend = rosette ? 0.32 : short ? 0.2 + r(5) * 0.2 : 0.13 + r(5) * 0.25;
-    const w = rosette ? 0.055 + r(6) * 0.025 : short ? 0.01 + r(6) * 0.009 : 0.013 + r(6) * 0.013;
+    const w = rosette ? 0.055 + r(6) * 0.025 : short ? 0.014 + r(6) * 0.011 : 0.014 + r(6) * 0.012;
     const start = pos.length / 3;
     const vertex = (t: number, side: number, width: number) => {
       const along = bend * t * t;
