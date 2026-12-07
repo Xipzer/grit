@@ -25,6 +25,8 @@ let PORT = Number(arg('port', 8099));
 const RAFT = args.includes('--raft');
 const SEED = Number(arg('seed', 12345));
 const SPAWN_SPREAD = Number(arg('spread', 2000));
+// Optional headroom for probes that connect alongside the bot fleet.
+const MAX_PLAYERS = arg('max-players', '');
 let URL = arg('url', '');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -78,6 +80,7 @@ async function main() {
       GRIT_PORT: String(PORT),
       GRIT_SEED: String(SEED),
       GRIT_SPAWN_SPREAD: String(SPAWN_SPREAD),
+      ...(MAX_PLAYERS ? { GRIT_MAX_PLAYERS: String(MAX_PLAYERS) } : {}),
       GRIT_STATS_MS: '0',
       GRIT_SAVE: '',
     };

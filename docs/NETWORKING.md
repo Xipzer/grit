@@ -208,12 +208,23 @@ entities within `INTEREST_CHUNKS = 4` chunks (~256 m, the client's
 bounded by the local neighbourhood instead of the player count.
 
 Measured (128 bots, 20 s, Node 24, island world seed 12345, host shared
-with other jobs at load average ~40 on 32 cores):
+with other jobs at load average ~20 on 32 cores; the previous baseline was
+taken at load ~40):
 
 | Scenario | tick p50 | tick p95 | ack p95 | RTT p95 | down per client |
 | --- | --- | --- | --- | --- | --- |
-| 128 spread over 1.5 km, sprinting | 12.0 ms | 18.7 ms | 58 ms | 12 ms | 1.5 KB/s |
-| 128 stacked at spawn (worst case) | 4.7 ms | 11.7 ms | 51 ms | 3 ms | 30.9 KB/s |
+| 128 spread over 1.5 km, sprinting | 11.5 ms | 15.6 ms | 60 ms | 11 ms | 1.27 KB/s |
+| 128 stacked at spawn (worst case) | 3.5 ms | 6.5 ms | 52 ms | 1 ms | 30.7 KB/s |
+
+Re-measured after inventory events, reconnect grace and smelt authority:
+no regression against 12.0/18.7 ms and 4.7/11.7 ms tick p95, 58/51 ms ack p95
+and 1.5/30.9 KB/s. Tick p95 is lower, partly because the host was less busy;
+ack p95 moved by at most 2 ms, within run-to-run noise.
+
+A client reconnect while 128 bots were connected recovered its private bag
+in 442 ms (`tools/net-reconnect-probe.cjs`, run beside `net-load.cjs --url`):
+resumed on a fresh session, with a rotated key, and a duplicate claim on the
+live key was rejected with 1008.
 
 The spread p50 includes up to 8 ms/tick of budgeted chunk pregeneration
 (players sprinting into new chunks). On the island terrain one chunk of
