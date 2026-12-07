@@ -242,7 +242,7 @@ export class PostFX {
       tColor: { value: null }, tAO: { value: null },
       tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },
       uAO: { value: true }, uBloom: { value: true }, uAces: { value: true }, uGrade: { value: true },
-      uBloomStrength: { value: 0.06 }, uExposure: { value: 1.08 },
+      uBloomStrength: { value: 0.35 }, uExposure: { value: 1.08 },
     });
   }
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { makeSkyMaterial } from './sky';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
@@ -61,6 +62,8 @@ const EXIT_VIEW_SECONDS = 0.35;
 // Preetham scattering model from the three.js Sky addon.
 const NIGHT_ZEN = new THREE.Color(0.010, 0.020, 0.055);
 const DAY_HOR = new THREE.Color(0.66, 0.79, 0.89);
+const DAY_ZEN = new THREE.Color(0.02, 0.08, 0.36);
+const DAWN_HOR = new THREE.Color(0.95, 0.46, 0.20);
 const SUBMERGED_HOR = new THREE.Color(0x206477);
 const NIGHT_HOR = new THREE.Color(0.030, 0.050, 0.100);
 // Weather greys the horizon/fog (cloud cover) and a lightning strike
@@ -133,6 +136,7 @@ export class Game {
   private lastYaw = 0;
   private lastPitch = 0;
   private tmpColor = new THREE.Color();
+  private tmpColor2 = new THREE.Color();
 
   readonly world: World;
   readonly assets: Assets;
@@ -308,56 +312,12 @@ export class Game {
     this.scopeScene.add(scopeQuad);
     this.scopeCam = new THREE.Camera();
 
-    // Sky: three.js Sky addon (Preetham atmospheric scattering + procedural
-    // clouds), patched with a GRIT night blend (gradient + moon disc) that
-    // takes over when the sun is below the horizon. The shader's vSunfade
-    // expects sunPosition on a 450000-scale sphere (sunPosition.y / 450000),
-    // so the dome is scaled to 450000 and the sun passed as dir * 450000;
-    // the shader pins its depth to the far plane, so the size is safe with
-    // camera.far 900.
+    // Sky: a layered GRIT shader on the Sky addon's camera-following dome:
+    // horizon-to-zenith gradient, sun disc/glow, drifting cloud banks and the
+    // existing night gradient + moon disc blend.
     this.sky = new Sky();
     this.sky.scale.setScalar(450000);
-    // @types/three drops Sky's `material: ShaderMaterial` redeclaration
-    // (TS2612, silenced by skipLibCheck), so cast to the real type.
-    const skyMat = this.sky.material as THREE.ShaderMaterial;
-    const su = skyMat.uniforms;
-    su.turbidity.value = 3.5;
-    su.rayleigh.value = 1.1;
-    su.mieCoefficient.value = 0.0035;
-    su.mieDirectionalG.value = 0.8;
-    su.cloudCoverage.value = 0.3;
-    su.cloudDensity.value = 0.45;
-    su.cloudElevation.value = 0.55;
-    skyMat.fragmentShader = skyMat.fragmentShader
-      .replace(
-        'uniform float time;',
-        'uniform float time;\n' +
-          '\t\tuniform float uNightMix;\n' +
-          '\t\tuniform vec3 uNightZenith;\n' +
-          '\t\tuniform vec3 uNightHorizon;\n' +
-          '\t\tuniform vec3 uMoonDir;\n' +
-          '\t\tuniform float uMoonI;',
-      )
-      .replace(
-        'gl_FragColor = vec4( texColor, 1.0 );',
-        '// GRIT night patch: zenith->horizon gradient + moon disc, blended\n' +
-          '// over the (near-black) Preetham night sky.\n' +
-          'if ( uNightMix > 0.001 ) {\n' +
-          '  float h = clamp( direction.y, 0.0, 1.0 );\n' +
-          '  vec3 nightSky = mix( uNightHorizon, uNightZenith, pow( h, 0.6 ) );\n' +
-          '  float m = dot( direction, uMoonDir );\n' +
-          '  float moonDisc = smoothstep( 0.99985, 0.99995, m );\n' +
-          '  float moonHalo = pow( clamp( m, 0.0, 1.0 ), 96.0 ) * 0.12;\n' +
-          '  nightSky += vec3( 0.78, 0.85, 1.0 ) * ( moonDisc * 1.3 + moonHalo ) * uMoonI;\n' +
-          '  texColor = mix( texColor, nightSky, uNightMix );\n' +
-          '}\n' +
-          'gl_FragColor = vec4( texColor, 1.0 );',
-      );
-    su.uNightMix = { value: 0 };
-    su.uNightZenith = { value: NIGHT_ZEN.clone() };
-    su.uNightHorizon = { value: NIGHT_HOR.clone() };
-    su.uMoonDir = { value: new THREE.Vector3(0, -1, 0) };
-    su.uMoonI = { value: 0 };
+    this.sky.material = makeSkyMaterial();
     this.sky.renderOrder = -1;
     this.scene.add(this.sky);
 
@@ -1092,6 +1052,9 @@ export class Game {
    *  with its own FOV and near plane). Public so headless harnesses capture
    *  exactly what the player sees. */
   render(): void {
+    // The sky writes linear colour into the post target and sRGB directly.
+    (this.sky.material as THREE.ShaderMaterial).uniforms.uLinear.value =
+      this.post.available && this.post.enabled ? 1 : 0;
     this.cartPose.bind(this.carts.pushing?.model, this.camera.position);
     if (this.character.held && !this.character.paddle.root.visible) {
       this.character.held.visible = !this.carts.pushing;
@@ -1549,6 +1512,8 @@ export class Game {
     const su = (this.sky.material as THREE.ShaderMaterial).uniforms;
     (su.sunPosition.value as THREE.Vector3).copy(dir).multiplyScalar(450000);
     su.uNightMix.value = night;
+    (su.uSunColor.value as THREE.Color).copy(this.sun.color).multiplyScalar(0.55 + 1.1 * day);
+    su.uDarken.value = wp.darken;
     (su.uMoonDir.value as THREE.Vector3).copy(dir).negate();
     su.uMoonI.value = night;
     su.time.value = this.time; // procedural cloud drift
@@ -1562,10 +1527,16 @@ export class Game {
     // band sits on the horizon at sunset/sunrise while the sky is still dark.
     const fogDay = smoothstep(0.02, 0.35, sunY);
     const hor = this.tmpColor.copy(NIGHT_HOR).lerp(DAY_HOR, fogDay);
+    const zen = this.tmpColor2.copy(NIGHT_ZEN).lerp(DAY_ZEN, fogDay);
+    // Dawn/dusk warms the low sky without touching the zenith.
+    const dawn = smoothstep(-0.06, 0.04, sunY) * (1 - smoothstep(0.12, 0.32, sunY));
+    hor.lerp(DAWN_HOR, dawn * 0.5);
     // Weather: cloud cover greys the horizon, a strike brightens it.
     if (wp.darken > 0) hor.lerp(GREY_HOR, wp.darken * 0.7);
     if (inJungle) hor.lerp(JUNGLE_HOR, 0.2);
     if (this.weather.lightning > 0.01) hor.lerp(FLASH_HOR, this.weather.lightning * 0.5);
+    (su.uHorizon.value as THREE.Color).copy(hor);
+    (su.uZenith.value as THREE.Color).copy(zen);
     // A level ray can miss both finite meshes. Underwater it must end in
     // the same water colour as distant terrain, rather than hit the sky dome.
     const eye = this.camera.position, sea = this.water.position;
