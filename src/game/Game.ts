@@ -1752,7 +1752,8 @@ export class Game {
     this.camera.updateMatrixWorld();
     this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProj);
-    this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum);
+    this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum,
+      this.player.pos.x, this.player.pos.z);
   }
 
   // ------------------------------------------------------------ save

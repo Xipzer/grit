@@ -340,7 +340,8 @@ export class World {
    * Each batch only re-copies when its chunk set (or a hidden instance)
    * changes, so a still camera costs a signature string per frame.
    */
-  updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum): void {
+  updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum,
+    px = pcx * CHUNK + CHUNK / 2, pz = pcz * CHUNK + CHUNK / 2): void {
     const detail: THREE.InstancedMesh[] = [];
     const near: THREE.InstancedMesh[] = [];
     const hidden: THREE.InstancedMesh[] = [];
@@ -350,8 +351,15 @@ export class World {
     const dR2 = detailR * detailR, sR2 = shadowR * shadowR;
     for (const c of this.chunks.values()) {
       const d2 = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz);
+      // Detail LOD by nearest point of the chunk square to the player, not
+      // by chunk centre: a chunk now enters and leaves exactly at `detailR`
+      // chunks, so the grass fade in the material has a known boundary and
+      // the ring no longer pops grass as close as ~64 m.
+      const rx = Math.abs(px / CHUNK - (c.cx + 0.5)) - 0.5;
+      const rz = Math.abs(pz / CHUNK - (c.cz + 0.5)) - 0.5;
+      const dd2 = (rx > 0 ? rx * rx : 0) + (rz > 0 ? rz * rz : 0);
       const key = `${c.cx},${c.cz};`;
-      if (c.detailSphere && d2 <= dR2 && frustum.intersectsSphere(c.detailSphere)) {
+      if (c.detailSphere && dd2 <= dR2 && frustum.intersectsSphere(c.detailSphere)) {
         detail.push(...c.detail); sigD += key;
       }
       const shellsOn = d2 <= dR2 && !!c.shellSphere && frustum.intersectsSphere(c.shellSphere);
