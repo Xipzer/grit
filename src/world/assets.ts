@@ -426,6 +426,7 @@ void main() {`,
   addSurfaceDetail(swayMat);
 
   const glbs = {} as Assets['glbs'];
+  let liveTreeMaterial: THREE.MeshStandardMaterial | undefined;
   await MeshoptSimplifier.ready;
   await Promise.all(
     WORLD_MODELS.map(async (name) => {
@@ -452,6 +453,23 @@ void main() {`,
       const path = GLB_PATH[name] ?? `${name}.glb`;
       const scene = (await loader.loadAsync(`assets/models/${path}`)).scene;
       glbs[name] = processGlb(name, scene, flatMat, kenneyMat, swayMat);
+      // Authored live-tree GLBs share one bark/leaf atlas. Keep the source
+      // alpha mask in the shadow pass as well as the colour pass.
+      if (/^(commontree|pinetree|birchtree|willow)_[1-5]$/.test(name)) {
+        const source = glbs[name].mat as THREE.MeshStandardMaterial;
+        if (!liveTreeMaterial) {
+          liveTreeMaterial = source;
+          liveTreeMaterial.onBeforeCompile = (shader, renderer) => {
+            cardSway.call(source, shader, renderer);
+            // Sprays use canopy-facing normals on both sides. A leaf seen
+            // from below still transmits skylight; reversing its normal
+            // makes every other spray almost black. Leave the bark alone.
+            shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+              '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nif (vMapUv.x > 0.12) normal *= faceDirection;\n#endif');
+          };
+        }
+        glbs[name].mat = liveTreeMaterial;
+      }
       tick();
     }),
   );
@@ -522,7 +540,10 @@ function processGlb(
 
   const parts: THREE.BufferGeometry[] = [];
   for (const m of meshes) {
-    const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    // Authored trees are a single indexed primitive. Keep shared vertices
+    // across its bark rings and leaf strips rather than expanding triangles.
+    const indexedTree = meshes.length === 1 && textured && isTree(name);
+    const geo = m.geometry.index && !indexedTree ? m.geometry.toNonIndexed() : m.geometry.clone();
     geo.applyMatrix4(m.matrixWorld);
     const fix = GLB_PART_FIX[name]?.[m.name];
     if (fix) geo.translate(fix[0], fix[1], fix[2]);
@@ -567,7 +588,7 @@ function processGlb(
 
   // Tree canopies: lift the muted baked leaf colors toward the world's
   // leaf green so crowns read bright and cohesive.
-  if (isTree(name)) {
+  if (!textured && isTree(name)) {
     const p = merged.getAttribute('color') as THREE.BufferAttribute;
     const target = new THREE.Color(0x4f9a2e);
     const c = new THREE.Color();
