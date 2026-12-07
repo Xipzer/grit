@@ -33,13 +33,15 @@ export class Hud {
 
   private readonly raftControls = this.raftHelm.innerHTML;
   private helmFuel?: number;
-  setRaftHelm(visible: boolean, fuel?: number): void {
+  private helmHold?: string;
+  setRaftHelm(visible: boolean, fuel?: number, hold?: string): void {
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
     const seconds = fuel === undefined ? undefined : Math.ceil(fuel);
-    if (this.helmFuel !== seconds) {
+    if (this.helmFuel !== seconds || this.helmHold !== hold) {
       this.helmFuel = seconds;
+      this.helmHold = hold;
       this.raftHelm.innerHTML = seconds === undefined ? this.raftControls :
-        `<strong>Steam Skiff</strong><span>${seconds ? `Fuel ${seconds}s` : 'Tank empty'}</span><span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Refuel at rest · 1 Wood</span><span><kbd>E</kbd> Exit</span>`;
+        `<strong>Steam Skiff</strong><span>${seconds ? `Fuel ${seconds}s` : 'Tank empty'}</span>${hold ? `<span>${hold}</span>` : ''}<span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Wood</span><span><kbd>T</kbd> Stow · <kbd>⇧T</kbd> Take</span><span><kbd>E</kbd> Exit</span>`;
     }
   }
   private ring: HTMLElement;
