@@ -216,6 +216,14 @@ varying vec4 vSplatB;
 varying vec3 vGritPos;
 varying vec3 vGritNrm;
 
+float gritHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float gritNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(gritHash(i), gritHash(i + vec2(1.0, 0.0)), f.x),
+             mix(gritHash(i + vec2(0.0, 1.0)), gritHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
 // Two-scale, rotated sampling hides texture repetition; far away the
 // coarse scale dominates so distant hills do not show a tiling grid.
 void gritSample(int layer, float w, float farMix, inout vec3 albedo, inout vec3 tn) {
@@ -270,6 +278,34 @@ const FRAG_MAP = `
   float meadow = vSplatA.x + vSplatA.y;
   gritAlbedo *= mix(vec3(1.0), mix(vec3(0.88,1.18,1.12), vec3(1.17,1.05,0.88),
     smoothstep(-0.65,0.65,gritMacro)), meadow);
+  // Near ground: grain, buried stones and leaf litter resolve only close up.
+  float gritNear = 1.0 - smoothstep(3.0, 26.0, gritDist);
+  float gritGrain = gritNoise(vGritPos.xz * 5.3) * 0.62 + gritNoise(vGritPos.xz * 13.1 + 7.0) * 0.38;
+  float gritStone = smoothstep(0.66, 0.80, gritGrain) * (vSplatA.z + vSplatB.x + vSplatA.w * 0.6);
+  float gritLitter = smoothstep(0.58, 0.76, gritNoise(vGritPos.xz * 2.4 + 11.0)) * (vSplatA.y + vSplatA.x * 0.35);
+  gritAlbedo = mix(gritAlbedo, gritAlbedo * 1.5 + vec3(0.05, 0.045, 0.035), gritStone * gritNear);
+  gritAlbedo = mix(gritAlbedo, vec3(0.20, 0.145, 0.07), gritLitter * gritNear * 0.6);
+  // Damp sand and rock darken toward the waterline.
+  float gritWet = 1.0 - smoothstep(0.1, 1.25, vGritPos.y - 12.0);
+  gritAlbedo *= 1.0 - 0.24 * gritWet;
+  // Bedded rock: courses of strata cut by vertical joints on steep faces.
+  float gritSteep = smoothstep(0.3, 0.75, 1.0 - gritN.y);
+  float gritStrata = gritNoise(vec2(vGritPos.x + vGritPos.z, vGritPos.y * 3.2) * 0.9);
+  float gritJoint = smoothstep(0.72, 0.9, gritNoise(vec2((vGritPos.x - vGritPos.z) * 0.31, vGritPos.y * 0.42)));
+  gritAlbedo *= mix(1.0, 0.80 + 0.30 * gritStrata - 0.12 * gritJoint, gritSteep);
+  // Broad field tone breaks the flat olive before fog takes over: three
+  // scales, with a warm dry / cool green shift rather than one flat hue.
+  float gritField = gritNoise(vGritPos.xz * 0.0035) * 0.52
+                  + gritNoise(vGritPos.xz * 0.011 + 3.0) * 0.31
+                  + gritNoise(vGritPos.xz * 0.035 + 9.0) * 0.17;
+  gritAlbedo *= 0.82 + 0.36 * gritField;
+  gritAlbedo *= mix(vec3(1.0), mix(vec3(0.85, 1.10, 0.95), vec3(1.12, 0.95, 0.80),
+    smoothstep(0.35, 0.70, gritField)), meadow * 0.5);
+  // Moss settles in shaded forest pockets.
+  float gritMoss = smoothstep(0.55, 0.80, gritNoise(vGritPos.xz * 0.21 + 5.0)) * vSplatA.y;
+  gritAlbedo = mix(gritAlbedo, gritAlbedo * vec3(0.72, 1.05, 0.66), gritMoss * 0.45);
+  // Roots of dense cover sit in shade.
+  gritAlbedo *= 1.0 - 0.10 * vSplatA.x * (1.0 - smoothstep(4.0, 20.0, gritDist));
   diffuseColor.rgb *= gritAlbedo;
 `;
 
@@ -280,6 +316,22 @@ const FRAG_NORMAL = `
     vec3 tnn = gritTN;
     tnn.z = max(tnn.z, 0.0);
     vec3 nw = normalize(T * tnn.x * 0.9 + B * tnn.y * 0.9 + gritN * max(tnn.z, 0.35));
+    float gritMidN = 1.0 - smoothstep(10.0, 70.0, gritDist);
+    if (gritMidN > 0.01) {
+      float me = 0.35;
+      float m0 = gritNoise(vGritPos.xz * 0.6);
+      vec2 mg = vec2(gritNoise((vGritPos.xz + vec2(me, 0.0)) * 0.6),
+                    gritNoise((vGritPos.xz + vec2(0.0, me)) * 0.6)) - m0;
+      nw = normalize(nw + vec3(-mg.x, 0.0, -mg.y) * 1.2 * gritMidN);
+    }
+    float gritNearN = 1.0 - smoothstep(2.0, 18.0, gritDist);
+    if (gritNearN > 0.01) {
+      float e = 0.09;
+      float n0 = gritNoise(vGritPos.xz * 8.0);
+      vec2 grad = vec2(gritNoise((vGritPos.xz + vec2(e, 0.0)) * 8.0),
+                      gritNoise((vGritPos.xz + vec2(0.0, e)) * 8.0)) - n0;
+      nw = normalize(nw + vec3(-grad.x, 0.0, -grad.y) * 1.4 * gritNearN);
+    }
     normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
   }
 `;
@@ -314,7 +366,10 @@ export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + FRAG_COMMON)
       .replace('#include <map_fragment>', FRAG_MAP)
-      .replace('#include <normal_fragment_maps>', FRAG_NORMAL);
+      .replace('#include <normal_fragment_maps>', FRAG_NORMAL)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  float gritWetR = 1.0 - smoothstep(0.1, 1.25, vGritPos.y - ${WATER_LEVEL.toFixed(1)});
+  roughnessFactor = mix(roughnessFactor, 0.42, gritWetR * 0.7);`);
   };
   return mat;
 }
