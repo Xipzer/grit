@@ -31,15 +31,23 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
       const landed=state();ticks(120);key('KeyW',false);const stopped=state();
       press('KeyE');ticks(30);const dismounted=!g.vehicles.boarded && !v.state.occupants.length;
       press('KeyE');if(g.vehicles.boarded!==v)throw Error('could not reboard same hull');
+      // A low dock in the stern's path separates terrain recovery from
+      // reverse-through-structure. Same input with and without the dock.
+      const id=g.world.placedKey(2213,0);
+      g.world.setPlaced({id,type:'foundation',x:2213,y:wl,z:0});
+      hold('KeyS',360);const blocked=state();
+      g.world.removePlaced(id);
       hold('KeyS',360);
-      return {start,landed,secondsToLand:frames/60,stopped,dismounted,loaded:fuel,after:state(),wood:g.inventory.count('wood')};
+      return {start,landed,secondsToLand:frames/60,stopped,blocked,dismounted,loaded:fuel,after:state(),wood:g.inventory.count('wood')};
     });
     console.log(JSON.stringify(result));
     assert.equal(result.loaded,60);assert.ok(result.dismounted);assert.equal(result.wood,0);
     assert.ok(result.landed.depth>=0 && result.landed.depth<.3);
     assert.ok(Math.abs(result.stopped.x-result.landed.x)<.1,'continued uphill');
-    assert.ok(result.after.x-result.stopped.x>4 && result.after.depth>1,'reverse did not relaunch');
-    assert.ok(Math.abs(result.stopped.fuel-result.after.fuel-6)<.001,'wrong reverse cost');
-    console.log('PASS east shelf: powered landing, blocked advance, dismount, reboard and reverse');
+    assert.ok(result.blocked.x+2.35<2213,'reversed through dock');
+    assert.ok(result.after.x-result.blocked.x>4 && result.after.depth>1,'reverse did not relaunch');
+    for (const [a,b] of [[result.stopped,result.blocked],[result.blocked,result.after]])
+      assert.ok(Math.abs(a.fuel-b.fuel-6)<.001,'wrong reverse cost');
+    console.log('PASS east shelf: powered landing, dismount, blocked and clear reverse');
   } finally {await b.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
