@@ -308,13 +308,17 @@ export async function loadAssets(onProgress: (done: number, total: number) => vo
 
   // Terrain splat layers: realistic Poly Haven ground textures packed into
   // two 2D array textures (diffuse sRGB + OpenGL normal), mipmapped.
+  const layerUrl = (l: TerrainLayer, normal: boolean): string => {
+    const meadow = l === 'grass' ? 'grass_ground' : l === 'forest' ? 'grass_mix' : null;
+    return meadow ? `assets/meadow/${meadow}_${normal ? 'n' : 'd'}.jpg` : `assets/terrain/${l}_${normal ? 'nor' : 'diff'}.jpg`;
+  };
   const layerDiff = await Promise.all(TERRAIN_LAYERS.map(async (l) => {
-    const img = await loadImage(`assets/terrain/${l}_diff.jpg`);
+    const img = await loadImage(layerUrl(l,false));
     tick();
     return img;
   }));
   const layerNor = await Promise.all(TERRAIN_LAYERS.map(async (l) => {
-    const img = await loadImage(`assets/terrain/${l}_nor.jpg`);
+    const img = await loadImage(layerUrl(l,true));
     tick();
     return img;
   }));
@@ -418,12 +422,33 @@ void main() {`,
     };
   };
   addSurfaceDetail(flatMat);
+  const cardSway = swayMat.onBeforeCompile;
   addSurfaceDetail(swayMat);
 
   const glbs = {} as Assets['glbs'];
   await MeshoptSimplifier.ready;
   await Promise.all(
     WORLD_MODELS.map(async (name) => {
+      if (name === 'grass' || name === 'grass_2') {
+        // Two crossing, two-sided cutouts. Upward normals keep a clump's
+        // lighting continuous as the camera turns around it.
+        const flowering = name === 'grass_2';
+        const map = await new THREE.TextureLoader().loadAsync(`assets/meadow/grass${flowering ? 2 : 3}.webp`);
+        map.colorSpace = THREE.SRGBColorSpace;
+        const width = flowering ? 1.05 : 1.65, height = flowering ? 0.48 : 0.39;
+        const planes = Array.from({length:4}, (_,i) => new THREE.PlaneGeometry(width,height)
+          .translate(0,height/2-0.035,0).rotateY(i*Math.PI/2));
+        const geo = mergeGeometries(planes)!;
+        planes.forEach(p => p.dispose());
+        const normal = geo.getAttribute('normal');
+        for (let i=0;i<normal.count;i++) normal.setXYZ(i,0,1,0);
+        const mat = new THREE.MeshStandardMaterial({ map, alphaTest:0.32, roughness:1 });
+        mat.onBeforeCompile = cardSway;
+        geo.userData.shared = true;
+        glbs[name] = { geo, mat, textured:true, size:{x:width,y:height,z:width} };
+        tick();
+        return;
+      }
       const path = GLB_PATH[name] ?? `${name}.glb`;
       const scene = (await loader.loadAsync(`assets/models/${path}`)).scene;
       glbs[name] = processGlb(name, scene, flatMat, kenneyMat, swayMat);

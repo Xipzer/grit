@@ -36,7 +36,9 @@ async function replay(beachStart) {
   const base = {x:p.x,z:p.z};
   g.input.locked=true; g.creatures.setEnabled(false);
   // Fixed randomness for the real per-hit loot rolls, not a fixed yield.
-  let rng=123; Math.random=()=>((rng=(Math.imul(rng,1664525)+1013904223)>>>0)/4294967296);
+  // Mesh UUIDs and hit particles also consume Math.random. Replay only the
+  // harvest stream so changing the meadow cannot reroute an economy test.
+  let rng=123; g.interact.harvestRandom=()=>((rng=(Math.imul(rng,1664525)+1013904223)>>>0)/4294967296);
   for(let i=0;i<60;i++) tick();
 
   // Navigation uses W and mouse yaw only. Steer around colliders; abandon an
@@ -127,6 +129,8 @@ async function replay(beachStart) {
   craft('metal_fragment');mark('firstSmelt');
   // The roof is structural shelter, not heat. Wait at the player-built fire
   // until sunrise before setting off on the longer workbench run.
+  if (!w.nearLitFire(p.x,p.z)) check(walk(fire,2),'could not reach the campfire');
+  check(w.nearLitFire(p.x,p.z),'outside campfire warmth before night wait');
   let waited=0;
   while ((g.timeOfDay<.06 || g.timeOfDay>.45 || g.survival.stats.health<98) && waited<12000){tick();waited++;}
   check(g.survival.stats.health>=98 && w.nearLitFire(p.x,p.z),'camp did not restore health');
