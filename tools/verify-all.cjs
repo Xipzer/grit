@@ -54,6 +54,8 @@ const BATTERIES = [
   'shore-tool-test',
   'creature-test',
   'verify-monuments',
+  'archive-salvage-test',
+  'archive-capacity-test',
   'verify-research',
   'research-resume-test',
   'verify-menu-sandbox',

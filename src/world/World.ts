@@ -230,6 +230,9 @@ export class World {
 
   /** Depleted/damaged object hp overrides (from save). */
   objHp: Record<string, number> = {};
+  /** Rolled but unclaimed stacks in fixed containers, keyed by the same
+   * deterministic ID as objHp so chunk unloads do not discard the contents. */
+  containerRemainders: Record<string, [string, number][]> = {};
 
   // shared materials
   private barkMat: THREE.MeshStandardMaterial;
