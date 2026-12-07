@@ -13,6 +13,7 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     await page.goto(url); await ready();
     const tick = n => page.evaluate(n => { for(let i=0;i<n;i++) window.__game.update(1/60); },n);
     const note = () => page.$eval('#survey-note',el=>el.textContent);
+    const aid = () => page.$eval('#dive-aid',el=>el.textContent);
     // Optional review frames of this trip, taken before the next input.
     const shot = async phase => {
       const dir = process.env.SALVAGE_SHOTS;
@@ -42,6 +43,9 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
     });
     assert(approach.kind==='skiff' && approach.marker && approach.distance>=2.9 && approach.distance<=4,JSON.stringify(approach));
     assert.match(await note(), /Survey buoy.*line down/); await shot('helm');
+    assert.equal(await aid(), '');
+    const helmText = await page.$eval('#raft-helm', el => el.textContent);
+    assert.match(helmText, /Drive/); assert.match(helmText, /Steer/); assert.match(helmText, /Exit/);
     await page.keyboard.press('e');
     await tick(1); assert.match(await note(), /line down/); await shot('water');
     // Swim towards the descent line. Stop alongside the cache, not inside it.
@@ -56,6 +60,7 @@ const url = require('./preview-url.cjs')('?menu=0&seed=123&time=12');
       g.input.keys.delete('KeyW');
     });
     assert.deepEqual(await page.evaluate(()=>[window.__game.player.inWater,window.__game.interact.target?.name]),[true,'Sunken survey cache']);
+    assert.match(await aid(), /DEPTH \d+\.\d M · CACHE \d+ M [▲◤◀◣▼◢▶◥] · BED \d+ M/);
     await shot('cache');
     // Leave exactly one unit of scrap capacity; E cannot lose the rest.
     await page.evaluate(()=>{ const g=window.__game,i=g.inventory;i.add('scrap',99);i.add('rock',i.size); });

@@ -26,9 +26,14 @@ export class Hud {
   private target: HTMLElement;
   private raftHelm = document.getElementById('raft-helm')!;
   private surveyNote = document.getElementById('survey-note')!;
+  private diveAid = document.getElementById('dive-aid')!;
 
   setSurveyNote(text: string): void {
     if (this.surveyNote.textContent !== text) this.surveyNote.textContent = text;
+  }
+
+  setDiveAid(text: string): void {
+    if (this.diveAid.textContent !== text) this.diveAid.textContent = text;
   }
 
   private readonly raftControls = this.raftHelm.innerHTML;
