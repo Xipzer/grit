@@ -1402,6 +1402,23 @@ export class Game {
         : 'Survey buoy · Follow the line down to the cache';
     }
     this.hud.setSurveyNote(surveyNote);
+    // Underwater at a site: depth below the surface and which way the cache
+    // lies. Deck/helm frames keep the survey note instead.
+    let diveAid = '';
+    if (site && playing && !this.multiplayer && !this.survival.dead && this.player.inWater &&
+        !this.vehicles.boarded && this.player.pos.y < WATER_LEVEL - 0.5) {
+      const d = Math.hypot(this.player.pos.x - site.x, this.player.pos.z - site.z);
+      if (d <= 30) {
+        const depth = Math.max(0, WATER_LEVEL - this.player.pos.y);
+        const toX = site.x - this.player.pos.x, toZ = site.z - this.player.pos.z;
+        const rel = ((Math.atan2(-toX, -toZ) - this.player.yaw) * 180 / Math.PI + 360) % 360;
+        const arrow = rel < 22.5 || rel >= 337.5 ? '▲' : rel < 67.5 ? '◤' : rel < 112.5 ? '◀' :
+          rel < 157.5 ? '◣' : rel < 202.5 ? '▼' : rel < 247.5 ? '◢' : rel < 292.5 ? '▶' : '◥';
+        const bed = Math.max(0, WATER_LEVEL - site.y);
+        diveAid = `DEPTH ${depth.toFixed(1)} M · CACHE ${d.toFixed(0)} M ${arrow} · BED ${bed.toFixed(0)} M`;
+      }
+    }
+    this.hud.setDiveAid(diveAid);
     let target = this.interact.target;
     const cart = playing && !atHelm && !this.multiplayer && this.carts.target(this.player,this.input.yaw);
     if (cart) target = { name:'Handcart', kind:'vehicle', hp:0, maxHp:0, hint:this.carts.hint(cart) };
