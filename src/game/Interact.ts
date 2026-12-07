@@ -13,6 +13,7 @@ import {
 } from './upkeep';
 import { Power, isPowerNode, WIRE_REACH } from './power';
 import type { Vehicles } from './Vehicle';
+import type { Handcarts } from './Handcarts';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import {
   Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
@@ -194,6 +195,7 @@ export class Interact {
   farm: Farm | null = null;
   /** Vehicles (Naval Update), assigned by Game after construction. */
   vehicles: Vehicles | null = null;
+  carts: Handcarts | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -499,6 +501,12 @@ export class Interact {
 
   /** Right-click: relight a campfire or place the selected building. */
   place(): void {
+    if (this.inventory.selectedId() === 'handcart_kit' && this.carts) {
+      if (this.carts.deploy(this.player,this.input.yaw)) {
+        this.inventory.remove('handcart_kit',1); this.toast('Handcart parked. Select supplies and press G to load.');
+      } else this.toast('Find clear, dry ground for the cart');
+      return;
+    }
     if (this.inventory.selectedId() === 'skiff_kit' && this.vehicles) {
       if (this.vehicles.launchSkiff(this.player.pos, this.input.yaw)) {
         this.inventory.remove('skiff_kit', 1);
@@ -548,6 +556,7 @@ export class Interact {
       return;
     }
     const ph = this.world.placedHeight(def.placeable);
+    if (this.carts?.blocksBuild(cell.x,cell.y,cell.z,ph)) { this.toast('Handcart in the way'); return; }
     if (ph >= 0.5 && this.player.overlapsCell(cell.x, cell.y, cell.z, ph)) {
       this.toast('Too close');
       return;
@@ -591,6 +600,7 @@ export class Interact {
     const v = validateAnchor(kind, a, this.world);
     if (!v.ok) return v.reason ?? 'Cannot place';
     const h = this.world.placedHeight(kind);
+    if (this.carts?.blocksBuild(a.x,a.y,a.z,h)) return 'Handcart in the way';
     if (h >= 0.5 && this.player.overlapsCell(a.x, a.y, a.z, h)) return 'Too close';
     return undefined;
   }

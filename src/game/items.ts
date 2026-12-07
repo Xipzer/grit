@@ -91,6 +91,7 @@ const I = (d: ItemDef): ItemDef => d;
 export const rarityOf = (id: string): Rarity => ITEMS[id]?.rarity ?? 'common';
 
 export const ITEMS: Record<string, ItemDef> = {
+  handcart_kit: I({ id: 'handcart_kit', name: 'Handcart Kit', icon: '🛒', max: 1, kind: 'building', desc: 'Right-click on clear, dry ground. G loads the selected supply stack or unloads the cart. H takes or parks the handles.' }),
   skiff_kit: I({ id: 'skiff_kit', name: 'Steam Skiff Kit', icon: '🚤', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. W/S drive, A/D steer.' }),
   // ---- resources ----
   bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop bleeding. Does not restore health.' }),
