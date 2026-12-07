@@ -22,6 +22,7 @@ const ROOT = path.resolve(__dirname, '..');
 const BATTERIES = [
   'verify-build',
   'verify-world',
+  'meadow-interaction-test',
   'batch-test',
   'verify-survival',
   'verify-inventory-crafting',
