@@ -16,14 +16,14 @@ import type { MoveObj, MovePlaced, MoveWorld } from '../../game/movement.ts';
 
 /** Max HP of destructible placed structures (mirrors World.ts PLACED_HP). */
 export const PLACED_HP: Record<string, number> = {
-  foundation: 15, wall: 15, roof: 15, door: 10,
+  foundation: 15, wall: 15, roof: 15, door: 10, trade_post: 60,
 };
 
 /** Types that block movement (height >= 0.5). */
 export const PLACED_HEIGHT: Record<string, number> = {
   foundation: 0.15, wall: 1.8, roof: 0.12, door: 1.8,
   campfire: 0.5, workbench1: 1, workbench2: 1, workbench3: 1,
-  furnace: 1, sapling: 0.7,
+  furnace: 1, sapling: 0.7, trade_post: 1,
 };
 
 export { PLACED_TYPE_LIST, placedTypeIndex, placedTypeAt } from '../placedTypes.ts';

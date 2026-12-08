@@ -276,6 +276,7 @@ export class Multiplayer {
       case 'action':
         if (e.payload.action === 'openContainer') this.hooks.onContainer?.(e.payload);
         else if (e.payload.action === 'clan') this.clanReceipt(e.payload);
+        else if (e.payload.action === 'shop') this.shopReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
@@ -306,6 +307,30 @@ export class Multiplayer {
     const members = ((p.members as { name: string }[] | undefined) ?? []).map((m) => m.name).join(', ');
     if (p.clan) this.hooks.toast(`Clan ${String(p.clan)}${members ? `: ${members}` : ''}`, { kind: 'good' });
     else this.hooks.toast('Left clan');
+  }
+
+  /** Private trade-post receipt: listings, held scrap and the bag. */
+  private shopReceipt(p: Record<string, unknown>): void {
+    if (!p.ok) {
+      this.hooks.toast(String(p.reason ?? 'Trade failed'), { kind: 'damage' });
+      return;
+    }
+    if (p.recovered) {
+      this.hooks.toast(`Last trade: ${String(p.op)}`, { kind: 'good' });
+      return;
+    }
+    const op = String(p.op);
+    const moved = ((p.moved as [string, number][] | undefined) ?? [])
+      .map(([id, n]) => `${id} ×${n}`).join(', ');
+    if (op === 'place') this.hooks.toast(`Trade post #${String(p.postId)} raised`, { kind: 'good' });
+    else if (op === 'browse') {
+      const listings = (p.listings as { item: string; count: number; price: number }[] | undefined) ?? [];
+      this.hooks.toast(listings.length
+        ? `Trade post: ${listings.map((l) => `${l.count} ${l.item} for ${l.price} scrap`).join('; ')}`
+        : 'Trade post: no listings');
+    } else if (op === 'collect') this.hooks.toast(`Collected ${moved || 'nothing'}`, { kind: 'good' });
+    else this.hooks.toast(`${op === 'list' ? 'Listed' : op === 'cancel' ? 'Returned' : 'Bought'} ${moved || 'nothing'}`
+      + (p.price ? ` for ${String(p.price)} scrap` : ''), { kind: 'good' });
   }
 
   private colorMat(id: number): THREE.MeshStandardMaterial {
