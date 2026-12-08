@@ -10,7 +10,7 @@ import * as THREE from 'three';
  * render to float targets the stack reports unavailable and the game keeps
  * its direct forward path.
  */
-export type PostEffect = 'hdr' | 'msaa' | 'aces' | 'bloom' | 'grade' | 'ao';
+export type PostEffect = 'hdr' | 'msaa' | 'aces' | 'bloom' | 'grade' | 'ao' | 'shafts';
 
 const VERT = /* glsl */ `
 varying vec2 vUv;
@@ -151,6 +151,40 @@ void main() {
 }
 `;
 
+const SHAFT = /* glsl */ `
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tDepth;
+uniform vec2 uSunPos;
+uniform vec3 uSunColor;
+uniform float uShaft;
+uniform float uAspect;
+
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+void main() {
+  if (uShaft <= 0.001) { gl_FragColor = vec4(0.0); return; }
+  // March from this pixel toward the sun accumulating open sky, with
+  // transmittance falling through terrain: silhouettes cut dark gaps in the
+  // beams, which is what makes it read as shafts rather than a haze.
+  vec2 delta = (uSunPos - vUv) / 20.0;
+  vec2 uv = vUv + delta * ign(gl_FragCoord.xy);
+  float illum = 0.0, decay = 1.0;
+  for (int i = 0; i < 20; i++) {
+    uv += delta;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+    float sky = step(0.99999, texture2D(tDepth, uv).x);
+    illum += sky * decay;
+    decay *= mix(0.985, 0.68, 1.0 - sky);
+  }
+  illum /= 20.0;
+  // Fade away from the sun so the whole screen does not glow.
+  vec2 d = (vUv - uSunPos) * vec2(uAspect, 1.0);
+  float fall = 1.0 - smoothstep(0.0, 0.95, length(d));
+  gl_FragColor = vec4(uSunColor * illum * fall * uShaft * 0.55, 1.0);
+}
+`;
+
 const COMPOSITE = /* glsl */ `
 precision highp float;
 varying vec2 vUv;
@@ -160,10 +194,12 @@ uniform sampler2D tBloom0;
 uniform sampler2D tBloom1;
 uniform sampler2D tBloom2;
 uniform sampler2D tBloom3;
+uniform sampler2D tShafts;
 uniform bool uAO;
 uniform bool uBloom;
 uniform bool uAces;
 uniform bool uGrade;
+uniform bool uShafts;
 uniform float uBloomStrength;
 uniform float uExposure;
 vec3 sane(vec3 c) {
@@ -189,6 +225,9 @@ void main() {
            + texture2D(tBloom3, vUv).rgb * 0.3;
     c += b * uBloomStrength;
   }
+  // In-scattered sun light from the dawn/dusk shaft pass, added in HDR
+  // before exposure so it tone maps with the rest of the frame.
+  if (uShafts) c += texture2D(tShafts, vUv).rgb;
   c = sane(c);
   c *= uExposure;
   c = uAces ? aces(c) : clamp(c, 0.0, 1.0);
@@ -208,8 +247,14 @@ export class PostFX {
   /** Master switch for direct-path comparison; effects keep their state. */
   enabled = true;
   readonly effects: Record<PostEffect, boolean> = {
-    hdr: true, msaa: true, aces: true, bloom: true, grade: true, ao: true,
+    hdr: true, msaa: true, aces: true, bloom: true, grade: true, ao: true, shafts: true,
   };
+
+  /** World-space sun direction, colour and 0..1 strength for the shaft
+   *  pass. Game refreshes them from the sky/weather state every frame. */
+  readonly sunDir = new THREE.Vector3(0, 1, 0);
+  readonly sunColor = new THREE.Color(1, 1, 1);
+  shaftStrength = 0;
 
   private renderer: THREE.WebGLRenderer;
   private width = 1;
@@ -217,12 +262,17 @@ export class PostFX {
   private target: THREE.WebGLRenderTarget | null = null;
   private ao: THREE.WebGLRenderTarget | null = null;
   private aoBlur: THREE.WebGLRenderTarget | null = null;
+  private shafts: THREE.WebGLRenderTarget | null = null;
   private bloom: THREE.WebGLRenderTarget[] = [];
   private readonly aoPass: Pass;
   private readonly aoBlurPass: Pass;
+  private readonly shaftPass: Pass;
   private readonly brightPass: Pass;
   private readonly downPass: Pass;
   private readonly composite: Pass;
+  private sunUv = new THREE.Vector2(0.5, 0.5);
+  private sunScratch = new THREE.Vector3();
+  private sunView = new THREE.Vector3();
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.renderer = renderer;
@@ -234,6 +284,11 @@ export class PostFX {
       uInvProj: { value: new THREE.Matrix4() }, uTexel: { value: new THREE.Vector2() },
     });
     this.aoBlurPass = new Pass(AO_BLUR, { tAO: { value: null }, uTexel: { value: new THREE.Vector2() } });
+    this.shaftPass = new Pass(SHAFT, {
+      tDepth: { value: null },
+      uSunPos: { value: new THREE.Vector2(0.5, 0.5) }, uSunColor: { value: new THREE.Color(1, 1, 1) },
+      uShaft: { value: 0 }, uAspect: { value: 1 },
+    });
     this.brightPass = new Pass(BRIGHT, {
       tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: 1.1 },
     });
@@ -241,7 +296,9 @@ export class PostFX {
     this.composite = new Pass(COMPOSITE, {
       tColor: { value: null }, tAO: { value: null },
       tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },
+      tShafts: { value: null },
       uAO: { value: true }, uBloom: { value: true }, uAces: { value: true }, uGrade: { value: true },
+      uShafts: { value: true },
       uBloomStrength: { value: 0.35 }, uExposure: { value: 1.08 },
     });
   }
@@ -267,7 +324,7 @@ export class PostFX {
   }
 
   private allocate(): void {
-    for (const t of [this.target, this.ao, this.aoBlur, ...this.bloom]) t?.dispose();
+    for (const t of [this.target, this.ao, this.aoBlur, this.shafts, ...this.bloom]) t?.dispose();
     this.bloom = [];
     const w = this.width, h = this.height;
     const depth = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
@@ -281,6 +338,7 @@ export class PostFX {
     const aw = Math.max(1, Math.floor(w / 2)), ah = Math.max(1, Math.floor(h / 2));
     this.ao = new THREE.WebGLRenderTarget(aw, ah, { type: THREE.HalfFloatType, depthBuffer: false });
     this.aoBlur = new THREE.WebGLRenderTarget(aw, ah, { type: THREE.HalfFloatType, depthBuffer: false });
+    this.shafts = new THREE.WebGLRenderTarget(aw, ah, { type: THREE.HalfFloatType, depthBuffer: false });
     for (let i = 0, bw = w, bh = h; i < 4; i++) {
       bw = Math.max(1, Math.floor(bw / 2)); bh = Math.max(1, Math.floor(bh / 2));
       this.bloom.push(new THREE.WebGLRenderTarget(bw, bh, { type: THREE.HalfFloatType, depthBuffer: false }));
@@ -295,6 +353,29 @@ export class PostFX {
     r.setRenderTarget(this.target);
     r.clear();
     r.render(scene, camera);
+
+    // Sun shafts: project the sun once (camera matrices are current after
+    // the scene render), then scatter bright sky pixels toward it. Fades as
+    // the sun leaves the frame and drops entirely behind the camera.
+    if (this.effects.shafts && this.shafts) {
+      const sunWorld = this.sunScratch.copy(camera.position).addScaledVector(this.sunDir, 800).project(camera);
+      this.sunUv.set(sunWorld.x * 0.5 + 0.5, sunWorld.y * 0.5 + 0.5);
+      const off = Math.max(0, Math.abs(this.sunUv.x - 0.5) - 0.5) + Math.max(0, Math.abs(this.sunUv.y - 0.5) - 0.5);
+      // NDC z is not a facing test: the sun point can sit beyond the far
+      // plane while still in front. Compare with the camera's forward axis.
+      const inFront = camera.getWorldDirection(this.sunView).dot(this.sunDir) > 0;
+      const facing = inFront ? Math.max(0, 1 - off * 1.5) : 0;
+      const u = this.shaftPass.material.uniforms;
+      u.tDepth.value = this.target.depthTexture;
+      (u.uSunPos.value as THREE.Vector2).set(
+        THREE.MathUtils.clamp(this.sunUv.x, 0.02, 0.98),
+        THREE.MathUtils.clamp(this.sunUv.y, 0.02, 0.98),
+      );
+      (u.uSunColor.value as THREE.Color).copy(this.sunColor);
+      u.uShaft.value = this.shaftStrength * facing;
+      u.uAspect.value = this.width / this.height;
+      this.shaftPass.render(r, this.shafts);
+    }
 
     if (this.effects.ao) {
       const u = this.aoPass.material.uniforms;
@@ -328,10 +409,12 @@ export class PostFX {
     c.tBloom1.value = this.bloom[1].texture;
     c.tBloom2.value = this.bloom[2].texture;
     c.tBloom3.value = this.bloom[3].texture;
+    c.tShafts.value = this.shafts!.texture;
     c.uAO.value = this.effects.ao;
     c.uBloom.value = this.effects.bloom;
     c.uAces.value = this.effects.aces;
     c.uGrade.value = this.effects.grade;
+    c.uShafts.value = this.effects.shafts;
     this.composite.render(r, null);
     r.setRenderTarget(null);
     return true;

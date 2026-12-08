@@ -3,6 +3,7 @@ import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { makeSkyMaterial } from './sky';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
+import { atmosphereUniforms, updateCloudShadows } from '../world/atmosphere';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { PostFX } from './PostFX';
@@ -144,6 +145,9 @@ export class Game {
   private reflectionQ = new THREE.Vector4();
   private reflectionPlane = new THREE.Vector4();
   private waterReflection = true;
+  /** Atmosphere-driven light: drifting cloud shadows + dawn/dusk shafts. */
+  private sunDir = new THREE.Vector3(0, 1, 0);
+  private atmoLight = true;
   private eyeWave = { h: 0, dx: 0, dz: 0 };
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
@@ -1124,6 +1128,14 @@ export class Game {
     this.waterUniforms.uReflect.value = on ? 1 : 0;
   }
 
+  /** Runtime toggle for atmosphere-driven light: drifting cloud shadows on
+   *  the ground and gentle sun shafts at dawn/dusk. Visual only, never saved. */
+  setAtmosphereLight(on: boolean): void {
+    this.atmoLight = on;
+    this.post.set('shafts', on);
+    if (!on) atmosphereUniforms.uCloudShadow.value = 0;
+  }
+
   /** Render the world mirrored across the sea surface for the water shader.
    *  Quarter resolution, no grass detail, no shadow-map update: a cheap
    *  planar reflection rather than a second full-quality frame. */
@@ -1608,6 +1620,7 @@ export class Game {
     const angle = t * Math.PI * 2;
     const sunY = Math.sin(angle);
     const dir = new THREE.Vector3(Math.cos(angle), sunY, 0.35).normalize();
+    this.sunDir.copy(dir);
 
     this.sun.position.copy(this.player.pos).addScaledVector(dir, 150);
     this.sun.target.position.copy(this.player.pos);
@@ -1654,6 +1667,16 @@ export class Game {
     su.time.value = this.time; // procedural cloud drift
     su.cloudCoverage.value = wp.cloudCover;
     su.cloudDensity.value = wp.cloudDensity;
+
+    // Atmosphere-driven light, from the same sky/weather state: soft cloud
+    // shadows crossing the ground and gentle shafts when the sun sits low.
+    updateCloudShadows(this.time, day, wp.cloudCover, wp.darken, wp.wind, this.atmoLight);
+    const lowSun = (1 - smoothstep(0.04, 0.32, Math.abs(sunY))) * smoothstep(-0.06, 0.04, sunY);
+    this.post.shaftStrength = this.atmoLight
+      ? lowSun * (1 - wp.darken * 0.65) * (0.35 + 0.65 * (1 - wp.cloudCover))
+      : 0;
+    this.post.sunDir.copy(dir);
+    this.post.sunColor.copy(this.sun.color).multiplyScalar(0.5 + day * 0.8);
 
     // Fog + background: match the sky's horizon so the 248 m render edge
     // dissolves into the sky instead of showing a seam. The Preetham horizon

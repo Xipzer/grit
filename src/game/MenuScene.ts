@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { updateCloudShadows } from '../world/atmosphere';
 import { World } from '../world/World';
 import { Assets } from '../world/assets';
 import { Weather } from './Weather';
@@ -287,6 +288,8 @@ export class MenuScene {
     this.sun.color.setRGB(1, 1 - 0.45 * warmth, 1 - 0.75 * warmth);
     this.moon.intensity = 0.45 * night;
     this.hemi.intensity = (0.16 + 0.55 * day) * (1 - wp.darken * 0.5);
+
+    updateCloudShadows(this.time, day, wp.cloudCover, wp.darken, wp.wind, true);
 
     const u = this.skyMat.uniforms;
     (u.uSunDir.value as THREE.Vector3).copy(this.sunDir);

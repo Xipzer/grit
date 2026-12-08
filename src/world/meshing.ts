@@ -6,6 +6,7 @@ import {
 } from './terrain';
 import { fbm2 } from './noise';
 import { Assets, TERRAIN_LAYERS, TerrainLayer } from './assets';
+import { atmosphereUniforms } from './atmosphere';
 
 /**
  * Builds one chunk's terrain mesh: a (SEG+1)^2 vertex heightfield grid
@@ -225,6 +226,8 @@ uniform sampler2DArray tGritDiff;
 uniform sampler2DArray tGritNor;
 uniform float uGritTile[8];
 uniform vec3 uGritTint[8];
+uniform float uCloudShadow;
+uniform vec2 uCloudDrift;
 varying vec4 vSplatA;
 varying vec4 vSplatB;
 varying vec3 vGritPos;
@@ -357,6 +360,13 @@ const FRAG_MAP = `
     gritAlbedo = mix(gritAlbedo, gritAlbedo * vec3(0.62, 0.84, 0.48), smoothstep(0.5, 0.8, bioB) * 0.45);
     gritTN.xy += (vec2(bioB, bioC) - 0.5) * 0.5;
   }
+  // Soft cloud shadows drift across the ground: two octaves of the same
+  // value noise, scrolled by the wind. Strength comes from the sky's cloud
+  // cover times daylight, so a clear noon is unshaded and night is quiet.
+  float cloudA = gritNoise(vGritPos.xz * 0.010 + uCloudDrift);
+  float cloudB = gritNoise(vGritPos.xz * 0.030 - uCloudDrift * 1.6 + 7.0);
+  float cloudShade = smoothstep(0.35, 0.72, cloudA * 0.65 + cloudB * 0.35);
+  gritAlbedo *= 1.0 - cloudShade * uCloudShadow;
   diffuseColor.rgb *= gritAlbedo;
 `;
 
@@ -402,6 +412,8 @@ export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial 
     shader.uniforms.tGritNor = { value: assets.terrain.normal };
     shader.uniforms.uGritTile = { value: LAYER_TILE };
     shader.uniforms.uGritTint = { value: LAYER_TINT };
+    shader.uniforms.uCloudShadow = atmosphereUniforms.uCloudShadow;
+    shader.uniforms.uCloudDrift = atmosphereUniforms.uCloudDrift;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',

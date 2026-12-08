@@ -131,6 +131,7 @@ function build(assets: Assets, seed: number): void {
   // Post-effect toggles for matched visual comparisons (not saved).
   (window as unknown as Record<string, unknown>).__post = game.post;
   (window as unknown as Record<string, unknown>).__waterReflection = (on: boolean): void => game.setWaterReflection(on);
+  (window as unknown as Record<string, unknown>).__atmoLight = (on: boolean): void => game.setAtmosphereLight(on);
   // Icon tooling: render any item's 3D model to a PNG data URL (used by
   // tools/gen-icons.cjs to bake public/assets/icons/<id>.png).
   (window as unknown as Record<string, unknown>).__renderIcon = async (id: string, size = 512): Promise<string> => {
