@@ -9,7 +9,7 @@ import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher } from './batching';
 import { MONUMENT_MODELS } from './monuments';
-import { Assets, GlbName } from './assets';
+import { Assets, GlbName, addLodFade } from './assets';
 import {
   ObjType, OBJ_HP, OBJ_RADIUS, generateChunkObjects, monumentPropsInChunk, findSpawn,
 } from './gen';
@@ -290,6 +290,28 @@ export class World {
       const gm = assets.glb(name);
       this.propGeos.set(name, gm.geo);
       this.propMats.set(name, gm.mat);
+    }
+    // Detail-ring foliage fades at the ring boundary exactly like grass. The
+    // source materials are shared with solid batches that draw well past the
+    // ring (trees) and with a few rocks that are also solid props, so clone
+    // per unique material and leave those shared sources alone.
+    const solidModels = new Set(Object.values(PROP_MODEL));
+    const fadedMats = new Map<THREE.Material, THREE.Material>();
+    for (const name of DECOR_MODELS) {
+      if (solidModels.has(name)) continue;
+      const src = assets.glb(name).mat;
+      const faded = (m: THREE.Material): THREE.Material => {
+        if (!(m instanceof THREE.MeshStandardMaterial) || m.userData.lodFade) return m;
+        let c = fadedMats.get(m);
+        if (!c) {
+          c = m.clone();
+          c.onBeforeCompile = m.onBeforeCompile;   // clone() drops the sway hook
+          addLodFade(c as THREE.MeshStandardMaterial);
+          fadedMats.set(m, c);
+        }
+        return c;
+      };
+      this.propMats.set(name, Array.isArray(src) ? src.map(faded) : faded(src));
     }
 
     this.placedGroup.add(this.cableGroup);
