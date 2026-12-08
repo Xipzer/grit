@@ -47,9 +47,19 @@ const zeroSway = () => {
 const steps = (n) => { for (let i = 0; i < n; i++) { zeroSway(); g.update(DT); } };
 const ground = (x, z) => g.world.heightAt(x, z);
 const walkable = (x, z) => ground(x, z) > 12.5 && g.world.slopeAt(x, z) < 0.5;
+const playerChunkKey = () => Math.floor(g.player.pos.x / 64) + ',' + Math.floor(g.player.pos.z / 64);
+/** Test targets are synthetic scene props, not world fauna: pin their stream
+ *  chunk to the player's so a standoff teleport cannot despawn them mid-search.
+ *  (Leaving the target in its own chunk skipped 77 of 96 flats after steps(2)
+ *  streamed it out, which left too few candidates for the 180 m line and
+ *  poisoned the later 90 m and 12 m searches.) */
+const pinTargets = () => {
+  for (const [tid, l] of g.creatures.live) if (tid.startsWith('test_t_')) l.chunk = playerChunkKey();
+};
 const teleport = (x, z, off = 0) => {
   g.player.pos.set(x, ground(x, z) + off, z);
   g.player.vel.set(0, 0, 0);
+  pinTargets(); // the target stays loaded at the new stand
 };
 const eyePos = () => { const v = new T.Vector3(); g.player.eyePosition(v); return v; };
 const muzzlePos = () => { const v = new T.Vector3(); g.character.muzzleWorld(v); return v; };
@@ -226,9 +236,9 @@ const findFlats = (n) => {
   return out;
 };
 /** Spawn a grounded creature at a known (x, z) and return its id, or null.
- *  A live creature donates the constructor + species + proto. Its chunk is set
- *  to its own chunk, so streaming despawns it only if the player moves more
- *  than STREAM_R (3) chunks away. */
+ *  A live creature donates the constructor + species + proto. Its chunk is
+ *  pinned to the player's (see pinTargets), so creature streaming never
+ *  despawns it while the search or the shot moves the player away. */
 const spawnTarget = (x, z, speciesId) => {
   let donor = null;
   for (const l of g.creatures.live.values()) {
@@ -250,8 +260,7 @@ const spawnTarget = (x, z, speciesId) => {
   const c = new donor.constructor(id, species, proto, x, z, 123, () => {});
   c.hp = 999; // survive any number of test shots (delta = full damage)
   g.creatures.scene.add(c.group);
-  const cx = Math.floor(x / 64), cz = Math.floor(z / 64);
-  g.creatures.live.set(id, { c, chunk: cx + ',' + cz });
+  g.creatures.live.set(id, { c, chunk: playerChunkKey() });
   return id;
 };
 /** Spawn a grounded creature on flat ground and find a clear standoff point
