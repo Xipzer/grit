@@ -242,13 +242,17 @@ float gritNoise(vec2 p) {
              mix(gritHash(i + vec2(0.0, 1.0)), gritHash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
+// Shared per-fragment sampling warp, so the photo layers never repeat on
+// one readable grid.
+vec2 gritWarp;
+
 // Two-scale, rotated sampling hides texture repetition; far away the
 // coarse scale dominates so distant hills do not show a tiling grid.
 void gritSample(int layer, float w, float farMix, inout vec3 albedo, inout vec3 tn) {
   if (w < 0.003) return;
   float tile = uGritTile[layer];
-  vec2 uvA = vGritPos.xz / tile;
-  vec2 uvB = mat2(0.8, -0.6, 0.6, 0.8) * vGritPos.xz / (tile * 3.7) + 0.37;
+  vec2 uvA = (vGritPos.xz + gritWarp) / tile;
+  vec2 uvB = mat2(0.8, -0.6, 0.6, 0.8) * (vGritPos.xz - gritWarp * 0.6) / (tile * 3.7) + 0.37;
   vec3 dA = texture(tGritDiff, vec3(uvA, float(layer))).rgb;
   vec3 dB = texture(tGritDiff, vec3(uvB, float(layer))).rgb;
   vec3 nA = texture(tGritNor, vec3(uvA, float(layer))).rgb * 2.0 - 1.0;
@@ -262,19 +266,31 @@ void gritSample(int layer, float w, float farMix, inout vec3 albedo, inout vec3 
 void gritRock(int layer, float w, inout vec3 albedo, inout vec3 tn, vec3 N) {
   if (w < 0.003) return;
   float tile = uGritTile[layer];
+  vec2 rp = vGritPos.xz + gritWarp;
   vec3 bw = pow(abs(N), vec3(4.0));
   bw /= (bw.x + bw.y + bw.z);
-  vec3 cx = texture(tGritDiff, vec3(vGritPos.zy / tile, float(layer))).rgb;
-  vec3 cy = texture(tGritDiff, vec3(vGritPos.xz / tile, float(layer))).rgb;
-  vec3 cz = texture(tGritDiff, vec3(vGritPos.xy / tile, float(layer))).rgb;
+  vec3 cx = texture(tGritDiff, vec3(rp.y, vGritPos.y, float(layer))).rgb;
+  vec3 cy = texture(tGritDiff, vec3(rp.x, rp.y, float(layer))).rgb;
+  vec3 cz = texture(tGritDiff, vec3(rp.x, vGritPos.y, float(layer))).rgb;
   albedo += (cx * bw.x + cy * bw.y + cz * bw.z) * uGritTint[layer] * w;
-  vec3 ny = texture(tGritNor, vec3(vGritPos.xz / tile, float(layer))).rgb * 2.0 - 1.0;
+  vec3 ny = texture(tGritNor, vec3(rp / tile, float(layer))).rgb * 2.0 - 1.0;
   ny.y = -ny.y;
   tn += ny * w * bw.y;
 }
 `;
 
 const FRAG_MAP = `
+  // Broad field tone, shared by the sampling warp and the tint below.
+  float gritField = gritNoise(vGritPos.xz * 0.0035) * 0.52
+                  + gritNoise(vGritPos.xz * 0.011 + 3.0) * 0.31
+                  + gritNoise(vGritPos.xz * 0.035 + 9.0) * 0.17;
+  // Break the tile grid before sampling: a broad noise drift plus a cheap
+  // sine ripple warp the world position, so no repeat period lines up
+  // across a beach or a flat pad at walking distance.
+  gritWarp = vec2(gritNoise(vGritPos.xz * 0.016),
+                  gritNoise(vGritPos.xz * 0.019 + 5.1)) * 9.0
+           + vec2(sin(vGritPos.x * 0.29 + vGritPos.z * 0.13),
+                  cos(vGritPos.z * 0.27 - vGritPos.x * 0.11)) * 0.6;
   vec3 gritAlbedo = vec3(0.0);
   vec3 gritTN = vec3(0.0);
   vec3 gritN = normalize(vGritNrm);
@@ -292,6 +308,9 @@ const FRAG_MAP = `
   float gritMacro = sin(vGritPos.x * 0.011 + sin(vGritPos.z * 0.007) * 2.0)
                   * sin(vGritPos.z * 0.013 + sin(vGritPos.x * 0.005) * 2.0);
   gritAlbedo *= 0.92 + 0.08 * gritMacro;
+  // Extra macro variation: a slow colour drift keeps repeats from reading
+  // as the same patch even where the pattern itself is identical.
+  gritAlbedo *= mix(vec3(0.94, 0.97, 0.93), vec3(1.05, 1.02, 1.01), gritField);
   // Broad sun-dried and cool green patches carry beyond the card ring.
   float meadow = vSplatA.x + vSplatA.y;
   gritAlbedo *= mix(vec3(1.0), mix(vec3(0.88,1.18,1.12), vec3(1.17,1.05,0.88),
@@ -311,11 +330,8 @@ const FRAG_MAP = `
   float gritStrata = gritNoise(vec2(vGritPos.x + vGritPos.z, vGritPos.y * 3.2) * 0.9);
   float gritJoint = smoothstep(0.72, 0.9, gritNoise(vec2((vGritPos.x - vGritPos.z) * 0.31, vGritPos.y * 0.42)));
   gritAlbedo *= mix(1.0, 0.80 + 0.30 * gritStrata - 0.12 * gritJoint, gritSteep);
-  // Broad field tone breaks the flat olive before fog takes over: three
-  // scales, with a warm dry / cool green shift rather than one flat hue.
-  float gritField = gritNoise(vGritPos.xz * 0.0035) * 0.52
-                  + gritNoise(vGritPos.xz * 0.011 + 3.0) * 0.31
-                  + gritNoise(vGritPos.xz * 0.035 + 9.0) * 0.17;
+  // Broad field tone breaks the flat olive before fog takes over, with a
+  // warm dry / cool green shift rather than one flat hue.
   gritAlbedo *= 0.82 + 0.36 * gritField;
   gritAlbedo *= mix(vec3(1.0), mix(vec3(0.85, 1.10, 0.95), vec3(1.12, 0.95, 0.80),
     smoothstep(0.35, 0.70, gritField)), meadow * 0.5);
