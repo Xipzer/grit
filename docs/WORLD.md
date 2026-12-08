@@ -218,6 +218,14 @@ quarter-resolution mirrored camera with an oblique near plane, fed to the
 water shader alongside depth absorption and shore foam. Toggle it at runtime
 with `__waterReflection(true|false)`; it is visual only and never saved.
 
+Atmosphere-driven light (`Game.updateDayNight`, `PostFX` shaft pass): two
+octaves of drifting value noise darken the terrain under broken cloud
+(strength from the weather's cover and the daylight level), and at dawn/dusk a
+half-resolution radial march scatters open-sky light toward the sun, with
+terrain silhouettes cutting the beams. Both follow the existing sky/weather
+state and are toggled together with `__atmoLight(true|false)`; visual only,
+never saved.
+
 Asset provenance: the fetch scripts above list each original Poly Haven ID.
 The source page for each is `https://polyhaven.com/a/<id>`; both texture and
 model sets use [Poly Haven's CC0 licence](https://polyhaven.com/license).
