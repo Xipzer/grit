@@ -220,6 +220,51 @@ export interface GlbModel {
   size: { x: number; y: number; z: number };
 }
 
+/**
+ * Detail-LOD fade, shared by the grass material and by foliage drawn in the
+ * detail ring. The ring is selected by nearest-point distance, so a chunk
+ * only enters or leaves at the fade end; fading by view distance there turns
+ * the boundary into a smooth transition. `uLodDither` is the screen-door
+ * toggle; alpha-to-coverage is the material flag (the two are separate).
+ */
+export const lodUniforms = {
+  uLodDither: { value: 1 },
+  uLodFadeStart: { value: 104 },
+  uLodFadeEnd: { value: 128 },
+};
+
+export const addLodFade = (mat: THREE.MeshStandardMaterial): void => {
+  // Materials can arrive from several lists (grass is also a decor model),
+  // and wrapping twice would redeclare the uniforms.
+  if (mat.userData.lodFade) return;
+  mat.userData.lodFade = true;
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prev) prev.call(mat, shader, renderer);
+    shader.uniforms.uLodDither = lodUniforms.uLodDither;
+    shader.uniforms.uLodFadeStart = lodUniforms.uLodFadeStart;
+    shader.uniforms.uLodFadeEnd = lodUniforms.uLodFadeEnd;
+    // After the alpha test, so an alpha-cut card keeps its own coverage and
+    // the fade only scales what survives it (dither) or feeds the coverage
+    // mask (A2C) instead of eroding the leaf edge.
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform float uLodDither;
+uniform float uLodFadeStart;
+uniform float uLodFadeEnd;`)
+      .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+  float gritLod = 1.0 - smoothstep(uLodFadeStart, uLodFadeEnd, length(vViewPosition));
+#ifdef ALPHA_TO_COVERAGE
+  diffuseColor.a *= gritLod;
+#else
+  if (uLodDither > 0.5 && gritLod < 1.0) {
+    float gritThreshold = fract(52.9829189 * fract(0.06711056 * gl_FragCoord.x + 0.00583715 * gl_FragCoord.y));
+    if (gritLod < gritThreshold) discard;
+  }
+#endif`);
+  };
+};
+
 export interface Assets {
   /** Terrain splat layers (diffuse + normal) as 2D array textures. */
   terrain: TerrainLayers;
@@ -238,8 +283,8 @@ export interface Assets {
   swayUniforms: SwayUniforms;
   /** Foliage-shading prototype switches: 0 = shipped look, 1 = enabled. */
   foliageUniforms: { uBacklight: { value: number }; uContactAO: { value: number } };
-  /** Grass detail-LOD fade: screen-door dither switch and fade band (m). */
-  grassUniforms: { uLodDither: { value: number }; uLodFadeStart: { value: number }; uLodFadeEnd: { value: number } };
+  /** Detail-LOD fade: screen-door dither switch and fade band (m). */
+  lodUniforms: typeof lodUniforms;
   /**
    * First-person viewmodel set (docs/ASSETS.md), loaded as raw scenes so the
    * skeleton, named moving parts (mag / slide / pump / bolt / head / string)
@@ -436,44 +481,6 @@ void main() {`,
   // ambient occlusion toward the trunk base. Alpha-to-coverage is a material
   // flag (see tools/foliage-shots.cjs), not a uniform.
   const foliageUniforms = { uBacklight: { value: 0 }, uContactAO: { value: 0 } };
-  // Grass detail-LOD fade, toggled at runtime for matched before/after
-  // frames. The dither is a uniform; alpha-to-coverage is a material flag
-  // set on the grass materials by the capture tool. Both preserve expected
-  // coverage.
-  const grassUniforms = {
-    uLodDither: { value: 1 },
-    uLodFadeStart: { value: 104 },
-    uLodFadeEnd: { value: 128 },
-  };
-  const addGrassLodFade = (mat: THREE.MeshStandardMaterial): void => {
-    const prev = mat.onBeforeCompile;
-    mat.onBeforeCompile = (shader, renderer) => {
-      if (prev) prev.call(mat, shader, renderer);
-      shader.uniforms.uLodDither = grassUniforms.uLodDither;
-      shader.uniforms.uLodFadeStart = grassUniforms.uLodFadeStart;
-      shader.uniforms.uLodFadeEnd = grassUniforms.uLodFadeEnd;
-      // Detail chunks are selected by nearest-point distance, so a chunk
-      // only enters or leaves the ring at uLodFadeEnd. Fading by view
-      // distance there turns the ring boundary into a smooth transition:
-      // screen-door dither by default, or alpha-to-coverage when the
-      // material flag is set (the two are separate toggles).
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>
-uniform float uLodDither;
-uniform float uLodFadeStart;
-uniform float uLodFadeEnd;`)
-        .replace('#include <map_fragment>', `#include <map_fragment>
-  float gritLod = 1.0 - smoothstep(uLodFadeStart, uLodFadeEnd, length(vViewPosition));
-#ifdef ALPHA_TO_COVERAGE
-  diffuseColor.a *= gritLod;
-#else
-  if (uLodDither > 0.5 && gritLod < 1.0) {
-    float gritThreshold = fract(52.9829189 * fract(0.06711056 * gl_FragCoord.x + 0.00583715 * gl_FragCoord.y));
-    if (gritLod < gritThreshold) discard;
-  }
-#endif`);
-    };
-  };
   let liveTreeMaterial: THREE.MeshStandardMaterial | undefined;
   await MeshoptSimplifier.ready;
   await Promise.all(
@@ -483,7 +490,7 @@ uniform float uLodFadeEnd;`)
         const mat = new THREE.MeshStandardMaterial({ vertexColors:true, side:THREE.DoubleSide,
           roughness:1, emissive:0x263017, emissiveIntensity:0.32 });
         mat.onBeforeCompile = grassSway;
-        addGrassLodFade(mat);
+        addLodFade(mat);
         const size = geo.boundingBox!.getSize(new THREE.Vector3());
         glbs[name] = { geo, mat, textured:false, size };
         tick();
@@ -570,7 +577,7 @@ uniform float uLodFadeEnd;`)
     loadDisplay, displayProtos,
     swayUniforms,
     foliageUniforms,
-    grassUniforms,
+    lodUniforms,
     fp,
   };
 }
