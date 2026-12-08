@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { updateCloudShadows } from '../world/atmosphere';
+import { setHazeColors, updateCloudShadows } from '../world/atmosphere';
 import { World } from '../world/World';
 import { Assets } from '../world/assets';
 import { Weather } from './Weather';
@@ -310,6 +310,8 @@ export class MenuScene {
     if (this.weather.lightning > 0.01) hor.lerp(new THREE.Color(0.72, 0.78, 0.95), this.weather.lightning * 0.5);
     (this.scene.background as THREE.Color).copy(hor);
     (this.scene.fog as THREE.Fog).color.copy(hor);
+    // The menu sky has its own gradient; keep its flat fog look exactly.
+    setHazeColors(hor, hor);
 
     const wu = this.waterUniforms;
     wu.uTime.value = this.time;

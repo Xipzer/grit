@@ -228,6 +228,8 @@ uniform float uGritTile[8];
 uniform vec3 uGritTint[8];
 uniform float uCloudShadow;
 uniform vec2 uCloudDrift;
+uniform vec3 uHazeHorizon;
+uniform vec3 uHazeZenith;
 varying vec4 vSplatA;
 varying vec4 vSplatB;
 varying vec3 vGritPos;
@@ -409,6 +411,10 @@ const FRAG_NORMAL = `
                       gritNoise((vGritPos.xz + vec2(0.0, e)) * 8.0)) - n0;
       nw = normalize(nw + vec3(-grad.x, 0.0, -grad.y) * 1.4 * gritNearN);
     }
+    // Distance flattens the relief toward the vertical: a far island keeps
+    // its outline but loses the hard card-like shading contrast.
+    float gritFarN = smoothstep(110.0, 230.0, gritDist);
+    if (gritFarN > 0.01) nw = normalize(mix(nw, vec3(0.0, 1.0, 0.0), gritFarN * 0.7));
     normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
   }
 `;
@@ -448,7 +454,22 @@ export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial 
       .replace('#include <normal_fragment_maps>', FRAG_NORMAL)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   float gritWetR = 1.0 - smoothstep(0.1, 1.25, vGritPos.y - ${WATER_LEVEL.toFixed(1)});
-  roughnessFactor = mix(roughnessFactor, 0.42, gritWetR * 0.7);`);
+  roughnessFactor = mix(roughnessFactor, 0.42, gritWetR * 0.7);`)
+      // Same fog curve as the stock chunk, but the colour it fades into is
+      // the sky gradient at this fragment's direction, not one flat horizon
+      // tint: that is what makes far islands read as atmosphere, not cards.
+      .replace('#include <fog_fragment>', `
+#ifdef USE_FOG
+  float gritFogF = smoothstep(fogNear, fogFar, vFogDepth);
+  vec3 gritViewDir = normalize(vGritPos - cameraPosition);
+  vec3 gritSky = mix(uHazeHorizon, uHazeZenith, pow(clamp(gritViewDir.y, 0.0, 1.0), 0.36));
+  // Far surfaces also lose their colour contrast (aerial perspective): the
+  // silhouette stays, the card-like internal shading does not.
+  float gritLum = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(gritLum) * vec3(0.97, 1.0, 1.05),
+                        smoothstep(80.0, 220.0, vFogDepth) * 0.45);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, gritSky, gritFogF);
+#endif`);
   };
   return mat;
 }
