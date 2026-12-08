@@ -1157,7 +1157,6 @@ export class Game {
     cam.matrixWorld.copy(cam.matrixWorldInverse).invert();
     cam.projectionMatrix.copy(this.camera.projectionMatrix);
     cam.projectionMatrixInverse.copy(this.camera.projectionMatrixInverse);
-    this.waterUniforms.uReflMatrix.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     // Clip everything under the mirror with an oblique near plane: no extra
     // material variants and no seabed ghosting in the reflection.
     this.reflectionClip.set(new THREE.Vector3(0, 1, 0), -(planeY + 0.15));
@@ -1175,6 +1174,8 @@ export class Game {
     proj[6] = this.reflectionPlane.y;
     proj[10] = this.reflectionPlane.z + 1;
     proj[14] = this.reflectionPlane.w;
+    // Sample with the same skewed projection that rendered the mirror.
+    this.waterUniforms.uReflMatrix.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
 
     const hidden: THREE.Object3D[] = [];
     this.scene.traverse((o) => {

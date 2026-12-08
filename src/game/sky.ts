@@ -9,7 +9,7 @@ import * as THREE from 'three';
  */
 export function makeSkyMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    side: THREE.BackSide,
+    side: THREE.DoubleSide,
     depthWrite: false,
     uniforms: {
       time: { value: 0 },
@@ -77,7 +77,11 @@ export function makeSkyMaterial(): THREE.ShaderMaterial {
       void main() {
         vec3 d = normalize(vDir);
         vec3 sunDir = normalize(sunPosition);
-        float h = clamp(d.y, 0.0, 1.0);
+        // Mirror the gradient below the horizon. Only the planar water
+        // reflection sees that hemisphere, and it needs the sky it is
+        // reflecting rather than a flat sheet. Clouds already fade out
+        // there, so the mirror stays smooth.
+        float h = clamp(abs(d.y), 0.0, 1.0);
         float horizonMix = pow(h, 0.36);
 
         // Day gradient. The warm band low in the sky is strongest when the

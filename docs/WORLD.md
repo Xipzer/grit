@@ -216,10 +216,14 @@ density and colour as the near blades, with a distance fade and translucent
 alpha. They are front-facing only, drawn only inside the detail ring, and
 never enter collision or save data.
 
-The sea surface can reflect the live scene (`Game.renderReflection`): a
-quarter-resolution mirrored camera with an oblique near plane, fed to the
-water shader alongside depth absorption and shore foam. Toggle it at runtime
-with `__waterReflection(true|false)`; it is visual only and never saved.
+The sea surface can reflect the live scene (`Game.renderReflection`): the
+world is mirrored across the sea plane and drawn at quarter resolution with an
+oblique near plane, then sampled at the water's own screen position alongside
+depth absorption and shore foam. The sky dome is double-sided and mirrors its
+gradient below the horizon, so the reflection is never a blank sheet, and the
+water weights it by Schlick Fresnel, decays its ripple distortion and fades it
+into the analytic sky with distance. Toggle it at runtime with
+`__waterReflection(true|false)`; it is visual only and never saved.
 
 Atmosphere-driven light (`Game.updateDayNight`, `PostFX` shaft pass): two
 octaves of drifting value noise darken the terrain under broken cloud

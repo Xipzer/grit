@@ -67,22 +67,28 @@ void main() {
     #include <colorspace_fragment>
     return;
   }
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
   vec3 col = mix(uDeep, uShallow, 0.5);
   // Directional sky reflection: the reflected ray tips toward the zenith
   // colour instead of a flat horizon tint.
   vec3 Rv = reflect(-V, N);
   vec3 skyRefl = mix(uSky, uSky * 1.3 + vec3(0.02, 0.04, 0.06), smoothstep(0.0, 0.7, Rv.y));
   vec3 refl = skyRefl;
-  if (uReflect > 0.5) {
+  float dist = length(vWorld.xz - uCamPos.xz);
+  // The planar mirror is a quarter-res render: crisp close up, a flat white
+  // sheet at range. Decay its distortion and its weight with distance so
+  // the analytic sky takes over instead of smearing blotches to the horizon.
+  float near = 1.0 - smoothstep(40.0, 210.0, dist);
+  if (uReflect > 0.5 && near > 0.001) {
     vec4 rc = uReflMatrix * vec4(vWorld, 1.0);
-    vec2 ruv = rc.xy / rc.w * 0.5 + 0.5 + N.xz * 0.035;
+    vec2 ruv = rc.xy / rc.w * 0.5 + 0.5 + N.xz * 0.055 * near;
     vec2 suv = clamp(ruv, vec2(0.002), vec2(0.998));
     float edge = smoothstep(0.0, 0.08, ruv.x) * smoothstep(1.0, 0.92, ruv.x)
                * smoothstep(0.0, 0.08, ruv.y) * smoothstep(1.0, 0.92, ruv.y);
-    refl = mix(skyRefl, texture2D(tReflection, suv).rgb, edge);
+    refl = mix(skyRefl, texture2D(tReflection, suv).rgb, edge * near);
   }
-  col = mix(col, refl, clamp(fres * 0.85, 0.0, 0.9));
+  // Schlick Fresnel: almost nothing face-on, strong at grazing angles.
+  float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  col = mix(col, refl, clamp(fres, 0.0, 0.92));
 
   // Depth absorption: sea-floor height from the coarse field, path length
   // along the view ray through the water column (Beer-Lambert).
