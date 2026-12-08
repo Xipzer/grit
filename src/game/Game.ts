@@ -136,6 +136,14 @@ export class Game {
   private waterNear = new THREE.DataTexture(new Uint8Array(WATER_NEAR_N * WATER_NEAR_N), WATER_NEAR_N, WATER_NEAR_N, THREE.RedFormat);
   private waterNearOrigin = new THREE.Vector2(1e9, 1e9);
   private waterNearRow = WATER_NEAR_N;
+  /** Planar water reflection: a mirrored camera into a quarter-size target. */
+  private reflectionTarget: THREE.WebGLRenderTarget | null = null;
+  private reflectionCam = new THREE.PerspectiveCamera();
+  private reflectionMirror = new THREE.Matrix4();
+  private reflectionClip = new THREE.Plane();
+  private reflectionQ = new THREE.Vector4();
+  private reflectionPlane = new THREE.Vector4();
+  private waterReflection = true;
   private eyeWave = { h: 0, dx: 0, dz: 0 };
   private torchLight: THREE.PointLight;
   private lightning: THREE.DirectionalLight;
@@ -410,6 +418,7 @@ export class Game {
     this.waterNear.minFilter = this.waterNear.magFilter = THREE.LinearFilter;
     this.waterUniforms.uNearSize.value = WATER_NEAR_SIZE;
     this.waterUniforms.uWaterY.value = this.water.position.y;
+    this.setWaterReflection(true);
 
     // Rain: a 70 m box of short streaks that follows the player (like the
     // water plane). CPU-updated wraparound; opacity and tilt follow the
@@ -1105,7 +1114,75 @@ export class Game {
   /** Draw the world, then the viewmodel pass on top of it (the gun renders
    *  with its own FOV and near plane). Public so headless harnesses capture
    *  exactly what the player sees. */
+  /** Runtime water-reflection toggle (visual only, never saved). */
+  setWaterReflection(on: boolean): void {
+    this.waterReflection = on;
+    this.waterUniforms.uReflect.value = on ? 1 : 0;
+  }
+
+  /** Render the world mirrored across the sea surface for the water shader.
+   *  Quarter resolution, no grass detail, no shadow-map update: a cheap
+   *  planar reflection rather than a second full-quality frame. */
+  private renderReflection(): void {
+    if (!this.waterReflection) return;
+    const w = Math.max(192, Math.floor(window.innerWidth * this.renderer.getPixelRatio() * 0.4));
+    const h = Math.max(128, Math.floor(window.innerHeight * this.renderer.getPixelRatio() * 0.4));
+    if (!this.reflectionTarget || this.reflectionTarget.width !== w || this.reflectionTarget.height !== h) {
+      this.reflectionTarget?.dispose();
+      this.reflectionTarget = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: true });
+      this.reflectionTarget.texture.minFilter = THREE.LinearFilter;
+      this.reflectionTarget.texture.magFilter = THREE.LinearFilter;
+    }
+    const planeY = this.water.position.y;
+    this.reflectionMirror.set(1, 0, 0, 0, 0, -1, 0, 2 * planeY, 0, 0, 1, 0, 0, 0, 0, 1);
+    const cam = this.reflectionCam;
+    cam.matrixWorldAutoUpdate = false;
+    cam.matrixWorldInverse.multiplyMatrices(this.camera.matrixWorldInverse, this.reflectionMirror);
+    cam.matrixWorld.copy(cam.matrixWorldInverse).invert();
+    cam.projectionMatrix.copy(this.camera.projectionMatrix);
+    cam.projectionMatrixInverse.copy(this.camera.projectionMatrixInverse);
+    this.waterUniforms.uReflMatrix.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    // Clip everything under the mirror with an oblique near plane: no extra
+    // material variants and no seabed ghosting in the reflection.
+    this.reflectionClip.set(new THREE.Vector3(0, 1, 0), -(planeY + 0.15));
+    this.reflectionClip.applyMatrix4(cam.matrixWorldInverse);
+    const proj = cam.projectionMatrix.elements;
+    this.reflectionQ.set(
+      (Math.sign(this.reflectionClip.normal.x) + proj[8]) / proj[0],
+      (Math.sign(this.reflectionClip.normal.y) + proj[9]) / proj[5],
+      -1,
+      (1 + proj[10]) / proj[14],
+    );
+    this.reflectionPlane.set(this.reflectionClip.normal.x, this.reflectionClip.normal.y, this.reflectionClip.normal.z, this.reflectionClip.constant);
+    this.reflectionPlane.multiplyScalar(2 / this.reflectionPlane.dot(this.reflectionQ));
+    proj[2] = this.reflectionPlane.x;
+    proj[6] = this.reflectionPlane.y;
+    proj[10] = this.reflectionPlane.z + 1;
+    proj[14] = this.reflectionPlane.w;
+
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      const kind = (o as THREE.Mesh).userData.kind;
+      if (o !== this.water && (kind === 'grass' || kind === 'decor' || kind === 'shell') && o.visible) {
+        hidden.push(o); o.visible = false;
+      }
+    });
+    const waterVisible = this.water.visible;
+    const shadows = this.renderer.shadowMap.autoUpdate;
+    this.water.visible = false;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.waterUniforms.tReflection.value = this.reflectionTarget.texture;
+    this.renderer.setRenderTarget(this.reflectionTarget);
+    this.renderer.clear();
+    this.renderer.render(this.scene, cam);
+    this.renderer.setRenderTarget(null);
+    this.renderer.shadowMap.autoUpdate = shadows;
+    this.water.visible = waterVisible;
+    for (const o of hidden) o.visible = true;
+  }
+
   render(): void {
+    this.renderReflection();
     // The sky writes linear colour into the post target and sRGB directly.
     (this.sky.material as THREE.ShaderMaterial).uniforms.uLinear.value =
       this.post.available && this.post.enabled ? 1 : 0;

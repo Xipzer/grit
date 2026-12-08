@@ -47,6 +47,8 @@ uniform float uWaterY;
 uniform float uAbsorb;
 uniform float uFoam;
 uniform float uReflect;
+uniform sampler2D tReflection;
+uniform mat4 uReflMatrix;
 // Fine near-field ring around the camera, for the shoreline foam band.
 uniform sampler2D uNearTex;
 uniform vec2 uNearOrigin;
@@ -71,7 +73,16 @@ void main() {
   // colour instead of a flat horizon tint.
   vec3 Rv = reflect(-V, N);
   vec3 skyRefl = mix(uSky, uSky * 1.3 + vec3(0.02, 0.04, 0.06), smoothstep(0.0, 0.7, Rv.y));
-  col = mix(col, mix(uSky, skyRefl, uReflect), clamp(fres * 0.85, 0.0, 0.9));
+  vec3 refl = skyRefl;
+  if (uReflect > 0.5) {
+    vec4 rc = uReflMatrix * vec4(vWorld, 1.0);
+    vec2 ruv = rc.xy / rc.w * 0.5 + 0.5 + N.xz * 0.035;
+    vec2 suv = clamp(ruv, vec2(0.002), vec2(0.998));
+    float edge = smoothstep(0.0, 0.08, ruv.x) * smoothstep(1.0, 0.92, ruv.x)
+               * smoothstep(0.0, 0.08, ruv.y) * smoothstep(1.0, 0.92, ruv.y);
+    refl = mix(skyRefl, texture2D(tReflection, suv).rgb, edge);
+  }
+  col = mix(col, refl, clamp(fres * 0.85, 0.0, 0.9));
 
   // Depth absorption: sea-floor height from the coarse field, path length
   // along the view ray through the water column (Beer-Lambert).
@@ -151,6 +162,8 @@ export interface WaterUniforms {
   uAbsorb: { value: number };
   uFoam: { value: number };
   uReflect: { value: number };
+  tReflection: { value: THREE.Texture | null };
+  uReflMatrix: { value: THREE.Matrix4 };
   uNearTex: { value: THREE.Texture };
   uNearOrigin: { value: THREE.Vector2 };
   uNearSize: { value: number };
@@ -181,6 +194,8 @@ export function makeWaterSurface(size = 900, segments = 160): WaterSurface {
     uAbsorb: { value: 1 },
     uFoam: { value: 1 },
     uReflect: { value: 0 },
+    tReflection: { value: null },
+    uReflMatrix: { value: new THREE.Matrix4() },
     uNearTex: { value: new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat) },
     uNearOrigin: { value: new THREE.Vector2() },
     uNearSize: { value: 1 },
