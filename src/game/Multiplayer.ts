@@ -10,6 +10,7 @@ import type { Assets } from '../world/assets';
 export interface MultiplayerHooks {
   onInventory?(): void;
   onStationSnapshot?(): void;
+  onClan?(): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
   onContainer?(payload: Record<string, unknown>): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
@@ -63,6 +64,15 @@ function countsText(value: unknown): string {
   return entries.length ? entries.map(([id, n]) => `${id} ×${n}`).join(', ') : 'empty';
 }
 
+/** Browser mirror of the server-owned clan session, for the clan panel. */
+export interface ClanView {
+  clan: string | null;
+  members: { id: number; name: string }[];
+  storage: Record<string, number>;
+  invite: { clan: string; from: string } | null;
+  status: string;
+}
+
 /**
  * Browser-side multiplayer presentation: remote avatars, placed structures
  * and event toasts. Movement authority and prediction live in NetClient;
@@ -78,6 +88,7 @@ export class Multiplayer {
   readonly hulls = new Map<number, Vehicle>();
   private names = new Map<number, string>();
   private hooks: MultiplayerHooks;
+  private clanView: ClanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
   private placedMats = new Map<string, THREE.MeshStandardMaterial>();
 
@@ -110,6 +121,8 @@ export class Multiplayer {
         for (const mesh of this.placed.values()) this.group.remove(mesh);
         this.placed.clear();
         this.names.clear();
+        this.clanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
+        this.hooks.onClan?.();
         this.hooks.onInventory?.(); // disconnect cleared both authoritative stock and reach
         this.hooks.toast(reason || 'Disconnected from server', { kind: 'damage' });
       },
@@ -181,6 +194,28 @@ export class Multiplayer {
       a.rig.rotation.x = 0;
       a.rig.rotation.z = 0;
     }
+  }
+
+  /** Server-owned clan session the panel renders (never authoritative). */
+  clan(): ClanView { return this.clanView; }
+
+  /** Nearby online players the clan can invite (server ids + known names). */
+  nearbyPlayers(): { id: number; name: string }[] {
+    const snap = this.net.lastSnapshot;
+    if (!snap) return [];
+    return snap.entities
+      .filter((e) => e.kind === ENTITY_KIND.PLAYER && e.id !== this.net.playerId)
+      .map((e) => ({ id: e.id, name: this.names.get(e.id) ?? `#${e.id}` }));
+  }
+
+  /** Send one clan/storage action; the private receipt updates the mirror. */
+  clanAction(op: string, payload: Record<string, unknown> = {}): void {
+    this.net.sendAction('clan', { op, ...payload });
+  }
+
+  private setClan(patch: Partial<ClanView>): void {
+    Object.assign(this.clanView, patch);
+    this.hooks.onClan?.();
   }
 
   private onSnapshot(snap: Snapshot): void {
@@ -363,14 +398,30 @@ export class Multiplayer {
         location.reload();
         break;
       case 'clan': {
-        const clan = e.payload.clan as string | null;
-        const members = ((e.payload.members as { name: string }[] | undefined) ?? []).map((m) => m.name).join(', ');
-        if (e.payload.op === 'storage') this.hooks.toast(`Clan storage: ${countsText(e.payload.storage)}`, { kind: 'good' });
-        else if (clan) this.hooks.toast(`Clan ${clan}${members ? `: ${members}` : ''}`, { kind: 'good' });
-        else this.hooks.toast('Left clan');
+        const p = e.payload;
+        const clan = p.clan as string | null;
+        const members = p.members as { id: number; name: string }[] | undefined;
+        const storage = p.storage as Record<string, number> | undefined;
+        if (p.op === 'storage') {
+          this.setClan({ storage: storage ?? {}, status: `Shared box: ${countsText(storage)}` });
+          this.hooks.toast(`Clan storage: ${countsText(storage)}`, { kind: 'good' });
+        } else {
+          this.setClan({
+            clan, members: members ?? [],
+            ...(clan ? {} : { storage: {} }),
+            status: clan ? `Clan ${clan}` : 'Left clan',
+          });
+          const names = (members ?? []).map((m) => m.name).join(', ');
+          if (clan) this.hooks.toast(`Clan ${clan}${names ? `: ${names}` : ''}`, { kind: 'good' });
+          else this.hooks.toast('Left clan');
+        }
         break;
       }
       case 'clanInvite':
+        this.setClan({
+          invite: { clan: String(e.payload.clan), from: String(e.payload.from) },
+          status: 'Clan invite received',
+        });
         this.hooks.toast(`Clan invite from ${e.payload.from}: ${e.payload.clan}`, { kind: 'good' });
         break;
       case 'action':
@@ -390,22 +441,43 @@ export class Multiplayer {
 
   /** Private clan storage receipt: the box and bag are already committed. */
   private clanReceipt(p: Record<string, unknown>): void {
-    if (!p.ok) {
-      this.hooks.toast(String(p.reason ?? 'Clan action failed'), { kind: 'damage' });
+    const ok = !!p.ok;
+    const op = String(p.op ?? 'clan');
+    const clan = p.clan as string | null | undefined;
+    const members = p.members as { id: number; name: string }[] | undefined;
+    const storage = p.storage as Record<string, number> | undefined;
+    let status: string;
+    if (!ok) status = String(p.reason ?? 'Clan action failed');
+    else if (p.recovered) status = `Last clan action: ${op}`;
+    else if (op === 'deposit' || op === 'withdraw') {
+      const moved = ((p.moved as [string, number][] | undefined) ?? [])
+        .map(([id, n]) => `${id} ×${n}`).join(', ');
+      status = `${op === 'deposit' ? 'Stored' : 'Took'} ${moved || 'nothing'} · box ${countsText(storage)}`;
+    } else if (op === 'storage') status = `Shared box: ${countsText(storage)}`;
+    else status = clan ? `Clan ${clan}` : 'Left clan';
+    this.setClan({
+      clan: clan === undefined ? this.clanView.clan : clan,
+      members: members ?? this.clanView.members,
+      storage: storage ?? this.clanView.storage,
+      invite: op === 'accept' ? null : this.clanView.invite,
+      status,
+    });
+    if (!ok) {
+      this.hooks.toast(status, { kind: 'damage' });
       return;
     }
     if (p.recovered) {
-      this.hooks.toast(`Last clan action: ${String(p.op)}`, { kind: 'good' });
+      this.hooks.toast(`Last clan action: ${op}`, { kind: 'good' });
       return;
     }
-    if (p.op === 'deposit' || p.op === 'withdraw') {
+    if (op === 'deposit' || op === 'withdraw') {
       const moved = ((p.moved as [string, number][] | undefined) ?? [])
         .map(([id, n]) => `${id} ×${n}`).join(', ');
-      this.hooks.toast(`${p.op === 'deposit' ? 'Stored' : 'Took'} ${moved || 'nothing'} · box ${countsText(p.storage)}`, { kind: 'good' });
+      this.hooks.toast(`${op === 'deposit' ? 'Stored' : 'Took'} ${moved || 'nothing'} · box ${countsText(p.storage)}`, { kind: 'good' });
       return;
     }
-    const members = ((p.members as { name: string }[] | undefined) ?? []).map((m) => m.name).join(', ');
-    if (p.clan) this.hooks.toast(`Clan ${String(p.clan)}${members ? `: ${members}` : ''}`, { kind: 'good' });
+    const names = (members ?? []).map((m) => m.name).join(', ');
+    if (clan) this.hooks.toast(`Clan ${clan}${names ? `: ${names}` : ''}`, { kind: 'good' });
     else this.hooks.toast('Left clan');
   }
 
