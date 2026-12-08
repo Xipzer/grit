@@ -447,15 +447,16 @@ const despawnTestTargets = () => {
   CTX.SZ = setup.sz;
 
   // ------------------------------------------------------------- protos
-  await run('protos: all 21 species protos load', `
+  await run('protos: all species protos load', `
     return (async () => {
+      const want = window.__species.length;
       let n = 0;
       for (let i = 0; i < 60; i++) {
         n = g.creatures.protoCount();
-        if (n >= 21) break;
+        if (n >= want) break;
         await new Promise((r) => setTimeout(r, 500));
       }
-      return { ok: n === 21, protos: n };
+      return { ok: n === want, protos: n, want };
     })();
   `);
 

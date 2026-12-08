@@ -38,12 +38,20 @@ export interface Species {
   /** GLB file name under assets/models/creatures/. */
   id: string;
   name: string;
+  /** Reuse another species' GLB (id used for the file when omitted). */
+  model?: string;
+  /** Optional material tint blended into the GLB colour so a reused model
+   *  gets its own read without a new asset. */
+  tint?: number;
   /** Biomes where this species spawns (water species list all). */
   biome: Biome[];
   /** Lives in water (spawn only below WATER_LEVEL). */
   water?: boolean;
   /** 0 passive-weak, 1 mild, 2 aggressive, 3 apex. */
   tier: 0 | 1 | 2 | 3;
+  /** Steepest coarse terrain slope this species spawns on (default 0.9).
+   *  Sure-footed climbers raise it so rugged biomes are not empty. */
+  maxSlope?: number;
   hp: number;
   damage: number;
   /** m/s at full speed. */
@@ -220,6 +228,18 @@ export const SPECIES: Species[] = [
     dnaChance: 0.05, size: 1.5,
     clips: { idle: 'Idle', move: 'Jump' },
   },
+  {
+    // Rocky highlands had no grazer: a skittish herd animal that reads as a
+    // pale slate bighorn against the dark crags. Reuses the llama GLB with a
+    // stone tint and its own size, herd and drops.
+    id: 'ibex', name: 'Crag Ibex', model: 'llama', tint: 0xb9c6d6, biome: ['rock'], tier: 1,
+    maxSlope: 1.5,
+    hp: 45, damage: 6, speed: 4.5, aggro: 9, attackRange: 1.8, attackInterval: 1.3,
+    passive: true, pack: 3,
+    drops: [{ id: 'meat', min: 2, max: 3 }, { id: 'hide', min: 1, max: 2 }, { id: 'bone', min: 1, max: 1 }],
+    dnaChance: 0.05, size: 1.35,
+    clips: { idle: 'Idle', move: 'Jump' },
+  },
 
   // ---- tier 2: aggressive ------------------------------------------------
   {
@@ -305,10 +325,11 @@ export function spawnForChunk(cx: number, cz: number, seed: number): Spawn[] {
     const z = cz * CHUNK + Math.floor(rng() * 8) * 8 + 4 + rng() * 4;
     const h = terrainHeight(x, z, seed);
     const inWater = h < WATER_LEVEL - 0.5;
-    if (!inWater && terrainSlopeCoarse(x, z, seed) > 0.9) continue;
+    const slope = inWater ? 0 : terrainSlopeCoarse(x, z, seed);
     const biome = biomeAt(x, z, seed);
     const pool = SPECIES.filter(
-      (s) => (s.water ? inWater : !inWater) && s.biome.includes(biome),
+      (s) => (s.water ? inWater : !inWater) && s.biome.includes(biome) &&
+        (inWater || slope <= (s.maxSlope ?? 0.9)),
     );
     if (pool.length === 0) continue;
 

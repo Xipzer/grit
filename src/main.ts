@@ -8,7 +8,7 @@ import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
-import { SPECIES } from './game/creatures';
+import { SPECIES, spawnForChunk } from './game/creatures';
 import {
   monumentSites, monumentSiteAt, monumentTier, biomeAt, themeWeightAt, jungleZoneAt, jungleZoneAngle,
 } from './world/terrain';
@@ -144,6 +144,9 @@ function build(assets: Assets, seed: number): void {
   // Loot + creature drop tables (roadmap 1.1 verification).
   (window as unknown as Record<string, unknown>).__lootTables = { LOOT, RARE };
   (window as unknown as Record<string, unknown>).__species = SPECIES;
+  // The pure spawn table, so headless checks can prove a species spawns in
+  // its biome without waiting for the streamer to roll it.
+  (window as unknown as Record<string, unknown>).__spawnForChunk = spawnForChunk;
   // Monuments (roadmap 1.5) for headless verification.
   (window as unknown as Record<string, unknown>).__monuments = {
     sites: monumentSites, at: monumentSiteAt, tier: monumentTier,

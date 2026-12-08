@@ -11,7 +11,7 @@
 //     one-shot attack instead of staying paused on the held idle frame
 //   - water species (fish, piranha, whale) keep their body centre above the
 //     river/lake bed (the "no creature underground" invariant)
-//   - ALL 21 protos are opaque: no material is left transparent or MASK-alpha
+//   - ALL protos are opaque: no material is left transparent or MASK-alpha
 //     (the alpha-0 GLBs are bat, slime and dragon; no creature is meant to be
 //     translucent, so the opacity<0.5 fix must not be hiding a real one)
 //
@@ -100,16 +100,17 @@ const findWater = (depth) => {
   };
 
   // ---------------------------------------------------------------- setup
-  await run('setup: lock, settle the world, wait for all 21 protos', `
+  await run('setup: lock, settle the world, wait for all protos', `
     g.input.locked = true;
     for (let i = 0; i < 400; i++) { g.update(DT); let n = 0; for (const c of g.world.entries()) n++; if (n >= 49) break; }
     return (async () => {
+      const want = window.__species.length;
       let n = 0;
-      for (let i = 0; i < 60; i++) { n = g.creatures.protoCount(); if (n >= 21) break; await new Promise((r) => setTimeout(r, 500)); }
+      for (let i = 0; i < 60; i++) { n = g.creatures.protoCount(); if (n >= want) break; await new Promise((r) => setTimeout(r, 500)); }
       // Fauna must exist as a constructor donor.
       let live = 0;
       for (let i = 0; i < 600 && live === 0; i++) { g.update(DT); live = g.creatures.live.size; }
-      return { ok: n === 21 && live > 0 && g.creatures.protoCount() === 21, protos: n, live };
+      return { ok: n === want && live > 0 && g.creatures.protoCount() === want, protos: n, want, live };
     })();
   `);
 
@@ -234,8 +235,8 @@ const findWater = (depth) => {
     return { ok: missing.length === 0, missing: missing.slice(0, 8) };
   `);
 
-  // ------------------------------------------------- material audit (21)
-  await run('protos: all 21 creature materials are opaque (no hidden alpha)', `
+  // ------------------------------------------------- material audit
+  await run('protos: all creature materials are opaque (no hidden alpha)', `
     const bad = [];
     let species = 0, mats = 0;
     for (const [id, p] of g.creatures.protos) {
@@ -251,7 +252,7 @@ const findWater = (depth) => {
         }
       });
     }
-    return { ok: species === 21 && bad.length === 0, species, mats, bad: bad.slice(0, 10) };
+    return { ok: species === window.__species.length && bad.length === 0, species, mats, bad: bad.slice(0, 10) };
   `);
 
   const failed = results.filter((r) => !r.ok);

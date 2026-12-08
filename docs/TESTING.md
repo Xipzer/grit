@@ -57,7 +57,7 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | Weapons | `verify-weapons`, `verify-tiers` | magazine drain, semi/auto cadence, pellets, reload timing + reserve, dry click, bow draw, melee swing, projectiles, ADS, every tier gun/melee |
 | Damage model | `damage-test` | distance falloff, headshot multipliers + body-plan regions, sprint-to-fire stagger, sprint spread |
 | Melee contact | `melee-contact-test`, `tool-sway-test` | hits land on the authored contact beat, tool sway/bob |
-| Creatures / fauna | `creature-test`, `verify-flyers` | 21 species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
+| Creatures / fauna | `creature-test`, `verify-flyers` | all species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
 | Flyers | `verify-flyers` | terrain-relative spawn altitude (eagle, bat, dragon), home orbit, stoop lunge + pull-away, attackOnce mixer loop state |
 | Swimmers | `verify-flyers` | fish, piranha and whale body centres stay above the river/lake bed |
 | Power grid | `verify-power` | wire links form grids, a fuelled generator powers consumers, batteries store charge |
