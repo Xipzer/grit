@@ -340,21 +340,36 @@ export class World {
    * Each batch only re-copies when its chunk set (or a hidden instance)
    * changes, so a still camera costs a signature string per frame.
    */
-  updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum): void {
+  /**
+   * True when chunk (cx,cz) is inside the detail ring for a view at (px,pz).
+   * Distance is measured to the nearest point of the chunk square, so a chunk
+   * enters and leaves exactly at `detailR` instead of at a jagged chunk-centre
+   * edge (which used to pop detail as close as ~64 m). Shared with
+   * tools/batch-test.cjs so the parity check follows the same selection.
+   */
+  detailInRing(cx: number, cz: number, px: number, pz: number, detailR: number): boolean {
+    const rx = Math.max(0, Math.abs(px / CHUNK - (cx + 0.5)) - 0.5);
+    const rz = Math.max(0, Math.abs(pz / CHUNK - (cz + 0.5)) - 0.5);
+    return rx * rx + rz * rz <= detailR * detailR;
+  }
+
+  updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum,
+    px = pcx * CHUNK + CHUNK / 2, pz = pcz * CHUNK + CHUNK / 2): void {
     const detail: THREE.InstancedMesh[] = [];
     const near: THREE.InstancedMesh[] = [];
     const hidden: THREE.InstancedMesh[] = [];
     const far: THREE.InstancedMesh[] = [];
     const v = `${this.chunkVersion}|`;
     let sigD = v, sigN = v, sigH = v, sigF = v;
-    const dR2 = detailR * detailR, sR2 = shadowR * shadowR;
+    const sR2 = shadowR * shadowR;
     for (const c of this.chunks.values()) {
       const d2 = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz);
+      const inDetailRing = this.detailInRing(c.cx, c.cz, px, pz, detailR);
       const key = `${c.cx},${c.cz};`;
-      if (c.detailSphere && d2 <= dR2 && frustum.intersectsSphere(c.detailSphere)) {
+      if (c.detailSphere && inDetailRing && frustum.intersectsSphere(c.detailSphere)) {
         detail.push(...c.detail); sigD += key;
       }
-      const shellsOn = d2 <= dR2 && !!c.shellSphere && frustum.intersectsSphere(c.shellSphere);
+      const shellsOn = inDetailRing && !!c.shellSphere && frustum.intersectsSphere(c.shellSphere);
       for (const m of c.shells) m.visible = shellsOn;
       if (!c.solidSphere) continue;
       const inView = frustum.intersectsSphere(c.solidSphere);
