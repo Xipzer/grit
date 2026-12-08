@@ -19,7 +19,7 @@
 //   GRIT_URL=http://localhost:4174 node tools/grass-lod-shots.cjs OUT_PREFIX [--swift] [--steps=16] [--old-only]
 //   --old-only works against a build without the fade (e.g. master).
 // Requires: npm run build && npm run preview.
-const p = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const p = require('./puppeteer.cjs');
 const fs = require('fs');
 const OUT = process.argv[2] || '/tmp/opencode/grit-grass-lod';
 const SWIFT = process.argv.includes('--swift');

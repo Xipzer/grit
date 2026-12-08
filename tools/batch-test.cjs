@@ -54,13 +54,16 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
           }
         };
         for (const c of w.entries()) {
-          const near = (c.cx-cx)**2 + (c.cz-cz)**2 <= 4;
+          const nearSolid = (c.cx-cx)**2 + (c.cz-cz)**2 <= 4;
+          // The detail ring is selected by nearest-point distance in
+          // production; ask it instead of duplicating the formula here.
+          const nearDetail = w.detailInRing(c.cx, c.cz, g.player.pos.x, g.player.pos.z, 2);
           for (const [meshes, sphere, detail] of [[c.detail, c.detailSphere, true], [c.casters, c.solidSphere, false]]) {
             const on = sphere && f.intersectsSphere(sphere);
             for (const m of meshes) {
               check(!m.visible, `${label}: source still draws`);
-              if ((detail && !(near && on)) || (!detail && !near && !on)) continue;
-              const pass = detail || !near ? 'world' : on ? 'both' : 'shadow';
+              if ((detail && !(nearDetail && on)) || (!detail && !nearSolid && !on)) continue;
+              const pass = detail || !nearSolid ? 'world' : on ? 'both' : 'shadow';
               count(m, pass, 1, pass !== 'shadow' && m.receiveShadow);
             }
           }
