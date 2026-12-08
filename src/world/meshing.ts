@@ -2,7 +2,7 @@ import { generationVersion } from './generation.ts';
 import * as THREE from 'three';
 import {
   CHUNK, SEG as ISLAND_SEG, WATER_LEVEL, terrainHeight, terrainNormal, terrainSlopeCoarse,
-  biomeAt, forestNoise, shoreSandAt,
+  biomeAt, forestNoise, shoreSandAt, BIOME_ORDER,
 } from './terrain';
 import { fbm2 } from './noise';
 import { Assets, TERRAIN_LAYERS, TerrainLayer } from './assets';
@@ -28,10 +28,11 @@ function smoothstep(a: number, b: number, x: number): number {
 /** Splat weights at (x, z), normalised to sum 1. Pure. */
 export function splatWeights(
   x: number, z: number, h: number, seed: number, out: Float32Array,
-  slope = terrainSlopeCoarse(x, z, seed),
+  slope = terrainSlopeCoarse(x, z, seed), biomeIndex?: { value: number },
 ): void {
   out.fill(0);
   const biome = biomeAt(x, z, seed, h, slope);
+  if (biomeIndex) biomeIndex.value = BIOME_ORDER.indexOf(biome);
 
   // Low-frequency patch noise for natural variation inside a biome.
   const patch = fbm2(x * 0.02 + 31.7, z * 0.02 - 11.3, (seed ^ 0x5a11) | 0, 3);
@@ -47,12 +48,21 @@ export function splatWeights(
       out[L.dirt] += smoothstep(0.66, 0.78, patch2) * 0.5;
       break;
     }
-    case 'jungle':
     case 'forest': {
       const f = smoothstep(0.5, 0.62, forestNoise(x, z, seed));
       out[L.forest] = Math.max(0.35, f);
       out[L.grass] = 1 - out[L.forest];
       out[L.dirt] += smoothstep(0.55, 0.7, patch) * 0.6;
+      break;
+    }
+    case 'jungle': {
+      // Wetter and ranker than the temperate wood: leaf mould, mud pockets
+      // and only a little open grass.
+      const f = smoothstep(0.42, 0.58, forestNoise(x, z, seed));
+      out[L.forest] = Math.max(0.5, f);
+      out[L.grass] = 1 - out[L.forest];
+      out[L.dirt] += 0.25 + smoothstep(0.5, 0.7, patch) * 0.5;
+      out[L.gravel] += smoothstep(0.7, 0.85, patch2) * 0.25;
       break;
     }
     case 'desert':
@@ -126,6 +136,8 @@ export function buildTerrainGeometry(
   const w0 = new Float32Array(n * n * 4);
   const w1 = new Float32Array(n * n * 4);
   const w = new Float32Array(8);
+  const biomes = new Float32Array(n * n);
+  const biomeIndex = { value: 0 };
 
   const nrm = { x: 0, y: 1, z: 0 };
   let vi = 0;
@@ -155,9 +167,10 @@ export function buildTerrainGeometry(
       normals[vi * 3 + 1] = nrm.y;
       normals[vi * 3 + 2] = nrm.z;
 
-      splatWeights(wx, wz, h, seed, w, slope);
+      splatWeights(wx, wz, h, seed, w, slope, biomeIndex);
       w0.set(w.subarray(0, 4), vi * 4);
       w1.set(w.subarray(4, 8), vi * 4);
+      biomes[vi] = biomeIndex.value;
       vi++;
     }
   }
@@ -185,6 +198,7 @@ export function buildTerrainGeometry(
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geo.setAttribute('splatA', new THREE.BufferAttribute(w0, 4));
   geo.setAttribute('splatB', new THREE.BufferAttribute(w1, 4));
+  geo.setAttribute('biome', new THREE.BufferAttribute(biomes, 1));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
   return geo;
@@ -215,6 +229,7 @@ varying vec4 vSplatA;
 varying vec4 vSplatB;
 varying vec3 vGritPos;
 varying vec3 vGritNrm;
+varying float vBiome;
 
 float gritHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gritNoise(vec2 p) {
@@ -306,6 +321,42 @@ const FRAG_MAP = `
   gritAlbedo = mix(gritAlbedo, gritAlbedo * vec3(0.72, 1.05, 0.66), gritMoss * 0.45);
   // Roots of dense cover sit in shade.
   gritAlbedo *= 1.0 - 0.10 * vSplatA.x * (1.0 - smoothstep(4.0, 20.0, gritDist));
+  // Per-biome ground family: each biome gets its own tint, mottling and
+  // normal character on top of the shared photographic layers.
+  int gritBiome = int(vBiome + 0.5);
+  float bioA = gritNoise(vGritPos.xz * 0.55 + float(gritBiome) * 7.3);
+  float bioB = gritNoise(vGritPos.xz * 2.1 - float(gritBiome) * 3.1);
+  float bioC = gritNoise(vGritPos.xz * 7.7 + 11.0);
+  if (gritBiome == 0) {
+    // Meadow: sunlit, with dry tips and a fine soft blade texture.
+    gritAlbedo *= mix(vec3(1.03, 1.02, 0.90), vec3(1.10, 1.06, 0.95), bioA);
+    gritTN.xy += (vec2(bioB, bioC) - 0.5) * 0.18;
+  } else if (gritBiome == 1) {
+    // Forest: leaf-litter shade and moss pockets, chunky relief.
+    gritAlbedo *= mix(vec3(0.78, 0.88, 0.72), vec3(0.95, 1.00, 0.82), bioA);
+    gritAlbedo = mix(gritAlbedo, gritAlbedo * vec3(0.72, 0.86, 0.55), smoothstep(0.55, 0.80, bioB) * 0.4);
+    gritTN.xy += (vec2(bioC, bioB) - 0.5) * 0.42;
+  } else if (gritBiome == 2) {
+    // Desert: warm sand with wind ripples along the prevailing diagonal.
+    float warp = gritNoise(vGritPos.xz * 0.18) * 5.0;
+    float ripple = sin((vGritPos.x + vGritPos.z * 0.35) * 1.4 + warp);
+    gritAlbedo *= mix(vec3(1.08, 0.98, 0.82), vec3(1.20, 1.08, 0.88), bioA);
+    gritTN.xy += vec2(ripple * 0.18, ripple * 0.07);
+  } else if (gritBiome == 3) {
+    // Snow: cool, bright, with a fine crystalline sparkle.
+    gritAlbedo *= mix(vec3(0.90, 0.96, 1.10), vec3(1.02, 1.04, 1.10), bioA);
+    gritTN.xy += (vec2(bioC, bioB) - 0.5) * 0.1;
+  } else if (gritBiome == 4) {
+    // Rock: horizontal courses over the crack network.
+    float bed = sin(vGritPos.y * 1.6 + gritNoise(vGritPos.xz * 0.4) * 4.0);
+    gritAlbedo *= 0.90 + 0.16 * bioA + 0.06 * bed;
+    gritTN.xy += vec2(bed * 0.12, bioC * 0.22);
+  } else {
+    // Jungle: wet, saturated broadleaf mould with dappled shade.
+    gritAlbedo *= mix(vec3(0.72, 0.92, 0.64), vec3(0.86, 1.02, 0.72), bioA);
+    gritAlbedo = mix(gritAlbedo, gritAlbedo * vec3(0.62, 0.84, 0.48), smoothstep(0.5, 0.8, bioB) * 0.45);
+    gritTN.xy += (vec2(bioB, bioC) - 0.5) * 0.5;
+  }
   diffuseColor.rgb *= gritAlbedo;
 `;
 
@@ -354,12 +405,12 @@ export function makeTerrainMaterial(assets: Assets): THREE.MeshStandardMaterial 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute vec4 splatA;\nattribute vec4 splatB;\n' +
-        'varying vec4 vSplatA;\nvarying vec4 vSplatB;\nvarying vec3 vGritPos;\nvarying vec3 vGritNrm;',
+        '#include <common>\nattribute vec4 splatA;\nattribute vec4 splatB;\nattribute float biome;\n' +
+        'varying vec4 vSplatA;\nvarying vec4 vSplatB;\nvarying vec3 vGritPos;\nvarying vec3 vGritNrm;\nvarying float vBiome;',
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\n  vSplatA = splatA;\n  vSplatB = splatB;\n' +
+        '#include <begin_vertex>\n  vSplatA = splatA;\n  vSplatB = splatB;\n  vBiome = biome;\n' +
         '  vGritPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n' +
         '  vGritNrm = normalize(mat3(modelMatrix) * objectNormal);',
       );
