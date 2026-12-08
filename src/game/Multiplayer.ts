@@ -26,11 +26,36 @@ export interface MultiplayerOptions {
   hooks: MultiplayerHooks;
 }
 
-const BODY_GEO = new THREE.CapsuleGeometry(0.32, 0.8, 4, 10);
-const HEAD_GEO = new THREE.SphereGeometry(0.24, 12, 10);
+const BODY_GEO = new THREE.CapsuleGeometry(0.22, 0.5, 4, 10);
+const HEAD_GEO = new THREE.SphereGeometry(0.2, 12, 10);
+const LEG_GEO = new THREE.CapsuleGeometry(0.07, 0.42, 3, 6);
+const ARM_GEO = new THREE.CapsuleGeometry(0.055, 0.34, 3, 6);
+
+/** Cheap procedural humanoid gait. Scalars only: no per-frame allocations. */
+interface Avatar {
+  group: THREE.Group;
+  rig: THREE.Group;
+  label: THREE.Sprite;
+  name: string;
+  legL: THREE.Group;
+  legR: THREE.Group;
+  armL: THREE.Group;
+  armR: THREE.Group;
+  phase: number;
+  speed: number;
+  gait: number;
+  run: number;
+  airT: number;
+  idleT: number;
+  lastX: number;
+  lastY: number;
+  lastZ: number;
+  hasLast: boolean;
+}
 const PLACED_GEO = new THREE.BoxGeometry(1, 1, 1);
 const BAG_GEO = new THREE.BoxGeometry(0.5, 0.35, 0.4);
 const BAG_MAT = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
+const LIMB_MAT = new THREE.MeshStandardMaterial({ color: 0x37414a, roughness: 0.9 });
 
 /** Short "wood ×10, scrap ×2" summary for clan toasts. */
 function countsText(value: unknown): string {
@@ -46,7 +71,7 @@ function countsText(value: unknown): string {
 export class Multiplayer {
   readonly net: NetClient;
   readonly group = new THREE.Group();
-  private avatars = new Map<number, { group: THREE.Group; label: THREE.Sprite; name: string }>();
+  private avatars = new Map<number, Avatar>();
   private placed = new Map<number, THREE.Mesh>();
   private bags = new Map<number, THREE.Mesh>();
   // Presentation only. Network hulls never enter Vehicles.list or a local save.
@@ -102,6 +127,59 @@ export class Multiplayer {
       if (!pose) continue;
       a.group.position.set(pose.x, pose.y, pose.z);
       a.group.rotation.y = pose.yaw;
+      this.animateAvatar(a, pose.x, pose.y, pose.z, dt);
+    }
+  }
+
+  /** Drive limbs from interpolated displacement, so speed reads from the
+   *  body without touching the wire format or the server hitbox. */
+  private animateAvatar(a: Avatar, x: number, y: number, z: number, dt: number): void {
+    if (!a.hasLast) {
+      a.hasLast = true;
+      a.lastX = x; a.lastY = y; a.lastZ = z;
+      return;
+    }
+    const dx = x - a.lastX, dy = y - a.lastY, dz = z - a.lastZ;
+    a.lastX = x; a.lastY = y; a.lastZ = z;
+    let moved = dt > 1e-4 ? Math.hypot(dx, dz) / dt : 0;
+    if (moved > 25) moved = 0; // respawn / teleport, not a sprint
+    a.speed += (moved - a.speed) * Math.min(1, dt * 10);
+    const gaitTarget = Math.max(0, Math.min(1, (a.speed - 0.4) / 2.0));
+    a.gait += (gaitTarget - a.gait) * Math.min(1, dt * 8);
+    a.run = Math.max(0, Math.min(1, (a.speed - 4.6) / 3.2));
+    if (dt > 1e-4 && dy / dt > 2.0) a.airT = 0.5;
+    a.airT = Math.max(0, a.airT - dt);
+    a.idleT += dt;
+
+    if (a.airT > 0) {
+      // Tuck on the way up, reach on the way down.
+      const fall = Math.max(0, Math.min(1, -dy * 8));
+      a.legL.rotation.x = -0.55 + fall * 0.3;
+      a.legR.rotation.x = 0.35 - fall * 0.2;
+      a.armL.rotation.x = -0.9;
+      a.armR.rotation.x = -0.7;
+      a.rig.position.y = 0.02;
+      a.rig.rotation.x = -0.08;
+      a.rig.rotation.z = 0;
+    } else if (a.gait > 0.02) {
+      a.phase += dt * (5.0 + Math.min(8, a.speed) * 0.85);
+      const amp = (0.38 + 0.42 * a.run) * a.gait;
+      const s = Math.sin(a.phase), c = Math.cos(a.phase);
+      a.legL.rotation.x = s * amp;
+      a.legR.rotation.x = -s * amp;
+      a.armL.rotation.x = -s * amp * 0.75;
+      a.armR.rotation.x = s * amp * 0.75;
+      a.rig.position.y = Math.abs(c) * 0.035 * a.gait;
+      a.rig.rotation.x = -0.1 * a.run - 0.04 * a.gait;
+      a.rig.rotation.z = s * 0.03 * a.gait;
+    } else {
+      const br = Math.sin(a.idleT * 1.8);
+      a.legL.rotation.x = a.legR.rotation.x = 0;
+      a.armL.rotation.x = br * 0.025;
+      a.armR.rotation.x = -br * 0.025;
+      a.rig.position.y = br * 0.006;
+      a.rig.rotation.x = 0;
+      a.rig.rotation.z = 0;
     }
   }
 
@@ -167,19 +245,41 @@ export class Multiplayer {
     let a = this.avatars.get(id);
     if (!a) {
       const g = new THREE.Group();
+      const rig = new THREE.Group();
+      g.add(rig);
       const mat = this.colorMat(id);
-      const body = new THREE.Mesh(BODY_GEO, mat);
-      body.position.y = 0.9;
-      body.castShadow = true;
-      g.add(body);
-      const head = new THREE.Mesh(HEAD_GEO, mat);
-      head.position.y = 1.62;
-      head.castShadow = true;
-      g.add(head);
+      const part = (geo: THREE.BufferGeometry, y: number, x = 0): THREE.Mesh => {
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(x, y, 0);
+        mesh.castShadow = true;
+        rig.add(mesh);
+        return mesh;
+      };
+      part(BODY_GEO, 1.08);
+      part(HEAD_GEO, 1.65);
+      const limb = (geo: THREE.BufferGeometry, x: number, y: number): THREE.Group => {
+        const pivot = new THREE.Group();
+        pivot.position.set(x, y, 0);
+        if (!geo.boundingSphere) geo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(geo, LIMB_MAT);
+        mesh.position.y = -(geo.boundingSphere?.radius ?? 0.2);
+        mesh.castShadow = true;
+        pivot.add(mesh);
+        rig.add(pivot);
+        return pivot;
+      };
+      const legL = limb(LEG_GEO, -0.11, 0.64);
+      const legR = limb(LEG_GEO, 0.11, 0.64);
+      const armL = limb(ARM_GEO, -0.31, 1.28);
+      const armR = limb(ARM_GEO, 0.31, 1.28);
       const label = this.makeLabel(`#${id}`);
       g.add(label);
       this.group.add(g);
-      a = { group: g, label, name: `#${id}` };
+      a = {
+        group: g, rig, label, name: `#${id}`, legL, legR, armL, armR,
+        phase: 0, speed: 0, gait: 0, run: 0, airT: 0, idleT: 0,
+        lastX: 0, lastY: 0, lastZ: 0, hasLast: false,
+      };
       this.avatars.set(id, a);
     }
     const name = this.names.get(id);
