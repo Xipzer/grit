@@ -10,7 +10,7 @@ import { Creature, CreatureProto, NoiseEvent } from './Creature';
 /**
  * Fauna layer manager (roadmap 1.6).
  *
- * Loads the 21 creature GLB protos asynchronously (creatures appear as
+ * Loads every species' creature GLB proto asynchronously (creatures appear as
  * their proto finishes), streams chunk-scoped spawns around the player
  * (same radius as terrain streaming, minus one), and keeps a live set of
  * at most MAX_ACTIVE creatures. Spawns are a pure function of
@@ -102,7 +102,7 @@ export class CreatureManager {
   private loadProtos(): void {
     for (const s of SPECIES) {
       void this.loader
-        .loadAsync(`assets/models/creatures/${s.id}.glb`)
+        .loadAsync(`assets/models/creatures/${s.model ?? s.id}.glb`)
         .then((gltf) => {
           const g = gltf.scene;
           // Some creature GLBs ship with baseColorFactor alpha 0 (alphaMode
@@ -121,6 +121,21 @@ export class CreatureManager {
               }
             }
           });
+          // A reused GLB reads as its own species through a material tint
+          // (one shared material per proto, so this never multiplies).
+          if (s.tint !== undefined) {
+            const tint = new THREE.Color(s.tint);
+            const seenTint = new Set<THREE.Material>();
+            g.traverse((o) => {
+              if (!(o instanceof THREE.Mesh)) return;
+              for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+                if (!(m instanceof THREE.MeshStandardMaterial) || seenTint.has(m)) continue;
+                seenTint.add(m);
+                m.color.lerp(tint, 0.6);
+                m.needsUpdate = true;
+              }
+            });
+          }
           // High-traffic presentation pass (materials only: one shared
           // material per proto, so this never multiplies per instance).
           const style = PRESENTATION[s.id];
