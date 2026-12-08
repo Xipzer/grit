@@ -26,7 +26,24 @@ const dir = process.argv[2] || '/tmp/opencode/grit-hud-review';
         g.input.yaw=0; steps(2); return document.querySelector('#target').textContent;`);
       assert.match(cart, /Handcart/i);
       await page.screenshot({ path: `${dir}/${width}-cart.png` });
-      console.log(`${width}x${height}: survival + cart (${cart.trim()})`);
+      // Start menu, then the pause overlay it turns into after Play.
+      await page.goto(require('./preview-url.cjs')('?fresh=1&seed=123'));
+      await page.waitForFunction('!!document.querySelector(".menu-shell")', { polling: 100, timeout: 30000 });
+      await page.waitForFunction('!document.getElementById("play-btn").disabled', { polling: 200, timeout: 60000 }).catch(() => {});
+      await page.screenshot({ path: `${dir}/${width}-menu.png` });
+      await page.click('#play-btn');
+      await page.waitForFunction('!!window.__game', { polling: 100, timeout: 120000 });
+      await page.evaluate(() => {
+        const g = window.__game;
+        g.input.locked = true;
+        document.getElementById('overlay').classList.add('hidden');
+        for (let i = 0; i < 5; i++) g.update(1 / 60);
+        Object.defineProperty(document, 'pointerLockElement', { value: null, configurable: true });
+        document.dispatchEvent(new Event('pointerlockchange'));
+        g.render();
+      });
+      await page.screenshot({ path: `${dir}/${width}-pause.png` });
+      console.log(`${width}x${height}: survival + cart (${cart.trim()}) + menu + pause`);
     }
   } finally { await browser.close(); }
 })().catch((e) => { console.error(e); process.exitCode = 1; });
