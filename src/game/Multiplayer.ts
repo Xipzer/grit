@@ -32,6 +32,12 @@ const PLACED_GEO = new THREE.BoxGeometry(1, 1, 1);
 const BAG_GEO = new THREE.BoxGeometry(0.5, 0.35, 0.4);
 const BAG_MAT = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
 
+/** Short "wood ×10, scrap ×2" summary for clan toasts. */
+function countsText(value: unknown): string {
+  const entries = Object.entries((value ?? {}) as Record<string, number>);
+  return entries.length ? entries.map(([id, n]) => `${id} ×${n}`).join(', ') : 'empty';
+}
+
 /**
  * Browser-side multiplayer presentation: remote avatars, placed structures
  * and event toasts. Movement authority and prediction live in NetClient;
@@ -256,11 +262,20 @@ export class Multiplayer {
         this.net.close();
         location.reload();
         break;
-      case 'clan':
-        if (e.payload.clan) this.hooks.toast(`Clan: ${e.payload.clan}`, { kind: 'good' });
+      case 'clan': {
+        const clan = e.payload.clan as string | null;
+        const members = ((e.payload.members as { name: string }[] | undefined) ?? []).map((m) => m.name).join(', ');
+        if (e.payload.op === 'storage') this.hooks.toast(`Clan storage: ${countsText(e.payload.storage)}`, { kind: 'good' });
+        else if (clan) this.hooks.toast(`Clan ${clan}${members ? `: ${members}` : ''}`, { kind: 'good' });
+        else this.hooks.toast('Left clan');
+        break;
+      }
+      case 'clanInvite':
+        this.hooks.toast(`Clan invite from ${e.payload.from}: ${e.payload.clan}`, { kind: 'good' });
         break;
       case 'action':
         if (e.payload.action === 'openContainer') this.hooks.onContainer?.(e.payload);
+        else if (e.payload.action === 'clan') this.clanReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
@@ -270,6 +285,27 @@ export class Multiplayer {
       default:
         break;
     }
+  }
+
+  /** Private clan storage receipt: the box and bag are already committed. */
+  private clanReceipt(p: Record<string, unknown>): void {
+    if (!p.ok) {
+      this.hooks.toast(String(p.reason ?? 'Clan action failed'), { kind: 'damage' });
+      return;
+    }
+    if (p.recovered) {
+      this.hooks.toast(`Last clan action: ${String(p.op)}`, { kind: 'good' });
+      return;
+    }
+    if (p.op === 'deposit' || p.op === 'withdraw') {
+      const moved = ((p.moved as [string, number][] | undefined) ?? [])
+        .map(([id, n]) => `${id} ×${n}`).join(', ');
+      this.hooks.toast(`${p.op === 'deposit' ? 'Stored' : 'Took'} ${moved || 'nothing'} · box ${countsText(p.storage)}`, { kind: 'good' });
+      return;
+    }
+    const members = ((p.members as { name: string }[] | undefined) ?? []).map((m) => m.name).join(', ');
+    if (p.clan) this.hooks.toast(`Clan ${String(p.clan)}${members ? `: ${members}` : ''}`, { kind: 'good' });
+    else this.hooks.toast('Left clan');
   }
 
   private colorMat(id: number): THREE.MeshStandardMaterial {

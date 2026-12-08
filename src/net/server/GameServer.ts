@@ -111,9 +111,11 @@ export class GameServer {
     c.closed = true;
     if (c.playerId !== null) {
       const p = this.sim.players.get(c.playerId);
+      // Read the clan before removePlayer detaches the member.
+      const clan = p?.clan ?? null;
       this.sim.removePlayer(c.playerId);
       if (p && c.resumeKey && c.joinedWipe === this.sim.wipeSerial) {
-        this.reconnect.park(c.resumeKey, p, c.joinedWipe);
+        this.reconnect.park(c.resumeKey, p, c.joinedWipe, Date.now(), clan);
       }
     }
     this.clients.delete(clientId);
@@ -210,6 +212,9 @@ export class GameServer {
     c.name = name;
     const restored = this.reconnect.take(h.resumeKey, this.sim.wipeSerial);
     if (restored) Object.assign(p, restored);
+    // The live clan set dropped this id on disconnect; put it back so the
+    // same clan and its shared box continue after the resume.
+    if (restored) this.sim.rejoinClan(p);
     c.resumeKey = crypto.randomUUID();
     c.joinedWipe = this.sim.wipeSerial;
     const spawn = { x: p.ms.x, y: p.ms.y, z: p.ms.z };
@@ -229,6 +234,8 @@ export class GameServer {
       payload:{...p.lastSmelt, recovered:true, inventory:{...p.inventory}}}));
     if (restored && p.lastContainer) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
       payload:{...p.lastContainer, recovered:true, inventory:{...p.inventory}}}));
+    if (restored && p.lastClan) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
+      payload:{...p.lastClan, recovered:true, inventory:{...p.inventory}}}));
     // Join events are drained by the next tick; keep them visible even if
     // the new client is the only one connected.
     this.sim.events.push({ type: 'welcome', payload: { id: p.id, name }, to: p.id });

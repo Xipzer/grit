@@ -21,6 +21,8 @@ export interface SimPlayer {
   lastSmelt: Record<string, unknown> | null;
   /** Last container receipt, replayed once on a short reconnect. */
   lastContainer: Record<string, unknown> | null;
+  /** Last clan/storage receipt, replayed once on a short reconnect. */
+  lastClan: Record<string, unknown> | null;
   dead: boolean;
   /** Server tick at which a dead player respawns. */
   respawnTick: number;
@@ -82,6 +84,7 @@ export function createSimPlayer(
     inventoryRevision: 0,
     lastSmelt: null,
     lastContainer: null,
+    lastClan: null,
     dead: false,
     respawnTick: 0,
     inputQueue: [],
