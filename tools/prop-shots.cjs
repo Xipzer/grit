@@ -72,6 +72,7 @@ const OUT = process.argv[2] || '/tmp/opencode/prop-shots';
         return null;
       };
       return {
+        spawn: { ...g.world.findSpawn(), dy: 0, dist: 0, yaw: 0.7 },
         oak: findObj('tree_oak', 'forest', FRAME.oak, 6),
         rock: findObj('boulder', 'rock', FRAME.rock),
         bush: findObj('bush', 'jungle', FRAME.bush),
@@ -92,7 +93,7 @@ const OUT = process.argv[2] || '/tmp/opencode/prop-shots';
           const eye = g.world.heightAt(x, z) + g.player.eyeHeight;
           g.input.pitch = Math.atan2(v.y + v.dy - eye, Math.hypot(dx, dz));
         } else {
-          g.input.yaw = Math.atan2(-v.x, -v.z);
+          g.input.yaw = v.yaw ?? Math.atan2(-v.x, -v.z);
           g.input.pitch = -0.08;
         }
         for (let i = 0; i < 12; i++) g.update(1 / 60);
