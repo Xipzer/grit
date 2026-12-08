@@ -1171,7 +1171,6 @@ export class Game {
     cam.matrixWorld.copy(cam.matrixWorldInverse).invert();
     cam.projectionMatrix.copy(this.camera.projectionMatrix);
     cam.projectionMatrixInverse.copy(this.camera.projectionMatrixInverse);
-    this.waterUniforms.uReflMatrix.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     // Clip everything under the mirror with an oblique near plane: no extra
     // material variants and no seabed ghosting in the reflection.
     this.reflectionClip.set(new THREE.Vector3(0, 1, 0), -(planeY + 0.15));
@@ -1189,6 +1188,8 @@ export class Game {
     proj[6] = this.reflectionPlane.y;
     proj[10] = this.reflectionPlane.z + 1;
     proj[14] = this.reflectionPlane.w;
+    // Sample with the same skewed projection that rendered the mirror.
+    this.waterUniforms.uReflMatrix.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
 
     const hidden: THREE.Object3D[] = [];
     this.scene.traverse((o) => {
@@ -1202,10 +1203,16 @@ export class Game {
     this.water.visible = false;
     this.renderer.shadowMap.autoUpdate = false;
     this.waterUniforms.tReflection.value = this.reflectionTarget.texture;
+    // The mirror flips triangle winding, so the sky's back faces become front
+    // faces and would be culled; draw it double-sided for this pass only.
+    const skyMat = this.sky.material as THREE.Material;
+    const skySide = skyMat.side;
+    skyMat.side = THREE.DoubleSide;
     this.renderer.setRenderTarget(this.reflectionTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, cam);
     this.renderer.setRenderTarget(null);
+    skyMat.side = skySide;
     this.renderer.shadowMap.autoUpdate = shadows;
     this.water.visible = waterVisible;
     for (const o of hidden) o.visible = true;
