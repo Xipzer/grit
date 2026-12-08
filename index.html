@@ -1037,6 +1037,15 @@
         clip-path: var(--cut-sm);
       }
       .clan button:hover { filter: brightness(1.12); }
+      .shop-body button {
+        padding: 5px 12px; border: none; cursor: pointer;
+        font-family: inherit; font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+        color: #0c0e11; background: linear-gradient(180deg, #f0b45a, #d9912b);
+        clip-path: var(--cut-sm);
+      }
+      .shop-body button:hover:not(:disabled) { filter: brightness(1.12); }
+      .shop-body button:disabled { opacity: 0.4; cursor: default; }
+      .shop-owner { background: rgba(255, 255, 255, 0.1) !important; color: rgba(255, 255, 255, 0.72) !important; }
       .clan-danger { background: rgba(224, 96, 80, 0.2) !important; color: #ffb0a8 !important; box-shadow: inset 0 0 0 1px rgba(224, 96, 80, 0.4); text-decoration: none; }
       .clan-note { margin-top: 6px; font-size: 10px; line-height: 1.4; letter-spacing: 0.05em; color: var(--muted); }
       .clan-invite { border-left: 2px solid var(--green); }
@@ -1075,6 +1084,32 @@
         .clan-storage { grid-template-columns: 1fr; }
         .clan-item { grid-template-columns: 22px 1fr auto auto auto; }
         .clan-body { padding: 10px 12px 2px; }
+      }
+
+      /* Trade post panel. */
+      .shop-body { display: flex; flex-direction: column; gap: 8px; padding: 12px 18px 2px; }
+      .shop-wallet {
+        display: flex; align-items: center; gap: 10px; margin-top: 6px; padding-top: 7px;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
+      }
+      .shop-wallet b { color: var(--amber); font-size: 15px; font-variant-numeric: tabular-nums; }
+      .shop-wallet button { margin-left: auto; }
+      .shop-listing { grid-template-columns: 26px 1fr auto auto auto; }
+      .shop-list-form { display: grid; grid-template-columns: 1fr 78px 78px auto; gap: 6px; }
+      .shop-list-form select, .shop-list-form input {
+        min-width: 0; padding: 6px 8px;
+        background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #fff; font: inherit; font-size: 12px; letter-spacing: 0.06em;
+        clip-path: var(--cut-sm);
+      }
+      .shop-list-form select:focus, .shop-list-form input:focus {
+        outline: none; box-shadow: inset 0 0 0 1px var(--amber);
+      }
+      @media (max-width: 600px) {
+        .shop-body { padding: 10px 12px 2px; }
+        .shop-list-form { grid-template-columns: 1fr 1fr; }
+        .shop-listing { grid-template-columns: 22px 1fr auto auto auto; gap: 4px; }
       }
       @media (max-width: 600px) {
         .menu-shell { padding: 22px 18px 18px; }
@@ -1146,6 +1181,7 @@
     <div id="menu-craft" class="menu hidden"><div class="menu-body"></div></div>
     <div id="menu-inv" class="menu hidden"><div class="menu-body"></div></div>
     <div id="menu-clan" class="menu hidden"><div class="menu-body"></div></div>
+    <div id="menu-shop" class="menu hidden"><div class="menu-body"></div></div>
 
     <div id="overlay">
       <div class="menu-shell">

@@ -3,22 +3,25 @@ import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
-import type { ClanView } from '../game/Multiplayer';
+import type { ClanView, ShopView } from '../game/Multiplayer';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
  * the blueprint research tree on top), Tab = inventory (24 slots,
- * click-to-swap), C = clan (multiplayer roster + shared storage).
+ * click-to-swap), C = clan (multiplayer roster + shared storage),
+ * B = trade post (server-owned shop).
  */
 export class Menus {
-  open: 'craft' | 'inv' | 'clan' | null = null;
+  open: 'craft' | 'inv' | 'clan' | 'shop' | null = null;
 
   private craftEl: HTMLElement;
   private invEl: HTMLElement;
   private clanEl: HTMLElement;
+  private shopEl: HTMLElement;
   private invSel = -1;
   private inspectedRecipe: string | null = null;
   private renderedFurnaceReach = false;
+  private renderedShopPost: number | null = null;
 
   constructor(
     private inventory: Inventory,
@@ -34,11 +37,16 @@ export class Menus {
       clan?: () => ClanView | null;
       nearby?: () => { id: number; name: string }[];
       onClanAction?: (op: string, payload?: Record<string, unknown>) => void;
+      shop?: () => ShopView | null;
+      nearShop?: () => number | null;
+      shopCounts?: () => Record<string, number> | undefined;
+      onShopAction?: (op: string, payload?: Record<string, unknown>) => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
     this.invEl = document.getElementById('menu-inv')!;
     this.clanEl = document.getElementById('menu-clan')!;
+    this.shopEl = document.getElementById('menu-shop')!;
     this.craftEl.addEventListener('click', (e) => {
       const el = e.target as HTMLElement;
       const recipeBtn = el.closest<HTMLButtonElement>('button[data-recipe],button[data-smelt-batch]');
@@ -101,6 +109,22 @@ export class Menus {
       const input = this.clanEl.querySelector<HTMLInputElement>('#clan-name');
       this.opts.onClanAction?.('create', { name: input?.value.trim() ?? '' });
     });
+    // Trade post: browse/buy/cancel/collect, or escrow one bag stack.
+    this.shopEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-shop]');
+      if (!btn) return;
+      const op = btn.dataset.shop!;
+      if (op === 'list') {
+        const item = this.shopEl.querySelector<HTMLSelectElement>('#shop-item')?.value;
+        const count = Number(this.shopEl.querySelector<HTMLInputElement>('#shop-count')?.value);
+        const price = Number(this.shopEl.querySelector<HTMLInputElement>('#shop-price')?.value);
+        if (item && count > 0 && price > 0) this.opts.onShopAction?.('list', { item, count, price });
+      } else if (op === 'buy' || op === 'cancel') {
+        this.opts.onShopAction?.(op, { listingId: Number(btn.dataset.listing) });
+      } else {
+        this.opts.onShopAction?.(op);
+      }
+    });
   }
 
   /** Shared item detail markup (inventory + crafting strips). */
@@ -144,7 +168,7 @@ export class Menus {
     box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
-  toggle(which: 'craft' | 'inv' | 'clan'): void {
+  toggle(which: 'craft' | 'inv' | 'clan' | 'shop'): void {
     if (this.open === which) this.close();
     else {
       this.open = which;
@@ -157,6 +181,7 @@ export class Menus {
     this.craftEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
     this.clanEl.classList.add('hidden');
+    this.shopEl.classList.add('hidden');
   }
 
   /** Show/hide + re-render the open menu. */
@@ -164,9 +189,18 @@ export class Menus {
     this.craftEl.classList.toggle('hidden', this.open !== 'craft');
     this.invEl.classList.toggle('hidden', this.open !== 'inv');
     this.clanEl.classList.toggle('hidden', this.open !== 'clan');
+    this.shopEl.classList.toggle('hidden', this.open !== 'shop');
     if (this.open === 'craft') this.renderCraft();
     if (this.open === 'inv') this.renderInv();
     if (this.open === 'clan') this.renderClan();
+    if (this.open === 'shop') this.renderShop();
+  }
+
+  /** Trade-post reach changes rebuild only when the panel is open. */
+  refreshShopReach(): void {
+    if (this.open !== 'shop') return;
+    const near = this.opts.nearShop?.() ?? null;
+    if (near !== this.renderedShopPost) this.renderShop();
   }
 
   // ------------------------------------------------------------ crafting
@@ -454,5 +488,64 @@ export class Menus {
       <button data-clan="${op}" data-item="${id}" data-n="1">${op === 'deposit' ? '+' : '-'}1</button>
       <button data-clan="${op}" data-item="${id}" data-n="${n}">ALL</button>
     </div>`;
+  }
+
+  // ------------------------------------------------------------ trade post
+
+  private renderShop(): void {
+    const near = this.opts.nearShop?.() ?? null;
+    this.renderedShopPost = near;
+    const view = this.opts.shop?.() ?? null;
+    const counts = this.opts.shopCounts?.() ?? {};
+    const prev = {
+      item: this.shopEl.querySelector<HTMLSelectElement>('#shop-item')?.value ?? '',
+      count: this.shopEl.querySelector<HTMLInputElement>('#shop-count')?.value ?? '',
+      price: this.shopEl.querySelector<HTMLInputElement>('#shop-price')?.value ?? '',
+    };
+    const listings = view && (near === null || view.postId === near) ? view.listings : [];
+
+    let html = `<div class="menu-head">
+      <h2>Trade Post</h2>
+      <div class="menu-sub">B to close &middot; server-owned &middot; private receipts</div>
+    </div><div class="shop-body">`;
+
+    if (!view) {
+      html += `<div class="clan-empty">Trade posts are available in online worlds.<br><span>Join a server and stand at a trade post.</span></div></div>`;
+    } else {
+      html += `<div class="clan-status">${view.status || 'Stand at a trade post to browse.'}</div>`;
+      if (near === null) {
+        html += `<section class="clan-card"><p class="clan-note">No trade post within reach. Stand within 6 m of one.</p></section></div>`;
+      } else {
+        html += `<section class="clan-card">
+          <div class="clan-card-head"><h3>Trade Post #${near}</h3><button data-shop="browse">Refresh</button></div>
+          <div class="shop-wallet">
+            <span>Held payment</span><b>${view.pendingScrap} scrap</b>
+            <button data-shop="collect" ${view.pendingScrap > 0 ? '' : 'disabled'}>Collect</button>
+          </div>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Listings</h3><span class="clan-chip">${listings.length}</span></div>
+          ${listings.length ? listings.map((l) => `<div class="clan-item shop-listing">
+            <span class="clan-ico">${iconHtml(l.item)}</span>
+            <span class="clan-item-name">${item(l.item).name} &times;${l.count}</span>
+            <span class="clan-item-count">${l.price} scrap</span>
+            <button data-shop="buy" data-listing="${l.id}">Buy</button>
+            <button data-shop="cancel" data-listing="${l.id}" class="shop-owner">Cancel</button>
+          </div>`).join('') : '<p class="clan-note">No listings yet. The post owner can escrow a stack below.</p>'}
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>List a stack</h3><span class="clan-chip">OWNER</span></div>
+          <div class="shop-list-form">
+            <select id="shop-item">${Object.entries(counts).filter(([, n]) => n > 0).map(([id, n]) =>
+              `<option value="${id}"${prev.item === id ? ' selected' : ''}>${item(id).name} ×${n}</option>`).join('')}</select>
+            <input id="shop-count" type="number" min="1" placeholder="Count" value="${prev.count}" />
+            <input id="shop-price" type="number" min="1" placeholder="Scrap" value="${prev.price}" />
+            <button data-shop="list">List</button>
+          </div>
+          <p class="clan-note">The stack leaves your bag into server escrow. Ownership, price and payment are checked server-side.</p>
+        </section></div>`;
+      }
+    }
+    this.shopEl.querySelector('.menu-body')!.innerHTML = html;
   }
 }

@@ -11,6 +11,7 @@ export interface MultiplayerHooks {
   onInventory?(): void;
   onStationSnapshot?(): void;
   onClan?(): void;
+  onShop?(): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
   onContainer?(payload: Record<string, unknown>): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
@@ -73,6 +74,14 @@ export interface ClanView {
   status: string;
 }
 
+/** Browser mirror of one trade post's server-owned listings and held scrap. */
+export interface ShopView {
+  postId: number | null;
+  listings: { id: number; item: string; count: number; price: number }[];
+  pendingScrap: number;
+  status: string;
+}
+
 /**
  * Browser-side multiplayer presentation: remote avatars, placed structures
  * and event toasts. Movement authority and prediction live in NetClient;
@@ -89,6 +98,7 @@ export class Multiplayer {
   private names = new Map<number, string>();
   private hooks: MultiplayerHooks;
   private clanView: ClanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
+  private shopView: ShopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
   private placedMats = new Map<string, THREE.MeshStandardMaterial>();
 
@@ -122,7 +132,9 @@ export class Multiplayer {
         this.placed.clear();
         this.names.clear();
         this.clanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
+        this.shopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
         this.hooks.onClan?.();
+        this.hooks.onShop?.();
         this.hooks.onInventory?.(); // disconnect cleared both authoritative stock and reach
         this.hooks.toast(reason || 'Disconnected from server', { kind: 'damage' });
       },
@@ -211,6 +223,26 @@ export class Multiplayer {
   /** Send one clan/storage action; the private receipt updates the mirror. */
   clanAction(op: string, payload: Record<string, unknown> = {}): void {
     this.net.sendAction('clan', { op, ...payload });
+  }
+
+  /** Trade post the player is standing at, or null (same 6 m as the server). */
+  nearTradePost(): number | null {
+    const snap = this.net.lastSnapshot;
+    if (!snap) return null;
+    for (const e of snap.entities) {
+      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== 'trade_post') continue;
+      if (Math.hypot(e.x + 0.5 - snap.self.x, e.z + 0.5 - snap.self.z) <= 6) return e.id;
+    }
+    return null;
+  }
+
+  shop(): ShopView { return this.shopView; }
+
+  /** Send one trade-post action for the post being stood at. */
+  shopAction(op: string, payload: Record<string, unknown> = {}): void {
+    const postId = this.nearTradePost() ?? this.shopView.postId;
+    if (postId === null) return;
+    this.net.sendAction('shop', { op, postId, ...payload });
   }
 
   private setClan(patch: Partial<ClanView>): void {
@@ -483,7 +515,31 @@ export class Multiplayer {
 
   /** Private trade-post receipt: listings, held scrap and the bag. */
   private shopReceipt(p: Record<string, unknown>): void {
-    if (!p.ok) {
+    const ok = !!p.ok;
+    const op = String(p.op);
+    const postId = Number(p.postId);
+    const listings = p.listings as ShopView['listings'] | undefined;
+    const pendingScrap = Number(p.pendingScrap);
+    const movedText = ((p.moved as [string, number][] | undefined) ?? [])
+      .map(([id, n]) => `${id} ×${n}`).join(', ');
+    let status: string;
+    if (!ok) status = String(p.reason ?? 'Trade failed');
+    else if (p.recovered) status = `Last trade: ${op}`;
+    else if (op === 'place') status = `Trade post #${postId} raised`;
+    else if (op === 'browse') status = listings?.length ? `${listings.length} listing${listings.length === 1 ? '' : 's'}` : 'No listings yet';
+    else if (op === 'buy') status = `Bought ${movedText} for ${String(p.price)} scrap`;
+    else if (op === 'list') status = `Listed ${movedText} for ${String(p.price)} scrap`;
+    else if (op === 'cancel') status = `Returned ${movedText}`;
+    else if (op === 'collect') status = `Collected ${movedText || 'nothing'}`;
+    else status = op;
+    this.shopView = {
+      postId: Number.isSafeInteger(postId) ? postId : this.shopView.postId,
+      listings: listings ?? this.shopView.listings,
+      pendingScrap: Number.isFinite(pendingScrap) ? pendingScrap : this.shopView.pendingScrap,
+      status,
+    };
+    this.hooks.onShop?.();
+    if (!ok) {
       this.hooks.toast(String(p.reason ?? 'Trade failed'), { kind: 'damage' });
       return;
     }
@@ -491,17 +547,13 @@ export class Multiplayer {
       this.hooks.toast(`Last trade: ${String(p.op)}`, { kind: 'good' });
       return;
     }
-    const op = String(p.op);
-    const moved = ((p.moved as [string, number][] | undefined) ?? [])
-      .map(([id, n]) => `${id} ×${n}`).join(', ');
     if (op === 'place') this.hooks.toast(`Trade post #${String(p.postId)} raised`, { kind: 'good' });
     else if (op === 'browse') {
-      const listings = (p.listings as { item: string; count: number; price: number }[] | undefined) ?? [];
-      this.hooks.toast(listings.length
+      this.hooks.toast(listings?.length
         ? `Trade post: ${listings.map((l) => `${l.count} ${l.item} for ${l.price} scrap`).join('; ')}`
         : 'Trade post: no listings');
-    } else if (op === 'collect') this.hooks.toast(`Collected ${moved || 'nothing'}`, { kind: 'good' });
-    else this.hooks.toast(`${op === 'list' ? 'Listed' : op === 'cancel' ? 'Returned' : 'Bought'} ${moved || 'nothing'}`
+    } else if (op === 'collect') this.hooks.toast(`Collected ${movedText || 'nothing'}`, { kind: 'good' });
+    else this.hooks.toast(`${op === 'list' ? 'Listed' : op === 'cancel' ? 'Returned' : 'Bought'} ${movedText || 'nothing'}`
       + (p.price ? ` for ${String(p.price)} scrap` : ''), { kind: 'good' });
   }
 
