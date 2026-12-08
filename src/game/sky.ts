@@ -9,7 +9,7 @@ import * as THREE from 'three';
  */
 export function makeSkyMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    side: THREE.DoubleSide,
+    side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
       time: { value: 0 },

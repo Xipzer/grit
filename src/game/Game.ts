@@ -1189,10 +1189,16 @@ export class Game {
     this.water.visible = false;
     this.renderer.shadowMap.autoUpdate = false;
     this.waterUniforms.tReflection.value = this.reflectionTarget.texture;
+    // The mirror flips triangle winding, so the sky's back faces become front
+    // faces and would be culled; draw it double-sided for this pass only.
+    const skyMat = this.sky.material as THREE.Material;
+    const skySide = skyMat.side;
+    skyMat.side = THREE.DoubleSide;
     this.renderer.setRenderTarget(this.reflectionTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, cam);
     this.renderer.setRenderTarget(null);
+    skyMat.side = skySide;
     this.renderer.shadowMap.autoUpdate = shadows;
     this.water.visible = waterVisible;
     for (const o of hidden) o.visible = true;
