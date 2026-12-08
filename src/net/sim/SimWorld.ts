@@ -8,7 +8,9 @@
  */
 import { terrainHeight, terrainSlope, biomeAt, CHUNK } from '../../world/terrain.ts';
 import { generationVersion, type GenerationVersion } from '../../world/generation.ts';
-import { generateChunkObjects, findSpawn } from '../../world/gen.ts';
+import { generateChunkObjects, findSpawn, OBJ_RADIUS } from '../../world/gen.ts';
+import { diveSite } from '../../world/diveSite.ts';
+import type { DiveSite } from '../../world/diveSite.ts';
 import type { RawObject } from '../../world/gen.ts';
 import type { MoveObj, MovePlaced, MoveWorld } from '../../game/movement.ts';
 
@@ -59,6 +61,8 @@ export interface SimWorldSave {
   nextPlacedId: number;
   placed: SimPlaced[];
   depleted: string[];
+  /** Loot stacks left in a container the player could not carry yet. */
+  containerRemainders?: Record<string, [string, number][]>;
 }
 
 export class SimWorld implements MoveWorld {
@@ -68,6 +72,9 @@ export class SimWorld implements MoveWorld {
   worldDef: SimWorldDef | null = null;
   private chunks = new Map<string, RawObject[]>();
   private depleted = new Set<string>();
+  /** Container id -> stacks not yet carried; absent means a fresh roll. */
+  containerRemainders: Record<string, [string, number][]> = {};
+  private diveCache: { seed: number; generation: GenerationVersion; site: DiveSite | null } | null = null;
   private placed = new Map<number, SimPlaced>();
   private nextPlacedId = 1000;
   private placedArray: SimPlaced[] = [];
@@ -113,6 +120,16 @@ export class SimWorld implements MoveWorld {
     return biomeAt(x, z, this.seed);
   }
 
+  /** The deep-water salvage cache, derived exactly like the browser world. */
+  get diveSite(): DiveSite | null {
+    let c = this.diveCache;
+    if (!c || c.seed !== this.seed || c.generation !== this.generationVersion) {
+      c = { seed: this.seed, generation: this.generationVersion, site: diveSite(this.seed) };
+      this.diveCache = c;
+    }
+    return c.site;
+  }
+
   slopeAt(x: number, z: number): number {
     return terrainSlope(x, z, this.seed);
   }
@@ -128,6 +145,12 @@ export class SimWorld implements MoveWorld {
     let list = this.chunks.get(k);
     if (list) return list;
     list = generateChunkObjects(this.seed, cx, cz);
+    // The salvage cache is one extra military crate, like World.ensureChunk.
+    const dive = this.diveSite;
+    if (dive && dive.cx === cx && dive.cz === cz) {
+      list.push({ id: dive.id, type: 'milcrate', x: dive.x, y: dive.y, z: dive.z,
+        radius: OBJ_RADIUS.milcrate, hp: 1, maxHp: 1, scale: 1.2, rot: 0 });
+    }
     if (this.chunks.size >= MAX_CHUNK_CACHE) {
       const oldest = this.chunks.keys().next().value;
       if (oldest !== undefined) this.chunks.delete(oldest);
@@ -207,6 +230,21 @@ export class SimWorld implements MoveWorld {
     return this.depleted.has(id);
   }
 
+  /** Loot left in a container by an earlier opening, if any. */
+  containerRemainder(id: string): [string, number][] | undefined {
+    return this.containerRemainders[id];
+  }
+
+  /** Store what did not fit; an empty list forgets the remainder. */
+  setContainerRemainder(id: string, stacks: [string, number][]): void {
+    if (stacks.length) this.containerRemainders[id] = stacks.map(([it, n]) => [it, n]);
+    else delete this.containerRemainders[id];
+  }
+
+  clearContainerRemainder(id: string): void {
+    delete this.containerRemainders[id];
+  }
+
   // ---------------------------------------------------------------- placed
 
   placedList(): MovePlaced[] {
@@ -268,6 +306,9 @@ export class SimWorld implements MoveWorld {
       nextPlacedId: this.nextPlacedId,
       placed: [...this.placed.values()].map((p) => ({ ...p })),
       depleted: [...this.depleted],
+      containerRemainders: Object.fromEntries(
+        Object.entries(this.containerRemainders).map(([k, v]) => [k, v.map(([it, n]) => [it, n] as [string, number])]),
+      ),
     };
   }
 
@@ -281,6 +322,15 @@ export class SimWorld implements MoveWorld {
       this.placed.set(p.id, { ...p });
     }
     this.depleted = new Set(save.depleted ?? []);
+    this.containerRemainders = {};
+    for (const [id, stacks] of Object.entries(save.containerRemainders ?? {})) {
+      if (!Array.isArray(stacks)) continue;
+      const kept: [string, number][] = [];
+      for (const s of stacks) {
+        if (Array.isArray(s) && typeof s[0] === 'string' && Number.isSafeInteger(s[1]) && s[1] > 0) kept.push([s[0], s[1]]);
+      }
+      if (kept.length) this.containerRemainders[id] = kept;
+    }
     let next = Math.max(1000, save.nextPlacedId ?? 1000);
     for (const k of this.placed.keys()) if (k + 1 > next) next = k + 1;
     this.nextPlacedId = next;
@@ -295,6 +345,8 @@ export class SimWorld implements MoveWorld {
     this.setWorldDef(def);
     this.chunks.clear();
     this.depleted.clear();
+    this.containerRemainders = {};
+    this.diveCache = null;
     this.placed.clear();
     this.placedArray = [];
     this.placedDirty = true;

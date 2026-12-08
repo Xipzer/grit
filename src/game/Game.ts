@@ -502,6 +502,12 @@ export class Game {
       (t, opts) => this.hud.toast(t, opts),
     );
     this.interact.power = this.power;
+    // Dedicated sessions: containers are rolled and committed by the server.
+    this.interact.onRemoteContainer = (o, openedWithE) => {
+      if (!this.multiplayer) return false;
+      this.multiplayer.net.sendAction('openContainer', { id: o.id, openedWithE });
+      return true;
+    };
     this.scene.add(this.interact.ghost);
     this.interact.onBuildPreview = (name, valid, reason) => this.hud.setBuildTag(name, valid, reason);
 
@@ -830,7 +836,10 @@ export class Game {
           const net = this.multiplayer.net;
           if (!e.repeat) {
             if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
-            else if (!this.interact.useBandage() && !net.useRaft() && !this.interact.useVest()) net.sendAction('harvest', {});
+            else if (!this.interact.useBandage() && !net.useRaft()) {
+              // Containers are server-owned; other targets fall back to harvest.
+              if (!this.interact.remoteInteract() && !this.interact.useVest()) net.sendAction('harvest', {});
+            }
           }
         }
         else this.interact.interact();
@@ -872,15 +881,18 @@ export class Game {
         hooks: {
           onInventory: () => { if (this.menus.open === 'craft') this.menus.refresh(); },
           onStationSnapshot: () => this.menus.refreshFurnaceReach(),
+          onContainer: (p) => this.onContainerReceipt(p),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
         },
       });
     }
 
+    // The salvage cache is deterministic world content on both sides: the
+    // dedicated server owns its loot, the browser still draws and targets it.
+    this.world.diveSite = diveSite(seed);
     if (!serverUrl) {
       // Network hulls and seats come from snapshots, never the solo save.
-      this.world.diveSite = diveSite(seed);
       this.vehicles.restore(fleet);
       const aboard = this.vehicles.boarded;
       if (aboard) {
@@ -900,6 +912,38 @@ export class Game {
   private updateTorch(): void {
     const on = this.inventory.selectedId() === 'torch';
     this.torchLight.intensity = on ? 8 : 0;
+  }
+
+  /** Mirror a server container receipt: presentation only, never a roll. */
+  private onContainerReceipt(p: Record<string, unknown>): void {
+    const id = typeof p.containerId === 'string' ? p.containerId : '';
+    const produced = Array.isArray(p.produced) ? p.produced as [string, number][] : [];
+    const remaining = Array.isArray(p.remaining) ? p.remaining as [string, number][] : [];
+    if (id) {
+      if (remaining.length) this.world.containerRemainders[id] = remaining;
+      else delete this.world.containerRemainders[id];
+      if (p.depleted) {
+        const o = this.world.objectById(id);
+        if (o) {
+          o.hp = 0;
+          this.world.deplete(o);
+          this.world.objHp[id] = 0;
+        }
+      }
+    }
+    const books = Array.isArray(p.books) ? p.books as string[] : [];
+    for (const b of books) this.interact.onBlueprintLoot?.(b);
+    if (!p.ok) {
+      this.hud.toast(String(p.reason ?? 'Container failed'), { kind: 'damage' });
+      return;
+    }
+    if (p.recovered) {
+      const summary = produced.map(([it, n]) => `${n} ${item(it).name}`).join(', ');
+      this.hud.toast(`Last loot: ${summary || 'no items'}`, { kind: 'good' });
+      return;
+    }
+    for (const [it, n] of produced) this.hud.toast(`+${n} ${item(it).name}`, { item: it });
+    if (remaining.length) this.hud.toast('Bag full · loot remains here', { kind: 'item' });
   }
 
   private craft(r: Recipe, batch = false): void {
