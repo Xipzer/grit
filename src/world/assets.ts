@@ -244,6 +244,12 @@ export const addLodFade = (mat: THREE.MeshStandardMaterial): void => {
     shader.uniforms.uLodDither = lodUniforms.uLodDither;
     shader.uniforms.uLodFadeStart = lodUniforms.uLodFadeStart;
     shader.uniforms.uLodFadeEnd = lodUniforms.uLodFadeEnd;
+    // detailMask is 1 on detail-ring geometry and absent everywhere else
+    // (WebGL then feeds 0), so shared materials fade only for detail
+    // instances without clones or draw-order changes.
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float detailMask;\nvarying float vGritDetail;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGritDetail = detailMask;');
     // After the alpha test, so an alpha-cut card keeps its own coverage and
     // the fade only scales what survives it (dither) or feeds the coverage
     // mask (A2C) instead of eroding the leaf edge.
@@ -251,17 +257,25 @@ export const addLodFade = (mat: THREE.MeshStandardMaterial): void => {
       .replace('#include <common>', `#include <common>
 uniform float uLodDither;
 uniform float uLodFadeStart;
-uniform float uLodFadeEnd;`)
+uniform float uLodFadeEnd;
+varying float vGritDetail;`)
       .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
-  float gritLod = 1.0 - smoothstep(uLodFadeStart, uLodFadeEnd, length(vViewPosition));
-#ifdef ALPHA_TO_COVERAGE
-  diffuseColor.a *= gritLod;
-#else
-  if (uLodDither > 0.5 && gritLod < 1.0) {
-    float gritThreshold = fract(52.9829189 * fract(0.06711056 * gl_FragCoord.x + 0.00583715 * gl_FragCoord.y));
-    if (gritLod < gritThreshold) discard;
-  }
-#endif`);
+  float gritLod = mix(1.0, 1.0 - smoothstep(uLodFadeStart, uLodFadeEnd, length(vViewPosition)), vGritDetail);
+  if (gritLod < 1.0) {
+    // Dissolve toward the horizon colour, not toward opaque black: a dark
+    // canopy at the cutoff should read as air, not as floating black quads.
+  #ifdef USE_FOG
+    diffuseColor.rgb = mix(fogColor, diffuseColor.rgb, gritLod);
+  #endif
+  #ifdef ALPHA_TO_COVERAGE
+    diffuseColor.a *= gritLod;
+  #else
+    if (uLodDither > 0.5) {
+      float gritThreshold = fract(52.9829189 * fract(0.06711056 * gl_FragCoord.x + 0.00583715 * gl_FragCoord.y));
+      if (gritLod < gritThreshold) discard;
+    }
+  #endif
+  }`);
   };
 };
 
@@ -487,6 +501,7 @@ void main() {`,
     WORLD_MODELS.map(async (name) => {
       if (name === 'grass' || name === 'grass_2' || name === 'grass_short') {
         const geo = meadowGeometry(name === 'grass_2' ? 'rosette' : name === 'grass_short' ? 'short' : 'tall');
+        geo.setAttribute('detailMask', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(1), 1));
         const mat = new THREE.MeshStandardMaterial({ vertexColors:true, side:THREE.DoubleSide,
           roughness:1, emissive:0x263017, emissiveIntensity:0.32 });
         mat.onBeforeCompile = grassSway;

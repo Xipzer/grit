@@ -322,26 +322,19 @@ export class World {
       this.propMats.set(name, gm.mat);
     }
     // Detail-ring foliage fades at the ring boundary exactly like grass. The
-    // source materials are shared with solid batches that draw well past the
-    // ring (trees) and with a few rocks that are also solid props, so clone
-    // per unique material and leave those shared sources alone.
+    // materials stay the shared originals: a per-vertex detailMask marks the
+    // geometry that belongs to the detail layer, so solid trees and props
+    // (same materials) keep their opacity and draw order.
     const solidModels = new Set(Object.values(PROP_MODEL));
-    const fadedMats = new Map<THREE.Material, THREE.Material>();
     for (const name of DECOR_MODELS) {
-      if (solidModels.has(name)) continue;
-      const src = assets.glb(name).mat;
-      const faded = (m: THREE.Material): THREE.Material => {
-        if (!(m instanceof THREE.MeshStandardMaterial) || m.userData.lodFade) return m;
-        let c = fadedMats.get(m);
-        if (!c) {
-          c = m.clone();
-          c.onBeforeCompile = m.onBeforeCompile;   // clone() drops the sway hook
-          addLodFade(c as THREE.MeshStandardMaterial);
-          fadedMats.set(m, c);
-        }
-        return c;
-      };
-      this.propMats.set(name, Array.isArray(src) ? src.map(faded) : faded(src));
+      if (solidModels.has(name)) continue;   // geometry is also drawn as a solid prop
+      const gm = assets.glb(name);
+      if (!gm.geo.getAttribute('detailMask')) {
+        gm.geo.setAttribute('detailMask', new THREE.BufferAttribute(new Float32Array(gm.geo.attributes.position.count).fill(1), 1));
+      }
+      for (const m of Array.isArray(gm.mat) ? gm.mat : [gm.mat]) {
+        if (m instanceof THREE.MeshStandardMaterial) addLodFade(m);
+      }
     }
 
     this.placedGroup.add(this.cableGroup);
