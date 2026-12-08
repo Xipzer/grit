@@ -700,6 +700,7 @@ export class World {
     const mesh = new THREE.Mesh(geo, this.shellMat);
     mesh.receiveShadow = true;
     mesh.visible = false;
+    mesh.userData.kind = 'shell';
     return mesh;
   }
 

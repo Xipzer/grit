@@ -213,6 +213,11 @@ density and colour as the near blades, with a distance fade and translucent
 alpha. They are front-facing only, drawn only inside the detail ring, and
 never enter collision or save data.
 
+The sea surface can reflect the live scene (`Game.renderReflection`): a
+quarter-resolution mirrored camera with an oblique near plane, fed to the
+water shader alongside depth absorption and shore foam. Toggle it at runtime
+with `__waterReflection(true|false)`; it is visual only and never saved.
+
 Asset provenance: the fetch scripts above list each original Poly Haven ID.
 The source page for each is `https://polyhaven.com/a/<id>`; both texture and
 model sets use [Poly Haven's CC0 licence](https://polyhaven.com/license).
