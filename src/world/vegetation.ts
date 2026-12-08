@@ -68,9 +68,16 @@ export function buildTreeInstances(
       scl.set(t.scale, t.scale, t.scale);
       m4.compose(pos, q, scl);
       im.setMatrixAt(i, m4);
-      // Subtle per-tree tint so a stand of one variant is not uniform.
-      const shade = 0.82 + 0.32 * (((Math.sin(t.x * 12.9898 + t.z * 78.233) * 43758.5453) % 1) + 1) % 1;
-      im.setColorAt(i, new THREE.Color(shade * 0.95, shade, shade * 0.88));
+      // Subtle per-tree tint so a stand of one variant is not uniform: a
+      // brightness jitter plus three leaf families (sun-warmed, deep green,
+      // cool blue-green). Multiplicative, so trunk and leaves stay coherent.
+      const h = (x: number, z: number): number => (((Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1) + 1) % 1;
+      const shade = 0.82 + 0.32 * h(t.x, t.z);
+      const family = h(t.x + 17.3, t.z - 9.1);
+      const r = family < 1 / 3 ? 1.08 : family < 2 / 3 ? 0.85 : 0.88;
+      const gg = family < 1 / 3 ? 1.0 : family < 2 / 3 ? 1.08 : 0.95;
+      const b = family < 1 / 3 ? 0.78 : family < 2 / 3 ? 0.85 : 1.12;
+      im.setColorAt(i, new THREE.Color(shade * r, shade * gg, shade * b));
       slot[ti] = { mesh: im, idx: i };
     });
     im.instanceMatrix.needsUpdate = true;

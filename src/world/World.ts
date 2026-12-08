@@ -192,6 +192,36 @@ const DECOR_MODELS: GlbName[] = [
   'ph_wild_rooibos_bush', 'ph_dead_quiver_branch_01',
 ];
 
+/**
+ * Palette family for a repeated solid prop, expressed as a multiplier of the
+ * GLB material. Three families per prop kind (bleached / cool / mossy for
+ * rock, fresh / deep / dry for greenery, fresh / weathered / rust for wood)
+ * plus a brightness jitter, all deterministic in world space. The batcher
+ * copies instance colours, so a chunk still draws one call per model with a
+ * mixed palette. Ids, collision and loot are untouched.
+ */
+function propTint(type: ObjType, x: number, z: number, seed: number): THREE.Color | null {
+  const family = Math.floor(hash2(x, z, seed ^ 0x9e1) * 3);
+  const k = 0.9 + 0.25 * hash2(x, z, seed ^ 0x9e2);
+  const mul = (r: number, g: number, b: number): THREE.Color => new THREE.Color(r * k, g * k, b * k);
+  switch (type) {
+    case 'stone': case 'boulder':
+      return family === 0 ? mul(1.12, 1.03, 0.88) : family === 1 ? mul(0.84, 0.92, 1.12) : mul(0.88, 1.05, 0.88);
+    case 'bush': case 'hemp':
+      return family === 0 ? mul(1.12, 1.06, 0.72) : family === 1 ? mul(0.8, 1.06, 0.82) : mul(1.02, 0.88, 0.82);
+    case 'barrel': case 'crate': case 'stump':
+      return family === 0 ? mul(1.1, 0.95, 0.74) : family === 1 ? mul(0.82, 0.88, 0.94) : mul(1.06, 0.82, 0.68);
+    case 'milcrate': case 'ammo':
+      return family === 0 ? mul(0.95, 1.06, 0.8) : family === 1 ? mul(0.85, 0.86, 0.8) : mul(1.05, 0.95, 0.78);
+    case 'metal':
+      return new THREE.Color(0x7d8aa0).multiplyScalar(k);
+    case 'sulfur':
+      return new THREE.Color(0xc9b25a).multiplyScalar(k);
+    default:
+      return null;
+  }
+}
+
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -482,8 +512,8 @@ export class World {
         im.setMatrixAt(i, m4);
         o.inst = i;
         o.hide = [im];
-        if (type === 'metal') im.setColorAt(i, new THREE.Color(0x7d8aa0));
-        if (type === 'sulfur') im.setColorAt(i, new THREE.Color(0xc9b25a));
+        const tint = propTint(type, o.x, o.z, this.seed);
+        if (tint) im.setColorAt(i, tint);
       });
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
@@ -538,8 +568,17 @@ export class World {
           new THREE.Vector3(g.scale, g.scale, g.scale),
         );
         im.setMatrixAt(i, m4);
+        // Shore trees (the palm stand-in: no palm model is in the catalog)
+        // get the same three-family palette as the solid props.
+        if (model.startsWith('willow')) {
+          const f = Math.floor(hash2(g.x, g.z, this.seed ^ 0x9e5) * 3);
+          const k = 0.82 + 0.32 * hash2(g.x, g.z, this.seed ^ 0x9e6);
+          const t: [number, number, number] = f === 0 ? [1.08, 1.0, 0.78] : f === 1 ? [0.85, 1.08, 0.85] : [0.88, 0.95, 1.12];
+          im.setColorAt(i, new THREE.Color(t[0] * k, t[1] * k, t[2] * k));
+        }
       });
       im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
       c.group.add(im);
       c.detail.push(im);
     }

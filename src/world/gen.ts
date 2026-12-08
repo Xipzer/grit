@@ -204,7 +204,7 @@ export function generateChunkObjects(
       if (onRoad(wx, wz, seed) && hash2(wx, wz, seed ^ 0xbeef) < 0.09) {
         const lr = hash2(wx, wz, seed ^ 0xcafe);
         const type: ObjType = lr < 0.4 ? 'barrel' : lr < 0.7 ? 'crate' : lr < 0.9 ? 'milcrate' : 'ammo';
-        push(type, wx, h, wz, 0.9 + 0.2 * hash2(wx, wz, seed ^ 0xc0), hash2(wx, wz, seed ^ 0xc1) * Math.PI * 2);
+        push(type, wx, h, wz, 0.8 + 0.45 * hash2(wx, wz, seed ^ 0xc0), hash2(wx, wz, seed ^ 0xc1) * Math.PI * 2);
       }
     }
   }
