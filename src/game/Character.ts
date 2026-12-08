@@ -4,7 +4,7 @@ import { item } from './items';
 import type { Weapon } from './Weapon';
 import { FPBody, type Side } from './fp/FPBody';
 import { Paddle } from './fp/Paddle';
-import { upgradeHeldMaterial } from './fp/materials';
+import { heldSeed, upgradeHeldMaterial } from './fp/materials';
 import { BOW, DEFAULT_SWING, GUN_DEFS, TOOL_DEFS, type GunDef, type ToolDef, type ToolKey, type V3 } from './fp/defs';
 import {
   CYCLES, TIMELINES, sampleChannel, sampleFingers, sampleHand,
@@ -379,7 +379,7 @@ export class Character {
               const l = std.color.r + std.color.g + std.color.b;
               if (l < 0.3) std.color.multiplyScalar(2.6).addScalar(0.025);
             }
-            return upgradeHeldMaterial(c);
+            return upgradeHeldMaterial(c, heldSeed(id));
           });
           o.material = Array.isArray(o.material) ? cl : cl[0];
         }

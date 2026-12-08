@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { heldSeed, upgradeHeldMaterial } from './fp/materials';
 
 /**
  * Held-item meshes for first person. Melee tools and food are procedural
@@ -44,6 +45,21 @@ function handle(len: number, mat: THREE.Material = WOOD): THREE.Group {
 }
 
 export function buildItemMesh(id: string): THREE.Object3D | null {
+  const m = buildItemMeshRaw(id);
+  if (!m) return null;
+  // Materials are cloned per held item so the per-tool seed (grain phase,
+  // colour jitter, wear) never leaks between tools sharing a base material.
+  const seed = heldSeed(id);
+  m.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const styled = mats.map((x) => upgradeHeldMaterial(x.clone(), seed));
+    o.material = Array.isArray(o.material) ? styled : styled[0];
+  });
+  return m;
+}
+
+function buildItemMeshRaw(id: string): THREE.Object3D | null {
   switch (id) {
     case 'wood': return box(0.07, 0.05, 0.25, WOOD, 0, 0, -0.06);
     case 'stone':
