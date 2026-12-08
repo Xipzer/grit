@@ -200,6 +200,9 @@ sand, snow and dry grass. Each vertex carries eight weights from biome,
 slope, shore and altitude rules (`splatWeights` in `meshing.ts`). The shader
 samples in world space at two rotated scales (no tiling grid, no seams),
 uses triplanar projection on rock, and applies the matching normal maps.
+The sampling position is domain-warped by low-frequency noise and a sine
+ripple, and a broad colour drift is layered on top, so no tile period is
+readable at walking distance even on a flat pad or a wide beach.
 
 Rocks, stumps, logs, ground cover, desert plants and loot containers are
 Poly Haven photoscans (`tools/fetch-polyhaven-models.py`). Rocks and wood
