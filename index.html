@@ -948,6 +948,59 @@
         outline: none;
         box-shadow: 0 0 0 2px #07090c, 0 0 0 4px var(--amber);
       }
+      /* ============================================================ IN-GAME PANELS */
+      /* Field-manual language carried from the start/pause overlays. */
+      .menu-body::before {
+        content: ''; position: absolute; inset: 9px; pointer-events: none; z-index: 6;
+        background:
+          linear-gradient(var(--amber), var(--amber)) left top / 14px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) left top / 1px 14px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right top / 14px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right top / 1px 14px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) left bottom / 14px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) left bottom / 1px 14px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right bottom / 14px 1px no-repeat,
+          linear-gradient(var(--amber), var(--amber)) right bottom / 1px 14px no-repeat;
+        opacity: 0.45;
+      }
+      .menu-head { padding: 15px 18px 11px; }
+      .menu-head::after {
+        content: ''; position: absolute; left: 18px; right: 18px; bottom: 0; height: 4px;
+        background: repeating-linear-gradient(90deg, rgba(232, 163, 61, 0.3) 0 9px, transparent 9px 16px);
+        opacity: 0.6; pointer-events: none;
+      }
+      .menu-head h2 { font-size: 23px; letter-spacing: 0.26em; }
+      .menu-head h2::before { width: 3px; height: 22px; }
+      .menu-sub { color: rgba(233, 236, 239, 0.42); }
+      .tier {
+        padding-top: 17px; letter-spacing: 0.26em;
+        background: linear-gradient(90deg, rgba(232, 163, 61, 0.08), transparent 58%);
+      }
+      .tier::before { text-shadow: 0 0 8px rgba(232, 163, 61, 0.5); }
+      .recipe { transition: background 0.12s, border-color 0.12s, opacity 0.12s; }
+      .recipe:hover { background: linear-gradient(90deg, rgba(232, 163, 61, 0.10), rgba(255, 255, 255, 0.015) 55%, transparent); }
+      .recipe:focus-within { background: rgba(232, 163, 61, 0.08); border-left-color: var(--amber); }
+      .recipe.dim { opacity: 0.46; }
+      .recipe.dim:hover { opacity: 0.72; }
+      .recipe button:focus-visible { outline: none; filter: drop-shadow(0 0 4px rgba(232, 163, 61, 0.9)); }
+      .r-icon { background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.25)); }
+      .r-cost { font-variant-numeric: tabular-nums; }
+      .cost { padding: 1px 2px; }
+      .cost.lack { text-shadow: 0 0 8px rgba(224, 96, 80, 0.25); }
+      #menu-craft .recipe:has([data-research]), #menu-craft .recipe:has([data-cancel-research]) { border-left-color: rgba(56, 184, 200, 0.35); }
+      #menu-craft .recipe:has([data-research]):hover { border-left-color: var(--cyan); }
+      .bp-guide { border-left-color: var(--cyan); color: #ccd7d7; }
+      .r-prog { box-shadow: inset 0 0 0 1px rgba(56, 184, 200, 0.35); }
+      .inv-meta { align-items: center; }
+      .inv-meta span + span::before { content: '//'; margin: 0 10px; color: rgba(255, 255, 255, 0.16); }
+      .inv-slot:hover { box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.5); transform: translateY(-1px); }
+      .inv-legend { margin-top: 4px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+      .item-detail { border-left: 2px solid rgba(232, 163, 61, 0.35); }
+      @media (max-width: 600px) {
+        .inv-grid { grid-template-columns: repeat(6, 1fr); }
+        .menu-head h2 { font-size: 20px; letter-spacing: 0.2em; }
+        .menu-head::after { left: 14px; right: 14px; }
+      }
       @media (max-width: 600px) {
         .menu-shell { padding: 22px 18px 18px; }
         .menu-shell .brand h1 { font-size: 44px; letter-spacing: 0.26em; }
