@@ -1,6 +1,6 @@
 import { recipeById, SMELT_BATCH_LIMIT } from '../../game/recipes.ts';
-import { Inventory } from '../../game/Inventory.ts';
 import { planSmelt } from '../../game/smelting.ts';
+import { packBag, unpackBag } from './bag.ts';
 import type { SimPlayer } from './SimPlayer.ts';
 import type { SimPlaced, SimWorld } from './SimWorld.ts';
 
@@ -24,17 +24,11 @@ export function smelt(p: SimPlayer, world: SimWorld, recipeId: unknown, batches:
   if (!nearest) return { reason: 'Stand next to a furnace', produced: 0 };
   // Dedicated inventories are counts. Pack the server's own counts into
   // survival slots; refuse an overfull bag rather than silently truncating it.
-  const bag = new Inventory(24);
-  for (const [id, n] of Object.entries(p.inventory)) {
-    if (bag.add(id, n) !== 0) return { reason: 'Inventory full', produced: 0 };
-  }
+  const bag = packBag(p.inventory);
+  if (!bag) return { reason: 'Inventory full', produced: 0 };
   const plan = planSmelt(bag.serialize(), recipe, batches, nearest.powered === true ? 2 : 1);
   if (plan.reason !== null) return { reason: plan.reason, produced: 0 };
-  const counts: Record<string, number> = {};
-  plan.nextBag.slots.forEach((id, i) => {
-    if (id !== null) counts[id] = (counts[id] ?? 0) + plan.nextBag.counts[i];
-  });
-  p.inventory = counts;
+  p.inventory = unpackBag(plan.nextBag);
   p.inventoryRevision++;
   return { reason: null, produced: plan.produced };
 }

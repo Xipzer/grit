@@ -10,6 +10,8 @@ import type { Assets } from '../world/assets';
 export interface MultiplayerHooks {
   onInventory?(): void;
   onStationSnapshot?(): void;
+  /** Private container receipt: mirror loot, remainder and depletion. */
+  onContainer?(payload: Record<string, unknown>): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -258,7 +260,8 @@ export class Multiplayer {
         if (e.payload.clan) this.hooks.toast(`Clan: ${e.payload.clan}`, { kind: 'good' });
         break;
       case 'action':
-        if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
+        if (e.payload.action === 'openContainer') this.hooks.onContainer?.(e.payload);
+        else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
         else if (e.payload.action === 'exitRaft') this.hooks.toast('Left raft');

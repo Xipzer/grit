@@ -20,8 +20,12 @@ import {
 } from '../world/building';
 import * as THREE from 'three';
 import { radTown } from '../world/radTown';
+import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
+
+export { LOOT, RARE, monumentLootTable } from './containers';
 
 const REACH = 6;
+const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
 
 export const OBJ_NAMES: Record<ObjType, string> = {
   tree_oak: 'Oak Tree', tree_pine: 'Pine Tree', stump: 'Stump',
@@ -44,31 +48,6 @@ const DROPS: Partial<Record<ObjType, [string, number, number][]>> = {
   bush: [['food', 1, 1], ['wheat_seed', 1, 1]],
 };
 
-/** Loot tables: [weight, item, min, max]. `fragment` (roadmap 1.1) is the
- *  research material that feeds blueprint pages. */
-export const LOOT: Record<string, [number, string, number, number][]> = {
-  barrel: [[40, 'metal_fragment', 1, 3], [30, 'scrap', 1, 1], [20, 'food', 1, 1], [10, 'sulfur', 1, 2], [15, 'fragment', 1, 2]],
-  crate: [[30, 'metal_fragment', 2, 4], [25, 'scrap', 1, 2], [20, 'food', 1, 2], [15, 'ammo_9', 5, 10], [10, 'cloth', 5, 10], [15, 'fragment', 1, 3]],
-  milcrate: [[40, 'ammo_9', 10, 20], [25, 'ammo_556', 5, 10], [10, 'ammo_762', 5, 10], [20, 'metal_fragment', 3, 5], [15, 'scrap', 2, 3], [15, 'fragment', 2, 4]],
-  ammo: [[50, 'ammo_9', 5, 15], [35, 'ammo_556', 3, 8], [15, 'ammo_762', 3, 6], [15, 'fragment', 1, 2]],
-  // Airdrop (roadmap 1.5): a supply drop pays military-grade loot.
-  airdrop: [[30, 'ammo_556', 15, 30], [25, 'ammo_762', 10, 20], [20, 'metal_fragment', 10, 20], [15, 'scrap', 5, 10], [10, 'fragment', 10, 20]],
-};
-
-/** Rare "skip ahead" loot: [chance, item]. Pages and books (roadmap 1.1)
- *  let a player jump a tier without researching — crafting still needs the
- *  book, but finding one in loot grants the unlock directly. */
-export const RARE: Record<string, [number, string][]> = {
-  barrel: [[0.03, 'stone_hatchet'], [0.03, 'page_1']],
-  crate: [[0.05, 'machete'], [0.04, 'page_1']],
-  milcrate: [[0.05, 'pistol'], [0.03, 'rifle'], [0.03, 'page_2'], [0.02, 'book_1'], [0.012, 'book_2'], [0.008, 'book_3']],
-  ammo: [[0.03, 'page_2']],
-  airdrop: [[0.4, 'page_2'], [0.25, 'page_3'], [0.18, 'book_2'], [0.1, 'book_3']],
-};
-
-/** Containers opened with E instead of punched (one roll = full loot). */
-const LOOT_ONLY: ReadonlySet<ObjType> = new Set(['barrel', 'crate', 'milcrate', 'ammo']);
-
 /** Placed stations that open the craft menu with E. */
 const CRAFT_STATIONS: ReadonlySet<string> = new Set(['workbench1', 'workbench2', 'workbench3', 'furnace']);
 
@@ -85,72 +64,6 @@ const PLACED_DROPS: Record<string, [string, number][]> = {
   generator: [['metal_fragment', 50]],
   recycler: [['metal_fragment', 40]],
 };
-
-const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
-
-/** Bonus loot spec for a monument tier (1..3): guaranteed rolls plus
- *  skip-ahead chances. Pure so the scaling is verifiable; the rolls happen
- *  in rollMonumentLoot. Farther monuments (higher tier) pay better. */
-export interface MonumentLootSpec {
-  /** [item, min, max] rolled once each, guaranteed. */
-  guaranteed: [string, number, number][];
-  /** [item, chance] rolled once each. */
-  chances: [string, number][];
-}
-
-export function monumentLootTable(tier: number): MonumentLootSpec {
-  const t = Math.max(1, Math.min(3, tier));
-  return {
-    guaranteed: [
-      // Research material and military supply scale with the tier.
-      ['fragment', 3 + t * 2, 6 + t * 3],
-      [t >= 3 ? 'ammo_556' : 'ammo_9', 5 * t, 10 * t],
-      ...(t >= 2 ? [['metal_fragment', 2 * t, 4 * t] as [string, number, number]] : []),
-      ...(t >= 3 ? [['scrap', 1, 3] as [string, number, number]] : []),
-    ],
-    chances: [
-      // Blueprint skip-ahead: the tier's page, then books (rarer).
-      [['page_1', 'page_2', 'page_3'][t - 1], 0.15 + 0.07 * t],
-      ['book_1', t >= 2 ? 0.02 : 0.05],
-      ['book_2', t >= 3 ? 0.04 : 0.015],
-      ['book_3', 0.02],
-    ],
-  };
-}
-
-/** Roll a monument's bonus loot on top of a container's own table. */
-export function rollMonumentLoot(tier: number): [string, number][] {
-  const spec = monumentLootTable(tier);
-  const out: [string, number][] = [];
-  for (const [it, a, b] of spec.guaranteed) out.push([it, rand(a, b)]);
-  for (const [it, chance] of spec.chances) if (Math.random() < chance) out.push([it, 1]);
-  return out;
-}
-
-function rollLoot(type: string): [string, number][] {
-  const out: [string, number][] = [];
-  const table = LOOT[type];
-  if (table) {
-    let total = 0;
-    for (const [w] of table) total += w;
-    // Airdrops are supply drops: two weighted rolls instead of one.
-    const rolls = type === 'airdrop' ? 2 : 1;
-    for (let k = 0; k < rolls; k++) {
-      let r = Math.random() * total;
-      for (const [w, it, a, b] of table) {
-        r -= w;
-        if (r <= 0) {
-          out.push([it, rand(a, b)]);
-          break;
-        }
-      }
-    }
-  }
-  for (const [chance, it] of RARE[type] ?? []) {
-    if (Math.random() < chance) out.push([it, 1]);
-  }
-  return out;
-}
 
 export interface TargetInfo {
   name: string;
@@ -186,6 +99,9 @@ export class Interact {
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
   onBlueprintLoot: ((bookId: string) => void) | null = null;
+  /** Dedicated session: the server owns the container roll. Returning true
+   *  means the request was sent and the local world must not be mutated. */
+  onRemoteContainer: ((o: WorldObject, openedWithE: boolean) => boolean) | null = null;
   /** Power grid (roadmap 1.3), set by Game after construction. */
   power: Power | null = null;
 
@@ -857,6 +773,14 @@ export class Interact {
     this.eat();
   }
 
+  /** E on a loot container in a dedicated session: hand it to the server. */
+  remoteInteract(): boolean {
+    const h = this.hit;
+    const o = h?.kind === 'object' ? h.obj : undefined;
+    if (!o || o.hp <= 0 || !LOOT_ONLY.has(o.type) || !this.onRemoteContainer) return false;
+    return this.onRemoteContainer(o, true);
+  }
+
   useVest(): boolean {
     if (this.inventory.selectedId() !== 'hide_vest') return false;
     this.inventory.toggleVest();
@@ -879,6 +803,9 @@ export class Interact {
   /** Roll once. A fixed container stays in the world until its final stack fits. */
   private openContainer(o: WorldObject, openedWithE = true): void {
     if (o.hp <= 0) return;
+    // Dedicated sessions: the server rolls and commits. The browser only
+    // mirrors the receipt; it never touches its own bag or container state.
+    if (this.onRemoteContainer?.(o, openedWithE)) return;
     if (o.id === this.world.diveSite?.id && (!this.player.inWater ||
         Math.hypot(o.x-this.player.pos.x, o.y-this.player.pos.y, o.z-this.player.pos.z) > REACH)) return;
     let loot = this.world.containerRemainders[o.id];
@@ -889,18 +816,15 @@ export class Interact {
       if (site) loot.push(...rollMonumentLoot(monumentTier(site)));
       if (openedWithE) this.onOpen?.(o.x, o.y + 1, o.z);
     }
-    const remaining: [string, number][] = [];
-    for (const [it, n] of loot) {
-      if (bookForItem(it)) continue; // books are added by the blueprint hook
-      const left = this.inventory.add(it, n);
-      if (left > 0) remaining.push([it, left]);
-      const got = n - left;
-      if (got <= 0) continue;
-      this.toast(`+${got} ${item(it).name}`, { item: it });
-    }
+    const plan = planContainerLoot(
+      this.inventory.serialize(),
+      loot.filter(([it]) => !bookForItem(it)),
+    );
+    this.inventory.load(plan.nextBag);
+    for (const [it, n] of plan.produced) this.toast(`+${n} ${item(it).name}`, { item: it });
     this.fireBlueprintLoot(loot);
-    if (remaining.length && LOOT_ONLY.has(o.type)) {
-      this.world.containerRemainders[o.id] = remaining;
+    if (plan.remaining.length && LOOT_ONLY.has(o.type)) {
+      this.world.containerRemainders[o.id] = plan.remaining;
       this.toast('Bag full · loot remains here', { kind: 'item' });
       return;
     }
@@ -914,11 +838,11 @@ export class Interact {
   // ------------------------------------------------------------ eat/drink
 
   private containerLoot(o: WorldObject): [string, number][] {
-    const rolls = rollLoot(o.type);
-    if (o.id === this.world.diveSite?.id) rolls.push(['fragment', 8], ['scrap', 5]);
     const socket = radTown(this.world.seed)?.sockets.find(s => s.type === o.type && s.x === o.x && s.z === o.z);
-    if (socket?.manifest) rolls.push(socket.manifest);
-    return rolls;
+    return containerRolls(o.type, {
+      dive: o.id === this.world.diveSite?.id,
+      manifest: socket?.manifest,
+    });
   }
 
   eat(): void {

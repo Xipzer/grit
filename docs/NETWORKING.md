@@ -149,13 +149,30 @@ receipt (`actionId, action, ok, reason, recipeId, produced, inventory`). The pri
 `inventory` event supplies current `counts` at join and on change. Network furnace
 buttons read this mirror and the latest station snapshot.
 
+**Container transactions.** `ACTION openContainer {id, openedWithE}` opens one
+loot container (barrel, crate, military crate or ammo box) within 6 metres.
+The server validates the object, owns the weighted roll (including an archive
+socket's authored manifest and the salvage cache's guaranteed fragment/scrap),
+and keeps whatever a full bag could not carry in
+`SimWorld.containerRemainders`. The flag only gates the same monument bonus
+solo pays for opening with E rather than smashing; every inventory effect is
+derived server-side. The server packs its counts into the same 24 slots as the
+browser, commits the longest fitting prefix once, and depletes the container
+only when nothing remains. The private receipt carries
+`containerId, loot, produced, remaining, books, depleted, inventory`; books go
+to the client's research unlock instead of the bag, as in solo. The browser
+uses the same `planContainerLoot` locally, so one ledger serves both paths,
+and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
+the archive manifest and the in-water salvage gate.
+
 **Reconnect.** HELLO can append `str resumeKey` after the world identity. The
 server issues a rotated key and action watermark via a private `session` event.
 The browser stores the key per server and world in tab-scoped session storage.
 During a five-minute grace period (up to 256 disconnected players), a reconnect
-can recover the bag, player state and last smelt receipt. Recovered receipts have
-`recovered: true`. Replays at or below the watermark do not repeat a transaction.
-Restart or wipe ends the grace period. Names do not identify a bag.
+can recover the bag, player state and the last smelt or container receipt.
+Recovered receipts have `recovered: true`. Replays at or below the watermark do
+not repeat a transaction. Restart or wipe ends the grace period. Names do not
+identify a bag.
 
 - **Movement** (INPUT) is latest-state: unreliable by nature; the snapshot's
   `ackedSeq` tells the client what the server simulated.
@@ -194,11 +211,11 @@ clamped to 5 ticks (250 ms) so a client cannot claim an old world; with no
   expire after 5 minutes. Respawn after 3 s with a rock.
 - Building with no crafted item pays the hand recipe from `recipes.ts`
   on the spot (wall/foundation 100 wood), server-side.
-- The server saves placed structures and harvested nodes to `GRIT_SAVE`
-  every minute and on shutdown (write to `.tmp`, then rename, so a crash
-  never leaves half a file). On boot the save's seed is the live wipe's
-  seed; delete the file (or admin-wipe) to start over. Players and clans
-  are session state and are not saved.
+- The server saves placed structures, harvested nodes and container
+  remainders to `GRIT_SAVE` every minute and on shutdown (write to `.tmp`,
+  then rename, so a crash never leaves half a file). On boot the save's seed
+  is the live wipe's seed; delete the file (or admin-wipe) to start over.
+  Players and clans are session state and are not saved.
 
 ## Interest management
 

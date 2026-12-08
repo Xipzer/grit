@@ -19,6 +19,8 @@ export interface SimPlayer {
   inventory: Record<string, number>;
   inventoryRevision: number;
   lastSmelt: Record<string, unknown> | null;
+  /** Last container receipt, replayed once on a short reconnect. */
+  lastContainer: Record<string, unknown> | null;
   dead: boolean;
   /** Server tick at which a dead player respawns. */
   respawnTick: number;
@@ -79,6 +81,7 @@ export function createSimPlayer(
     inventory: { pistol: 1, ammo_9: 40, wood: 100, stone: 100 },
     inventoryRevision: 0,
     lastSmelt: null,
+    lastContainer: null,
     dead: false,
     respawnTick: 0,
     inputQueue: [],

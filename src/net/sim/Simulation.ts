@@ -20,6 +20,8 @@ import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
 import { smelt } from './smelt.ts';
+import { openContainer } from './containers.ts';
+import { LOOT_ONLY } from '../../game/containers.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
@@ -316,6 +318,16 @@ export class Simulation {
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastSmelt });
         break;
       }
+      case 'openContainer': {
+        const { id: containerId, openedWithE } = cmd.payload ?? {};
+        const result = openContainer(p, this.world, containerId, openedWithE === true);
+        p.lastContainer = {
+          action: 'openContainer', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastContainer });
+        break;
+      }
       case 'boardRaft': ok(this.rafts.board(p, cmd.payload?.raftId)); break;
       case 'exitRaft': ok(this.rafts.exit(p, cmd.payload?.raftId, this.world)); break;
       case 'select': {
@@ -522,6 +534,9 @@ export class Simulation {
     let best: (typeof objs)[number] | null = null;
     let bestD = Infinity;
     for (const o of objs) {
+      // Containers are opened by the dedicated container transaction, never
+      // harvested as a generic resource (that paid a made-up scrap drop).
+      if (LOOT_ONLY.has(o.type)) continue;
       const d = Math.hypot(o.x - p.ms.x, o.z - p.ms.z);
       if (d < bestD) { bestD = d; best = o; }
     }
@@ -636,6 +651,7 @@ export class Simulation {
       p.dead = false;
       p.raftId = 0;
       p.lastSmelt = null;
+      p.lastContainer = null;
       p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;
