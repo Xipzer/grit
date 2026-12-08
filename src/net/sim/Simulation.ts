@@ -21,6 +21,7 @@ import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
 import { smelt } from './smelt.ts';
 import { openContainer } from './containers.ts';
+import { packBag, unpackBag } from './bag.ts';
 import { LOOT_ONLY } from '../../game/containers.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
@@ -77,6 +78,16 @@ export interface LootBag {
   expiresTick: number;
 }
 
+/** Outcome of one clan/storage action, mirrored in the private receipt. */
+export interface ClanResult {
+  op: string;
+  reason: string | null;
+  clan: string | null;
+  members: { id: number; name: string }[];
+  storage: Record<string, number>;
+  moved: [string, number][];
+}
+
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 
 export class Simulation {
@@ -85,6 +96,10 @@ export class Simulation {
   readonly players = new Map<number, SimPlayer>();
   readonly clans = new Map<string, Set<number>>();
   readonly invites = new Map<number, string>();
+  /** One shared 24-slot storage container per clan (session state). */
+  readonly clanStorage = new Map<string, Record<string, number>>();
+  /** Clans kept only for a reconnect window, with the time they emptied. */
+  private clanParkedAt = new Map<string, number>();
   readonly opts: SimulationOptions;
   maxPlayers = 128;
   tick = 0;
@@ -132,7 +147,7 @@ export class Simulation {
   removePlayer(id: number): void {
     const p = this.players.get(id);
     if (!p) return;
-    if (p.clan) this.leaveClan(p);
+    if (p.clan) this.leaveClan(p, false);
     this.rafts.release(p);
     this.players.delete(id);
     this.playerGrid.delete(id);
@@ -226,6 +241,7 @@ export class Simulation {
       if (this.tick >= b.expiresTick) this.removeBag(b.id);
     }
     this.pregenCount = this.world.pregenerate(this.playerPoints(), PREGEN_RING, PREGEN_BUDGET_MS);
+    if (this.clanParkedAt.size) this.pruneClans(Date.now());
   }
 
   // ------------------------------------------------------------- loot bags
@@ -360,10 +376,15 @@ export class Simulation {
         ok();
         break;
       }
-      case 'clan':
-        this.clanAction(p, String(cmd.payload.op ?? ''), cmd.payload);
-        ok();
+      case 'clan': {
+        const result = this.clanAction(p, String(cmd.payload.op ?? ''), cmd.payload);
+        p.lastClan = {
+          action: 'clan', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastClan });
         break;
+      }
       case 'respawn':
         if (p.dead) this.respawn(p);
         ok();
@@ -565,40 +586,175 @@ export class Simulation {
 
   // ----------------------------------------------------------------- clans
 
-  private clanAction(p: SimPlayer, op: string, payload: Record<string, unknown>): void {
-    if (op === 'create') {
-      const name = String(payload.name ?? '').slice(0, 24).trim();
-      if (!name || this.clans.has(name) || p.clan) return;
-      this.clans.set(name, new Set([p.id]));
-      p.clan = name;
-      this.events.push({ type: 'clan', payload: { op, clan: name, id: p.id }, to: 'all' });
-    } else if (op === 'invite') {
-      if (!p.clan) return;
-      const target = this.players.get(Number(payload.target));
-      if (!target || target.clan) return;
-      this.invites.set(target.id, p.clan);
-      this.events.push({ type: 'clanInvite', payload: { clan: p.clan, from: p.name }, to: target.id });
-    } else if (op === 'accept') {
-      const clan = this.invites.get(p.id);
-      if (!clan || p.clan || !this.clans.has(clan)) return;
-      this.invites.delete(p.id);
-      this.clans.get(clan)!.add(p.id);
-      p.clan = clan;
-      this.events.push({ type: 'clan', payload: { op, clan, id: p.id }, to: 'all' });
-    } else if (op === 'leave') {
-      this.leaveClan(p);
-      this.events.push({ type: 'clan', payload: { op, clan: null, id: p.id }, to: 'all' });
+  /** Online members of a clan, for the roster and receipts. */
+  members(clan: string | null): { id: number; name: string }[] {
+    if (!clan) return [];
+    const set = this.clans.get(clan);
+    if (!set) return [];
+    return [...set].map((id) => ({ id, name: this.players.get(id)?.name ?? `#${id}` }));
+  }
+
+  /** The clan's shared box contents (empty for a clan with no box). */
+  storageOf(clan: string | null): Record<string, number> {
+    return clan ? { ...(this.clanStorage.get(clan) ?? {}) } : {};
+  }
+
+  private notifyClan(clan: string, payload: Record<string, unknown>, except?: number): void {
+    for (const id of this.clans.get(clan) ?? []) {
+      if (id === except) continue;
+      this.events.push({ type: 'clan', payload: { ...payload, clan, members: this.members(clan) }, to: id });
     }
   }
 
-  private leaveClan(p: SimPlayer): void {
-    if (!p.clan) return;
-    const set = this.clans.get(p.clan);
+  /** Validate a stack map from an action payload. */
+  private parseStacks(raw: unknown): Record<string, number> | string {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'Choose items';
+    const entries = Object.entries(raw as Record<string, unknown>);
+    if (!entries.length || entries.length > 24) return 'Choose 1 to 24 stacks';
+    const out: Record<string, number> = {};
+    let total = 0;
+    for (const [id, n] of entries) {
+      if (!ITEMS[id]) return `Unknown item ${id.slice(0, 32)}`;
+      if (!Number.isSafeInteger(n) || (n as number) < 1) return `Invalid count for ${id.slice(0, 32)}`;
+      total += n as number;
+      if (total > 10_000) return 'Too many items';
+      out[id] = n as number;
+    }
+    return out;
+  }
+
+  private clanAction(p: SimPlayer, op: string, payload: Record<string, unknown>): ClanResult {
+    const result = (reason: string | null, moved: [string, number][] = []): ClanResult => ({
+      op, reason, clan: p.clan, members: this.members(p.clan), storage: this.storageOf(p.clan), moved,
+    });
+    if (op === 'create') {
+      const name = String(payload.name ?? '').slice(0, 24).trim();
+      if (!name) return result('Clan name required');
+      if (p.clan) return result('Already in a clan');
+      const existing = this.clans.get(name);
+      if (existing && existing.size > 0) return result('Clan name taken');
+      // An emptied clan is only parked for its reconnect window; a new
+      // founder may take the name (and starts with an empty box).
+      if (existing) { this.clans.delete(name); this.clanStorage.delete(name); this.clanParkedAt.delete(name); }
+      this.clans.set(name, new Set([p.id]));
+      this.clanParkedAt.delete(name);
+      p.clan = name;
+      this.notifyClan(name, { op, id: p.id }, p.id);
+      return result(null);
+    }
+    if (op === 'invite') {
+      if (!p.clan) return result('Not in a clan');
+      const target = this.players.get(Number(payload.target));
+      if (!target) return result('No such player');
+      if (target.clan) return result('Player already in a clan');
+      this.invites.set(target.id, p.clan);
+      this.events.push({ type: 'clanInvite', payload: { clan: p.clan, from: p.name }, to: target.id });
+      return result(null);
+    }
+    if (op === 'accept') {
+      if (p.clan) return result('Already in a clan');
+      const clan = this.invites.get(p.id);
+      if (!clan || !this.clans.has(clan)) return result('No clan invite');
+      this.invites.delete(p.id);
+      this.clans.get(clan)!.add(p.id);
+      this.clanParkedAt.delete(clan);
+      p.clan = clan;
+      this.notifyClan(clan, { op, id: p.id }, p.id);
+      return result(null);
+    }
+    if (op === 'leave') {
+      if (!p.clan) return result('Not in a clan');
+      const clan = p.clan;
+      this.leaveClan(p, true);
+      this.notifyClan(clan, { op, id: p.id }, p.id);
+      this.events.push({ type: 'clan',
+        payload: { op, id: p.id, clan: null, members: [], storage: {} }, to: p.id });
+      return result(null);
+    }
+    if (op === 'storage') {
+      if (!p.clan) return result('Not in a clan');
+      return result(null);
+    }
+    if (op === 'deposit' || op === 'withdraw') {
+      if (!p.clan) return result('Not in a clan');
+      const items = this.parseStacks(payload.items);
+      if (typeof items === 'string') return result(items);
+      const playerBag = packBag(p.inventory);
+      if (!playerBag) return result('Inventory full');
+      const boxBag = packBag(this.clanStorage.get(p.clan) ?? {});
+      if (!boxBag) return result('Clan storage full');
+      const moved: [string, number][] = [];
+      if (op === 'deposit') {
+        for (const [id, n] of Object.entries(items)) {
+          if ((p.inventory[id] ?? 0) < n) return result(`Not enough ${ITEMS[id].name}`);
+          if (boxBag.add(id, n) !== 0) return result('Clan storage full');
+          playerBag.remove(id, n);
+          moved.push([id, n]);
+        }
+      } else {
+        const box = this.clanStorage.get(p.clan) ?? {};
+        for (const [id, n] of Object.entries(items)) {
+          if ((box[id] ?? 0) < n) return result(`Not enough ${ITEMS[id].name} stored`);
+        }
+        for (const [id, n] of Object.entries(items)) {
+          if (playerBag.add(id, n) !== 0) return result('Inventory full');
+          boxBag.remove(id, n);
+          moved.push([id, n]);
+        }
+      }
+      // All-or-nothing: the detached bags only commit after every stack.
+      this.clanStorage.set(p.clan, unpackBag(boxBag.serialize()));
+      p.inventory = unpackBag(playerBag.serialize());
+      p.inventoryRevision++;
+      this.notifyClan(p.clan, { op: 'storage', id: p.id, storage: this.storageOf(p.clan) }, p.id);
+      return result(null, moved);
+    }
+    return result(`Unknown clan op ${op.slice(0, 24)}`);
+  }
+
+  /** Remove a member. `disband` deletes an emptied clan and its box; a
+   *  disconnect keeps them parked for the reconnect window. */
+  private leaveClan(p: SimPlayer, disband = true): string | null {
+    if (!p.clan) return null;
+    const clan = p.clan;
+    const set = this.clans.get(clan);
     if (set) {
       set.delete(p.id);
-      if (set.size === 0) this.clans.delete(p.clan);
+      if (set.size === 0) {
+        if (disband) {
+          this.clans.delete(clan);
+          this.clanStorage.delete(clan);
+          this.clanParkedAt.delete(clan);
+        } else this.clanParkedAt.set(clan, Date.now());
+      }
     }
     p.clan = null;
+    return clan;
+  }
+
+  /** Reattach a resumed player to their parked clan after a reconnect. */
+  rejoinClan(p: SimPlayer): void {
+    const clan = p.clan;
+    if (!clan) return;
+    const set = this.clans.get(clan);
+    if (!set) { p.clan = null; return; }
+    set.add(p.id);
+    this.clanParkedAt.delete(clan);
+    this.notifyClan(clan, { op: 'join', id: p.id }, p.id);
+    this.events.push({ type: 'clan', payload: { op: 'reconnect', clan, id: p.id,
+      members: this.members(clan), storage: this.storageOf(clan) }, to: p.id });
+  }
+
+  /** Drop clans whose reconnect window passed with no member back. */
+  private pruneClans(now: number): void {
+    for (const [clan, at] of this.clanParkedAt) {
+      if (now - at < 300_000) continue;
+      this.clanParkedAt.delete(clan);
+      if ((this.clans.get(clan)?.size ?? 0) === 0) {
+        this.clans.delete(clan);
+        this.clanStorage.delete(clan);
+      }
+    }
   }
 
   // ----------------------------------------------------------------- admin
@@ -643,6 +799,8 @@ export class Simulation {
     this.world.wipe(seed, def);
     this.rafts = new RaftFleet(seed);
     this.clans.clear();
+    this.clanStorage.clear();
+    this.clanParkedAt.clear();
     this.invites.clear();
     this.placedGrid.clear();
     this.bags.clear();
@@ -652,6 +810,7 @@ export class Simulation {
       p.raftId = 0;
       p.lastSmelt = null;
       p.lastContainer = null;
+      p.lastClan = null;
       p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;

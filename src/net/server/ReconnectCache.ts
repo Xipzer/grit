@@ -1,22 +1,24 @@
 import type { SimPlayer } from '../sim/SimPlayer.ts';
 
 // One short, in-memory reconnect window, not an account or a disk save.
-// Seats, clans, admin authority, old entity IDs and pending inputs never transfer.
-type SavedPlayer = Pick<SimPlayer, 'inventory' | 'lastSmelt' | 'lastContainer' | 'ackedAction' | 'ms' | 'yaw' | 'pitch' |
-  'health' | 'stamina' | 'dead' | 'respawnTick' | 'fireCooldown' | 'kills' | 'deaths'>;
+// Seats, admin authority, old entity IDs and pending inputs never transfer.
+// Clan membership is parked here (the live clan set drops the disconnected
+// id) so a resumed player rejoins the same clan and box within the window.
+type SavedPlayer = Pick<SimPlayer, 'inventory' | 'lastSmelt' | 'lastContainer' | 'lastClan' | 'ackedAction' | 'ms' | 'yaw' | 'pitch' |
+  'health' | 'stamina' | 'dead' | 'respawnTick' | 'fireCooldown' | 'kills' | 'deaths'> & { clan: string | null };
 interface Entry { state: SavedPlayer; expires: number; wipe: number }
 export class ReconnectCache {
   private entries = new Map<string, Entry>();
 
-  park(key: string, p: SimPlayer, wipe: number, now = Date.now()): void {
+  park(key: string, p: SimPlayer, wipe: number, now = Date.now(), clan: string | null = p.clan): void {
     // The disconnected player is no longer simulated. Map is insertion-ordered.
     for (const [k, e] of this.entries) {
       if (e.expires > now && e.wipe === wipe && this.entries.size < 256) break;
       this.entries.delete(k);
     }
-    const { inventory, lastSmelt, lastContainer, ackedAction, ms, yaw, pitch, health, stamina,
+    const { inventory, lastSmelt, lastContainer, lastClan, ackedAction, ms, yaw, pitch, health, stamina,
       dead, respawnTick, fireCooldown, kills, deaths } = p;
-    this.entries.set(key,{ wipe, expires: now + 300_000, state: { inventory, lastSmelt, lastContainer, ackedAction, ms,
+    this.entries.set(key,{ wipe, expires: now + 300_000, state: { clan, inventory, lastSmelt, lastContainer, lastClan, ackedAction, ms,
       yaw, pitch, health, stamina, dead, respawnTick, fireCooldown, kills, deaths } });
   }
 

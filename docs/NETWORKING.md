@@ -165,6 +165,21 @@ uses the same `planContainerLoot` locally, so one ledger serves both paths,
 and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
 the archive manifest and the in-water salvage gate.
 
+**Clan storage.** `ACTION clan {op, ...}` is the only way to touch membership
+or the shared box. `create {name}` makes a clan (the founder is the first
+member), `invite {target}` / `accept` add a player, and `leave` returns the box
+to no one: the clan is deleted when its last member leaves. `deposit {items}`
+and `withdraw {items}` move stacks between the caller's bag and the clan's one
+shared 24-slot box (`Simulation.clanStorage`), all-or-nothing: every stack is
+staged on detached bags and committed only when all of them fit. `storage`
+reads the box. A non-member is refused with no bag or box change. The receipt
+is private to the caller (`action: clan, op, ok, reason, clan, members, storage,
+moved, inventory`); other members get a roster/box update event, never the
+receipt. Reconnect within the grace window restores membership, the roster and
+the same box; a clan parked with no members is dropped after the window. The
+roster lists online member names. `tools/verify-net-clan.cjs` covers create,
+join, shared deposit/withdraw, non-member refusal and reconnect.
+
 **Reconnect.** HELLO can append `str resumeKey` after the world identity. The
 server issues a rotated key and action watermark via a private `session` event.
 The browser stores the key per server and world in tab-scoped session storage.

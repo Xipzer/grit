@@ -45,6 +45,7 @@ const BATTERIES = [
   'verify-net-generation',
   'verify-net-smelt',
   'verify-net-container',
+  'verify-net-clan',
   'net-smelt-menu-test',
   'verify-multiplayer-browser',
   'verify-raft-multiplayer',

@@ -261,7 +261,8 @@ export class NetClient {
         }
         if (e.type === 'inventory') this.inventory = e.payload.counts as Record<string, number>;
         if (e.type === 'action') {
-          if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer') && e.payload.inventory) {
+          if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer' || e.payload.action === 'clan')
+            && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }
           const actionId = Number(e.payload.actionId ?? 0);
