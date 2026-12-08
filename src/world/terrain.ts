@@ -11,6 +11,8 @@ export const WATER_LEVEL = 12;
 export const MAX_HEIGHT = 56;
 
 export type Biome = 'grass' | 'forest' | 'desert' | 'snow' | 'rock' | 'jungle';
+/** Attribute order used by the terrain shader's per-biome family. */
+export const BIOME_ORDER: readonly Biome[] = ['grass', 'forest', 'desert', 'snow', 'rock', 'jungle'];
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));

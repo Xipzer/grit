@@ -331,6 +331,10 @@ export class Game {
     // horizon-to-zenith gradient, sun disc/glow, drifting cloud banks and the
     // existing night gradient + moon disc blend.
     this.sky = new Sky();
+    // A sphere keeps the gradient and cloud interpolation seam-free; the
+    // addon's box shows face edges across a smooth sky.
+    this.sky.geometry.dispose();
+    this.sky.geometry = new THREE.SphereGeometry(1, 32, 16);
     this.sky.scale.setScalar(450000);
     this.sky.material = makeSkyMaterial();
     this.sky.renderOrder = -1;
