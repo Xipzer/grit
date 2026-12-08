@@ -227,7 +227,10 @@ octaves of drifting value noise darken the terrain under broken cloud
 half-resolution radial march scatters open-sky light toward the sun, with
 terrain silhouettes cutting the beams. Both follow the existing sky/weather
 state and are toggled together with `__atmoLight(true|false)`; visual only,
-never saved.
+never saved. Far terrain hazes toward that same sky gradient rather than a
+flat fog tint, and its relief flattens with distance, so a distant island
+keeps its silhouette but dissolves into the atmosphere instead of reading
+as a card.
 
 Asset provenance: the fetch scripts above list each original Poly Haven ID.
 The source page for each is `https://polyhaven.com/a/<id>`; both texture and

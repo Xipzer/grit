@@ -9,7 +9,17 @@ import * as THREE from 'three';
 export const atmosphereUniforms = {
   uCloudShadow: { value: 0 },
   uCloudDrift: { value: new THREE.Vector2() },
+  /** Sky gradient at the horizon and zenith, so far terrain hazes into the
+   *  sky behind it instead of one flat fog colour. */
+  uHazeHorizon: { value: new THREE.Color(0.66, 0.79, 0.89) },
+  uHazeZenith: { value: new THREE.Color(0.1, 0.28, 0.58) },
 };
+
+/** Match the terrain haze to the sky gradient the scene draws behind it. */
+export function setHazeColors(horizon: THREE.Color, zenith: THREE.Color): void {
+  atmosphereUniforms.uHazeHorizon.value.copy(horizon);
+  atmosphereUniforms.uHazeZenith.value.copy(zenith);
+}
 
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));

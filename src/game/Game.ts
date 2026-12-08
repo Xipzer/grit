@@ -3,7 +3,7 @@ import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { makeSkyMaterial } from './sky';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
-import { atmosphereUniforms, updateCloudShadows } from '../world/atmosphere';
+import { atmosphereUniforms, setHazeColors, updateCloudShadows } from '../world/atmosphere';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { PostFX } from './PostFX';
@@ -1701,6 +1701,9 @@ export class Game {
     const submerged = eye.y < sea.y + seaSwell(eye.x-sea.x, eye.z-sea.z, this.time, this.eyeWave).h;
     this.sky.visible = this.stars.visible = !submerged;
     if (submerged) hor.copy(SUBMERGED_HOR).multiplyScalar(0.18 + 0.82 * day);
+    // Far terrain hazes toward the same gradient the sky draws, so islands
+    // dissolve into it instead of ending as flat fog-coloured cutouts.
+    setHazeColors(hor, zen);
     (this.scene.background as THREE.Color).copy(hor);
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(hor);
