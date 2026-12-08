@@ -21,9 +21,20 @@ import { Creature, CreatureProto, NoiseEvent } from './Creature';
  */
 
 const STREAM_R = 3; // chunks around the player (RENDER_DIST - 1)
-const MAX_ACTIVE = 48;
-const SPAWN_PER_FRAME = 2;
+const MAX_ACTIVE = 48;const SPAWN_PER_FRAME = 2;
 const NOISE_TTL = 0.6; // s a gunshot stays audible
+
+/**
+ * Presentation pass for high-traffic species: a lit, readable silhouette
+ * without touching AI or drop tables. Roughness lifts flat detail, a faint
+ * emissive keeps the body from going black against dark foliage, and flat
+ * shading matches GRIT's faceted low-poly look.
+ */
+const PRESENTATION: Record<string, { emissive: number; emissiveI: number; roughness: number }> = {
+  wolf: { emissive: 0x0a0a14, emissiveI: 0.4, roughness: 0.95 },
+  skeleton: { emissive: 0x1a1608, emissiveI: 0.35, roughness: 0.65 },
+  cow: { emissive: 0x100804, emissiveI: 0.25, roughness: 0.9 },
+};
 
 interface Live {
   c: Creature;
@@ -110,6 +121,25 @@ export class CreatureManager {
               }
             }
           });
+          // High-traffic presentation pass (materials only: one shared
+          // material per proto, so this never multiplies per instance).
+          const style = PRESENTATION[s.id];
+          if (style) {
+            const seen = new Set<THREE.Material>();
+            g.traverse((o) => {
+              if (!(o instanceof THREE.Mesh)) return;
+              for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+                if (!(m instanceof THREE.MeshStandardMaterial) || seen.has(m)) continue;
+                seen.add(m);
+                m.roughness = style.roughness;
+                m.metalness = Math.min(m.metalness, 0.05);
+                m.emissive = new THREE.Color(style.emissive);
+                m.emissiveIntensity = style.emissiveI;
+                m.flatShading = true;
+                m.needsUpdate = true;
+              }
+            });
+          }
           g.updateMatrixWorld(true);
           const bb = new THREE.Box3().setFromObject(g);
           const sz = bb.getSize(new THREE.Vector3());

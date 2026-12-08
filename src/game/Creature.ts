@@ -261,7 +261,7 @@ export class Creature {
     a.play();
     if (prev) {
       if (once) prev.stop();
-      else prev.crossFadeTo(a, 0.25, false);
+      else prev.crossFadeTo(a, state === 'attack' ? 0.08 : 0.25, false);
     }
     this.current = name;
   }
@@ -316,6 +316,7 @@ export class Creature {
     if (this.state === 'dead') {
       this.deadT += dt;
       this.mixer?.update(dt);
+      this.present();
       return;
     }
     this.t += dt;
@@ -378,6 +379,38 @@ export class Creature {
     // ---- movement ---------------------------------------------------------
     this.move(dt, player, dist);
     this.mixer?.update(dt);
+    this.present();
+  }
+
+  /**
+   * Visual-only telegraph: a breathing idle, an attack windup squash and a
+   * strike stretch. Presentation only - positions, hit timing and AI state
+   * are unchanged.
+   */
+  private present(): void {
+    const p = this.proto.scale;
+    let sy = 1;
+    let sxz = 1;
+    if (this.state === 'idle') {
+      const b = Math.sin(this.t * 2.2);
+      sy = 1 + 0.012 * b;
+      sxz = 1 - 0.006 * b;
+    } else if (this.state === 'attack') {
+      const half = Math.max(0.2, this.species.attackInterval * 0.5);
+      if (!this.hitDealt) {
+        const k = Math.min(1, this.attackT / half);
+        sy = 1 - 0.12 * k;
+        sxz = 1 + 0.08 * k;
+      } else {
+        sy = 1.1;
+        sxz = 0.95;
+      }
+    } else if (this.state === 'dead') {
+      const k = Math.min(1, this.deadT / 1.5);
+      sy = 1 - 0.25 * k;
+      sxz = 1 + 0.1 * k;
+    }
+    this.group.scale.set(p * sxz, p * sy, p * sxz);
   }
 
   private move(dt: number, player: PlayerInfo, dist: number): void {
