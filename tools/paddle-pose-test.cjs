@@ -79,6 +79,10 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=10&gende
         } else if (stage === 'swap') {
           key('KeyW', true); tick(); sample();
           g.inventory.setSelected(g.inventory.slots.indexOf('pistol')); tick();
+          // Selection applies at once, but the viewmodel holsters then draws
+          // (0.16 s + 0.32 s). Assert the real end state, not the first frame.
+          check(c.heldId === 'pistol', 'swap did not select the pistol');
+          for (let i = 0; i < 60 && (c.switching || c.equipT < 1); i++) tick();
           check(c.heldId === 'pistol' && c.held.visible && !oar.visible, 'swap did not restore selected item');
           for (let i = 0; i < 24; i++) tick();
         } else {

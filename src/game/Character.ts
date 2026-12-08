@@ -80,6 +80,7 @@ const FLASH_DUR = 0.05;
 const KICK_ROT = 0.5;
 const KICK_POS = 0.7;
 const EQUIP_DUR = 0.32;
+const HOLSTER_DUR = 0.16;
 
 /** Damped spring, 3 channels. */
 class Spring3 {
@@ -201,6 +202,11 @@ export class Character {
   private swimDrive = 0;
   private time = 0;
   private equipT = 1;
+  /** Old viewmodel item while it holsters; purely visual. */
+  private outgoing: THREE.Object3D | null = null;
+  private holsterT = 1;
+  private holsterPos = new THREE.Vector3();
+  private holsterQuat = new THREE.Quaternion();
   private sprintT = 0;
   private harvestT = 0;
   private harvestReturn = 0;
@@ -288,6 +294,11 @@ export class Character {
     }
   }
 
+  /** True while an outgoing item is holstering and the incoming is hidden. */
+  get switching(): boolean {
+    return this.holsterT < 1;
+  }
+
   /** Contact-beat audit for the harnesses (see auditContactBeats). */
   auditContactBeats(): ReturnType<typeof auditContactBeats> {
     return auditContactBeats();
@@ -305,12 +316,22 @@ export class Character {
   setHeld(id: string | null): void {
     if (id === this.heldId) return;
     if (this.lastThrottle !== undefined) this.yieldedPaddle = true;
+    if (this.outgoing) {
+      this.outgoing.parent?.remove(this.outgoing);
+      this.outgoing = null;
+      this.holsterT = 1;
+    }
     this.applyVmFade(0);
     this.scopeFade = 0;
     this.vmFade = 0;
     this.scopeAmount = 0;
     if (this.held) {
-      this.held.parent?.remove(this.held);
+      // Keep the old mesh as a short holster ghost instead of cutting it.
+      this.outgoing = this.held;
+      this.holsterT = 0;
+      this.holsterPos.copy(this.held.position);
+      this.holsterQuat.copy(this.held.quaternion);
+      this.held.visible = true;
       this.held = null;
     }
     if (this.mag && this.mag.parent) this.mag.parent.remove(this.mag);
@@ -336,7 +357,7 @@ export class Character {
     this.kind = null;
     this.equipT = 0;
     if (!id) {
-      if (this.body) this.body.root.visible = false;
+      if (this.body) this.body.root.visible = this.holsterT < 1;
       return;
     }
     let m: THREE.Object3D | null = null;
@@ -399,6 +420,7 @@ export class Character {
     m.traverse((o) => o.layers.set(1));
     this.held = m;
     this.presentation.add(m);
+    if (this.holsterT < 1) m.visible = false;
     if (this.body) this.body.root.visible = true;
     if (this.gun) {
       this.kind = 'gun';
@@ -585,7 +607,7 @@ export class Character {
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
-    this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
+    if (this.holsterT >= 1) this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
     const ads = w?.ads ?? 0;
     const adsE = ads * ads * (3 - 2 * ads);
     this.lastAds = adsE;
@@ -662,6 +684,10 @@ export class Character {
       .add(new THREE.Vector3(-0.06 * narrow, 0.02 * narrow, 0));
     this.group.updateMatrixWorld(true);
     this.camToWorld.copy(this.presentation.matrixWorld);
+    if (this.holsterT < 1) {
+      this.updateHolster(dt);
+      return;
+    }
     // A selected item takes the hands until a fresh paddle command. Keep
     // weapon actions on their regular timeline (including reload cleanup).
     const throttle = vm?.raftThrottle;
@@ -689,11 +715,17 @@ export class Character {
     // Equip raise (ease-out), sprint pose, sway/bob composite.
     const e = 1 - this.equipT;
     const raise = e * e;
-    const swayPos = new THREE.Vector3(this.swayX * 0.022 + bobX, this.swayY * 0.022 + bobY + brY - raise * 0.3, raise * 0.05);
+    // Draw from low-right and slightly farther out. Pulling toward the camera
+    // made the incoming item fill the screen on the first frame.
+    const swayPos = new THREE.Vector3(
+      this.swayX * 0.022 + bobX + raise * 0.04,
+      this.swayY * 0.022 + bobY + brY - raise * 0.16,
+      -raise * 0.10,
+    );
     const swayRot = new THREE.Euler(
-      this.swayY * 0.22 + bobRx + brRx - raise * 0.9,
+      this.swayY * 0.22 + bobRx + brRx - raise * 0.55,
       this.swayX * 0.28,
-      this.swayX * 0.32 + bobRz,
+      this.swayX * 0.32 + bobRz + raise * 0.2,
     );
     swayPos.x += 0.018 * sweep;
     swayPos.y -= 0.060 * swim;
@@ -705,6 +737,32 @@ export class Character {
     else this.updateTool(dt, harvesting, w, swayPos, swayRot);
 
     this.updateScope(dt, w);
+  }
+
+  /** Old item drops out of frame while both hands release it. The new item
+   *  stays hidden until this finishes, then draws on its normal raise. */
+  private updateHolster(dt: number): void {
+    this.holsterT = Math.min(1, this.holsterT + dt / HOLSTER_DUR);
+    const k = smooth(0, 1, this.holsterT);
+    const out = this.outgoing;
+    if (out) {
+      out.visible = true;
+      out.position.copy(this.holsterPos).add(new THREE.Vector3(0.03 * k, -0.24 * k, -0.05 * k));
+      this.q1.setFromEuler(new THREE.Euler(-0.6 * k, 0, 0.35 * k));
+      out.quaternion.copy(this.holsterQuat).multiply(this.q1);
+    }
+    if (this.body) {
+      this.body.reset();
+      this.body.lower('l', this.camToWorld);
+      this.body.lower('r', this.camToWorld);
+    }
+    if (this.holsterT >= 1) {
+      out?.parent?.remove(out);
+      this.outgoing = null;
+      this.equipT = 0;
+      if (this.held) this.held.visible = true;
+      if (this.body) this.body.root.visible = !!this.held;
+    }
   }
 
   // ---------------------------------------------------------------- guns

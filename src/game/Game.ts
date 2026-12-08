@@ -1192,7 +1192,7 @@ export class Game {
       this.post.available && this.post.enabled ? 1 : 0;
     this.cartPose.bind(this.carts.pushing?.model, this.camera.position);
     if (this.character.held && !this.character.paddle.root.visible) {
-      this.character.held.visible = !this.carts.pushing;
+      this.character.held.visible = !this.carts.pushing && !this.character.switching;
     }
     // Post draws the world; unsupported contexts keep the direct path.
     if (!this.post.render(this.scene, this.camera)) this.renderer.render(this.scene, this.camera);
