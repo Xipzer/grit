@@ -460,6 +460,9 @@ export class Game {
         workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1,
       onResearch: (bpId) => this.researchPage(bpId),
       onCancelResearch: () => this.research.cancel(),
+      clan: () => this.multiplayer ? this.multiplayer.clan() : null,
+      nearby: () => this.multiplayer?.nearbyPlayers() ?? [],
+      onClanAction: (op, payload) => this.multiplayer?.clanAction(op, payload),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -786,7 +789,17 @@ export class Game {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab')) return;
+      // Text fields own their keys (clan name input); shortcuts resume after.
+      if ((e.target as HTMLElement)?.matches?.('input, textarea, select')) return;
+      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC')) return;
+      if (e.code === 'KeyC') {
+        this.menus.toggle('clan');
+        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+        this.overlay.classList.toggle('hidden', !!this.menus.open);
+        this.syncPointer();
+        if (this.menus.open === 'clan' && this.multiplayer?.clan().clan) this.multiplayer.clanAction('storage');
+        return;
+      }
       if (e.code === 'KeyQ') {
         this.menus.toggle('craft');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
@@ -872,7 +885,7 @@ export class Game {
     });
 
     // Menu backdrops close the menu.
-    for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv')]) {
+    for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan')]) {
       el?.addEventListener('click', (e) => {
         if (e.target === el) {
           this.menus.close();
@@ -898,6 +911,7 @@ export class Game {
         hooks: {
           onInventory: () => { if (this.menus.open === 'craft') this.menus.refresh(); },
           onStationSnapshot: () => this.menus.refreshFurnaceReach(),
+          onClan: () => { if (this.menus.open === 'clan') this.menus.refresh(); },
           onContainer: (p) => this.onContainerReceipt(p),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),

@@ -3,17 +3,19 @@ import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
+import type { ClanView } from '../game/Multiplayer';
 
 /**
- * The two pause menus: Q = crafting (tiered, workbench/furnace aware, with
+ * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
  * the blueprint research tree on top), Tab = inventory (24 slots,
- * click-to-swap).
+ * click-to-swap), C = clan (multiplayer roster + shared storage).
  */
 export class Menus {
-  open: 'craft' | 'inv' | null = null;
+  open: 'craft' | 'inv' | 'clan' | null = null;
 
   private craftEl: HTMLElement;
   private invEl: HTMLElement;
+  private clanEl: HTMLElement;
   private invSel = -1;
   private inspectedRecipe: string | null = null;
   private renderedFurnaceReach = false;
@@ -29,10 +31,14 @@ export class Menus {
       nearWorkbench: () => boolean;
       onResearch: (bpId: string) => void;
       onCancelResearch: () => void;
+      clan?: () => ClanView | null;
+      nearby?: () => { id: number; name: string }[];
+      onClanAction?: (op: string, payload?: Record<string, unknown>) => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
     this.invEl = document.getElementById('menu-inv')!;
+    this.clanEl = document.getElementById('menu-clan')!;
     this.craftEl.addEventListener('click', (e) => {
       const el = e.target as HTMLElement;
       const recipeBtn = el.closest<HTMLButtonElement>('button[data-recipe],button[data-smelt-batch]');
@@ -73,6 +79,27 @@ export class Menus {
       const el = (e.target as HTMLElement).closest('.recipe[data-item]') as HTMLElement | null;
       if (!el) return;
       this.showCraftDetail(el.dataset.item!);
+    });
+    // Clan panel: every action is a server-owned receipt; the panel only sends.
+    this.clanEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-clan]');
+      if (!btn) return;
+      const op = btn.dataset.clan!;
+      if (op === 'create') {
+        const input = this.clanEl.querySelector<HTMLInputElement>('#clan-name');
+        this.opts.onClanAction?.('create', { name: input?.value.trim() ?? '' });
+      } else if (op === 'invite') {
+        this.opts.onClanAction?.('invite', { target: Number(btn.dataset.target) });
+      } else if (op === 'deposit' || op === 'withdraw') {
+        this.opts.onClanAction?.(op, { items: { [btn.dataset.item!]: Number(btn.dataset.n) } });
+      } else {
+        this.opts.onClanAction?.(op);
+      }
+    });
+    this.clanEl.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || (e.target as HTMLElement).id !== 'clan-name') return;
+      const input = this.clanEl.querySelector<HTMLInputElement>('#clan-name');
+      this.opts.onClanAction?.('create', { name: input?.value.trim() ?? '' });
     });
   }
 
@@ -117,7 +144,7 @@ export class Menus {
     box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
-  toggle(which: 'craft' | 'inv'): void {
+  toggle(which: 'craft' | 'inv' | 'clan'): void {
     if (this.open === which) this.close();
     else {
       this.open = which;
@@ -129,14 +156,17 @@ export class Menus {
     this.open = null;
     this.craftEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
+    this.clanEl.classList.add('hidden');
   }
 
   /** Show/hide + re-render the open menu. */
   refresh(): void {
     this.craftEl.classList.toggle('hidden', this.open !== 'craft');
     this.invEl.classList.toggle('hidden', this.open !== 'inv');
+    this.clanEl.classList.toggle('hidden', this.open !== 'clan');
     if (this.open === 'craft') this.renderCraft();
     if (this.open === 'inv') this.renderInv();
+    if (this.open === 'clan') this.renderClan();
   }
 
   // ------------------------------------------------------------ crafting
@@ -322,5 +352,107 @@ export class Menus {
     if (i < 0) return '<span class="id-empty">Backpack empty</span>';
     const id = inv.slots[i]!;
     return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`);
+  }
+
+  // ------------------------------------------------------------ clan
+
+  private renderClan(): void {
+    const prev = this.clanEl.querySelector<HTMLInputElement>('#clan-name')?.value ?? '';
+    const view = this.opts.clan?.() ?? null;
+    const nearby = view?.clan ? this.opts.nearby?.() ?? [] : [];
+
+    let html = `<div class="menu-head">
+      <h2>Clan</h2>
+      <div class="menu-sub">C to close &middot; server-owned &middot; private receipts</div>
+    </div><div class="clan-body">`;
+
+    if (!view) {
+      html += `<div class="clan-empty">Clans are available in online worlds.<br><span>Join a server to create or accept a clan.</span></div></div>`;
+    } else {
+      html += `<div class="clan-status">${view.status || (view.clan ? `Clan ${view.clan}` : 'No clan yet. Found one below or accept an invite.')}</div>`;
+
+      if (view.invite && !view.clan) {
+        html += `<section class="clan-card clan-invite">
+          <div class="clan-card-head"><h3>Invite pending</h3><span class="clan-chip">JOIN</span></div>
+          <div class="clan-invite-row">
+            <span>From <b>${view.invite.from}</b></span>
+            <span class="clan-name">${view.invite.clan}</span>
+            <button data-clan="accept">Accept</button>
+          </div>
+        </section>`;
+      }
+
+      if (!view.clan) {
+        html += `<section class="clan-card">
+          <div class="clan-card-head"><h3>Found a clan</h3><span class="clan-chip">OPEN</span></div>
+          <div class="clan-create">
+            <input id="clan-name" maxlength="24" placeholder="Clan name" autocomplete="off" value="${prev.replace(/"/g, '&quot;')}" />
+            <button data-clan="create">Create</button>
+          </div>
+          <p class="clan-note">Clan names are server-wide and unique. Once inside, invite nearby players and share one 24-slot box.</p>
+        </section>`;
+      } else {
+        html += `<section class="clan-card">
+          <div class="clan-card-head"><h3>${view.clan}</h3><button class="clan-danger" data-clan="leave">Leave</button></div>
+          <ul class="clan-roster">${view.members.map((m, i) =>
+            `<li><span class="clan-idx">${String(i + 1).padStart(2, '0')}</span><span class="clan-member">${m.name}</span><span class="clan-tag">#${m.id}</span></li>`).join('')}
+          </ul>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Invite nearby</h3><span class="clan-chip">${nearby.length} ONLINE</span></div>
+          ${nearby.length
+            ? `<div class="clan-chips">${nearby.slice(0, 12).map((p) =>
+                `<button class="clan-invite" data-clan="invite" data-target="${p.id}">${p.name}<small>#${p.id}</small></button>`).join('')}</div>`
+            : '<p class="clan-note">No other players nearby.</p>'}
+        </section>
+        <section class="clan-storage">
+          <div class="clan-box">
+            <div class="clan-card-head"><h3>Your bag</h3></div>
+            ${this.clanRows(this.bagCounts(), undefined)}
+          </div>
+          <div class="clan-box">
+            <div class="clan-card-head"><h3>Shared box</h3><span class="clan-chip">SERVER</span></div>
+            ${this.clanRows(undefined, view.storage)}
+          </div>
+        </section>`;
+      }
+      html += '</div>';
+    }
+    this.clanEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+
+  /** Authoritative bag counts when online, else the local inventory totals. */
+  private bagCounts(): Record<string, number> {
+    const net = this.opts.smeltCounts?.();
+    if (net) return net;
+    const totals: Record<string, number> = {};
+    const inv = this.inventory;
+    for (let i = 0; i < inv.size; i++) {
+      const id = inv.slots[i];
+      if (id) totals[id] = (totals[id] ?? 0) + inv.counts[i];
+    }
+    return totals;
+  }
+
+  /** Bag rows offer deposit; box rows offer withdraw. Counts are live mirrors. */
+  private clanRows(bag?: Record<string, number>, box?: Record<string, number>): string {
+    const rows: string[] = [];
+    if (bag) {
+      for (const [id, n] of Object.entries(bag)) if (n > 0) rows.push(this.clanRow(id, n, 'deposit'));
+    } else if (box) {
+      for (const [id, n] of Object.entries(box)) if (n > 0) rows.push(this.clanRow(id, n, 'withdraw'));
+    }
+    if (!rows.length) return '<p class="clan-note">Empty.</p>';
+    return rows.join('');
+  }
+
+  private clanRow(id: string, n: number, op: 'deposit' | 'withdraw'): string {
+    return `<div class="clan-item">
+      <span class="clan-ico">${iconHtml(id)}</span>
+      <span class="clan-item-name" title="${item(id).name}">${item(id).name}</span>
+      <span class="clan-item-count">&times;${n}</span>
+      <button data-clan="${op}" data-item="${id}" data-n="1">${op === 'deposit' ? '+' : '-'}1</button>
+      <button data-clan="${op}" data-item="${id}" data-n="${n}">ALL</button>
+    </div>`;
   }
 }
