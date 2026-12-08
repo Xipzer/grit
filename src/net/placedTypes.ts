@@ -3,13 +3,14 @@
 export const PLACED_TYPE_LIST = [
   'foundation', 'wall', 'roof', 'door', 'campfire',
   'workbench1', 'workbench2', 'workbench3', 'furnace', 'sapling',
+  'trade_post',
 ];
 
 /** Approximate render height per placed type (metres). */
 export const PLACED_RENDER_HEIGHT: Record<string, number> = {
   foundation: 0.15, wall: 1.8, roof: 0.12, door: 1.8,
   campfire: 0.5, workbench1: 1, workbench2: 1, workbench3: 1,
-  furnace: 1, sapling: 0.7,
+  furnace: 1, sapling: 0.7, trade_post: 1.2,
 };
 
 export function placedTypeIndex(type: string): number {

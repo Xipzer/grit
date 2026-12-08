@@ -180,6 +180,22 @@ the same box; a clan parked with no members is dropped after the window. The
 roster lists online member names. `tools/verify-net-clan.cjs` covers create,
 join, shared deposit/withdraw, non-member refusal and reconnect.
 
+**Trade posts.** `ACTION shop {op, ...}` owns player-run shops. `place {x, z}`
+raises a `trade_post` placed structure for 100 wood (within 8 m, one per
+cell); the placer is the owner. `list {postId, item, count, price}` escrows the
+stack out of the owner's bag at a scrap price, `cancel` returns it when the
+owner's bag has room, `browse` shows the listings, `buy {postId, listingId}`
+stages the delivery into the buyer's 24-slot bag and only then charges the
+scrap, and `collect` moves the held scrap to the owner. Buyers' scrap is held
+by the shop until collection. Every op needs the actor within 6 m of the post.
+The receipt is private to the actor (`op, postId, listings, pendingScrap,
+moved, price, inventory`); nothing about a listing is broadcast. A full bag
+refuses the whole purchase (no charge, listing kept), a stale action id never
+pays twice, and a sold listing cannot be bought again. Listings, escrow and
+held scrap are part of `Simulation.save`; a raided post drops them in a loot
+bag. `tools/verify-net-shop.cjs` covers place, list, browse, buy, held payment,
+full bag and duplicate purchase.
+
 **Reconnect.** HELLO can append `str resumeKey` after the world identity. The
 server issues a rotated key and action watermark via a private `session` event.
 The browser stores the key per server and world in tab-scoped session storage.

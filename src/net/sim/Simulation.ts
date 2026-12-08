@@ -11,7 +11,7 @@ import {
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
 import { SimWorld, PLACED_TYPE_LIST, placedTypeIndex } from './SimWorld.ts';
-import type { SimWorldDef, SimWorldSave } from './SimWorld.ts';
+import type { SimWorldDef, SimWorldSave, SimPlaced } from './SimWorld.ts';
 import {
   createSimPlayer, applyInputStep, playerFlags,
   addItem, removeItem, recordHistory, positionAt,
@@ -23,6 +23,8 @@ import { smelt } from './smelt.ts';
 import { openContainer } from './containers.ts';
 import { packBag, unpackBag } from './bag.ts';
 import { LOOT_ONLY } from '../../game/containers.ts';
+import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
+import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
@@ -42,6 +44,8 @@ export interface SimulationSave {
   version: 1;
   world: SimWorldSave;
   savedAt: number;
+  /** Trade-post listings, escrow and held scrap (absent in older saves). */
+  shops?: ShopSave[];
 }
 
 export interface SimulationOptions {
@@ -98,6 +102,8 @@ export class Simulation {
   readonly invites = new Map<number, string>();
   /** One shared 24-slot storage container per clan (session state). */
   readonly clanStorage = new Map<string, Record<string, number>>();
+  /** Trade posts by placed id: listings, escrow and held scrap. */
+  readonly shops = new Map<number, Shop>();
   /** Clans kept only for a reconnect window, with the time they emptied. */
   private clanParkedAt = new Map<string, number>();
   readonly opts: SimulationOptions;
@@ -247,6 +253,10 @@ export class Simulation {
   // ------------------------------------------------------------- loot bags
 
   private dropBag(owner: SimPlayer, items: Record<string, number>): LootBag | null {
+    return this.dropBagAt(owner.ms.x, owner.ms.y, owner.ms.z, items, owner.id);
+  }
+
+  private dropBagAt(x: number, y: number, z: number, items: Record<string, number>, ownerId: number): LootBag | null {
     if (Object.keys(items).length === 0) return null;
     let id = 0;
     for (let i = 0; i < BAG_ID_SPAN; i++) {
@@ -255,8 +265,8 @@ export class Simulation {
     }
     if (!id) return null;
     const b: LootBag = {
-      id, x: owner.ms.x, y: owner.ms.y, z: owner.ms.z,
-      items: { ...items }, owner: owner.id,
+      id, x, y, z,
+      items: { ...items }, owner: ownerId,
       expiresTick: this.tick + BAG_LIFETIME_TICKS,
     };
     this.bags.set(id, b);
@@ -385,6 +395,18 @@ export class Simulation {
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastClan });
         break;
       }
+      case 'shop': {
+        const op = String(cmd.payload.op ?? '');
+        const result = op === 'place'
+          ? this.placeTradePost(p, Number(cmd.payload.x), Number(cmd.payload.z))
+          : runShop(p, this.world, this.shops, op, cmd.payload);
+        p.lastShop = {
+          action: 'shop', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastShop });
+        break;
+      }
       case 'respawn':
         if (p.dead) this.respawn(p);
         ok();
@@ -452,7 +474,9 @@ export class Simulation {
     if (victim) {
       this.damagePlayer(victim, def.damage, p);
     } else if (placedId) {
+      const post = this.world.placedById(placedId);
       const destroyed = this.world.damagePlaced(placedId, def.damage);
+      if (destroyed && post?.type === 'trade_post') this.destroyShop(post);
       const s = this.world.placedById(placedId);
       this.events.push({
         type: 'structureHit',
@@ -537,6 +561,47 @@ export class Simulation {
       to: 'all',
     });
     return undefined;
+  }
+
+  /** Raise a trade post owned by `p`; the post is a normal placed structure. */
+  private placeTradePost(p: SimPlayer, x: number, z: number): ShopResult {
+    const fail = (reason: string): ShopResult => ({ op: 'place', reason, postId: null,
+      listings: [], pendingScrap: 0, moved: [] });
+    if (p.dead) return fail('Cannot trade while dead');
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return fail('bad position');
+    const cx = Math.floor(x);
+    const cz = Math.floor(z);
+    if (!this.world.contains(cx + 0.5, cz + 0.5)) return fail('outside the world');
+    if (Math.hypot(cx + 0.5 - p.ms.x, cz + 0.5 - p.ms.z) > 8) return fail('too far');
+    this.placedGrid.queryInto(cx + 0.5, cz + 0.5, this.nearPlaced, 0);
+    for (const id of this.nearPlaced) {
+      const s = this.world.placedById(id);
+      if (s && s.x === cx && s.z === cz) return fail('cell occupied');
+    }
+    for (const [item, n] of Object.entries(SHOP_COST)) {
+      if ((p.inventory[item] ?? 0) < n) return fail(`needs ${n} ${item}`);
+    }
+    for (const [item, n] of Object.entries(SHOP_COST)) removeItem(p, item, n);
+    const s = this.world.addPlaced('trade_post', cx, cz, p.id);
+    this.placedGrid.set(s.id, cx + 0.5, cz + 0.5);
+    this.shops.set(s.id, { postId: s.id, ownerId: p.id, listings: new Map(), pendingScrap: 0, nextListing: 1 });
+    this.events.push({
+      type: 'placed',
+      payload: { id: s.id, owner: p.id, type: 'trade_post', x: cx, y: s.y, z: cz, hp: s.hp },
+      to: 'all',
+    });
+    return { op: 'place', reason: null, postId: s.id, listings: [], pendingScrap: 0, moved: [] };
+  }
+
+  /** A raided trade post drops its escrow and held scrap as one loot bag. */
+  private destroyShop(post: SimPlaced): void {
+    const shop = this.shops.get(post.id);
+    if (!shop) return;
+    this.shops.delete(post.id);
+    const items: Record<string, number> = {};
+    for (const l of shop.listings.values()) items[l.item] = (items[l.item] ?? 0) + l.count;
+    if (shop.pendingScrap > 0) items.scrap = (items.scrap ?? 0) + shop.pendingScrap;
+    this.dropBagAt(post.x + 0.5, post.y, post.z + 0.5, items, shop.ownerId);
   }
 
   private tryPlaceFromInput(p: SimPlayer): void {
@@ -777,6 +842,7 @@ export class Simulation {
       version: 1,
       world: this.world.serialize(),
       savedAt: Date.now(),
+      shops: [...this.shops.values()].map(shopSave),
     };
   }
 
@@ -788,6 +854,11 @@ export class Simulation {
     if (!save || save.version !== 1 || !this.world.load(save.world)) return false;
     this.placedGrid.clear();
     for (const s of this.world.allPlaced()) this.placedGrid.set(s.id, s.x + 0.5, s.z + 0.5);
+    // Listings hold escrowed items: restore them only for a surviving post.
+    this.shops.clear();
+    for (const s of save.shops ?? []) {
+      if (this.world.placedById(s.postId)?.type === 'trade_post') this.shops.set(s.postId, shopFromSave(s));
+    }
     return true;
   }
 
@@ -802,6 +873,7 @@ export class Simulation {
     this.clanStorage.clear();
     this.clanParkedAt.clear();
     this.invites.clear();
+    this.shops.clear();
     this.placedGrid.clear();
     this.bags.clear();
     this.bagGrid.clear();
@@ -811,6 +883,7 @@ export class Simulation {
       p.lastSmelt = null;
       p.lastContainer = null;
       p.lastClan = null;
+      p.lastShop = null;
       p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;

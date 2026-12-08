@@ -236,6 +236,8 @@ export class GameServer {
       payload:{...p.lastContainer, recovered:true, inventory:{...p.inventory}}}));
     if (restored && p.lastClan) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
       payload:{...p.lastClan, recovered:true, inventory:{...p.inventory}}}));
+    if (restored && p.lastShop) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
+      payload:{...p.lastShop, recovered:true, inventory:{...p.inventory}}}));
     // Join events are drained by the next tick; keep them visible even if
     // the new client is the only one connected.
     this.sim.events.push({ type: 'welcome', payload: { id: p.id, name }, to: p.id });
