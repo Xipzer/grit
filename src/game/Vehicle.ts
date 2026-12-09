@@ -4,12 +4,13 @@ import { Assets } from '../world/assets';
 import { ITEMS } from './items';
 import type { Inventory } from './Inventory';
 import { skiffModel } from './skiffModel';
+import { buggyModel } from './buggyModel';
 import { WATER_LEVEL } from '../world/terrain';
 import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites, SKIFF_TANK,
-  RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach,
+  RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, BUGGY_RADIUS, BUGGY_SEAT,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -36,6 +37,11 @@ const HEAVE = 0.6;
 const TILT = 2.2;
 
 const IDLE: VehicleInput = { throttle: 0, steer: 0 };
+
+/** Collision footprint per hull kind. */
+export const hullRadius = (kind: VehicleKind): number => kind === 'buggy' ? BUGGY_RADIUS : RAFT_RADIUS;
+/** Buggy suspension travel (m) each way per wheel. */
+const WHEEL_TRAVEL = 0.3;
 
 /** Rendered-sea frame the hulls ride: the water plane's origin + clock. */
 export interface SeaFrame {
@@ -69,7 +75,7 @@ function validFleet(f: FleetSave): boolean {
   const ids = new Set<string>();
   let occupied = false;
   return f.hulls.every((h) => {
-    if (!h || typeof h.id !== 'string' || !/^(raft|skiff):(0|[1-9]\d*)$/.test(h.id) ||
+    if (!h || typeof h.id !== 'string' || !/^(raft|skiff|buggy):(0|[1-9]\d*)$/.test(h.id) ||
         Number(h.id.split(':')[1]) >= f.nextId || ids.has(h.id)) return false;
     ids.add(h.id);
     const s = h.state;
@@ -100,12 +106,16 @@ export class Vehicle {
   /** Expedition loot in the hold (skiff only). */
   cargo: CargoSlot[] = [];
   /** Display name (HUD target readout). */
-  get name(): string { return this.kind === 'skiff' ? 'Steam Skiff' : 'Raft'; }
+  get name(): string { return this.kind === 'skiff' ? 'Steam Skiff' : this.kind === 'buggy' ? 'Dune Buggy' : 'Raft'; }
   /** Current rendered heave (m) above the logical waterline, swell and the
    *  sea plane offset included — the seat rides it. */
   heave = WATER_SURFACE_OFFSET;
+  /** Buggy: rendered body height (mean of the four wheel contacts). */
+  bodyY = 0;
 
   private sw = { h: 0, dx: 0, dz: 0 };
+  private wheels: THREE.Object3D[] = [];
+  private tmp = new THREE.Vector3();
 
   constructor(
     id: string,
@@ -120,13 +130,17 @@ export class Vehicle {
     this.state = createVehicleState(kind, x, z, heading);
 
     const gm = assets.glb('raft');
-    const hull = kind === 'skiff' ? skiffModel(assets) : new THREE.Mesh(gm.geo, gm.mat);
-    hull.position.y = -RAFT_DRAFT;
+    const hull = kind === 'skiff' ? skiffModel(assets) : kind === 'buggy' ? buggyModel() : new THREE.Mesh(gm.geo, gm.mat);
+    // Water hulls float their deck above the waterline; the buggy's wheels
+    // sit on the ground, so its model base is the reference.
+    if (kind !== 'buggy') hull.position.y = -RAFT_DRAFT;
     hull.castShadow = true;
     hull.receiveShadow = true;
     this.group = new THREE.Group();
     this.group.rotation.order = 'YXZ';
     this.group.add(hull);
+    hull.traverse((o) => { if (/^wheel-/.test(o.name)) this.wheels.push(o); });
+    this.bodyY = this.state.y;
     this.sync({ ox: 0, oz: 0, t: 0 });
   }
 
@@ -142,27 +156,60 @@ export class Vehicle {
   /** Live ref for the world's vehicle map (multiplayer-shaped). */
   ref(): { id: string; name: string; x: number; y: number; z: number; radius: number; heading: number } {
     const s = this.state;
-    return { id: this.id, name: this.name, x: s.x, y: s.y, z: s.z, radius: RAFT_RADIUS, heading: s.heading };
+    return { id: this.id, name: this.name, x: s.x, y: s.y, z: s.z, radius: hullRadius(this.kind), heading: s.heading };
   }
 
-  /** Feet position of an occupant: kneeling in the hull, riding the heave. */
+  /** Feet position of an occupant: kneeling in the hull, riding the heave;
+   *  in the buggy, seated in the footwell on the ground. */
   seatPosition(out: THREE.Vector3): THREE.Vector3 {
     const s = this.state;
-    out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
+    if (this.kind === 'buggy') out.set(s.x, this.bodyY + BUGGY_SEAT, s.z);
+    else out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
     return out;
   }
 
-  /** Where an exiting player drops into the water: just off the starboard
-   *  side (right of the heading), feet a little under the surface so the
-   *  swim branch takes over. */
+  /** Where an exiting player drops: into the water beside a boat, or onto
+   *  the ground beside the buggy (preferring the dry side). */
   exitPosition(out: THREE.Vector3): THREE.Vector3 {
-    return out.copy(raftExit(this.state));
+    const s = this.state;
+    if (this.kind !== 'buggy') return out.copy(raftExit(s));
+    const rx = Math.cos(s.heading);
+    const rz = -Math.sin(s.heading);
+    let x = s.x + rx * 1.9, z = s.z + rz * 1.9;
+    if (this.world.heightAt(x, z) < WATER_LEVEL) { x = s.x - rx * 1.9; z = s.z - rz * 1.9; }
+    out.set(x, this.world.heightAt(x, z), z);
+    return out;
   }
 
-  /** Place the hull on the rendered sea: heave with the swell, pitch and
-   *  roll with its slope along / across the heading. */
+  /** Place the hull: boats ride the rendered swell; the buggy follows the
+   *  terrain, pitching and rolling with the slope under its wheels. */
   sync(sea: SeaFrame): void {
     const s = this.state;
+    if (this.kind === 'buggy') {
+      this.heave = 0;
+      // Suspension: the body rides the plane through the four wheel contact
+      // points; each wheel then travels on its own spring onto the ground
+      // under it, so no wheel floats or sinks on uneven terrain.
+      const fx = -Math.sin(s.heading);
+      const fz = -Math.cos(s.heading);
+      const rx = -fz, rz = fx;
+      const at = (along: number, across: number): number =>
+        this.world.heightAt(s.x + fx * along + rx * across, s.z + fz * along + rz * across);
+      const fl = at(1.25, -0.82), fr = at(1.25, 0.82), bl = at(-1.3, -0.82), br = at(-1.3, 0.82);
+      this.bodyY = (fl + fr + bl + br) / 4;
+      this.group.position.set(s.x, this.bodyY, s.z);
+      this.group.rotation.set(Math.atan2((fl + fr) / 2 - (bl + br) / 2, 2.55), s.heading,
+        Math.atan2((fr + br) / 2 - (fl + bl) / 2, 1.64));
+      this.group.updateMatrixWorld(true);
+      for (const w of this.wheels) {
+        w.position.y = 0.44;
+        w.updateMatrixWorld(true);
+        const c = w.getWorldPosition(this.tmp);
+        const travel = this.world.heightAt(c.x, c.z) + 0.44 - c.y;
+        w.position.y = 0.44 + Math.max(-WHEEL_TRAVEL, Math.min(WHEEL_TRAVEL, travel));
+      }
+      return;
+    }
     const w = seaSwell(s.x - sea.ox, s.z - sea.oz, sea.t, this.sw);
     this.heave = WATER_SURFACE_OFFSET + w.h * HEAVE;
     // Surface slope along the nose (forward = (-sin, -cos)) and across it.
@@ -257,6 +304,34 @@ export class Vehicles {
     return this.addHull(`raft:${this.seq++}`, createVehicleState('raft', x, z, heading), RAFT_HP);
   }
 
+  /** Park a dune buggy on dry ground (kit deploy and headless tooling). */
+  spawnBuggy(x: number, z: number, heading = 0): Vehicle {
+    const s = createVehicleState('buggy', x, z, heading);
+    s.y = this.world.heightAt(x, z);
+    return this.addHull(`buggy:${this.seq++}`, s, RAFT_HP);
+  }
+
+  /** Right-click a buggy kit: park it 3.5 m ahead when the ground there is
+   *  dry, gentle and clear. */
+  launchBuggy(feet: THREE.Vector3, yaw: number): boolean {
+    if (this.boarded) return false;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const x = feet.x + fx * 3.5, z = feet.z + fz * 3.5;
+    if (Math.max(Math.abs(x), Math.abs(z)) > WORLD_EXTENT - 10) return false;
+    if (this.world.heightAt(x, z) < WATER_LEVEL + 0.3) return false;
+    let lo = Infinity, hi = -Infinity;
+    for (const along of [-1.5, 0, 1.5]) for (const across of [-1, 0, 1]) {
+      const h = this.world.heightAt(x + fx * along - fz * across, z + fz * along + fx * across);
+      lo = Math.min(lo, h);
+      hi = Math.max(hi, h);
+    }
+    if (hi - lo > 1.6 || lo < WATER_LEVEL + 0.2) return false;
+    if (this.world.vehicleBlocked(x, z, BUGGY_RADIUS + 0.5)) return false;
+    if (this.list.some(v => Math.hypot(x - v.state.x, z - v.state.z) < 3)) return false;
+    this.spawnBuggy(x, z, yaw);
+    return true;
+  }
+
   /** Launch from shore with enough water under both ends and room at the helm. */
   skiffLaunchSite(feet: THREE.Vector3, yaw: number): string | { x: number; z: number } {
     if (this.boarded) return 'Step off your boat';
@@ -314,7 +389,11 @@ export class Vehicles {
 
   private addHull(id: string, state: VehicleState, hp: number): Vehicle {
     const { x, z, heading } = state;
-    const v = new Vehicle(id, x, z, heading, this.assets, state.kind === 'skiff' ? this.skiffWorld : this.world, state.kind);
+    const vworld: VehicleWorld = state.kind === 'skiff' ? this.skiffWorld : state.kind === 'buggy' ? {
+      heightAt: (px, pz) => this.world.heightAt(px, pz),
+      vehicleBlocked: (px, pz, r) => this.world.vehicleBlocked(px, pz, r, id),
+    } : this.world;
+    const v = new Vehicle(id, x, z, heading, this.assets, vworld, state.kind);
     Object.assign(v.state, state, { occupants: [...state.occupants] });
     this.list.push(v);
     // Hull collision for swimmers + crosshair target: a WorldObject that
@@ -322,7 +401,7 @@ export class Vehicles {
     // crate). addExtraObject parents the hull group into the scene.
     const obj: WorldObject = {
       id: v.id, type: state.kind, x, y: v.state.y, z,
-      radius: RAFT_RADIUS, hp, maxHp: RAFT_HP,
+      radius: hullRadius(state.kind), hp, maxHp: RAFT_HP,
       scale: 1, rot: heading, inst: -1,
     };
     this.world.addExtraObject(obj, v.group);
@@ -346,7 +425,7 @@ export class Vehicles {
       v.update(dt, v === this.boarded ? input : IDLE, this.sea);
       // Keep the WorldObject (collision + raycast) on the live state.
       o.x = v.state.x;
-      o.y = v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
+      o.y = v.kind === 'buggy' ? v.state.y : v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
       o.z = v.state.z;
       o.rot = v.state.heading;
       this.world.vehicles.set(v.id, v.ref());
@@ -360,6 +439,8 @@ export class Vehicles {
     let bestD = BOARD_RANGE;
     for (const v of this.list) {
       const s = v.state;
+      // One driver per seat: an occupied hull is never offered.
+      if (s.occupants.length) continue;
       const d = Math.hypot(s.x - x, s.z - z);
       if (d > bestD) continue;
       if (!withinBoardReach(s, { x, y: feetY, z })) continue;
