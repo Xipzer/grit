@@ -96,7 +96,7 @@ export class Input {
     document.addEventListener('mousemove', (e) => {
       // Relative movement exists only under real pointer lock; the
       // lock-free mode looks while dragging instead (pointer events below).
-      if (!document.pointerLockElement) return;
+      if (!this.locked || this.lockFree) return;
       this.lookBy(e.movementX, e.movementY);
     });
 
