@@ -32,6 +32,8 @@ export interface MoveObj {
 }
 
 export interface MovePlaced {
+  /** Server placed ids are numbers; browser placed ids are strings. */
+  id?: number | string;
   x: number;
   y: number;
   z: number;
@@ -43,7 +45,8 @@ export interface MoveWorld {
   heightAt(x: number, z: number): number;
   objectsNear(x: number, z: number, r: number): MoveObj[];
   placedList(): MovePlaced[];
-  placedHeight(type: string): number;
+  /** Collision height. `id` lets a world exempt an opened door. */
+  placedHeight(type: string, id?: number | string): number;
   /** Optional finite-world bounds (metres). Movement is clamped inside. */
   bounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
@@ -177,7 +180,7 @@ export function stepMovement(
   if (s.vy <= 0) {
     const prevY = s.y - s.vy * dt;
     for (const p of world.placedList()) {
-      const ph = world.placedHeight(p.type);
+      const ph = world.placedHeight(p.type, p.id);
       if (ph < 0.1) continue;
       const top = p.y + ph;
       if (s.x < p.x - HALF_WIDTH || s.x > p.x + 1 + HALF_WIDTH) continue;
@@ -268,7 +271,7 @@ function pushOutOfObjects(s: MoveState, world: MoveWorld): void {
 /** Push out of placed buildings that block movement. */
 function pushOutOfPlaced(s: MoveState, world: MoveWorld): void {
   for (const p of world.placedList()) {
-    const h = world.placedHeight(p.type);
+    const h = world.placedHeight(p.type, p.id);
     if (h < 0.5) continue; // foundations/roofs: step over
     if (Math.abs(p.x + 0.5 - s.x) > 2 || Math.abs(p.z + 0.5 - s.z) > 2) continue;
     if (s.y + PLAYER_HEIGHT <= p.y || s.y >= p.y + h - 0.05) continue;

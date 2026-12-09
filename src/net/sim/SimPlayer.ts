@@ -25,6 +25,8 @@ export interface SimPlayer {
   lastClan: Record<string, unknown> | null;
   /** Last trade-post receipt, replayed once on a short reconnect. */
   lastShop: Record<string, unknown> | null;
+  /** Last door receipt, replayed once on a short reconnect. */
+  lastDoor: Record<string, unknown> | null;
   dead: boolean;
   /** Server tick at which a dead player respawns. */
   respawnTick: number;
@@ -88,6 +90,7 @@ export function createSimPlayer(
     lastContainer: null,
     lastClan: null,
     lastShop: null,
+    lastDoor: null,
     dead: false,
     respawnTick: 0,
     inputQueue: [],

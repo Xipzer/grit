@@ -43,6 +43,8 @@ export interface SimPlaced {
   ownerId: number;
   /** Authoritative station state. Absent on ordinary/unpowered placements. */
   powered?: boolean;
+  /** Door lock: key code (server-only, never in a snapshot) and open state. */
+  extra?: { code?: string; open?: boolean };
 }
 
 /**
@@ -259,7 +261,9 @@ export class SimWorld implements MoveWorld {
     return this.placedArray;
   }
 
-  placedHeight(type: string): number {
+  placedHeight(type: string, id?: number | string): number {
+    // An opened door stops blocking movement and shots.
+    if (type === 'door' && typeof id === 'number' && this.placed.get(id)?.extra?.open) return 0;
     return PLACED_HEIGHT[type] ?? 1;
   }
 
@@ -311,7 +315,7 @@ export class SimWorld implements MoveWorld {
       generationVersion: this.generationVersion,
       seed: this.seed,
       nextPlacedId: this.nextPlacedId,
-      placed: [...this.placed.values()].map((p) => ({ ...p })),
+      placed: [...this.placed.values()].map((p) => ({ ...p, extra: p.extra ? { ...p.extra } : undefined })),
       depleted: [...this.depleted],
       containerRemainders: Object.fromEntries(
         Object.entries(this.containerRemainders).map(([k, v]) => [k, v.map(([it, n]) => [it, n] as [string, number])]),

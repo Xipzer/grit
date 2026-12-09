@@ -460,6 +460,7 @@ export class Multiplayer {
         if (e.payload.action === 'openContainer') this.hooks.onContainer?.(e.payload);
         else if (e.payload.action === 'clan') this.clanReceipt(e.payload);
         else if (e.payload.action === 'shop') this.shopReceipt(e.payload);
+        else if (e.payload.action === 'door') this.doorReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
@@ -555,6 +556,20 @@ export class Multiplayer {
     } else if (op === 'collect') this.hooks.toast(`Collected ${movedText || 'nothing'}`, { kind: 'good' });
     else this.hooks.toast(`${op === 'list' ? 'Listed' : op === 'cancel' ? 'Returned' : 'Bought'} ${movedText || 'nothing'}`
       + (p.price ? ` for ${String(p.price)} scrap` : ''), { kind: 'good' });
+  }
+
+  /** Private door receipt: lock/open state only, never the code. */
+  private doorReceipt(p: Record<string, unknown>): void {
+    if (!p.ok) {
+      this.hooks.toast(String(p.reason ?? 'Door action failed'), { kind: 'damage' });
+      return;
+    }
+    if (p.recovered) {
+      this.hooks.toast(`Last door action: ${String(p.op)}`, { kind: 'good' });
+      return;
+    }
+    const state = p.open ? 'open' : p.locked ? 'locked' : 'closed';
+    this.hooks.toast(`Door ${String(p.placedId)}: ${state}`, { kind: 'good' });
   }
 
   private colorMat(id: number): THREE.MeshStandardMaterial {
