@@ -217,8 +217,14 @@ export class Interact {
       const max = this.world.placedMaxHp(p);
       if (max > 0) {
         const hp = p.extra?.hp ?? max;
+        const material = materialOf(p.extra);
+        const materialName = STRUCTURE_MATERIALS[material].name;
+        // "Wood Wall" is the item name; stone and metal pieces read as
+        // "Stone Wall", "Metal Door" instead of always saying Wood.
+        const piece = item(p.type).name.replace(/^Wood /, '');
+        const name = `${materialName} ${piece}`;
         const parts: string[] = [];
-        if (hp < max) parts.push('Right-click to repair');
+        if (hp < max) parts.push(`Right-click to repair (${material})`);
         if (p.type === 'generator' || p.type === 'recycler') {
           parts.push(`Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`);
         }
@@ -236,7 +242,7 @@ export class Interact {
             parts.push('Unpowered');
           }
         }
-        if (parts.length) return { name: item(p.type).name, hp: Math.ceil(hp), maxHp: max, kind: 'object', hint: parts.join(' · ') };
+        if (parts.length) return { name, hp: Math.ceil(hp), maxHp: max, kind: 'object', hint: parts.join(' · ') };
       }
     }
     return null;
