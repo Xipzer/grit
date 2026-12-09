@@ -105,7 +105,10 @@ void main() {
     float k = exp(-abs(s.g - c.g) / (c.g * 0.02 + 0.2));
     sum += s.r * k; w += k;
   }
-  gl_FragColor = vec4(sum / w, c.g, 0.0, 1.0);
+  // A thin leaf against open sky can have every tap blended with the sky's
+  // 1e4 depth, so every weight underflows to 0. Without this guard 0/0 is
+  // NaN, which the composite turns into black squares along canopy edges.
+  gl_FragColor = vec4(w > 1e-6 ? sum / w : c.r, c.g, 0.0, 1.0);
 }
 `;
 
