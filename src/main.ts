@@ -189,6 +189,7 @@ function build(assets: Assets, seed: number): void {
       <div class="tagline">GRIT // Survival sandbox</div>
     </div>
     <div class="resume-hint">Click to resume</div>
+    <button id="settings-btn" type="button">Graphics settings</button>
     ${gridHtml}
   `;
 }

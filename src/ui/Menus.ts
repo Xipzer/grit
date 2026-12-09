@@ -4,21 +4,23 @@ import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
 import type { ClanView, ShopView, DoorView } from '../game/Multiplayer';
+import type { GraphicsSettings } from '../game/graphicsSettings';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
  * the blueprint research tree on top), Tab = inventory (24 slots,
  * click-to-swap), C = clan (multiplayer roster + shared storage),
- * B = trade post (server-owned shop), O = door controls.
+ * B = trade post (server-owned shop), O = door controls, P = settings.
  */
 export class Menus {
-  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | null = null;
+  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | null = null;
 
   private craftEl: HTMLElement;
   private invEl: HTMLElement;
   private clanEl: HTMLElement;
   private shopEl: HTMLElement;
   private doorEl: HTMLElement;
+  private settingsEl: HTMLElement;
   private invSel = -1;
   private inspectedRecipe: string | null = null;
   private renderedFurnaceReach = false;
@@ -46,6 +48,8 @@ export class Menus {
       door?: () => DoorView | null;
       nearDoor?: () => number | null;
       onDoorAction?: (op: string, payload?: Record<string, unknown>) => void;
+      graphics?: () => GraphicsSettings | null;
+      onGraphics?: (patch: Partial<GraphicsSettings>) => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
@@ -53,6 +57,7 @@ export class Menus {
     this.clanEl = document.getElementById('menu-clan')!;
     this.shopEl = document.getElementById('menu-shop')!;
     this.doorEl = document.getElementById('menu-door')!;
+    this.settingsEl = document.getElementById('menu-settings')!;
     this.craftEl.addEventListener('click', (e) => {
       const el = e.target as HTMLElement;
       const recipeBtn = el.closest<HTMLButtonElement>('button[data-recipe],button[data-smelt-batch]');
@@ -144,6 +149,35 @@ export class Menus {
       const input = this.doorEl.querySelector<HTMLInputElement>('#door-code');
       if (input) input.value = '';
     });
+    // Settings: presets and effect toggles re-render; the sliders apply
+    // live and update their own readout so a drag is never interrupted.
+    this.settingsEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-graphics]');
+      if (!btn) return;
+      if (btn.dataset.graphics === 'preset') {
+        const preset = btn.dataset.value as 'low' | 'medium' | 'high';
+        this.opts.onGraphics?.({ preset });
+        this.renderSettings();
+      } else {
+        const key = btn.dataset.key as 'shadows' | 'ssao' | 'bloom';
+        this.opts.onGraphics?.({ [key]: btn.getAttribute('aria-pressed') !== 'true' });
+        this.renderSettings();
+      }
+    });
+    this.settingsEl.addEventListener('input', (e) => {
+      const el = e.target as HTMLInputElement;
+      if (el.id === 'gfx-scale') {
+        const scale = Number(el.value);
+        this.opts.onGraphics?.({ resolutionScale: scale });
+        const out = this.settingsEl.querySelector('#gfx-scale-val');
+        if (out) out.textContent = `${Math.round(scale * 100)}%`;
+      } else if (el.id === 'gfx-dist') {
+        const dist = Number(el.value);
+        this.opts.onGraphics?.({ renderDistance: dist });
+        const out = this.settingsEl.querySelector('#gfx-dist-val');
+        if (out) out.textContent = `${dist * 64} m`;
+      }
+    });
   }
 
   /** Shared item detail markup (inventory + crafting strips). */
@@ -187,7 +221,7 @@ export class Menus {
     box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
-  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door'): void {
+  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings'): void {
     if (this.open === which) this.close();
     else {
       this.open = which;
@@ -202,6 +236,7 @@ export class Menus {
     this.clanEl.classList.add('hidden');
     this.shopEl.classList.add('hidden');
     this.doorEl.classList.add('hidden');
+    this.settingsEl.classList.add('hidden');
   }
 
   /** Show/hide + re-render the open menu. */
@@ -211,11 +246,13 @@ export class Menus {
     this.clanEl.classList.toggle('hidden', this.open !== 'clan');
     this.shopEl.classList.toggle('hidden', this.open !== 'shop');
     this.doorEl.classList.toggle('hidden', this.open !== 'door');
+    this.settingsEl.classList.toggle('hidden', this.open !== 'settings');
     if (this.open === 'craft') this.renderCraft();
     if (this.open === 'inv') this.renderInv();
     if (this.open === 'clan') this.renderClan();
     if (this.open === 'shop') this.renderShop();
     if (this.open === 'door') this.renderDoor();
+    if (this.open === 'settings') this.renderSettings();
   }
 
   /** Trade-post reach changes rebuild only when the panel is open. */
@@ -622,5 +659,41 @@ export class Menus {
       }
     }
     this.doorEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------ settings
+
+  private renderSettings(): void {
+    const s = this.opts.graphics?.();
+    if (!s) return;
+    const pct = Math.round(s.resolutionScale * 100);
+    const presetBtn = (id: 'low' | 'medium' | 'high', label: string): string =>
+      `<button data-graphics="preset" data-value="${id}" class="${s.preset === id ? 'on' : ''}">${label}</button>`;
+    const toggle = (key: 'shadows' | 'ssao' | 'bloom', label: string, on: boolean): string =>
+      `<button class="set-toggle ${on ? 'on' : ''}" data-graphics="toggle" data-key="${key}" aria-pressed="${on}">${label}<b>${on ? 'ON' : 'OFF'}</b></button>`;
+    this.settingsEl.querySelector('.menu-body')!.innerHTML = `<div class="menu-head">
+      <h2>Settings</h2>
+      <div class="menu-sub">Graphics &middot; saved on this device &middot; P to close</div>
+    </div><div class="clan settings-body">
+      <section class="clan-card">
+        <div class="clan-card-head"><h3>Quality preset</h3><span class="clan-chip">${s.preset.toUpperCase()}</span></div>
+        <div class="set-presets">${presetBtn('low', 'Low')}${presetBtn('medium', 'Medium')}${presetBtn('high', 'High')}</div>
+        <p class="clan-note">Low drops resolution, shadows, SSAO, bloom and view distance; High is the full look. A preset can be tuned below.</p>
+      </section>
+      <section class="clan-card">
+        <div class="clan-card-head"><h3>Display</h3><span class="clan-chip">LIVE</span></div>
+        <label class="set-row"><span>Resolution scale</span>
+          <input id="gfx-scale" type="range" min="0.5" max="1" step="0.05" value="${s.resolutionScale}" />
+          <b id="gfx-scale-val">${pct}%</b></label>
+        <label class="set-row"><span>Render distance cap</span>
+          <input id="gfx-dist" type="range" min="2" max="4" step="1" value="${s.renderDistance}" />
+          <b id="gfx-dist-val">${s.renderDistance * 64} m</b></label>
+        <p class="clan-note">The view distance still shrinks on its own when frames run long; this is its ceiling.</p>
+      </section>
+      <section class="clan-card">
+        <div class="clan-card-head"><h3>Effects</h3></div>
+        <div class="set-toggles">${toggle('shadows', 'Shadows', s.shadows)}${toggle('ssao', 'SSAO', s.ssao)}${toggle('bloom', 'Bloom', s.bloom)}</div>
+      </section>
+    </div>`;
   }
 }

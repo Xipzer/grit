@@ -42,6 +42,10 @@ import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
 import { Hud } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
+import {
+  GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
+  matchGraphicsPreset, normalizeGraphicsSettings, saveGraphicsSettings,
+} from './graphicsSettings';
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
@@ -208,6 +212,12 @@ export class Game {
   private inRadiation = false;
   /** Adaptive render distance: chunk radius scaled by measured frame time. */
   private renderDist = RENDER_DIST_MAX;
+  /** Ceiling for the adaptive render distance, from the graphics choice. */
+  private renderDistCap = RENDER_DIST_MAX;
+  /** A saved or player-chosen setting stops the automatic Low fallback. */
+  private autoQualityLocked = false;
+  /** Graphics options (resolution, effects, view distance) for this device. */
+  graphics: GraphicsSettings;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -240,16 +250,29 @@ export class Game {
     this.time = DAY_LENGTH * startT;
     this.timeOfDay = startT;
 
+    // Graphics options load before anything is built: the renderer's pixel
+    // ratio, shadows, post effects and the initial view distance all follow
+    // the saved (or default High) choice. A saved choice also opts out of
+    // the automatic Low fallback; a fresh device can still be dropped to Low
+    // by adaptQuality when the measured frame time stays over budget.
+    const savedGraphics = loadGraphicsSettings();
+    this.graphics = savedGraphics ?? defaultGraphicsSettings();
+    this.autoQualityLocked = !!savedGraphics;
+    this.renderDistCap = this.graphics.renderDistance;
+    this.renderDist = Math.min(RENDER_DIST_MAX, this.renderDistCap);
+
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.graphics.resolutionScale);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = this.graphics.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.post = new PostFX(this.renderer);
+    this.post.set('ao', this.graphics.ssao);
+    this.post.set('bloom', this.graphics.bloom);
     this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
 
     this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 900);
@@ -399,7 +422,7 @@ export class Game {
     this.hemi = new THREE.HemisphereLight(0x87c7eb, 0x5a4a3a, 0.5);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xffffff, 1.6);
-    this.sun.castShadow = true;
+    this.sun.castShadow = this.graphics.shadows;
     this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
     sc.left = -80; sc.right = 80; sc.top = 80; sc.bottom = -80;
@@ -476,6 +499,8 @@ export class Game {
       door: () => this.multiplayer ? this.multiplayer.door() : null,
       nearDoor: () => this.multiplayer?.nearDoor(this.player.yaw) ?? null,
       onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
+      graphics: () => this.graphics,
+      onGraphics: (patch) => this.applyGraphics(patch),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -798,7 +823,13 @@ export class Game {
     // Resume: the overlay used to swallow the click (only the canvas
     // re-requested pointer lock), so Escape stranded the game paused.
     // Now the overlay itself asks for the lock; onLockChange hides it.
-    this.overlay.addEventListener('click', () => {
+    this.overlay.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest?.('#settings-btn')) {
+        this.menus.toggle('settings');
+        this.overlay.classList.add('hidden');
+        this.syncPointer();
+        return;
+      }
       if (this.menus.open) return; // menu backdrops handle themselves
       startAudio();
       void this.input.lock();
@@ -814,7 +845,14 @@ export class Game {
     window.addEventListener('keydown', (e) => {
       // Text fields own their keys (clan name input); shortcuts resume after.
       if ((e.target as HTMLElement)?.matches?.('input, textarea, select')) return;
-      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO')) return;
+      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP')) return;
+      if (e.code === 'KeyP') {
+        this.menus.toggle('settings');
+        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+        this.overlay.classList.toggle('hidden', !!this.menus.open);
+        this.syncPointer();
+        return;
+      }
       if (e.code === 'KeyO') {
         this.menus.toggle('door');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
@@ -949,7 +987,7 @@ export class Game {
     // Menu backdrops close the menu. Listen for a real pointerdown, not the
     // compatibility click after a touch: a tap that opens a menu would
     // otherwise land its synthesized click on the backdrop and close it.
-    for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door')]) {
+    for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door'), document.getElementById('menu-settings')]) {
       el?.addEventListener('pointerdown', (e) => {
         if (e.target === el) {
           this.menus.close();
@@ -1960,6 +1998,9 @@ export class Game {
    * Scale the chunk radius to the measured frame time, so a weak GPU holds
    * the frame budget instead of rendering a fixed 256 m view. Hysteresis:
    * a trend must hold for PERF_ADAPT_SEC, and each change adds a cooldown.
+   * Growth stops at the player's render-distance cap; when the view is
+   * already at its floor and frames still miss the budget, the remaining
+   * cost is resolution/effects, so drop to the Low preset once.
    */
   private adaptQuality(dt: number): void {
     const ms = Math.min(dt, 0.1) * 1000;
@@ -1969,12 +2010,58 @@ export class Game {
     if (this.frameEma > PERF_DOWN_MS && this.renderDist > RENDER_DIST_MIN) {
       this.renderDist--;
       this.adaptTimer = -PERF_ADAPT_SEC;
-    } else if (this.frameEma < PERF_UP_MS && this.renderDist < RENDER_DIST_MAX) {
+    } else if (this.frameEma < PERF_UP_MS && this.renderDist < this.renderDistCap) {
       this.renderDist++;
       this.adaptTimer = -PERF_ADAPT_SEC;
     } else {
+      if (this.frameEma > PERF_DOWN_MS && this.renderDist <= RENDER_DIST_MIN && !this.autoQualityLocked) {
+        this.applyGraphics({ preset: 'low' }, { auto: true });
+      }
       this.adaptTimer = 0;
     }
+  }
+
+  /**
+   * Apply a graphics change live (settings panel, preset or the automatic
+   * Low fallback): renderer pixel ratio, shadows, post effects and the
+   * adaptive view-distance ceiling. The choice persists unless `auto`.
+   */
+  applyGraphics(patch: Partial<GraphicsSettings>, opts: { auto?: boolean } = {}): void {
+    const preset = patch.preset;
+    if (preset === 'low' || preset === 'medium' || preset === 'high') {
+      this.graphics = { ...GRAPHICS_PRESETS[preset] };
+    } else {
+      this.graphics = normalizeGraphicsSettings({ ...this.graphics, ...patch });
+      this.graphics = { ...this.graphics, preset: matchGraphicsPreset(this.graphics) };
+    }
+    this.autoQualityLocked = true;
+    if (!opts.auto) saveGraphicsSettings(this.graphics);
+
+    const capChanged = patch.renderDistance !== undefined || preset !== undefined;
+    this.renderDistCap = this.graphics.renderDistance;
+    this.renderDist = capChanged
+      ? this.renderDistCap
+      : Math.min(this.renderDist, this.renderDistCap);
+
+    const ratio = Math.min(window.devicePixelRatio, 2) * this.graphics.resolutionScale;
+    if (Math.abs(this.renderer.getPixelRatio() - ratio) > 1e-3) {
+      this.renderer.setPixelRatio(ratio);
+      this.post.setSize(window.innerWidth, window.innerHeight, ratio);
+    }
+    if (this.renderer.shadowMap.enabled !== this.graphics.shadows) {
+      this.renderer.shadowMap.enabled = this.graphics.shadows;
+      this.sun.castShadow = this.graphics.shadows;
+      // Materials compiled with shadows need a recompile when the maps
+      // turn off/on; one hitch on a deliberate toggle is acceptable.
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (!m) return;
+        for (const mat of Array.isArray(m) ? m : [m]) mat.needsUpdate = true;
+      });
+    }
+    this.post.set('ao', this.graphics.ssao);
+    this.post.set('bloom', this.graphics.bloom);
+    if (this.menus?.open === 'settings') this.menus.refresh();
   }
 
   /** Current chunk radius (adaptive); exposed for tooling and HUD. */

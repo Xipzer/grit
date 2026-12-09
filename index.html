@@ -852,6 +852,17 @@
         opacity: 0.55; pointer-events: none;
       }
       #touch-stick.active { opacity: 1; transform: translate(-50%, -50%); }
+      #touch-settings {
+        position: absolute; top: calc(env(safe-area-inset-top) + 50px);
+        right: calc(env(safe-area-inset-right) + 10px);
+        width: 44px; height: 44px; border-radius: 50%; cursor: pointer;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: radial-gradient(circle at 35% 30%, rgba(30, 36, 42, 0.82), rgba(8, 10, 13, 0.82));
+        color: rgba(255, 255, 255, 0.82);
+        font: 700 9px/1 var(--font); letter-spacing: 0.1em; text-transform: uppercase;
+        pointer-events: auto; touch-action: none;
+      }
+      #touch-settings.active { background: radial-gradient(circle at 35% 30%, #f0b45a, #d9912b); color: #0c0e11; }
       #touch-knob {
         width: 54px; height: 54px; border-radius: 50%; pointer-events: none;
         background: radial-gradient(circle at 35% 30%, rgba(240, 180, 90, 0.9), rgba(217, 145, 43, 0.72));
@@ -1300,6 +1311,36 @@
         .door-code { flex-wrap: wrap; }
         .door-code input { flex-basis: 100%; }
       }
+
+      /* Graphics settings panel. */
+      .settings-body { display: flex; flex-direction: column; gap: 8px; padding: 12px 18px 2px; }
+      .set-presets { display: flex; gap: 6px; }
+      .set-presets button { flex: 1; }
+      .set-presets button.on { box-shadow: inset 0 0 0 1px #fff, 0 0 12px rgba(232, 163, 61, 0.35); }
+      .set-row {
+        display: grid; grid-template-columns: 1fr 190px 54px; align-items: center; gap: 10px;
+        padding: 6px 0; font-size: 11px; font-weight: 600; letter-spacing: 0.1em;
+        text-transform: uppercase; color: rgba(255, 255, 255, 0.75);
+      }
+      .set-row b { text-align: right; color: var(--amber); font-variant-numeric: tabular-nums; }
+      .set-row input[type="range"] { width: 100%; accent-color: var(--amber); }
+      .set-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+      .set-toggle b { margin-left: 7px; font-size: 9px; }
+      .settings-body .set-toggle { background: rgba(255, 255, 255, 0.08) !important; color: rgba(255, 255, 255, 0.6) !important; }
+      .settings-body .set-toggle.on { background: linear-gradient(180deg, #f0b45a, #d9912b) !important; color: #0c0e11 !important; }
+      @media (max-width: 600px) {
+        .settings-body { padding: 10px 12px 2px; }
+        .set-row { grid-template-columns: 1fr 120px 44px; font-size: 10px; }
+        .set-presets { flex-wrap: wrap; }
+      }
+      /* Settings entry on the pause screen. */
+      #settings-btn {
+        display: block; margin: 0 auto 18px; padding: 10px 24px; cursor: pointer;
+        background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.16);
+        color: rgba(255, 255, 255, 0.8); font: 700 11px/1 var(--font);
+        letter-spacing: 0.2em; text-transform: uppercase;
+      }
+      #settings-btn:hover { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
       @media (max-width: 600px) {
         .menu-shell { padding: 22px 18px 18px; }
         .menu-shell .brand h1 { font-size: 44px; letter-spacing: 0.26em; }
@@ -1371,6 +1412,7 @@
     <div id="touch" aria-hidden="true">
       <div id="touch-hint">Drag to look</div>
       <div id="touch-stick"><div id="touch-knob"></div></div>
+      <button id="touch-settings" data-touch="KeyP">Set</button>
       <div id="touch-actions">
         <button data-touch="KeyE">E</button>
         <button data-touch="jump">Jump</button>
@@ -1387,6 +1429,7 @@
     <div id="menu-clan" class="menu hidden"><div class="menu-body"></div></div>
     <div id="menu-shop" class="menu hidden"><div class="menu-body"></div></div>
     <div id="menu-door" class="menu hidden"><div class="menu-body"></div></div>
+    <div id="menu-settings" class="menu hidden"><div class="menu-body"></div></div>
 
     <div id="overlay">
       <div class="menu-shell">
