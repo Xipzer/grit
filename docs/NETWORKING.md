@@ -209,6 +209,19 @@ removes the structure, so raiders still get through, and the owner receives
 the `structureHit` event. `tools/verify-net-door.cjs` covers owner lock,
 wrong-code refusal, right-code open and destroy bypass.
 
+**Structure materials.** `ACTION place {type, x, z, material?}` accepts
+`wood` (default), `stone` or `metal`. A carried crafted wood item is spent
+first; otherwise the server pays the piece's cost in the chosen material
+(the recipe total, so a 100 wood wall is 100 stone or 100 metal fragments).
+The material is stored on the placed structure's `extra` and saved with the
+world; old saves load as wood. It scales the HP pool (stone ×3, metal ×5) and
+resists damage by kind: `melee` from hand tools, `bullet` from firearms and
+arrows, `explosive`, and `decay` upkeep. Metal is nearly immune to melee,
+stone halves bullets, and explosives are strongest against every material.
+Snapshots still carry only type and hp, never the material's server-side
+state. `tools/verify-net.cjs` covers material cost, scaled HP and the
+melee-versus-bullet resistance split.
+
 **Reconnect.** HELLO can append `str resumeKey` after the world identity. The
 server issues a rotated key and action watermark via a private `session` event.
 The browser stores the key per server and world in tab-scoped session storage.

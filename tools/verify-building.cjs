@@ -13,6 +13,8 @@
 //   - build mode: V toggles the bar, digits pick the piece, placement pays
 //     raw materials (or spends a carried crafted piece first), and a short
 //     bag is refused with a NEED reason and a dimmed slot
+//   - structure materials: stone/metal scale HP, wood resists least to melee,
+//     metal shrugs off hand tools but still takes bullets and explosives
 //
 // Usage: node tools/verify-building.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -231,6 +233,51 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
     const wood = g.inventory.count('wood');
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
     return { ok: placed === 1 && crafted === 0 && wood === 500, placed, crafted, wood };
+  `);
+
+  await run('build mode: material selection pays the material and scales HP', `
+    clearPlaced(); clearBag();
+    g.inventory.add('stone', 120);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit6' }));
+    const material = g.interact.buildMaterial;
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    g.input.yaw = -Math.PI / 2;
+    placeAt(px + 3, pz);
+    const p = g.world.placedList()[0];
+    const stone = g.inventory.count('stone');
+    const max = p ? g.world.placedMaxHp(p) : 0;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    return { ok: material === 'stone' && !!p && p.extra?.material === 'stone' && stone === 20 && max === 45,
+      material, placed: !!p, extra: p ? p.extra : null, stone, max };
+  `);
+
+  await run('materials: HP scale and damage-kind resistance', `
+    clearPlaced();
+    const mk = (material, x) => {
+      const p = { id: 'qa:' + material, type: 'wall', x, y: 30, z: 140, extra: material === 'wood' ? {} : { material } };
+      g.world.setPlaced(p);
+      return p;
+    };
+    const wood = mk('wood', 100);
+    const stone = mk('stone', 101);
+    const metal = mk('metal', 102);
+    const maxes = [wood, stone, metal].map((p) => g.world.placedMaxHp(p));
+    const hit = (p, dmg, kind) => {
+      const before = p.extra.hp ?? g.world.placedMaxHp(p);
+      g.world.damagePlaced(p, dmg, kind);
+      return before - (p.extra.hp ?? g.world.placedMaxHp(p));
+    };
+    const melee = [wood, stone, metal].map((p) => hit(p, 10, 'melee'));
+    const stoneBullet = hit(stone, 10, 'bullet');
+    const metalBullet = hit(metal, 10, 'bullet');
+    const metalExplosive = hit(metal, 10, 'explosive');
+    clearPlaced();
+    return { ok: maxes[1] > maxes[0] && maxes[2] > maxes[1]
+        && melee[0] > melee[1] && melee[1] > melee[2]
+        && stoneBullet > melee[1] && metalExplosive > metalBullet,
+      maxes, melee, stoneBullet, metalBullet, metalExplosive };
   `);
 
   const failed = results.filter((r) => !r.ok);

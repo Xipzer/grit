@@ -110,6 +110,17 @@ wood door (300 wood). Placed on a 1×1 grid snapped to the terrain.
 Campfire (100 wood), workbench 1 (500 wood + 100 metal), furnace
 (200 stone + 100 wood), sapling (10 wood + 1 cloth).
 
+Build mode (`V`) places these straight from materials: no crafted item or
+mallet is needed, and the selected piece is paid and placed on the spot. Each
+piece can be built wood, stone or metal (keys 5–7), costing the same amount
+of that material instead of wood. Materials scale durability (stone ×3,
+metal ×5 HP) and resist damage differently: hand tools barely scratch stone
+or metal, bullets are reduced by stone and metal, and explosives hit every
+material hardest. There is no structural stability; anchors and support
+rules decide what can be built where, and durability decides how long it
+stands. Placed pieces keep their material in the save, and old saves load
+as wood.
+
 ## Survival stats
 
 - **Health** 100. Regens 1/s when hunger and thirst > 50.
@@ -263,7 +274,8 @@ links persist in the save.
 | WASD / mouse | move / look |
 | Space / Shift | jump / sprint |
 | Left click (hold) | harvest the node you're aiming at |
-| Right click | place selected building item |
+| Right click | place the selected building item or build-mode piece |
+| V | toggle build mode (1–4 piece, 5–7 material, wheel cycles) |
 | 1–8 | hotbar |
 | Q | crafting menu |
 | Tab | inventory |

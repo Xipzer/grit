@@ -51,8 +51,11 @@ export function normalizeMaterial(v: unknown): StructureMaterial {
 }
 
 /** Material of a placed structure (old saves carry none). */
-export function materialOf(extra?: { material?: unknown } | null): StructureMaterial {
-  return normalizeMaterial(extra?.material);
+export function materialOf(extra: unknown): StructureMaterial {
+  if (extra && typeof extra === 'object' && 'material' in extra) {
+    return normalizeMaterial((extra as { material?: unknown }).material);
+  }
+  return 'wood';
 }
 
 /** Max HP of a piece in a material: base HP times the material multiplier. */

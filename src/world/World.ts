@@ -7,7 +7,7 @@ import { worldFor, landMaskAt } from './worldgen';
 import { hash2, valueNoise2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import {
-  DamageKind,
+  DamageKind, StructureMaterial,
   materialOf, resistedDamage, scaledHp,
 } from './structureMaterials';
 import { buildTreeInstances } from './vegetation';
@@ -65,6 +65,8 @@ export interface Placed {
   /** Wall/door edge 0..3 (N, E, S, W). Missing = -1 (full cell). */
   edge?: number;
   extra?: {
+    /** Structure material (stone/metal); missing = wood. */
+    material?: StructureMaterial;
     lit?: number;
     grow?: number;
     hp?: number;

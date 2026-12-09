@@ -30,7 +30,7 @@ function near(a, b, eps = 1e-6) {
   const P = await import(path.join(ROOT, 'src/net/protocol.ts'));
   const rd = (bytes) => { const r = new P.ByteReader(bytes); r.u8(); return r; };
   const M = await import(path.join(ROOT, 'src/game/movement.ts'));
-  const { SimWorld } = await import(path.join(ROOT, 'src/net/sim/SimWorld.ts'));
+  const { SimWorld, PLACED_HP } = await import(path.join(ROOT, 'src/net/sim/SimWorld.ts'));
   const { Simulation } = await import(path.join(ROOT, 'src/net/sim/Simulation.ts'));
   const { Predictor } = await import(path.join(ROOT, 'src/net/prediction.ts'));
   const { Interpolator } = await import(path.join(ROOT, 'src/net/interpolation.ts'));
@@ -246,6 +246,24 @@ function near(a, b, eps = 1e-6) {
     sim.applyAction(3, { actionId: 6, type: 'clan', payload: { op: 'accept' } });
     const p3 = sim.players.get(3);
     check('clan create/invite/accept', p1.clan === 'Raiders' && p3.clan === 'Raiders' && sim.clans.get('Raiders').size === 2);
+
+    // Material durability: stone costs stone, has more HP and resists melee.
+    p1.inventory.stone = 200;
+    const sx = bx + 2;
+    sim.applyAction(1, { actionId: 31, type: 'place', payload: { type: 'wall', x: sx, z: bz, material: 'stone' } });
+    const stoneWall = [...sim.world.allPlaced()].find((q) => q.x === sx);
+    check('stone wall placed and paid in stone',
+      !!stoneWall && stoneWall.extra?.material === 'stone' && p1.inventory.stone === 100 && stoneWall.hp === PLACED_HP.wall * 3,
+      stoneWall ? `hp ${stoneWall.hp}, stone ${p1.inventory.stone}` : 'missing');
+    const meleeHp = stoneWall.hp;
+    sim.world.damagePlaced(stoneWall.id, 10, 'melee');
+    const meleeLost = meleeHp - sim.world.placedById(stoneWall.id).hp;
+    const bulletHp = sim.world.placedById(stoneWall.id).hp;
+    sim.world.damagePlaced(stoneWall.id, 10, 'bullet');
+    const bulletLost = bulletHp - sim.world.placedById(stoneWall.id).hp;
+    check('stone resists melee more than bullets', meleeLost > 0 && bulletLost > meleeLost,
+      `melee ${meleeLost}, bullet ${bulletLost}`);
+
 
     // Wipe.
     sim.wipe(777);

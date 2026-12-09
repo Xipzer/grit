@@ -1,4 +1,4 @@
-import { World, WorldObject, ObjType, Placed, PLACED_HP } from '../world/World';
+import { World, WorldObject, ObjType, Placed } from '../world/World';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
