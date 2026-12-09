@@ -31,6 +31,9 @@ export type BuildKind = 'foundation' | 'wall' | 'roof' | 'door';
 
 const BUILD_KINDS: ReadonlySet<string> = new Set(['foundation', 'wall', 'roof', 'door']);
 
+/** Anchor pieces in build-bar order (digits 1-4 while build mode is on). */
+export const BUILD_PIECE_LIST: readonly BuildKind[] = ['foundation', 'wall', 'roof', 'door'];
+
 export function isBuildKind(type: string): type is BuildKind {
   return BUILD_KINDS.has(type);
 }

@@ -5,6 +5,11 @@ import { Stats } from '../game/Survival';
 import { TargetInfo } from '../game/Interact';
 import { Weapon } from '../game/Weapon';
 import { Research, blueprintById } from '../game/blueprints';
+import { BUILD_PIECE_LIST, BuildKind } from '../world/building';
+import {
+  StructureMaterial, STRUCTURE_MATERIALS, STRUCTURE_MATERIAL_LIST, materialCost,
+} from '../world/structureMaterials';
+import { recipeById } from '../game/recipes';
 
 /**
  * Rust-style HUD:
@@ -65,6 +70,10 @@ export class Hud {
   private buildTag: HTMLElement;
   private buildName: HTMLElement;
   private buildState: HTMLElement;
+  private buildBar: HTMLElement;
+  private buildSlots: HTMLElement[] = [];
+  private buildMats: HTMLElement[] = [];
+  private hotbarEl: HTMLElement;
   private hitTimer: number | null = null;
   private lowHp: HTMLElement;
   private charinfo: HTMLElement;
@@ -118,6 +127,7 @@ export class Hud {
     this.charinfo = document.getElementById('charinfo')!;
 
     const hotbar = document.getElementById('hotbar')!;
+    this.hotbarEl = hotbar;
     for (let i = 0; i < Hud.HOTBAR; i++) {
       const el = document.createElement('div');
       el.className = 'slot';
@@ -125,6 +135,31 @@ export class Hud {
       hotbar.appendChild(el);
       this.slots.push(el);
     }
+
+    // Build mode bar: one slot per anchor piece, shown in place of the
+    // hotbar while build mode is on.
+    this.buildBar = document.getElementById('buildbar')!;
+    BUILD_PIECE_LIST.forEach((kind, i) => {
+      const el = document.createElement('div');
+      el.className = 'bslot';
+      el.innerHTML = `<span class="bslot-idx">${i + 1}</span>`
+        + `<span class="bslot-icon">${item(kind).icon}</span>`
+        + `<span class="bslot-name">${item(kind).name.replace(/^Wood /, '')}</span>`
+        + `<span class="bslot-cost"></span>`;
+      this.buildBar.appendChild(el);
+      this.buildSlots.push(el);
+    });
+    const mats = document.createElement('div');
+    mats.className = 'bmaterials';
+    STRUCTURE_MATERIAL_LIST.forEach((m, i) => {
+      const el = document.createElement('div');
+      el.className = 'bmat';
+      el.innerHTML = `<span class="bmat-key">${i + 5}</span>`
+        + `<span class="bmat-name">${STRUCTURE_MATERIALS[m].name}</span>`;
+      mats.appendChild(el);
+      this.buildMats.push(el);
+    });
+    this.buildBar.appendChild(mats);
 
     for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
       const row = document.getElementById(`ci-${id}`)!;
@@ -397,6 +432,30 @@ export class Hud {
     if (this.buildName.textContent !== name) this.buildName.textContent = name;
     const state = reason || (valid ? 'PLACE' : 'BLOCKED');
     if (this.buildState.textContent !== state) this.buildState.textContent = state;
+  }
+
+  /**
+   * Build mode bar: shown in place of the hotbar while build mode is on.
+   * Each piece lists its cost in the selected material and dims when the
+   * materials are short; the material chips show which one is selected.
+   */
+  renderBuild(on: boolean, kind: BuildKind, material: StructureMaterial, inv: Inventory): void {
+    this.buildBar.classList.toggle('hidden', !on);
+    this.hotbarEl.classList.toggle('hidden', on);
+    BUILD_PIECE_LIST.forEach((k, i) => {
+      const el = this.buildSlots[i];
+      el.classList.toggle('sel', on && k === kind);
+      const cost = materialCost(recipeById(k)?.cost ?? {}, material);
+      const short = (material !== 'wood' || inv.count(k) < 1)
+        && Object.entries(cost).some(([id, n]) => !inv.has(id, n));
+      el.classList.toggle('short', short);
+      const text = Object.entries(cost).map(([id, n]) => `${n} ${item(id).name}`).join(' + ');
+      const ce = el.querySelector('.bslot-cost')!;
+      if (ce.textContent !== text) ce.textContent = text;
+    });
+    STRUCTURE_MATERIAL_LIST.forEach((m, i) => {
+      this.buildMats[i].classList.toggle('sel', on && m === material);
+    });
   }
 
   update(

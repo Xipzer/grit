@@ -10,6 +10,9 @@
 //   - campfire: lit -> burns down over its 10 min -> relight with wood
 //   - sapling: grows over 3 min into a real tree (extra object)
 //   - placedHeight: walls are tall, foundations/roofs are not
+//   - build mode: V toggles the bar, digits pick the piece, placement pays
+//     raw materials (or spends a carried crafted piece first), and a short
+//     bag is refused with a NEED reason and a dimmed slot
 //
 // Usage: node tools/verify-building.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -176,6 +179,58 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
   await run('placedHeight: walls are tall, foundations and roofs are not', `
     const h = { wall: g.world.placedHeight('wall'), foundation: g.world.placedHeight('foundation'), roof: g.world.placedHeight('roof'), door: g.world.placedHeight('door') };
     return { ok: h.wall >= 1.5 && h.foundation < 0.5 && h.roof < 0.5 && h.door >= 1.5, h };
+  `);
+
+  await run('build mode: V shows the build bar, digits pick the piece', `
+    clearPlaced(); clearBag();
+    g.inventory.add('wood', 500);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    const on = g.interact.buildMode;
+    const visible = !document.getElementById('buildbar').classList.contains('hidden')
+      && document.getElementById('hotbar').classList.contains('hidden');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit4' }));
+    const kind = g.interact.buildKind;
+    const sel = g.inventory.selected;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    return { ok: on && visible && kind === 'door' && sel === 0 && !g.interact.buildMode,
+      on, visible, kind, sel, off: !g.interact.buildMode };
+  `);
+
+  await run('build mode: places from raw materials, refuses when short', `
+    clearPlaced(); clearBag();
+    g.inventory.add('wood', 120);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    g.interact.setBuildKind('foundation');
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    g.input.yaw = -Math.PI / 2;
+    placeAt(px + 3, pz);
+    const placed = placedCount();
+    const woodAfter = g.inventory.count('wood');
+    clearPlaced();
+    placeAt(px + 3, pz + 3);
+    const placed2 = placedCount();
+    const wood2 = g.inventory.count('wood');
+    const short = document.querySelector('#buildbar .bslot.sel')?.classList.contains('short');
+    const toast = toastText();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    return { ok: placed === 1 && woodAfter === 20 && placed2 === 0 && wood2 === 20 && short === true && /NEED/i.test(toast),
+      placed, woodAfter, placed2, wood2, short, toast };
+  `);
+
+  await run('build mode: a carried crafted piece is spent before materials', `
+    clearPlaced(); clearBag();
+    g.inventory.add('foundation', 1);
+    g.inventory.add('wood', 500);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    g.interact.setBuildKind('foundation');
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    g.input.yaw = -Math.PI / 2;
+    placeAt(px + 3, pz);
+    const placed = placedCount();
+    const crafted = g.inventory.count('foundation');
+    const wood = g.inventory.count('wood');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));
+    return { ok: placed === 1 && crafted === 0 && wood === 500, placed, crafted, wood };
   `);
 
   const failed = results.filter((r) => !r.ok);

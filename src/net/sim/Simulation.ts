@@ -26,6 +26,9 @@ import { LOOT_ONLY } from '../../game/containers.ts';
 import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
+import {
+  StructureMaterial, materialCost, normalizeMaterial, weaponDamageKind,
+} from '../../world/structureMaterials.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
@@ -367,7 +370,7 @@ export class Simulation {
         ok();
         break;
       case 'place': {
-        const reason = this.place(p, String(cmd.payload.type ?? ''), Number(cmd.payload.x), Number(cmd.payload.z));
+        const reason = this.place(p, String(cmd.payload.type ?? ''), Number(cmd.payload.x), Number(cmd.payload.z), normalizeMaterial(cmd.payload.material));
         ok(reason);
         break;
       }
@@ -475,7 +478,7 @@ export class Simulation {
       this.damagePlayer(victim, def.damage, p);
     } else if (placedId) {
       const post = this.world.placedById(placedId);
-      const destroyed = this.world.damagePlaced(placedId, def.damage);
+      const destroyed = this.world.damagePlaced(placedId, def.damage, weaponDamageKind(def));
       if (destroyed && post?.type === 'trade_post') this.destroyShop(post);
       const s = this.world.placedById(placedId);
       this.events.push({
@@ -528,19 +531,23 @@ export class Simulation {
 
   // ------------------------------------------------------------- building
 
-  private place(p: SimPlayer, type: string, x: number, z: number): string | undefined {
+  private place(p: SimPlayer, type: string, x: number, z: number, material: StructureMaterial = 'wood'): string | undefined {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return 'bad position';
     if (!PLACED_TYPE_LIST.includes(type)) return 'unknown structure';
-    // Use a crafted item if carried, else pay its hand recipe on the spot
-    // (Rust's building plan): the server is the only one who can pay.
+    const mat = normalizeMaterial(material);
+    // Use a crafted wood item if carried, else pay the piece's cost in the
+    // chosen material on the spot (Rust's building plan): the server is the
+    // only one who can pay.
     let cost: Record<string, number> | null = null;
-    if ((p.inventory[type] ?? 0) <= 0) {
+    if (mat === 'wood' && (p.inventory[type] ?? 0) > 0) {
+      // paid below by removing the item
+    } else {
       const r = recipeById(type);
       if (!r || r.level > 0 || r.smelt) return 'none in inventory';
-      for (const [item, n] of Object.entries(r.cost)) {
+      cost = materialCost(r.cost, mat);
+      for (const [item, n] of Object.entries(cost)) {
         if ((p.inventory[item] ?? 0) < n) return `needs ${n} ${item}`;
       }
-      cost = r.cost;
     }
     const cx = Math.floor(x);
     const cz = Math.floor(z);
@@ -553,7 +560,7 @@ export class Simulation {
     }
     if (cost) for (const [item, n] of Object.entries(cost)) removeItem(p, item, n);
     else removeItem(p, type, 1);
-    const s = this.world.addPlaced(type, cx, cz, p.id);
+    const s = this.world.addPlaced(type, cx, cz, p.id, undefined, mat);
     this.placedGrid.set(s.id, cx + 0.5, cz + 0.5);
     this.events.push({
       type: 'placed',

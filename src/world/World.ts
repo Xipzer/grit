@@ -6,6 +6,10 @@ import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt
 import { worldFor, landMaskAt } from './worldgen';
 import { hash2, valueNoise2 } from './noise';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
+import {
+  DamageKind,
+  materialOf, resistedDamage, scaledHp,
+} from './structureMaterials';
 import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher } from './batching';
 import { MONUMENT_MODELS } from './monuments';
@@ -1077,17 +1081,26 @@ export class World {
   /**
    * Damage a placed structure. Returns true when this hit destroyed it
    * (the mesh is removed). Types without HP in PLACED_HP return false.
+   * The material in `extra` scales both the HP pool and the damage taken.
    */
-  damagePlaced(p: Placed, dmg: number): boolean {
-    const max = PLACED_HP[p.type];
-    if (max === undefined) return false;
-    const hp = (p.extra?.hp ?? max) - dmg;
+  damagePlaced(p: Placed, dmg: number, kind: DamageKind = 'bullet'): boolean {
+    const base = PLACED_HP[p.type];
+    if (base === undefined) return false;
+    const material = materialOf(p.extra);
+    const max = scaledHp(base, material);
+    const hp = (p.extra?.hp ?? max) - resistedDamage(dmg, material, kind);
     if (hp <= 0) {
       this.removePlaced(p.id);
       return true;
     }
     p.extra = { ...p.extra, hp };
     return false;
+  }
+
+  /** Max HP of a placed structure for its type and material. */
+  placedMaxHp(p: Placed): number {
+    const base = PLACED_HP[p.type];
+    return base === undefined ? 0 : scaledHp(base, materialOf(p.extra));
   }
 
   /** Rebuild the visible power cables: a sagging line per wire link,
@@ -1146,6 +1159,10 @@ export class World {
     const planks = this.placedMat('planks');
     const wood = this.placedMat('raw_wood');
     const rock = this.placedMat('rock');
+    // Material variants: stone reads as rock, metal as a dark steel shell.
+    const material = materialOf(p.extra);
+    const shell = material === 'stone' ? rock : material === 'metal' ? this.placedMat('metal') : planks;
+    const doorMat = material === 'stone' ? rock : material === 'metal' ? this.placedMat('metal') : wood;
     const x = p.x + 0.5;
     const z = p.z + 0.5;
 
@@ -1158,16 +1175,16 @@ export class World {
 
     switch (p.type) {
       case 'foundation':
-        box(1, 0.15, 1, planks, 0.075);
+        box(1, 0.15, 1, shell, 0.075);
         break;
       case 'wall':
-        box(1, 1.8, 0.18, planks, 0.9);
+        box(1, 1.8, 0.18, shell, 0.9);
         break;
       case 'roof':
-        box(1.04, 0.12, 1.04, planks, 0.06);
+        box(1.04, 0.12, 1.04, shell, 0.06);
         break;
       case 'door':
-        box(0.9, 1.8, 0.12, wood, 0.9);
+        box(0.9, 1.8, 0.12, doorMat, 0.9);
         break;
       case 'campfire': {
         const pit = this.terrainAssets!.glb('campfire-pit');
@@ -1326,10 +1343,16 @@ export class World {
   private placedMat(name: string): THREE.MeshStandardMaterial {
     let m = this.placedMatCache.get(name);
     if (!m) {
-      const tex = new THREE.TextureLoader().load(`assets/textures/${name}_diffuse.jpg`);
+      // Metal has no texture of its own: rock grain tinted to steel.
+      const tex = new THREE.TextureLoader().load(`assets/textures/${name === 'metal' ? 'rock' : name}_diffuse.jpg`);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 });
+      if (name === 'metal') {
+        m.color.setHex(0x8d99a6);
+        m.roughness = 0.35;
+        m.metalness = 0.65;
+      }
       this.placedMatCache.set(name, m);
     }
     return m;

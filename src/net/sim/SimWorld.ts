@@ -13,6 +13,10 @@ import { diveSite } from '../../world/diveSite.ts';
 import type { DiveSite } from '../../world/diveSite.ts';
 import type { RawObject } from '../../world/gen.ts';
 import type { MoveObj, MovePlaced, MoveWorld } from '../../game/movement.ts';
+import {
+  DamageKind, StructureMaterial,
+  materialOf, normalizeMaterial, resistedDamage, scaledHp,
+} from '../../world/structureMaterials.ts';
 
 /** Max HP of destructible placed structures (mirrors World.ts PLACED_HP). */
 export const PLACED_HP: Record<string, number> = {
@@ -271,24 +275,27 @@ export class SimWorld implements MoveWorld {
     return this.placed.size;
   }
 
-  addPlaced(type: string, x: number, z: number, ownerId: number, y?: number): SimPlaced {
+  addPlaced(type: string, x: number, z: number, ownerId: number, y?: number, material: StructureMaterial = 'wood'): SimPlaced {
     const id = this.nextPlacedId++;
-    const maxHp = PLACED_HP[type] ?? 100;
+    const mat = normalizeMaterial(material);
+    const maxHp = scaledHp(PLACED_HP[type] ?? 100, mat);
     const p: SimPlaced = {
       id, type, x, z,
       y: y ?? this.heightAt(x + 0.5, z + 0.5),
       hp: maxHp, maxHp, ownerId,
+      extra: mat === 'wood' ? undefined : { material: mat },
     };
     this.placed.set(id, p);
     this.placedDirty = true;
     return p;
   }
 
-  /** Apply damage; returns true when the structure was destroyed. */
-  damagePlaced(id: number, dmg: number): boolean {
+  /** Apply damage; returns true when the structure was destroyed. The
+   *  material in `extra` resists each damage kind differently. */
+  damagePlaced(id: number, dmg: number, kind: DamageKind = 'bullet'): boolean {
     const p = this.placed.get(id);
     if (!p) return false;
-    p.hp -= dmg;
+    p.hp -= resistedDamage(dmg, materialOf(p.extra), kind);
     if (p.hp <= 0) {
       this.placed.delete(id);
       this.placedDirty = true;

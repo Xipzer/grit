@@ -1,5 +1,6 @@
 import { World, Placed, PLACED_HP } from '../world/World';
 import { Inventory } from './Inventory';
+import { StructureMaterial } from '../world/structureMaterials';
 
 /**
  * Base upkeep & decay (roadmap 1.2, the "Breach and Clear" scaling).
@@ -50,13 +51,16 @@ export function decayPerSecond(structureCount: number): number {
 }
 
 /** hp restored by one repair action (a quarter of the structure's max). */
-export function repairAmount(type: string): number {
-  return (PLACED_HP[type] ?? 0) * 0.25;
+export function repairAmount(type: string, maxHp?: number): number {
+  return (maxHp ?? PLACED_HP[type] ?? 0) * 0.25;
 }
 
-/** Materials one repair action costs: wood for timber, fragments for metal. */
-export function repairCost(type: string, missingHp: number): Record<string, number> {
+/** Materials one repair action costs: the structure's own material, with
+ *  metal stations repaired by fragments as before. */
+export function repairCost(type: string, missingHp: number, material: StructureMaterial = 'wood'): Record<string, number> {
   const units = Math.max(1, Math.ceil(missingHp / 5));
+  if (material === 'stone') return { stone: units * 2 };
+  if (material === 'metal') return { metal_fragment: units };
   return METAL_TYPES.has(type) ? { metal_fragment: units } : { wood: units * 2 };
 }
 
@@ -85,13 +89,13 @@ export class Upkeep {
     const gens = list.filter((p) => p.type === 'generator' && (p.extra?.fuel ?? 0) > 0);
 
     for (const p of decaying) {
-      const max = PLACED_HP[p.type] ?? 0;
+      const max = this.world.placedMaxHp(p);
       if (max <= 0) continue;
       let mult = 1;
       for (const g of gens) {
         if (Math.hypot(g.x - p.x, g.z - p.z) <= GENERATOR_RADIUS) { mult = 0.5; break; }
       }
-      if (this.world.damagePlaced(p, decayPerSecond(n) * mult * dt)) this.onDestroyed(p);
+      if (this.world.damagePlaced(p, decayPerSecond(n) * mult * dt, 'decay')) this.onDestroyed(p);
     }
 
     for (const p of list) {

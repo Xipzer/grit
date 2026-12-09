@@ -10,6 +10,7 @@ import { PostFX } from './PostFX';
 import { WATER_LEVEL, CHUNK, biomeAt, inRadiationField } from '../world/terrain';
 import { Player } from './Player';
 import { diveSite } from '../world/diveSite';
+import { STRUCTURE_MATERIAL_LIST } from '../world/structureMaterials';
 import { Input } from './Input';
 import { Character } from './Character';
 import { Interact } from './Interact';
@@ -759,6 +760,7 @@ export class Game {
 
     this.inventory.onChange = () => {
       this.hud.renderHotbar(this.inventory);
+      this.hud.renderBuild(this.interact.buildMode, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
       this.character.setHeld(this.inventory.selectedId());
       this.weapon.set(this.inventory.selectedId());
       this.updateTorch();
@@ -774,6 +776,7 @@ export class Game {
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
     this.hud.renderHotbar(this.inventory);
+    this.hud.renderBuild(this.interact.buildMode, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
     this.character.setHeld(this.inventory.selectedId());
 
     // Resume: the overlay used to swallow the click (only the canvas
@@ -872,6 +875,17 @@ export class Game {
         this.player.flying = !this.player.flying;
         this.hud.toast(this.player.flying ? 'Flight: on' : 'Flight: off');
       }
+      // V toggles build mode: a build bar and ghost instead of holding a
+      // building item. Digits 1-4 pick the piece, the wheel steps it, and
+      // right-click places it from materials on the spot.
+      if (e.code === 'KeyV' && !e.repeat && !this.carts.pushing) {
+        const on = !this.interact.buildMode;
+        this.interact.setBuildMode(on);
+        this.hud.renderBuild(on, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
+        this.hud.toast(on
+          ? `Build mode · ${this.interact.buildLabel()} · 1-4 piece · 5-7 material · RMB place`
+          : 'Build mode off');
+      }
       if (e.code === 'KeyE') {
         if (this.carts.pushing) return;
         if (e.repeat && this.inventory.selectedId() === 'hide_vest') return;
@@ -888,6 +902,22 @@ export class Game {
         else this.interact.interact();
       }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
+      // In build mode the digit keys pick the piece (1-4) or its material
+      // (5-7) instead of a hotbar slot.
+      if (this.interact.buildMode) {
+        const b = /^Digit([1-4])$/.exec(e.code);
+        if (b) {
+          this.interact.setBuildKind(Interact.BUILD_PIECES[parseInt(b[1], 10) - 1]);
+          this.hud.renderBuild(true, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
+          return;
+        }
+        const mm = /^Digit([5-7])$/.exec(e.code);
+        if (mm) {
+          this.interact.setBuildMaterial(STRUCTURE_MATERIAL_LIST[parseInt(mm[1], 10) - 5]);
+          this.hud.renderBuild(true, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
+          return;
+        }
+      }
       const m = /^Digit([1-6])$/.exec(e.code);
       if (m) {
         this.inventory.setSelected(parseInt(m[1], 10) - 1);
@@ -1393,10 +1423,11 @@ export class Game {
         // hold carried over from the deck can ride the visual step-down.
         this.exitViewRemaining = 0;
         if (this.multiplayer) {
-          const type = this.inventory.selectedId();
+          const type = this.interact.buildMode ? this.interact.buildKind : this.inventory.selectedId();
           if (type) {
             this.multiplayer.net.sendAction('place', {
               type,
+              material: this.interact.buildMode ? this.interact.buildMaterial : 'wood',
               x: Math.floor(this.player.pos.x - Math.sin(this.player.yaw) * 2),
               z: Math.floor(this.player.pos.z - Math.cos(this.player.yaw) * 2),
             });
@@ -1407,8 +1438,13 @@ export class Game {
       }
       const wheel = this.input.consumeWheel();
       if (wheel !== 0) {
-        const n = this.inventory.hotbar;
-        this.inventory.setSelected((((this.inventory.selected + wheel) % n) + n) % n);
+        if (this.interact.buildMode) {
+          const kind = this.interact.cycleBuildKind(wheel);
+          this.hud.renderBuild(true, kind, this.interact.buildMaterial, this.inventory);
+        } else {
+          const n = this.inventory.hotbar;
+          this.inventory.setSelected((((this.inventory.selected + wheel) % n) + n) % n);
+        }
       }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
       // Weapon: fire / reload / draw / swing + viewmodel state.

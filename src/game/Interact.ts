@@ -4,6 +4,7 @@ import { Input } from './Input';
 import { Inventory } from './Inventory';
 import { Survival } from './Survival';
 import { ITEMS, item, ToastOpts } from './items';
+import { recipeById } from './recipes';
 import { Weapon } from './Weapon';
 import { bookForItem } from './blueprints';
 import { Farm } from './farm';
@@ -16,8 +17,12 @@ import type { Vehicles } from './Vehicle';
 import type { Handcarts } from './Handcarts';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import {
-  Anchor, BuildKind, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
+  Anchor, BuildKind, BUILD_PIECE_LIST, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
 } from '../world/building';
+import {
+  DamageKind, StructureMaterial, STRUCTURE_MATERIALS,
+  materialCost, materialOf, normalizeMaterial,
+} from '../world/structureMaterials';
 import * as THREE from 'three';
 import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
@@ -113,6 +118,16 @@ export class Interact {
   vehicles: Vehicles | null = null;
   carts: Handcarts | null = null;
 
+  /** Build mode (V): place anchor pieces straight from materials, with no
+   *  building item held. The survivor hotbar stays as it is. */
+  buildMode = false;
+  /** Anchor piece selected while build mode is on. */
+  buildKind: BuildKind = 'foundation';
+  /** Material the selected piece is placed in. */
+  buildMaterial: StructureMaterial = 'wood';
+  /** Anchor pieces offered by build mode, in bar order. */
+  static readonly BUILD_PIECES: readonly BuildKind[] = BUILD_PIECE_LIST;
+
   private progress = 0;
   private targetId: string | null = null;
   private prevSwing = 0;
@@ -199,7 +214,7 @@ export class Interact {
           hint: stored > 0 ? 'Press E to collect' : `Press E to feed (${Math.ceil(p.extra?.fed ?? 0)}s)`,
         };
       }
-      const max = PLACED_HP[p.type] ?? 0;
+      const max = this.world.placedMaxHp(p);
       if (max > 0) {
         const hp = p.extra?.hp ?? max;
         const parts: string[] = [];
@@ -301,6 +316,14 @@ export class Interact {
           if (Math.hypot(dx, dy, dz) <= w.reach + 0.3) {
             this.onCreatureHit?.(c.id, w.damage, h.x, h.y, h.z);
           }
+        } else if (h?.kind === 'placed' && h.placed) {
+          // Melee also chews structures; the material decides how much.
+          const p = h.placed;
+          const dx = p.x + 0.5 - this.player.pos.x;
+          const dz = p.z + 0.5 - this.player.pos.z;
+          if (Math.hypot(dx, dz) <= w.reach + 0.5) {
+            this.damagePlaced(p, w.damage, h.x, h.y, h.z, 'melee');
+          }
         }
       }
       this.prevSwing = s;
@@ -377,14 +400,18 @@ export class Interact {
   }
 
   /**
-   * Damage a placed structure from a projectile. On the killing blow the
-   * structure is removed and its refund drops are granted.
+   * Damage a placed structure from a projectile or a melee swing. On the
+   * killing blow the structure is removed and its refund drops are granted
+   * in the structure's material.
    */
-  damagePlaced(p: Placed, dmg: number, _x: number, _y: number, _z: number): void {
-    if (this.world.damagePlaced(p, dmg)) {
+  damagePlaced(p: Placed, dmg: number, _x: number, _y: number, _z: number, kind: DamageKind = 'bullet'): void {
+    const material = materialOf(p.extra);
+    if (this.world.damagePlaced(p, dmg, kind)) {
+      const resource = STRUCTURE_MATERIALS[material].resource;
       for (const [it, n] of PLACED_DROPS[p.type] ?? []) {
-        const left = this.inventory.add(it, n);
-        if (n - left > 0) this.toast(`+${n - left} ${item(it).name}`, { item: it });
+        const drop = material === 'wood' ? it : resource;
+        const left = this.inventory.add(drop, n);
+        if (n - left > 0) this.toast(`+${n - left} ${item(drop).name}`, { item: drop });
       }
       this.toast(`${item(p.type).name} destroyed`, { kind: 'item' });
     }
@@ -427,8 +454,70 @@ export class Interact {
 
   // ------------------------------------------------------------ placement
 
+  /** Turn build mode on or off. Leaving it clears the ghost at once. */
+  setBuildMode(on: boolean): void {
+    this.buildMode = on;
+    if (!on) {
+      this.ghost.visible = false;
+      this.ghostKey = '';
+      this.onBuildPreview?.(null, true);
+    }
+  }
+
+  /** Select the anchor piece build mode will place. */
+  setBuildKind(kind: BuildKind): void {
+    this.buildKind = kind;
+  }
+
+  /** Select the material build mode will place in. */
+  setBuildMaterial(material: StructureMaterial): void {
+    this.buildMaterial = normalizeMaterial(material);
+  }
+
+  /** Step through the build bar (mouse wheel while build mode is on). */
+  cycleBuildKind(delta: number): BuildKind {
+    const list = Interact.BUILD_PIECES;
+    const i = list.indexOf(this.buildKind);
+    this.buildKind = list[(((i + delta) % list.length) + list.length) % list.length];
+    return this.buildKind;
+  }
+
+  /** Display name of a build piece in the selected material. */
+  buildLabel(kind: BuildKind = this.buildKind): string {
+    const piece = (ITEMS[kind]?.name ?? kind).replace(/^Wood /, '');
+    return this.buildMaterial === 'wood'
+      ? `Wood ${piece}`
+      : `${STRUCTURE_MATERIALS[this.buildMaterial].name} ${piece}`;
+  }
+
+  /** Materials a build-mode piece costs in the selected material. */
+  buildCost(kind: BuildKind): Record<string, number> {
+    return materialCost(recipeById(kind)?.cost ?? {}, this.buildMaterial);
+  }
+
+  /** Can the piece be placed right now: a carried crafted wood piece or its
+   *  materials. Mirrors the server's place rule. */
+  canBuild(kind: BuildKind): boolean {
+    if (this.buildMaterial === 'wood' && this.inventory.count(kind) > 0) return true;
+    const cost = this.buildCost(kind);
+    return Object.entries(cost).every(([id, n]) => this.inventory.has(id, n));
+  }
+
+  /** What is missing for a piece, as a short HUD reason. */
+  private buildShortfall(kind: BuildKind): string {
+    const cost = this.buildCost(kind);
+    const need = Object.entries(cost)
+      .filter(([id, n]) => !this.inventory.has(id, n))
+      .map(([id, n]) => `${n} ${item(id).name}`);
+    return need.length ? `NEED ${need.join(' + ')}` : '';
+  }
+
   /** Right-click: relight a campfire or place the selected building. */
   place(): void {
+    if (this.buildMode) {
+      this.placeBuildPiece();
+      return;
+    }
     if (this.inventory.selectedId() === 'handcart_kit' && this.carts) {
       if (this.carts.deploy(this.player,this.input.yaw)) {
         this.inventory.remove('handcart_kit',1); this.toast('Handcart parked. Select supplies and press G to load.');
@@ -559,13 +648,50 @@ export class Interact {
   }
 
   /**
+   * Build mode placement: one anchor piece from the build bar. A carried
+   * crafted item is spent first; otherwise the piece's hand recipe is paid
+   * on the spot (the same rule the dedicated server applies).
+   */
+  private placeBuildPiece(): void {
+    const h = this.hit;
+    if (!h) return;
+    const kind = this.buildKind;
+    const anchor = this.anchorFor(kind, h);
+    if (!anchor) return;
+    const problem = this.placementProblem(kind, anchor);
+    if (problem) {
+      this.toast(problem);
+      return;
+    }
+    if (this.buildMaterial !== 'wood' || this.inventory.remove(kind, 1) < 1) {
+      const cost = this.buildCost(kind);
+      if (!this.inventory.pay(cost)) {
+        this.toast(this.buildShortfall(kind));
+        return;
+      }
+    }
+    this.world.setPlaced({
+      id: this.world.placedKey(anchor.x, anchor.z, anchor.level, anchor.edge),
+      type: kind,
+      x: anchor.x,
+      y: anchor.y,
+      z: anchor.z,
+      level: anchor.level,
+      edge: anchor.edge,
+      extra: this.buildMaterial === 'wood' ? undefined : { material: this.buildMaterial },
+    });
+    if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.toast(`${this.buildLabel(kind)} placed`);
+  }
+
+  /**
    * Right-click service on a placed structure (roadmap 1.2): refuel a
    * generator/recycler with wood, or repair a damaged piece with its
    * material (wood for timber, metal fragments for stations).
    */
   private servicePlaced(p: Placed): void {
     const sel = this.inventory.selectedId();
-    const max = PLACED_HP[p.type] ?? 0;
+    const max = this.world.placedMaxHp(p);
     const hp = p.extra?.hp ?? max;
     const fuelMax = p.type === 'generator'
       ? GENERATOR_FUEL_MAX
@@ -621,9 +747,10 @@ export class Interact {
     }
 
     if (max > 0 && hp < max) {
-      const cost = repairCost(p.type, max - hp);
+      const material = materialOf(p.extra);
+      const cost = repairCost(p.type, max - hp, material);
       if (this.inventory.pay(cost)) {
-        p.extra = { ...p.extra, hp: Math.min(max, hp + repairAmount(p.type)) };
+        p.extra = { ...p.extra, hp: Math.min(max, hp + repairAmount(p.type, max)) };
         if (this.onPlace) this.onPlace(p.x + 0.5, p.y + 0.5, p.z + 0.5, 'dust');
         this.toast(`Repaired ${item(p.type).name}`, { item: p.type });
       } else {
@@ -654,7 +781,49 @@ export class Interact {
     return { x, y, z };
   }
 
+  /** Ghost and HUD tag for one anchor piece (foundation, wall, roof, door). */
+  private updateAnchorGhost(kind: BuildKind, name: string): void {
+    if (!this.hit) return;
+    const anchor = this.anchorFor(kind, this.hit);
+    if (!anchor) {
+      this.ghost.visible = false;
+      this.onBuildPreview?.(null, true);
+      return;
+    }
+    let problem = this.placementProblem(kind, anchor);
+    if (!problem && this.buildMode && !this.canBuild(kind)) problem = this.buildShortfall(kind);
+    const valid = !problem;
+    const key = `${kind}:${anchor.edge}`;
+    if (key !== this.ghostKey) {
+      this.ghost.clear();
+      const inner = this.world.buildPreview(kind, anchor.edge);
+      inner.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.material = this.ghostMat;
+      });
+      this.ghost.add(inner);
+      this.ghostKey = key;
+    }
+    this.ghost.position.set(anchor.x, anchor.y, anchor.z);
+    this.ghost.visible = true;
+    this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
+    this.onBuildPreview?.(name, valid, problem);
+  }
+
   private updateGhost(dt = 1 / 60): void {
+    // Build mode owns the ghost while it is on: the piece comes from the
+    // build bar, not from the hotbar.
+    if (this.buildMode) {
+      const kind = this.buildKind;
+      const show = this.input.locked && !!this.hit
+        && this.hit.kind !== 'object' && this.hit.kind !== 'creature';
+      if (!show) {
+        this.ghost.visible = false;
+        this.onBuildPreview?.(null, true);
+        return;
+      }
+      this.updateAnchorGhost(kind, this.buildLabel());
+      return;
+    }
     const sel = this.inventory.selectedId();
     if (this.input.locked && sel === 'skiff_kit' && this.vehicles) {
       const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
@@ -673,28 +842,7 @@ export class Interact {
     }
 
     if (isBuildKind(placeable)) {
-      const anchor = this.anchorFor(placeable, this.hit);
-      if (!anchor) {
-        this.ghost.visible = false;
-        this.onBuildPreview?.(null, true);
-        return;
-      }
-      const problem = this.placementProblem(placeable, anchor);
-      const valid = !problem;
-      const key = `${placeable}:${anchor.edge}`;
-      if (key !== this.ghostKey) {
-        this.ghost.clear();
-        const inner = this.world.buildPreview(placeable, anchor.edge);
-        inner.traverse((o) => {
-          if (o instanceof THREE.Mesh) o.material = this.ghostMat;
-        });
-        this.ghost.add(inner);
-        this.ghostKey = key;
-      }
-      this.ghost.position.set(anchor.x, anchor.y, anchor.z);
-      this.ghost.visible = true;
-      this.ghostMat.color.setHex(valid ? 0x40ff60 : 0xff5040);
-      this.onBuildPreview?.(def!.name, valid, problem);
+      this.updateAnchorGhost(placeable, def!.name);
       return;
     }
 

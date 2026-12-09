@@ -431,6 +431,53 @@
       .toast.r-epic { --tone: var(--purple); }
       @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
+      /* Build mode bar: replaces the hotbar while build mode is on. */
+      #buildbar {
+        position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+        display: flex; flex-direction: row; gap: 3px; align-items: stretch;
+        padding: 4px; background: rgba(8, 10, 13, 0.72);
+        box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.28);
+        clip-path: var(--cut-lg);
+      }
+      #buildbar.hidden, #hotbar.hidden { display: none; }
+      #buildbar .bslot {
+        position: relative; width: 84px; padding: 9px 8px 7px;
+        display: flex; flex-direction: column; align-items: center; gap: 2px;
+        background: linear-gradient(180deg, rgba(20, 24, 29, 0.82), rgba(7, 9, 12, 0.9));
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+        clip-path: var(--cut-sm);
+      }
+      #buildbar .bslot.sel {
+        box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.85), inset 0 0 20px rgba(232, 163, 61, 0.16);
+      }
+      #buildbar .bslot.short { opacity: 0.45; }
+      #buildbar .bslot.short .bslot-cost { color: var(--red); }
+      .bslot-idx {
+        position: absolute; top: 2px; left: 5px; font-size: 9px;
+        color: rgba(255, 255, 255, 0.4);
+      }
+      .bslot-icon { font-size: 16px; line-height: 1; }
+      .bslot-name {
+        font-size: 9px; font-weight: 700; letter-spacing: 0.14em;
+        text-transform: uppercase; color: rgba(255, 255, 255, 0.9);
+      }
+      .bslot-cost { font-size: 8px; color: rgba(255, 255, 255, 0.5); white-space: nowrap; }
+      #buildbar .bmaterials {
+        display: flex; flex-direction: column; gap: 3px; justify-content: center;
+        padding-left: 3px;
+      }
+      #buildbar .bmat {
+        display: flex; align-items: center; gap: 6px; padding: 3px 8px;
+        background: linear-gradient(180deg, rgba(20, 24, 29, 0.82), rgba(7, 9, 12, 0.9));
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+        clip-path: var(--cut-sm);
+      }
+      #buildbar .bmat.sel { box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.85); }
+      .bmat-key { font-size: 9px; color: rgba(255, 255, 255, 0.4); }
+      .bmat-name {
+        font-size: 9px; font-weight: 700; letter-spacing: 0.12em;
+        text-transform: uppercase; color: rgba(255, 255, 255, 0.85);
+      }
       /* Build placement tag (above the hotbar). */
       #build-tag {
         position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%);
@@ -1157,6 +1204,7 @@
       <div id="dive-aid"></div>
       <div id="pickup"></div>
       <div id="hotbar"><div id="hotbar-name"></div></div>
+      <div id="buildbar" class="hidden"></div>
       <div id="build-tag"><span class="bt-key">RMB</span><span class="bt-name">BUILD</span><span class="bt-state">READY</span></div>
       <div id="ammo">
         <div class="ammo-name"></div>
@@ -1217,7 +1265,7 @@
           <div><b>Shift</b> sprint<br><b>Space</b> jump / swim</div>
           <div><b>Left click</b> hold harvest<br><b>Right click</b> place</div>
           <div><b>1-6</b> / wheel hotbar<br><b>E</b> eat · <b>R</b> drink</div>
-          <div><b>Q</b> craft · <b>Tab</b> inventory<br><b>F</b> fly (sandbox only)</div>
+          <div><b>Q</b> craft · <b>Tab</b> inventory<br><b>V</b> build · <b>F</b> fly (sandbox only)</div>
         </div>
       </div>
     </div>
