@@ -6,7 +6,7 @@
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
 import {
-  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, qpos, qangle8,
+  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, qpos, qangle8, placedFlags,
 } from '../protocol.ts';
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
@@ -27,7 +27,7 @@ import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import {
-  StructureMaterial, materialCost, normalizeMaterial, weaponDamageKind,
+  StructureMaterial, materialCost, materialOf, normalizeMaterial, weaponDamageKind,
 } from '../../world/structureMaterials.ts';
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
@@ -990,7 +990,8 @@ export class Simulation {
       entities.push({
         id: s.id,
         kind: ENTITY_KIND.PLACED,
-        flags: 0,
+        // Material rides in the placed flags; aux stays the plain type index.
+        flags: placedFlags(materialOf(s.extra)),
         x: s.x + 0.5, y: s.y, z: s.z + 0.5,
         yaw: 0, hp: s.hp, aux: placedTypeIndex(s.type),
       });
@@ -1048,7 +1049,7 @@ export class Simulation {
     for (const id of this.nearPlaced) {
       const st = this.world.placedById(id);
       if (!st) continue;
-      enc.entity(st.id, ENTITY_KIND.PLACED, 0,
+      enc.entity(st.id, ENTITY_KIND.PLACED, placedFlags(materialOf(st.extra)),
         qpos(st.x + 0.5), qpos(st.y), qpos(st.z + 0.5), 0, st.hp, placedTypeIndex(st.type));
     }
     this.bagGrid.queryInto(p.ms.x, p.ms.z, this.nearBags);

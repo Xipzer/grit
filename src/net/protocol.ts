@@ -9,6 +9,8 @@
  */
 
 import type { GenerationVersion } from '../world/generation.ts';
+import { STRUCTURE_MATERIAL_LIST, normalizeMaterial } from '../world/structureMaterials.ts';
+import type { StructureMaterial } from '../world/structureMaterials.ts';
 
 export const PROTOCOL_VERSION = 5;
 export const TICK_RATE = 20;
@@ -61,6 +63,20 @@ export const ENTITY_KIND = {
 } as const;
 
 export type EntityKind = (typeof ENTITY_KIND)[keyof typeof ENTITY_KIND];
+
+/**
+ * PLACED entities pack the structure material into the low bits of the
+ * per-entity `flags` byte. Movement flags are PLAYER-only and old clients
+ * ignore placed flags, so they keep rendering the correct structure type
+ * from `aux` while a new client reads the material.
+ */
+export function placedFlags(material: StructureMaterial): number {
+  return Math.max(0, STRUCTURE_MATERIAL_LIST.indexOf(material));
+}
+
+export function materialFromFlags(flags: number): StructureMaterial {
+  return normalizeMaterial(STRUCTURE_MATERIAL_LIST[flags & 0x03]);
+}
 
 // ---------------------------------------------------------------- quantize
 
