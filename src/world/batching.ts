@@ -21,7 +21,13 @@ export class ChunkBatcher {
 
   constructor(
     parent: THREE.Object3D,
-    private readonly opts: { castShadow: boolean; receiveShadow: boolean; layer?: number },
+    private readonly opts: {
+      castShadow: boolean;
+      receiveShadow: boolean;
+      layer?: number;
+      /** Far-LOD geometry for a source (vegetation past the near ring). */
+      geometry?: (src: THREE.InstancedMesh) => THREE.BufferGeometry | undefined;
+    },
   ) {
     parent.add(this.group);
   }
@@ -54,8 +60,11 @@ export class ChunkBatcher {
       if (!im || im.instanceMatrix.count < total || needColor) {
         if (im) { this.group.remove(im); im.dispose(); }
         const src = list[0];
+        // The far solid batch draws the cheap vegetation index instead of the
+        // source mesh; everything else keeps the source geometry.
+        const geo = this.opts.geometry?.(src) ?? src.geometry;
         // Headroom so small set changes don't reallocate the buffer.
-        im = new THREE.InstancedMesh(src.geometry, src.material, Math.ceil(total * 1.25) + 16);
+        im = new THREE.InstancedMesh(geo, src.material, Math.ceil(total * 1.25) + 16);
         im.userData.kind = src.userData.kind;
         im.userData.model = src.userData.model;
         im.userData.batched = true;

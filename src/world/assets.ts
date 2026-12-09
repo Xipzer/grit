@@ -218,6 +218,9 @@ export interface GlbModel {
   textured: boolean;
   /** World size after normalization. */
   size: { x: number; y: number; z: number };
+  /** Far-LOD index sharing this geometry's attributes (alpha-cut vegetation
+   *  only), drawn by the solid layer past the near ring. */
+  farGeo?: THREE.BufferGeometry;
 }
 
 /**
@@ -556,6 +559,18 @@ void main() {`,
     }),
   );
 
+  // Far-LOD variants for alpha-cut vegetation (trees, ferns, shrubs). The
+  // solid layer past the near ring swaps to these, so the near ring keeps
+  // drawing the source mesh untouched. See World.updateBatches.
+  for (const name of WORLD_MODELS) {
+    const gm = glbs[name];
+    if (!gm) continue;
+    const mats = Array.isArray(gm.mat) ? gm.mat : [gm.mat];
+    if (!mats.some((m) => (m as THREE.MeshStandardMaterial).map && m.alphaTest > 0)) continue;
+    const far = buildFarGeometry(gm.geo);
+    if (far) gm.farGeo = far;
+  }
+
   // ---- first-person viewmodel set (raw scenes: skeleton, parts, sockets) ----
   const fpBody = (await loader.loadAsync('assets/models/fp/fp_body.glb')).scene;
   tick();
@@ -829,4 +844,50 @@ function processPh(
     textured: true,
     size: { x: size.x, y: size.y, z: size.z },
   };
+}
+
+/** Share of the source triangles a far vegetation variant keeps. */
+const FAR_LOD_RATIO = 0.3;
+/** Ceiling so huge alpha-card clusters (30k+ tris) stay cheap far away. */
+const FAR_LOD_MAX_TRIS = 1500;
+
+/**
+ * Decimated index for the far vegetation layer. Only the index is new: every
+ * attribute is shared with the source geometry, so the memory cost is the
+ * smaller index buffer and the source mesh keeps rendering unchanged.
+ * Each material group is simplified on its own range so the merged groups
+ * still point at the right material.
+ */
+function buildFarGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry | null {
+  const index = geo.index;
+  const pos = geo.getAttribute('position');
+  if (!index || !pos) return null;
+  const total = index.count / 3;
+  const target = Math.max(48, Math.min(FAR_LOD_MAX_TRIS, Math.round(total * FAR_LOD_RATIO)));
+  if (target >= total * 0.9) return null;
+  const src = index.array as ArrayLike<number>;
+  const ranges = geo.groups.length
+    ? geo.groups
+    : [{ start: 0, count: index.count, materialIndex: 0 }];
+  const far = new THREE.BufferGeometry();
+  for (const key of Object.keys(geo.attributes)) far.setAttribute(key, geo.getAttribute(key));
+  const out: number[] = [];
+  for (const g of ranges) {
+    const tris = g.count / 3;
+    const goal = Math.max(3, Math.floor((tris * target) / total / 3) * 3);
+    const start = out.length;
+    if (tris <= 8) {
+      for (let i = 0; i < g.count; i++) out.push(src[g.start + i]);
+    } else {
+      const sub = new Uint32Array(g.count);
+      for (let i = 0; i < g.count; i++) sub[i] = src[g.start + i];
+      const [simplified] = MeshoptSimplifier.simplify(sub, pos.array as Float32Array, 3, goal, 0.05, []);
+      for (let i = 0; i < simplified.length; i++) out.push(simplified[i]);
+    }
+    far.addGroup(start, out.length - start, g.materialIndex);
+  }
+  far.setIndex(new THREE.BufferAttribute(new Uint32Array(out), 1));
+  far.boundingBox = geo.boundingBox;
+  far.boundingSphere = geo.boundingSphere;
+  return far;
 }

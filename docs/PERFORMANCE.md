@@ -171,6 +171,43 @@ one chunk, then stop once the budget is spent. The trade-off is deliberate:
 pop-in takes a little longer (median streaming frame 0.2 → 7.4 ms while the
 ring rebuilds), but no frame exceeds 16 ms (10 → 0).
 
+## Far vegetation LOD
+
+The solid layer past the near ring (the 128 m shadow ring) still drew every
+tree and every alpha-cut plant at full detail. Alpha-cut vegetation now draws
+a decimated index there (`buildFarGeometry` in `assets.ts`): the same
+attributes and material, with a meshoptimizer-simplified index at a 30%
+target, capped at 1500 triangles and 0.05 error. Each material group is
+simplified on its own range. The near ring keeps the source mesh, so shadows
+and close-up detail are untouched.
+
+A chunk leaves the near ring at the old boundary and returns only
+`FAR_LOD_HYSTERESIS` (0.15 chunk, ~10 m) inside it, so a view hovering on the
+edge cannot swap the LOD back and forth.
+
+Measured on RTX 4070 SUPER (ANGLE D3D12), 1280×720, seed 123, spawn, the
+probe's own scene and counters (launch flags only changed to run on the
+hardware GPU):
+
+| Metric | Before | After | Change |
+|---|---:|---:|---|
+| Draw calls / frame | 294 | 294 | 0 |
+| Submitted triangles | 15,884,677 | 14,288,157 | **-10.1%** |
+| Tree layer triangles | 781,788 | 385,676 | -50.7% |
+| Prop layer triangles | 2,884,982 | 1,684,574 | -41.6% |
+| Far tree triangles (forest pose) | 511,768 | 58,542 | -88.6% |
+| Far solid layer, shore route, p50 | 0.2-0.4 ms | 0.0 ms | below resolution |
+
+The far-layer cost is an interleaved on/off measurement of the far batch
+with `gl.finish`, so it is a wall-clock delta, not a GPU timer. Shore-route
+frame time (3 interleaved pairs, `tools/shore-town-profile.cjs`): p50 20.1 →
+20.2 ms, p95 42.3 → 44.1 ms, p99 78.2 → 67.5 ms. That run was taken with the
+host heavily loaded (other work), so the p95 difference is inside the
+run-to-run spread; the clean shore budget is 17.6 ms p95. Matched captures
+differ only in far-tree leaf detail (1.0-1.7% of pixels at the coast, forest
+and spawn poses); the near field is identical. `batch-test`, `verify-world`,
+`verify-jungle` and `post-effects-test` pass.
+
 ## Instrumentation
 
 `World.ensureChunk()` tags every instanced mesh with
@@ -181,7 +218,8 @@ debug metadata only and has no runtime cost.
 ## Next targets
 
 - **Trees** are now the largest triangle group (414k, ~2040 tris/tree).
-  A far LOD (imposter or low-poly variant) is the next big win.
+  Far vegetation LOD is implemented (see above); the remaining far cost is
+  non-vegetation props and the near-ring shadow pass.
 - **Draw-call fragmentation**: 155 tree meshes for 203 trees and 242 prop
   meshes for 605 props. Merging instanced meshes per model across chunks
   would cut calls further.

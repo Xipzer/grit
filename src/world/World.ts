@@ -35,6 +35,9 @@ export { OBJ_RADIUS };
 /** Layer seen only by the sun's shadow camera (shadow-only casters). */
 export const SHADOW_ONLY_LAYER = 2;
 
+/** Chunks of overlap before a far chunk returns to the near ring. */
+const FAR_LOD_HYSTERESIS = 0.15;
+
 export interface WorldObject {
   id: string;
   type: ObjType;
@@ -152,6 +155,9 @@ interface Chunk {
   casters: THREE.InstancedMesh[];
   /** Bounds of the solid layer. */
   solidSphere: THREE.Sphere | null;
+  /** True once the chunk left the near ring; it returns only after the
+   *  hysteresis band, so the far-LOD swap cannot flicker at the boundary. */
+  lodFar: boolean;
   dirty: boolean;
 }
 
@@ -260,8 +266,11 @@ export class World {
   private shadowOnlyBatch = new ChunkBatcher(this.batchRoot, {
     castShadow: true, receiveShadow: false, layer: SHADOW_ONLY_LAYER,
   });
-  /** Solid layer past the shadow radius: frustum-culled, no shadows. */
-  private farBatch = new ChunkBatcher(this.batchRoot, { castShadow: false, receiveShadow: true });
+  /** Solid layer past the shadow radius: frustum-culled, no shadows. Alpha-cut
+   *  vegetation draws its far-LOD index here (see farGeometryFor). */
+  private farBatch = new ChunkBatcher(this.batchRoot, {
+    castShadow: false, receiveShadow: true, geometry: (src) => this.farGeometryFor(src),
+  });
   /** Bumped when chunks load/unload or an instance is hidden. */
   private chunkVersion = 0;
 
@@ -386,7 +395,9 @@ export class World {
    *  - near solid (trees, props): chunks within `shadowR` in the frustum
    *  - shadow-only solid: chunks within `shadowR` outside the frustum; on
    *    SHADOW_ONLY_LAYER so they cast shadows into view but are not drawn
-   *  - far solid: chunks past `shadowR`, in the frustum, no shadows
+   *  - far solid: chunks past `shadowR`, in the frustum, no shadows, drawn
+   *    with the far-LOD index for alpha-cut vegetation. A chunk returns to
+   *    the near ring only `FAR_LOD_HYSTERESIS` chunks inside the boundary.
    *
    * Each batch only re-copies when its chunk set (or a hidden instance)
    * changes, so a still camera costs a signature string per frame.
@@ -404,6 +415,17 @@ export class World {
     return rx * rx + rz * rz <= detailR * detailR;
   }
 
+  /**
+   * Far-LOD geometry for a solid source: alpha-cut vegetation past the near
+   * ring draws a decimated index (assets.buildFarGeometry), everything else
+   * keeps the source mesh. Shared with tools/batch-test.cjs so parity is
+   * checked against what production actually draws.
+   */
+  farGeometryFor(src: THREE.InstancedMesh): THREE.BufferGeometry | undefined {
+    const model = src.userData.model;
+    return model ? this.terrainAssets?.glb(model)?.farGeo : undefined;
+  }
+
   updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum,
     px = pcx * CHUNK + CHUNK / 2, pz = pcz * CHUNK + CHUNK / 2): void {
     const detail: THREE.InstancedMesh[] = [];
@@ -413,8 +435,13 @@ export class World {
     const v = `${this.chunkVersion}|`;
     let sigD = v, sigN = v, sigH = v, sigF = v;
     const sR2 = shadowR * shadowR;
+    // A chunk returns to the near ring only this far inside the boundary, so
+    // a view hovering on the edge cannot swap the LOD every frame.
+    const exitR2 = Math.max(0, shadowR - FAR_LOD_HYSTERESIS) ** 2;
     for (const c of this.chunks.values()) {
       const d2 = (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz);
+      if (!c.lodFar && d2 > sR2) c.lodFar = true;
+      else if (c.lodFar && d2 < exitR2) c.lodFar = false;
       const inDetailRing = this.detailInRing(c.cx, c.cz, px, pz, detailR);
       const key = `${c.cx},${c.cz};`;
       if (c.detailSphere && inDetailRing && frustum.intersectsSphere(c.detailSphere)) {
@@ -424,10 +451,10 @@ export class World {
       for (const m of c.shells) m.visible = shellsOn;
       if (!c.solidSphere) continue;
       const inView = frustum.intersectsSphere(c.solidSphere);
-      if (d2 <= sR2) {
-        if (inView) { near.push(...c.casters); sigN += key; }
-        else { hidden.push(...c.casters); sigH += key; }
-      } else if (inView) { far.push(...c.casters); sigF += key; }
+      if (c.lodFar) {
+        if (inView) { far.push(...c.casters); sigF += key; }
+      } else if (inView) { near.push(...c.casters); sigN += key; }
+      else { hidden.push(...c.casters); sigH += key; }
     }
     this.detailBatch.update(sigD, detail);
     this.nearBatch.update(sigN, near);
@@ -446,7 +473,7 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, lodFar: false, dirty: false };
 
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
