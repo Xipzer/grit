@@ -465,9 +465,10 @@ export class Creature {
   }
 
   /** How this body plan dies. Clip deaths keep their authored motion. */
-  private deathStyle(): 'collapse' | 'slump' | 'clip' | 'none' {
+  private deathStyle(): 'collapse' | 'slump' | 'clip' | 'tumble' | 'swim' | 'none' {
     const s = this.species;
-    if (s.fly || s.water) return 'none';
+    if (s.fly) return 'tumble';
+    if (s.water) return 'swim';
     if (s.id === 'slime') return 'slump';
     return s.clips.death ? 'clip' : 'collapse';
   }
@@ -508,6 +509,36 @@ export class Creature {
       sy = 1 - 0.62 * k + wobble;
       sxz = 1 + 0.38 * k - wobble * 0.5;
       rx = carry;
+    } else if (style === 'tumble') {
+      // Wings stop, the body drops with a tumble and lands on the ground.
+      const fall = smooth01((t - 0.05) / 1.05);
+      const target = terrainHeight(g.position.x, g.position.z, this.seed) - this.proto.feetOff;
+      const sink = smooth01((t - 1.5) / 0.5);
+      g.position.y = this.deathBaseY + (target - this.deathBaseY) * fall - size * 0.3 * sink;
+      const spin = smooth01(t / 0.85);
+      const bounce = t > 0.9 ? Math.sin(Math.min(1, (t - 0.9) / 0.3) * Math.PI) * 0.05 : 0;
+      if (longAxisX(this.proto)) {
+        rx = carry + 0.35 * spin;
+        rz = this.hitSide * (2.4 * spin - bounce);
+      } else {
+        rx = carry + (0.8 * spin - bounce);
+        rz = this.hitSide * 1.1 * spin;
+      }
+      sy = 1 - 0.06 * fall;
+    } else if (style === 'swim') {
+      // Belly-up at the surface in reachable water; deep bodies settle.
+      const bed = terrainHeight(g.position.x, g.position.z, this.seed);
+      const deep = WATER_LEVEL - bed > 4;
+      const target = deep
+        ? bed - this.proto.feetOff
+        : WATER_LEVEL - 0.12 - this.proto.centerOff;
+      const drift = smooth01(t / (deep ? 1.5 : 1.1));
+      g.position.y = this.deathBaseY + (target - this.deathBaseY) * drift;
+      const roll = Math.PI * smooth01(t / 0.8);
+      rx = carry;
+      if (longAxisX(this.proto)) rx += roll; else rz = roll;
+      if (!deep && t > 1.1) g.position.y += Math.sin((t - 1.1) * 3) * 0.025 * (1 - smooth01((t - 1.5) / 0.5));
+      sy = 1 - 0.04 * drift;
     } else if (style === 'clip') {
       rx = carry;
       sy = 1 - 0.05 * smooth01(t / 0.5);
@@ -516,7 +547,7 @@ export class Creature {
       sy = 1 - 0.25 * k;
       sxz = 1 + 0.1 * k;
     }
-    if (style !== 'none') {
+    if (style === 'collapse' || style === 'slump' || style === 'clip') {
       // Settle into the ground instead of popping out at despawn.
       const sink = smooth01((t - 1.5) / 0.5);
       g.position.y = this.deathBaseY + lift - size * 0.45 * sink;

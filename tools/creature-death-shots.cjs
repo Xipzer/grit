@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/grit-creature-death';
-const SPECIES = ['wolf', 'skeleton', 'slime'];
+const SPECIES = (process.env.DEATH_SPECIES || 'wolf,skeleton,slime,bird,fish').split(',');
 const FRAMES = [0, 6, 15, 30, 54, 96];
 
 (async () => {
@@ -38,6 +38,13 @@ const FRAMES = [0, 6, 15, 30, 54, 96];
         flat = { x, z };
       }
       window.__spot = flat;
+      const WL = window.__vehicles?.WATER_LEVEL ?? 12;
+      window.__water = null;
+      for (let r = 8; r <= 150 && !window.__water; r += 4) for (let a = 0; a < 16 && !window.__water; a++) {
+        const x = flat.x + Math.cos(a / 16 * Math.PI * 2) * r, z = flat.z + Math.sin(a / 16 * Math.PI * 2) * r;
+        if (g.world.heightAt(x, z) < WL - 1.5) window.__water = { x, z };
+      }
+      if (!window.__water) throw Error('no water near the capture spot');
       g.inventory.slots.fill(null); g.inventory.counts.fill(0); g.weapon.set('');
     });
     for (const sp of SPECIES) {
@@ -45,7 +52,9 @@ const FRAMES = [0, 6, 15, 30, 54, 96];
         const g = window.__game, s = window.__spot;
         g.player.pos.set(s.x, g.world.heightAt(s.x, s.z), s.z);
         g.player.vel.set(0, 0, 0);
-        const id = g.creatures.spawnAt(sp, s.x, s.z - 4.5);
+        const WL = window.__vehicles?.WATER_LEVEL ?? 12;
+        const water = ['fish', 'piranha', 'whale'].includes(sp) && g.world.heightAt(window.__water.x, window.__water.z) < WL - 1.5;
+        const id = g.creatures.spawnAt(sp, water ? window.__water.x : s.x, water ? window.__water.z : s.z - 4.5);
         if (!id) throw Error('cannot spawn ' + sp);
         window.__target = id;
         window.__park = () => {
@@ -57,7 +66,6 @@ const FRAMES = [0, 6, 15, 30, 54, 96];
         const c = g.creatures.live.get(id).c;
         // Face the camera side, then die from a hit on the player's side.
         c.group.rotation.y = Math.PI / 2;
-        c.group.position.set(s.x, c.group.position.y, s.z - 4.5);
         const hp = c.group.position;
         g.creatures.damage(id, 99999, hp.x, hp.y + c.species.size * 0.5, hp.z + 0.3);
         return id;
@@ -71,13 +79,26 @@ const FRAMES = [0, 6, 15, 30, 54, 96];
           if (!l) return null;
           const c = l.c, p = c.group.position;
           g.character.group.visible = false;
-          const r = 1.2 + c.species.size;
-          g.camera.position.set(p.x - r * 0.55, p.y + 0.55 + c.species.size * 0.35, p.z + r);
-          g.camera.lookAt(p.x, p.y + c.species.size * 0.3, p.z);
+          const WL = window.__vehicles?.WATER_LEVEL ?? 12;
+          if (c.species.fly) {
+            const ground = g.world.heightAt(p.x, p.z);
+            g.camera.position.set(p.x + 5, ground + 2.4, p.z + 5);
+            g.camera.lookAt(p.x, p.y, p.z);
+          } else if (c.species.water) {
+            // Under the surface, close enough to read the roll.
+            g.camera.position.set(p.x + 1.5, p.y + 0.15, p.z + 1.5);
+            g.camera.lookAt(p.x, p.y, p.z);
+          } else {
+            const r = 1.2 + c.species.size;
+            g.camera.position.set(p.x - r * 0.55, p.y + 0.55 + c.species.size * 0.35, p.z + r);
+            g.camera.lookAt(p.x, p.y + c.species.size * 0.3, p.z);
+          }
           g.camera.updateMatrixWorld(true);
           g.render();
           g.character.group.visible = true;
-          return { state: c.state, y: +p.y.toFixed(3), rx: +c.group.rotation.x.toFixed(3), rz: +c.group.rotation.z.toFixed(3),
+          return { state: c.state, y: +p.y.toFixed(3), ground: +g.world.heightAt(p.x, p.z).toFixed(3),
+            feetOff: +c.proto.feetOff.toFixed(3), centerOff: +c.proto.centerOff.toFixed(3), size: c.species.size,
+            rx: +c.group.rotation.x.toFixed(3), rz: +c.group.rotation.z.toFixed(3),
             sy: +(c.group.scale.y / c.group.scale.x).toFixed(3) };
         }, f - last, id);
         last = f;
