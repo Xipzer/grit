@@ -571,6 +571,19 @@ void main() {`,
     if (far) gm.farGeo = far;
   }
 
+  // Alpha-cut foliage casts its shadow from front faces only. Leaf cards are
+  // double sided, so the default shadow pass renders both faces: the far side
+  // of every card lands in the depth map and the card shadows itself, which
+  // reads as black canopies and floating black quads (a pine was 34% pure
+  // black at noon). Front faces keep the cast shadow on the ground.
+  for (const name of WORLD_MODELS) {
+    const gm = glbs[name];
+    if (!gm) continue;
+    for (const m of Array.isArray(gm.mat) ? gm.mat : [gm.mat]) {
+      if (m instanceof THREE.MeshStandardMaterial && m.map && m.alphaTest > 0) m.shadowSide = THREE.FrontSide;
+    }
+  }
+
   // ---- first-person viewmodel set (raw scenes: skeleton, parts, sockets) ----
   const fpBody = (await loader.loadAsync('assets/models/fp/fp_body.glb')).scene;
   tick();
