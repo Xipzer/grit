@@ -200,6 +200,8 @@ export class Game {
   private timeOfDay: number;
   private saveKey: string;
   private saveTimer = 0;
+  /** Dedicated session: the local bag mirrored the server once. */
+  private bagSynced = false;
   private powerVisT = 0;
   private cableVersion = -1;
   private stepAcc = 0;
@@ -452,13 +454,15 @@ export class Game {
     this.input = new Input(canvas);
     this.hud = new Hud();
     this.menus = new Menus(this.inventory, {
-      craftLevel: () => workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
+      craftLevel: () => this.multiplayer
+        ? this.multiplayer.net.workbenchLevel()
+        : workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       nearFurnace: () => this.multiplayer ? this.multiplayer.net.nearFurnace() : furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       smeltCounts: () => this.multiplayer?.net.inventory,
       onCraft: (r, batch) => this.craft(r, batch),
       research: this.research,
       nearWorkbench: () =>
-        workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z) >= 1,
+        (this.multiplayer ? this.multiplayer.net.workbenchLevel() : workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z)) >= 1,
       onResearch: (bpId) => this.researchPage(bpId),
       onCancelResearch: () => this.research.cancel(),
       clan: () => this.multiplayer ? this.multiplayer.clan() : null,
@@ -904,8 +908,8 @@ export class Game {
           if (!e.repeat) {
             if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
             else if (!this.interact.useBandage() && !net.useRaft()) {
-              // Containers are server-owned; other targets fall back to harvest.
-              if (!this.interact.remoteInteract() && !this.interact.useVest()) net.sendAction('harvest', {});
+              // Containers and wearables are server-owned; other targets harvest.
+              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useVest()) net.sendAction('harvest', {});
             }
           }
         }
@@ -964,12 +968,22 @@ export class Game {
         world: this.world,
         scene: this.scene,
         hooks: {
-          onInventory: () => { if (this.menus.open === 'craft') this.menus.refresh(); },
+          onInventory: () => {
+            // First server inventory replaces the solo starter bag; later
+            // craft/inventory receipts keep it in step (consumables are a
+            // separate authority slice and stay local for now).
+            if (!this.bagSynced && this.multiplayer) {
+              this.bagSynced = true;
+              this.inventory.applyCounts(this.multiplayer.net.inventory);
+            }
+            if (this.menus.open === 'craft') this.menus.refresh();
+          },
           onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); this.menus.refreshDoorReach(); },
           onClan: () => { if (this.menus.open === 'clan') this.menus.refresh(); },
           onShop: () => { if (this.menus.open === 'shop') this.menus.refresh(); },
           onDoor: () => { if (this.menus.open === 'door') this.menus.refresh(); },
           onContainer: (p) => this.onContainerReceipt(p),
+          onBagReceipt: (p) => this.onBagReceipt(p),
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
@@ -1035,6 +1049,24 @@ export class Game {
     if (remaining.length) this.hud.toast('Bag full · loot remains here', { kind: 'item' });
   }
 
+  /** Mirror a craft/inventory receipt: the server already committed. */
+  private onBagReceipt(p: Record<string, unknown>): void {
+    const net = this.multiplayer?.net;
+    if (!net) return;
+    this.bagSynced = true;
+    this.inventory.applyCounts(net.inventory);
+    if (p.equippedArmour === 'hide_vest') this.inventory.setWorn('hide_vest');
+    else if (p.equippedArmour === null) this.inventory.setWorn(null);
+    if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** E on a wearable in a dedicated session: the server decides the equip. */
+  private useWearableRemote(): boolean {
+    if (!this.multiplayer || this.inventory.selectedId() !== 'hide_vest') return false;
+    this.multiplayer.net.inventoryIntent('equip', { item: 'hide_vest' });
+    return true;
+  }
+
   private craft(r: Recipe, batch = false): void {
     if (this.multiplayer && r.id === 'handcart_kit') {
       this.hud.toast('Handcarts are available in solo worlds'); return;
@@ -1050,7 +1082,12 @@ export class Game {
     const placed = this.world.placedList();
     const x = this.player.pos.x;
     const z = this.player.pos.z;
-    if (workbenchLevelAt(placed, x, z) < r.level) {
+    // Dedicated sessions have no placed structures locally: the server's
+    // snapshot of workbenches is the gate the player actually stands in.
+    const craftLevel = this.multiplayer
+      ? this.multiplayer.net.workbenchLevel()
+      : workbenchLevelAt(placed, x, z);
+    if (craftLevel < r.level) {
       this.hud.toast(`Needs Workbench ${r.level}`);
       return;
     }
@@ -1092,6 +1129,12 @@ export class Game {
       const name = item(r.id).name;
       const text = batch ? `Smelted ${plan.produced} ${name}` : `Crafted ${name}`;
       this.hud.toast(text + (yieldPerUnit === 2 ? (batch ? ' (powered furnace)' : ' ×2 (powered furnace)') : ''));
+      return;
+    }
+    // Dedicated sessions: the server validates the gate, cost and space and
+    // commits the bag itself. The local bag updates only from its receipt.
+    if (this.multiplayer) {
+      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
       return;
     }
     // Payment can free the last slot. If the result still doesn't fit,

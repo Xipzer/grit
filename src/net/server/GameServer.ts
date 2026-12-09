@@ -240,6 +240,8 @@ export class GameServer {
       payload:{...p.lastShop, recovered:true, inventory:{...p.inventory}}}));
     if (restored && p.lastDoor) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
       payload:{...p.lastDoor, recovered:true, inventory:{...p.inventory}}}));
+    if (restored && p.lastInventoryAction) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
+      payload:{...p.lastInventoryAction, recovered:true, inventory:{...p.inventory}}}));
     // Join events are drained by the next tick; keep them visible even if
     // the new client is the only one connected.
     this.sim.events.push({ type: 'welcome', payload: { id: p.id, name }, to: p.id });

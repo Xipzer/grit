@@ -26,6 +26,7 @@ import { packBag, unpackBag } from './bag.ts';
 import { LOOT_ONLY } from '../../game/containers.ts';
 import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
+import { craft, inventoryIntent } from './craft.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import {
   StructureMaterial, materialCost, materialOf, normalizeMaterial, weaponDamageKind,
@@ -444,6 +445,24 @@ export class Simulation {
           ...result, inventory: { ...p.inventory },
         };
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastDoor });
+        break;
+      }
+      case 'craft': {
+        const result = craft(p, this.world, cmd.payload?.recipeId, cmd.payload?.count ?? 1);
+        p.lastInventoryAction = {
+          action: 'craft', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
+      case 'inventory': {
+        const result = inventoryIntent(p, cmd.payload ?? {});
+        p.lastInventoryAction = {
+          action: 'inventory', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
         break;
       }
       case 'respawn':
@@ -1011,6 +1030,8 @@ export class Simulation {
       p.lastClan = null;
       p.lastShop = null;
       p.lastDoor = null;
+      p.lastInventoryAction = null;
+      p.equippedArmour = null;
       p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;

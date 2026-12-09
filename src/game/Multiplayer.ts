@@ -15,6 +15,8 @@ export interface MultiplayerHooks {
   onClan?(): void;
   onShop?(): void;
   onDoor?(): void;
+  /** Craft/inventory receipt: mirror the authoritative bag. */
+  onBagReceipt?(payload: Record<string, unknown>): void;
   /** Interpolated server fauna, pushed once per frame (empty prunes). */
   onCreatures?(list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }[], dt: number): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
@@ -536,6 +538,7 @@ export class Multiplayer {
         else if (e.payload.action === 'clan') this.clanReceipt(e.payload);
         else if (e.payload.action === 'shop') this.shopReceipt(e.payload);
         else if (e.payload.action === 'door') this.doorReceipt(e.payload);
+        else if (e.payload.action === 'craft' || e.payload.action === 'inventory') this.bagReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
@@ -657,6 +660,26 @@ export class Multiplayer {
       return;
     }
     this.hooks.toast(`Door ${String(p.placedId)}: ${state}`, { kind: 'good' });
+  }
+
+  /** Private craft/inventory receipt: the bag is already committed. */
+  private bagReceipt(p: Record<string, unknown>): void {
+    this.hooks.onBagReceipt?.(p);
+    if (!p.ok) {
+      this.hooks.toast(String(p.reason ?? 'Inventory action failed'), { kind: 'damage' });
+      return;
+    }
+    if (p.recovered) {
+      this.hooks.toast(`Last inventory action: ${String(p.action)}`, { kind: 'good' });
+      return;
+    }
+    if (p.action === 'craft') {
+      const made = Object.entries((p.produced ?? {}) as Record<string, number>)
+        .map(([id, n]) => `${n} ${id}`).join(', ');
+      this.hooks.toast(`Crafted ${made || 'nothing'}`, { kind: 'good' });
+    } else if (p.op === 'equip') {
+      this.hooks.toast(p.equippedArmour ? 'Vest equipped' : 'Vest removed', { kind: 'good' });
+    }
   }
 
   private colorMat(id: number): THREE.MeshStandardMaterial {
