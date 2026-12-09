@@ -69,6 +69,7 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | HUD | `verify-hud` | dev readout, compass tape math, HP/bars/temperature colour, hotbar, ammo/reload, target + harvest ring, pickup, toast cap, research indicator, scoped crosshair |
 | Menus / sandbox | `verify-menu-sandbox` | start menu layout, pause/resume flow, Q menu over the pause screen, sandbox kit/display/building cluster/frozen stats, survival regression |
 | Save / load | `verify-save-load` | full localStorage round-trip (bag, stats, time, placed, object HP, extra, research), cross-seed rejection, sandbox key isolation, corrupted-save recovery |
+| Save compatibility | `verify-save-compat` | old world-format save (no generation field) boots its own generation, pre-blueprints save loads with empty research, material-less structures default to wood durability/resistance, blueprint books + active page preserved, fixtures upgrade on re-save |
 | Monuments / airdrops | `verify-monuments` | deterministic site mask, flattened pads, stamped layouts, tier-scaled loot, airdrop spawn/beacon/loot/expiry |
 | Weather / atmosphere | `verify-atmosphere`, `verify-polish` | sky at four times of day, stars/moon, harvest particles, weather states, rain field, lightning/thunder, biome decoration |
 | Input / movement / collision | `mechanics-test` | key/mouse/wheel mapping, walk/sprint/jump/fall/swim/fly, AABB collisions, step-up, slope walls |
@@ -113,5 +114,6 @@ rather than retrying. The world is seeded with `?seed=123` for every battery.
   implemented yet, so they have no batteries.
 - Visual regressions (viewmodel framing, HUD styling) rely on the screenshot
   diagnostics plus human review.
-- Save data has no version field; migration behaviour is untested because
-  there is only one save format.
+- Save data has no explicit schema version: fields are optional and additive, so
+  old saves are expected to load. `verify-save-compat` pins one fixture per
+  historical shape; a new save field needs a fixture of its own.

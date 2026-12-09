@@ -30,6 +30,7 @@ const BATTERIES = [
   'verify-batch-smelt',
   'verify-building',
   'verify-save-load',
+  'verify-save-compat',
   'verify-hud',
   'post-effects-test',
   'verify-flyers',

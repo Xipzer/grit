@@ -1,0 +1,223 @@
+// GRIT save-compatibility matrix — headless puppeteer.
+//
+// Loads fixture saves produced by older formats through the real boot path
+// (localStorage -> generation selection -> Game.load) and asserts the state
+// survives. Fixture provenance is in fixtures/README.md.
+//
+//   - old world format: a save with no generationVersion boots the generation
+//     it was made in (1), keeps its placed structures, bag and selection, and
+//     material-less structures behave as wood
+//   - pre-blueprints: a save from before research existed loads with empty
+//     research (no bogus books), keeps inventory and placed extras, and is
+//     upgraded to the current shape on the next save
+//   - no material bits: every placed structure loads, defaults to wood
+//     durability/resistance (not stone or metal), keeps its extra state, and
+//     blueprint progress (books + active page) is preserved
+//
+// A case fails if the page throws, if the fixture is silently discarded
+// (Game.load catches errors and starts fresh), or if any restored value is
+// wrong. FIXTURE_DIR overrides the fixture folder (used to prove the battery
+// goes red on a broken fixture).
+//
+// Usage: node tools/verify-save-compat.cjs
+// Requires: npm run build && npm run preview (port 4173), or GRIT_URL.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const preview = require('./preview-url.cjs');
+
+const KEY = 'grit-save-v1';
+const DIR = process.env.FIXTURE_DIR || path.join(__dirname, 'fixtures');
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(DIR, name), 'utf8'));
+// Independently measured support height of the pre-island coastline at
+// (2224.5, 0.5) in the seed-123 generation-1 world (fixtures/README.md).
+const LEGACY_COAST = 12.542672253;
+
+const results = [];
+const record = (name, detail) => {
+  const ok = detail && detail.ok === true;
+  results.push({ name, ok });
+  console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 400));
+};
+
+async function withSave(browser, data, body) {
+  const ctx = await browser.createBrowserContext();
+  const errors = [];
+  try {
+    const page = await ctx.newPage();
+    await page.setViewport({ width: 1280, height: 720 });
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('response', (r) => {
+      const url = r.url();
+      if (r.status() >= 400 && !url.endsWith('/favicon.ico')) errors.push(`http ${r.status()} ${url}`);
+    });
+    await page.evaluateOnNewDocument(() => {
+      window.__rafCbs = [];
+      window.requestAnimationFrame = (cb) => { window.__rafCbs.push(cb); return window.__rafCbs.length; };
+      window.cancelAnimationFrame = () => {};
+    });
+    // Install the fixture on a plain asset page: booting a game first would
+    // let its beforeunload save overwrite the fixture.
+    await page.goto(preview('') + 'assets/icons/rock.png', { waitUntil: 'load', timeout: 60000 });
+    await page.evaluate((k, raw) => localStorage.setItem(k, raw), KEY, JSON.stringify(data));
+    await page.goto(preview(`?menu=0&seed=${data.seed}&time=12`), { waitUntil: 'load', timeout: 60000 });
+    await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+    const detail = await page.evaluate(body, data);
+    detail.pageErrors = errors;
+    if (errors.length) detail.ok = false;
+    return detail;
+  } catch (e) {
+    // A broken fixture fails its own case; the rest of the matrix still runs.
+    return { ok: false, error: String(e).slice(0, 300), pageErrors: errors };
+  } finally {
+    await ctx.close();
+  }
+}
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+  });
+  try {
+    // ------------------------------------------------- old world-format save
+    const legacy = fixture('fa00bd2-coast.json');
+    const foundation = legacy.placed[0];
+    record('old world format: no generationVersion boots generation 1 and restores the legacy base', await withSave(browser, legacy, (legacy) => {
+      const g = window.__game;
+      const p = g.world.placedAt(2224, 0, 0, -1);
+      const loadedCount = g.world.placedList().length;
+      const twin = (type, material, x) => {
+        g.world.setPlaced({ id: g.world.placedKey(x, 40), type, x, y: 30, z: 40, extra: { material } });
+        return g.world.placedAt(x, 40);
+      };
+      const wood = twin('foundation', 'wood', 100);
+      const stone = twin('foundation', 'stone', 101);
+      const inv = g.inventory.serialize();
+      const support = g.world.heightAt(2224.5, 0.5);
+      g.save();
+      const saved = JSON.parse(localStorage.getItem('grit-save-v1') || 'null');
+      const checks = {
+        loaded: !!p && p.type === 'foundation',
+        noExtra: !!p && (p.extra?.material === undefined),
+        terrain: !!p && Math.abs(support - p.y) < 1e-5,
+        woodDefault: g.world.placedMaxHp(p) === g.world.placedMaxHp(wood),
+        notStone: g.world.placedMaxHp(p) < g.world.placedMaxHp(stone),
+        onlyFixturePlaced: loadedCount === 1,
+        bagSlots: inv.slots.length === legacy.inventory.slots.length &&
+          inv.slots.every((s, i) => s === legacy.inventory.slots[i]),
+        bagCounts: inv.counts.every((n, i) => n === legacy.inventory.counts[i]),
+        bagSelected: inv.selected === legacy.inventory.selected,
+        research: g.research.bookList().length === 0 && g.research.active === null,
+        resaved: !!saved && saved.generationVersion === 1 && !!saved.research,
+      };
+      return {
+        ok: Object.values(checks).every(Boolean), checks,
+        support, savedY: p && p.y, range: [g.world.placedMaxHp(p), g.world.placedMaxHp(wood), g.world.placedMaxHp(stone)],
+        placed: loadedCount, bag: [inv.slots.find(Boolean), inv.selected],
+        extra: p && JSON.stringify(p.extra),
+        books: g.research.bookList().length, resaved: saved && { generationVersion: saved.generationVersion, research: !!saved.research },
+      };
+    }));
+
+    // --------------------------------------------------- pre-blueprints save
+    const prebp = fixture('pre-blueprints-b3f0eda.json');
+    record('pre-blueprints: loads without research, keeps bag and placed extras', await withSave(browser, prebp, (d) => {
+      const g = window.__game;
+      const p30 = g.world.placedAt(30, 30), p31 = g.world.placedAt(31, 30), p32 = g.world.placedAt(32, 30);
+      const loadedCount = g.world.placedList().length;
+      const wood = (type) => {
+        g.world.setPlaced({ id: g.world.placedKey(100, 40), type, x: 100, y: 30, z: 40, extra: { material: 'wood' } });
+        return g.world.placedAt(100, 40);
+      };
+      const woodFor = Object.fromEntries(['foundation', 'campfire', 'wall'].map((t) => [t, g.world.placedMaxHp(wood(t))]));
+      const inv = g.inventory.serialize();
+      g.save();
+      const saved = JSON.parse(localStorage.getItem('grit-save-v1') || 'null');
+      const checks = {
+        placed: !!p30 && p30.extra.hp === 5 && !!p31 && Math.abs(p31.extra.lit - 0.7) < 1e-9 && !!p32 && p32.extra.hp === 71,
+        count: loadedCount === 3,
+        woodDefault: [p30, p31, p32].every((p) => g.world.placedMaxHp(p) === woodFor[p.type]),
+        bagSlots: d.inventory.slots.every((id, i) => id === null || g.inventory.count(id) ===
+          d.inventory.counts.reduce((n, c, j) => n + (d.inventory.slots[j] === id ? c : 0), 0)),
+        bagItems: g.inventory.count('pistol') === 1 && g.inventory.count('ammo_9') === 37 &&
+          g.inventory.count('wood') === 120 && g.inventory.count('stone') === 40,
+        bagSelected: inv.selected === 2,
+        research: g.research.bookList().length === 0 && g.research.active === null && g.research.progress === 0,
+        resaved: !!saved && Array.isArray(saved.research.books) && saved.research.books.length === 0,
+      };
+      return {
+        ok: Object.values(checks).every(Boolean), checks,
+        placed: loadedCount, hp: [p30 && p30.extra.hp, p32 && p32.extra.hp],
+        lit: p31 && p31.extra.lit, woodMax: woodFor,
+        bag: [g.inventory.count('pistol'), g.inventory.count('ammo_9'), g.inventory.count('wood'), g.inventory.count('stone')],
+        selected: inv.selected, slots: inv.slots.filter(Boolean),
+        research: { books: g.research.bookList(), active: g.research.active, progress: g.research.progress },
+        resavedResearch: saved && saved.research,
+      };
+    }));
+
+    // ------------------------------------------- placed without material bits
+    const nomat = fixture('no-material-extra-state.json');
+    record('no material bits: every structure defaults to wood and blueprint progress survives', await withSave(browser, nomat, (d) => {
+      const g = window.__game;
+      const loaded = g.world.placedList();
+      const twins = [];
+      let x = 100;
+      for (const p of loaded) {
+        const pair = {};
+        for (const material of ['wood', 'stone']) {
+          g.world.setPlaced({ id: g.world.placedKey(x, 40), type: p.type, x, y: 30, z: 40, extra: { material } });
+          pair[material] = g.world.placedMaxHp(g.world.placedAt(x, 40));
+          x++;
+        }
+        twins.push({ type: p.type, loaded: g.world.placedMaxHp(p), ...pair });
+      }
+      const byType = (t) => loaded.find((p) => p.type === t);
+      const wall = byType('wall');
+      const hp0 = wall.extra.hp;
+      g.world.damagePlaced(wall, 10, 'melee');
+      const meleeDelta = hp0 - wall.extra.hp;
+      const inv = g.inventory.serialize();
+      const books = g.research.bookList().sort();
+      g.save();
+      const saved = JSON.parse(localStorage.getItem('grit-save-v1') || 'null');
+      const hpTypes = twins.filter((t) => t.wood > 0);
+      const checks = {
+        placed: loaded.length === 8,
+        woodDefault: twins.every((t) => t.wood === 0 || (t.loaded === t.wood && t.loaded < t.stone)),
+        someHpTypes: hpTypes.length >= 2,
+        meleeResist: Math.abs(meleeDelta - 6) < 1e-9,
+        campfire: Math.abs(byType('campfire').extra.lit - 0.7) < 1e-9,
+        power: byType('generator').extra.fuel === 120 && byType('battery').extra.charge === 50,
+        crop: byType('crop_plot').extra.seed === 'wheat' && byType('crop_plot').extra.harvests === 2,
+        sapling: Math.abs(byType('sapling').extra.grow - 0.5) < 1e-9,
+        research: books.join(',') === 'bp1,bp2' && g.research.active === 'bp3' && g.research.progress === 12.5,
+        bagSlots: inv.slots.filter(Boolean).length === 9 && inv.selected === 2,
+        bagItems: g.inventory.count('pistol') === 1 && g.inventory.count('ammo_9') === 37 &&
+          g.inventory.count('wood') === 120 && g.inventory.count('metal_fragment') === 12,
+        resaved: !!saved && !!saved.research && saved.research.active === 'bp3' && saved.research.progress === 12.5 &&
+          saved.research.books.length === 2 && loaded.every((p) => !p.extra || p.extra.material === undefined),
+      };
+      return {
+        ok: Object.values(checks).every(Boolean), checks,
+        placed: loaded.length, twins: hpTypes.map((t) => `${t.type}:${t.loaded}/${t.wood}/${t.stone}`),
+        meleeDelta, extras: loaded.map((p) => p.type + (p.extra ? '+' : '')),
+        books, active: g.research.active, progress: g.research.progress,
+        bag: [inv.slots.filter(Boolean).length, inv.selected],
+        resaved: saved && saved.research,
+      };
+    }));
+  } finally {
+    await browser.close();
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n=== SUMMARY ===');
+  console.log(results.length + ' checks, ' + failed.length + ' failed');
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error('HARNESS ERROR:', e);
+  process.exit(2);
+});
