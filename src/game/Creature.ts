@@ -12,6 +12,26 @@ import { Species } from './creatures';
  * facing dot), hearing is a radius (gunshots, ...).
  */
 
+/** Hit flinch length (s). */
+const FLINCH = 0.22;
+
+/** Per-proto: is the body's long axis local X (else local Z)? Measured once. */
+const LONG_X = new WeakMap<object, boolean>();
+function longAxisX(proto: { group: THREE.Object3D }): boolean {
+  let v = LONG_X.get(proto);
+  if (v === undefined) {
+    const b = new THREE.Box3().setFromObject(proto.group);
+    v = b.max.x - b.min.x > b.max.z - b.min.z;
+    LONG_X.set(proto, v);
+  }
+  return v;
+}
+
+function smooth01(x: number): number {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
+
 export interface CreatureProto {
   /** Template scene (never added to the world; cloned per creature). */
   group: THREE.Group;
@@ -65,6 +85,11 @@ export class Creature {
   private attackT = 0;
   private hitDealt = false;
   private deadT = 0;
+  /** Seconds since the last hit (visual flinch). */
+  private hitT = 1;
+  /** -1/+1: which side the last hit came from (body falls away from it). */
+  private hitSide = 1;
+  private deathBaseY = 0;
   private onHit: (dmg: number, x: number, y: number, z: number) => void;
 
   constructor(
@@ -131,6 +156,7 @@ export class Creature {
       this.y = terrainHeight(x, z, seed);
       g.position.set(x, this.y - proto.feetOff, z);
     }
+    g.rotation.order = 'YXZ'; // y = heading; x/z are local pitch/roll
     g.rotation.y = this.orbitA;
 
     this.mixer = new THREE.AnimationMixer(g);
@@ -260,7 +286,10 @@ export class Creature {
     }
     a.play();
     if (prev) {
-      if (once) prev.stop();
+      // Deaths blend out of the current pose (and its flinch); attackOnce
+      // strikes still cut so the windup reads.
+      if (state === 'dead') prev.crossFadeTo(a, 0.12, false);
+      else if (once) prev.stop();
       else prev.crossFadeTo(a, state === 'attack' ? 0.08 : 0.25, false);
     }
     this.current = name;
@@ -313,6 +342,7 @@ export class Creature {
   }
 
   update(dt: number, player: PlayerInfo, night: boolean, noise: NoiseEvent | null): void {
+    this.hitT += dt;
     if (this.state === 'dead') {
       this.deadT += dt;
       this.mixer?.update(dt);
@@ -405,12 +435,82 @@ export class Creature {
         sy = 1.1;
         sxz = 0.95;
       }
-    } else if (this.state === 'dead') {
-      const k = Math.min(1, this.deadT / 1.5);
+    }
+    // Hit reaction: a short rear-back and squash, presentation only.
+    const f = this.hitT < FLINCH ? Math.sin(Math.PI * this.hitT / FLINCH) : 0;
+    const g = this.group;
+    if (this.state === 'dead') {
+      this.presentDeath(f);
+      return;
+    }
+    g.rotation.x = -0.2 * f;
+    g.rotation.z = 0;
+    sy *= 1 - 0.08 * f;
+    sxz *= 1 + 0.05 * f;
+    g.scale.set(p * sxz, p * sy, p * sxz);
+  }
+
+  /** How this body plan dies. Clip deaths keep their authored motion. */
+  private deathStyle(): 'collapse' | 'slump' | 'clip' | 'none' {
+    const s = this.species;
+    if (s.fly || s.water) return 'none';
+    if (s.id === 'slime') return 'slump';
+    return s.clips.death ? 'clip' : 'collapse';
+  }
+
+  /**
+   * Death pose blended from the hit flinch: quadrupeds without a death clip
+   * roll onto the side away from the hit while their legs stop, slimes slump
+   * flat, clip deaths ease in from the flinch. Every body settles into the
+   * ground over the last half second before the (unchanged) despawn.
+   */
+  private presentDeath(flinch: number): void {
+    const p = this.proto.scale;
+    const g = this.group;
+    const t = this.deadT;
+    const style = this.deathStyle();
+    const size = this.species.size;
+    let sy = 1, sxz = 1, rx = 0, rz = 0, lift = 0;
+    // Flinch -> death: the killing blow's recoil keeps playing out (it fades
+    // by itself after FLINCH), so the death starts from the hit pose.
+    const carry = -0.2 * flinch;
+    if (style === 'collapse') {
+      // Knees give (0-0.25 s), then the body tips over (0.15-0.7 s) with a
+      // small settle bounce. Legs freeze as the weight goes.
+      const buckle = smooth01(t / 0.25);
+      const fall = smooth01((t - 0.15) / 0.55);
+      const bounce = t > 0.7 ? Math.sin(Math.min(1, (t - 0.7) / 0.25) * Math.PI) * 0.06 : 0;
+      // Roll about the body's long axis onto the far side; pitch (buckle and
+      // flinch) about the other horizontal axis.
+      const roll = this.hitSide * (1.42 * fall - bounce);
+      const pitch = carry + 0.12 * buckle * (1 - fall);
+      if (longAxisX(this.proto)) { rx = roll; rz = pitch; } else { rz = roll; rx = pitch; }
+      sy = 1 - 0.1 * buckle * (1 - fall);
+      lift = size * 0.16 * fall;
+      if (this.mixer) this.mixer.timeScale = Math.max(0, 1 - t / 0.45);
+    } else if (style === 'slump') {
+      const k = smooth01(t / 0.6);
+      const wobble = Math.sin(t * 18) * 0.06 * (1 - k);
+      sy = 1 - 0.62 * k + wobble;
+      sxz = 1 + 0.38 * k - wobble * 0.5;
+      rx = carry;
+    } else if (style === 'clip') {
+      rx = carry;
+      sy = 1 - 0.05 * smooth01(t / 0.5);
+    } else {
+      const k = Math.min(1, t / 1.5);
       sy = 1 - 0.25 * k;
       sxz = 1 + 0.1 * k;
     }
-    this.group.scale.set(p * sxz, p * sy, p * sxz);
+    if (style !== 'none') {
+      // Settle into the ground instead of popping out at despawn.
+      const sink = smooth01((t - 1.5) / 0.5);
+      g.position.y = this.deathBaseY + lift - size * 0.45 * sink;
+      sy *= 1 - 0.4 * sink;
+    }
+    g.rotation.x = rx;
+    g.rotation.z = rz;
+    g.scale.set(p * sxz, p * sy, p * sxz);
   }
 
   private move(dt: number, player: PlayerInfo, dist: number): void {
@@ -547,9 +647,20 @@ export class Creature {
     return this.deadT > 2;
   }
 
+  /** A hit landed at (x, z): play the flinch and remember the side. */
+  react(x: number, z: number): void {
+    this.hitT = 0;
+    const gp = this.group.position;
+    const yaw = this.group.rotation.y;
+    // Local right is (cos yaw, -sin yaw); fall away from the impact side.
+    const side = (x - gp.x) * Math.cos(yaw) - (z - gp.z) * Math.sin(yaw);
+    this.hitSide = side > 0 ? 1 : -1;
+  }
+
   kill(): void {
     if (this.state === 'dead') return;
     this.hp = 0;
+    this.deathBaseY = this.group.position.y;
     this.setState('dead');
   }
 }
