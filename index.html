@@ -3,7 +3,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>GRIT</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23111'/%3E%3Cpath d='M3 13L8 3l5 10z' fill='%23d97757'/%3E%3C/svg%3E" />
     <style>
@@ -43,9 +43,16 @@
         --cut-lg: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
       }
       * { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
-      body { font-family: var(--font); color: var(--text); -webkit-font-smoothing: antialiased; }
-      #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      html, body { width: 100%; height: 100%; height: 100dvh; overflow: hidden; background: #000; overscroll-behavior: none; }
+      body {
+        font-family: var(--font); color: var(--text); -webkit-font-smoothing: antialiased;
+        /* Mobile: no scroll bounce, no text selection, no double-tap zoom or
+           long-press callout; inputs re-enable selection below. */
+        touch-action: none; -webkit-user-select: none; user-select: none;
+        -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+      }
+      input, textarea, select { -webkit-user-select: text; user-select: text; }
+      #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
       ::selection { background: rgba(232, 163, 61, 0.35); }
 
       /* ============================================================ HUD */
@@ -718,7 +725,7 @@
 
       .menu-shell {
         position: relative;
-        width: min(920px, 94vw); max-height: 92vh; overflow-y: auto;
+        width: min(920px, 94vw); max-height: 92vh; max-height: 92dvh; overflow-y: auto;
         background: linear-gradient(180deg, rgba(13, 16, 21, 0.9), rgba(7, 9, 12, 0.95));
         clip-path: polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px);
         padding: 30px 38px 24px;
@@ -816,6 +823,81 @@
       }
       @keyframes resume-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
+      /* ============================================================ TOUCH CONTROLS */
+      /* Shown only on touch devices (body.touch is set by TouchControls):
+         floating stick bottom-left, action buttons bottom-right, every
+         control inside the safe area and at least 44 px. */
+      #touch { display: none; }
+      body.touch #touch { display: block; }
+      #touch.menu-open { display: none; }
+      #touch { position: fixed; inset: 0; z-index: 11; pointer-events: none; }
+
+      #touch-hint {
+        position: absolute; right: calc(env(safe-area-inset-right) + 16px);
+        bottom: calc(env(safe-area-inset-bottom) + 236px);
+        padding: 4px 10px; font-size: 9px; font-weight: 700; letter-spacing: 0.18em;
+        text-transform: uppercase; color: rgba(255, 255, 255, 0.5);
+        background: rgba(0, 0, 0, 0.35); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+        transition: opacity 0.4s; pointer-events: none;
+      }
+      #touch-hint.hidden { opacity: 0; }
+
+      #touch-stick {
+        position: absolute; left: calc(env(safe-area-inset-left) + 20px);
+        bottom: calc(env(safe-area-inset-bottom) + 22px);
+        width: 124px; height: 124px; border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.16);
+        background: radial-gradient(circle, rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.18) 70%);
+        display: flex; align-items: center; justify-content: center;
+        opacity: 0.55; pointer-events: none;
+      }
+      #touch-stick.active { opacity: 1; transform: translate(-50%, -50%); }
+      #touch-knob {
+        width: 54px; height: 54px; border-radius: 50%; pointer-events: none;
+        background: radial-gradient(circle at 35% 30%, rgba(240, 180, 90, 0.9), rgba(217, 145, 43, 0.72));
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+      }
+
+      #touch-actions {
+        position: absolute; right: calc(env(safe-area-inset-right) + 14px);
+        bottom: calc(env(safe-area-inset-bottom) + 18px);
+        display: grid; grid-template-columns: 56px 56px 84px; gap: 8px;
+        align-items: end; pointer-events: auto;
+      }
+      #touch-actions button {
+        width: 56px; height: 56px; border-radius: 50%; cursor: pointer;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: radial-gradient(circle at 35% 30%, rgba(30, 36, 42, 0.82), rgba(8, 10, 13, 0.82));
+        color: rgba(255, 255, 255, 0.82);
+        font: 700 10px/1 var(--font); letter-spacing: 0.12em; text-transform: uppercase;
+        display: flex; align-items: center; justify-content: center; text-align: center;
+        touch-action: none; -webkit-user-select: none; user-select: none;
+      }
+      #touch-actions button.active {
+        background: radial-gradient(circle at 35% 30%, #f0b45a, #d9912b); color: #0c0e11;
+      }
+      #touch-actions button[data-touch="harvest"] {
+        grid-column: 3; grid-row: 1 / span 3; width: 84px; height: 84px;
+        font-size: 11px; align-self: end;
+        border-color: rgba(232, 163, 61, 0.5);
+      }
+
+      /* Tappable hotbar and build bar in touch mode. */
+      body.touch #hotbar { bottom: calc(env(safe-area-inset-bottom) + 214px); gap: 2px; }
+      body.touch #hotbar .slot { width: 46px; height: 46px; pointer-events: auto; }
+      body.touch #hotbar .slot .icon img { width: 34px; height: 34px; }
+      body.touch #hotbar-name { font-size: 10px; }
+      body.touch #buildbar { bottom: calc(env(safe-area-inset-bottom) + 214px); }
+      body.touch #buildbar .bslot { pointer-events: auto; }
+      body.touch #build-tag { bottom: calc(env(safe-area-inset-bottom) + 280px); }
+      body.touch #charinfo { bottom: calc(env(safe-area-inset-bottom) + 282px); right: calc(env(safe-area-inset-right) + 10px); transform: scale(0.78); transform-origin: bottom right; }
+      body.touch #ammo { bottom: calc(env(safe-area-inset-bottom) + 360px); }
+      body.touch #toasts { bottom: calc(env(safe-area-inset-bottom) + 282px); max-width: 46vw; }
+      body.touch #stats { top: calc(env(safe-area-inset-top) + 8px); left: calc(env(safe-area-inset-left) + 10px); }
+      body.touch #compass { top: env(safe-area-inset-top); width: min(500px, 94vw); }
+      body.touch #target { font-size: 10px; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
+      body.touch #top-cues { top: calc(env(safe-area-inset-top) + 64px); }
+
       /* ============================================================ SMALL SCREENS */
       @media (max-width: 1000px), (max-height: 620px) {
         #compass { width: 500px; }
@@ -905,6 +987,34 @@
         .slot { width: 42px; height: 42px; }
         .slot .icon img { width: 30px; height: 30px; }
         #compass { width: 340px; }
+      }
+
+      /* Phones in portrait: compact HUD and a full-width menu shell, so
+         nothing is clipped behind the notch or the home indicator. */
+      @media (max-width: 520px) {
+        #stats { font-size: 8px; letter-spacing: 0.04em; max-width: 62vw; }
+        body.touch #stats { top: calc(env(safe-area-inset-top) + 46px); max-width: 96vw; }
+        #compass { width: min(340px, 94vw); height: 42px; }
+        #compass-bearing b { font-size: 10px; }
+        body.touch #target { white-space: normal; text-align: center; line-height: 1.35; }
+        #charinfo { transform: scale(0.84); transform-origin: bottom right; }
+        .ci-row { width: 124px; }
+        #ci-hp { font-size: 22px; }
+        #hotbar-name { font-size: 9px; letter-spacing: 0.14em; }
+        #target { font-size: 9px; }
+        .toast { font-size: 10px; }
+        #ammo { min-width: 92px; }
+        .ammo-mag { font-size: 26px; }
+        .menu-shell {
+          width: 100vw; max-height: 100dvh; padding: 14px 12px 12px; clip-path: none;
+        }
+        .menu-shell::before { clip-path: none; }
+        .menu-shell .brand h1 { font-size: 38px; }
+        .menu-shell .tagline { font-size: 10px; }
+        .menu-body { width: 100vw; }
+        .controls-grid { grid-template-columns: repeat(2, 1fr); gap: 6px 12px; }
+        .mode-btn { padding: 10px 12px; }
+        .resume-hint { font-size: 14px; letter-spacing: 0.2em; padding: 12px 8px; }
       }
 
       /* ============================================================ OVERLAY PREMIUM */
@@ -1256,6 +1366,20 @@
         <div class="ci-row" id="ci-temp"><div class="bar-fill"></div><span class="ci-ico"><svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor"><path d="M5.6 2.4a1.9 1.9 0 0 1 3.8 0v4.6a3.3 3.3 0 1 1-3.8 0Z"/></svg></span><span class="ci-label">TEMP</span><span class="ci-val">20&deg;</span></div>
       </div>
       <div id="toasts"></div>
+    </div>
+
+    <div id="touch" aria-hidden="true">
+      <div id="touch-hint">Drag to look</div>
+      <div id="touch-stick"><div id="touch-knob"></div></div>
+      <div id="touch-actions">
+        <button data-touch="KeyE">E</button>
+        <button data-touch="jump">Jump</button>
+        <button data-touch="KeyV">Build</button>
+        <button data-touch="place">Place</button>
+        <button data-touch="Tab">Inv</button>
+        <button data-touch="KeyQ">Craft</button>
+        <button data-touch="harvest">Harvest</button>
+      </div>
     </div>
 
     <div id="menu-craft" class="menu hidden"><div class="menu-body"></div></div>

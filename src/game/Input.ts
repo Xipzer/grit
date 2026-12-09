@@ -1,13 +1,24 @@
 /**
- * Pointer-lock mouse look + keyboard + mouse button state.
- * Left button is a hold (harvest); right button is edge-triggered (place).
- * The overlay element is shown/hidden by the Game based on `locked`.
+ * Player input: pointer-lock mouse look on desktop, plus a lock-free mode
+ * for iOS/iPadOS Safari, which has no Pointer Lock API. In lock-free mode
+ * the keyboard is always active, dragging the canvas looks around, the
+ * secondary click aims/places and the wheel steps the hotbar.
+ *
+ * Touch controls (TouchControls) feed the same state: the virtual stick
+ * merges with WASD, and action buttons press the same keys and edges.
  */
 export class Input {
   keys = new Set<string>();
   yaw = 0;
   pitch = 0;
   locked = false;
+
+  /** The browser has no Pointer Lock (iOS/iPadOS): run without it. */
+  readonly lockFree: boolean;
+
+  /** Virtual touch stick, -1..1; merged with WASD by the move helpers. */
+  stickX = 0;
+  stickY = 0;
 
   /** Left mouse held (harvest / primary action: fire, draw, swing). */
   harvestHeld = false;
@@ -27,15 +38,31 @@ export class Input {
   /** Called on pointer-lock changes; the Game decides what to show. */
   onLockChange: ((locked: boolean) => void) | null = null;
 
+  /** Physical keys held, kept apart from virtual touch keys so releasing
+   *  one never cancels the other. */
+  private physical = new Set<string>();
+  private virtual = new Set<string>();
+  /** Pointer id of a lock-free mouse drag that is looking around. */
+  private lookPointer: number | null = null;
+  private lookLastX = 0;
+  private lookLastY = 0;
+
   private canvas: HTMLElement;
   private sensitivity = 0.0022;
 
   /**
    * Request pointer lock. Resolves false when the browser rejects it
    * (Chrome refuses for ~1.25 s after an Escape release) — the caller
-   * keeps the overlay up and the next click retries.
+   * keeps the overlay up and the next click retries. On iOS/iPadOS there
+   * is no Pointer Lock at all: the first tap just starts the session.
    */
   lock(): Promise<boolean> {
+    if (this.lockFree) {
+      // No lock to take: the tap just dismisses the resume overlay.
+      this.locked = true;
+      this.onLockChange?.(true);
+      return Promise.resolve(true);
+    }
     try {
       const p = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
       if (p && typeof p.catch === 'function') return p.then(() => true).catch(() => false);
@@ -47,6 +74,9 @@ export class Input {
 
   constructor(canvas: HTMLElement) {
     this.canvas = canvas;
+    this.lockFree = typeof (canvas as HTMLElement).requestPointerLock !== 'function';
+    // Lock-free sessions are always live: keyboard and touch need no lock.
+    if (this.lockFree) this.locked = true;
 
     this.canvas.addEventListener('click', () => {
       if (!this.locked) void this.lock();
@@ -57,30 +87,35 @@ export class Input {
       this.onLockChange?.(this.locked);
       if (!this.locked) {
         this.keys.clear();
+        this.physical.clear();
         this.harvestHeld = false;
         this.aimHeld = false;
       }
     });
 
     document.addEventListener('mousemove', (e) => {
-      if (!this.locked) return;
-      this.yaw -= e.movementX * this.sensitivity;
-      this.pitch -= e.movementY * this.sensitivity;
-      const lim = Math.PI / 2 - 0.01;
-      this.pitch = Math.max(-lim, Math.min(lim, this.pitch));
+      // Relative movement exists only under real pointer lock; the
+      // lock-free mode looks while dragging instead (pointer events below).
+      if (!document.pointerLockElement) return;
+      this.lookBy(e.movementX, e.movementY);
     });
 
     window.addEventListener('keydown', (e) => {
-      if (!this.locked) return;
+      if (!this.locked && !this.lockFree) return;
+      this.physical.add(e.code);
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code === 'Tab') e.preventDefault();
       if (e.code === 'KeyR' && !e.repeat) this.reloadQueued = true;
     });
     window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
+      this.physical.delete(e.code);
+      if (!this.virtual.has(e.code)) this.keys.delete(e.code);
     });
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.physical.clear();
+      this.virtual.clear();
+      this.stickX = this.stickY = 0;
       this.harvestHeld = false;
       this.aimHeld = false;
     });
@@ -104,10 +139,80 @@ export class Input {
       if (e.button === 2) this.aimHeld = false;
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Safari's own pinch gesture: touch-action: none covers it, this is
+    // the belt-and-braces for older WebKit.
+    document.addEventListener('gesturestart', (e) => e.preventDefault());
     this.canvas.addEventListener('wheel', (e) => {
       if (!this.locked) return;
       this.wheel += e.deltaY > 0 ? 1 : -1;
     });
+
+    // Lock-free mouse look: hold a button and drag (a Magic Trackpad or
+    // mouse has no relative movement without Pointer Lock). Touch drags
+    // are handled by TouchControls.
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (!this.lockFree || e.pointerType === 'touch') return;
+      if (e.button !== 0 && e.button !== 2) return;
+      this.lookPointer = e.pointerId;
+      this.lookLastX = e.clientX;
+      this.lookLastY = e.clientY;
+    });
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.lookPointer) return;
+      this.lookBy(e.clientX - this.lookLastX, e.clientY - this.lookLastY);
+      this.lookLastX = e.clientX;
+      this.lookLastY = e.clientY;
+    });
+    const endLook = (e: PointerEvent): void => {
+      if (e.pointerId === this.lookPointer) this.lookPointer = null;
+    };
+    this.canvas.addEventListener('pointerup', endLook);
+    this.canvas.addEventListener('pointercancel', endLook);
+  }
+
+  /** Turn the view by a pixel delta (mouse drag, touch drag). */
+  lookBy(dx: number, dy: number, sensitivity = this.sensitivity): void {
+    this.yaw -= dx * sensitivity;
+    this.pitch -= dy * sensitivity;
+    const lim = Math.PI / 2 - 0.01;
+    this.pitch = Math.max(-lim, Math.min(lim, this.pitch));
+  }
+
+  /** Forward axis -1..1: WASD plus the touch stick. */
+  moveForward(): number {
+    const key = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    return Math.max(-1, Math.min(1, key + this.stickY));
+  }
+
+  /** Strafe axis -1..1: WASD plus the touch stick. */
+  moveStrafe(): number {
+    const key = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    return Math.max(-1, Math.min(1, key + this.stickX));
+  }
+
+  /** Press/release a key from a touch button without dropping a physical
+   *  key held at the same time. */
+  setVirtual(code: string, down: boolean): void {
+    if (down) {
+      this.virtual.add(code);
+      this.keys.add(code);
+    } else {
+      this.virtual.delete(code);
+      if (!this.physical.has(code)) this.keys.delete(code);
+    }
+  }
+
+  /** Queue a primary-action press/release from a touch button. */
+  touchPrimary(down: boolean): void {
+    this.harvestHeld = down;
+    if (down) this.triggerEdge = true;
+    else this.releaseEdge = true;
+  }
+
+  /** Queue a secondary action (place / aim) from a touch button. */
+  touchSecondary(down: boolean): void {
+    this.aimHeld = down;
+    if (down) this.placeQueued = true;
   }
 
   /** Changing hand ownership consumes both held buttons and buffered edges.

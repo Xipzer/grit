@@ -12,6 +12,7 @@ import { Player } from './Player';
 import { diveSite } from '../world/diveSite';
 import { STRUCTURE_MATERIAL_LIST } from '../world/structureMaterials';
 import { Input } from './Input';
+import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
 import { Interact } from './Interact';
 import { Inventory } from './Inventory';
@@ -219,6 +220,8 @@ export class Game {
   private frustum = new THREE.Frustum();
   private viewProj = new THREE.Matrix4();
   private overlay: HTMLElement;
+  /** On-screen touch controls on iOS/iPadOS; null on pointer devices. */
+  private touch: TouchControls | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -846,7 +849,8 @@ export class Game {
       if (this.menus.open) {
         if (e.code === 'Escape') {
           this.menus.close();
-          this.overlay.classList.remove('hidden');
+          // Without Pointer Lock there is nothing to resume: keep playing.
+          if (!this.input.lockFree) this.overlay.classList.remove('hidden');
           this.audio.uiClick();
         }
         return;
@@ -931,20 +935,17 @@ export class Game {
         }
       }
       const m = /^Digit([1-6])$/.exec(e.code);
-      if (m) {
-        this.inventory.setSelected(parseInt(m[1], 10) - 1);
-        this.hud.renderHotbar(this.inventory);
-        this.character.setHeld(this.inventory.selectedId());
-        this.updateTorch();
-      }
+      if (m) this.selectHotbar(parseInt(m[1], 10) - 1);
     });
 
-    // Menu backdrops close the menu.
+    // Menu backdrops close the menu. Listen for a real pointerdown, not the
+    // compatibility click after a touch: a tap that opens a menu would
+    // otherwise land its synthesized click on the backdrop and close it.
     for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door')]) {
-      el?.addEventListener('click', (e) => {
+      el?.addEventListener('pointerdown', (e) => {
         if (e.target === el) {
           this.menus.close();
-          this.overlay.classList.remove('hidden');
+          if (!this.input.lockFree) this.overlay.classList.remove('hidden');
           this.audio.uiClick();
         }
       });
@@ -999,7 +1000,36 @@ export class Game {
       this.interact.vehicles = this.vehicles;
       this.interact.carts = this.carts;
     }
+
+    // Touch devices get on-screen controls. iOS/iPadOS Safari has no
+    // Pointer Lock, so Input runs lock-free there; the buttons press the
+    // same keys and edges as the keyboard.
+    const touchCapable = navigator.maxTouchPoints > 0
+      || window.matchMedia?.('(pointer: coarse)').matches
+      || params.get('touch') === '1';
+    if (touchCapable) {
+      this.touch = new TouchControls(this.input, {
+        selectHotbar: (i) => this.selectHotbar(i),
+        pressKey: (code) => this.tapKey(code),
+      });
+    }
     this.start();
+  }
+
+  /** Select a hotbar slot (digit key or a tap on the hotbar). */
+  selectHotbar(i: number): void {
+    this.inventory.setSelected(i);
+    this.hud.renderHotbar(this.inventory);
+    this.character.setHeld(this.inventory.selectedId());
+    this.updateTorch();
+  }
+
+  /** Run one keyboard shortcut from a touch button through the same
+   *  window handler, so touch and keyboard never diverge. */
+  private tapKey(code: string): void {
+    const key = code.startsWith('Key') ? code.slice(3).toLowerCase() : code;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code, key, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true }));
   }
 
   private syncPointer(): void {
@@ -1371,6 +1401,7 @@ export class Game {
     if (this.weather.lightningEdge) this.audio.thunder();
 
     const playing = this.input.locked && !this.menus.open;
+    this.touch?.setMenuOpen(this.menus.open !== null);
     if (this.carts.pushing) this.input.discardHandActions();
 
     // Vehicles (Naval Update): step the rafts on the world clock (they
@@ -1379,8 +1410,8 @@ export class Game {
     // camera follows the boat this frame (no teleport pop).
     const ridingRaft = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
     if (ridingRaft && playing) {
-      this.paddle.throttle = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
-      this.paddle.steer = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+      this.paddle.throttle = this.input.moveForward();
+      this.paddle.steer = this.input.moveStrafe();
     }
     this.vehicles.sea.ox = this.water.position.x;
     this.vehicles.sea.oz = this.water.position.z;
@@ -1440,8 +1471,8 @@ export class Game {
       } else if (this.multiplayer?.net.predictor) {
         // Server-authoritative movement with client prediction: feed the
         // local intent, then copy the predicted state into the camera body.
-        const f = (this.input.keys.has('KeyW') ? 1 : 0) - (this.input.keys.has('KeyS') ? 1 : 0);
-        const s = (this.input.keys.has('KeyD') ? 1 : 0) - (this.input.keys.has('KeyA') ? 1 : 0);
+        const f = this.input.moveForward();
+        const s = this.input.moveStrafe();
         this.multiplayer.net.setInput({
           forward: f,
           strafe: s,

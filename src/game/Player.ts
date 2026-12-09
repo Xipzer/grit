@@ -65,8 +65,8 @@ export class Player {
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
-    const f = (input.keys.has('KeyW') ? 1 : 0) - (input.keys.has('KeyS') ? 1 : 0);
-    const s = (input.keys.has('KeyD') ? 1 : 0) - (input.keys.has('KeyA') ? 1 : 0);
+    const f = input.moveForward();
+    const s = input.moveStrafe();
     const sprint = input.keys.has('ShiftLeft') || input.keys.has('ShiftRight');
 
     const ms = this.ms;
