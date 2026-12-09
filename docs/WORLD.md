@@ -202,7 +202,10 @@ samples in world space at two rotated scales (no tiling grid, no seams),
 uses triplanar projection on rock, and applies the matching normal maps.
 The sampling position is domain-warped by low-frequency noise and a sine
 ripple, and a broad colour drift is layered on top, so no tile period is
-readable at walking distance even on a flat pad or a wide beach.
+readable at walking distance even on a flat pad or a wide beach. Steep faces
+switch the fine projection to the plane facing the viewer: cliffs get
+triplanar rock normals, warped strata banding, crevice darkening and a
+per-biome rock tint instead of vertically stretched detail.
 
 Rocks, stumps, logs, ground cover, desert plants and loot containers are
 Poly Haven photoscans (`tools/fetch-polyhaven-models.py`). Rocks and wood
