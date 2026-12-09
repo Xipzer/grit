@@ -200,8 +200,6 @@ export class Game {
   private timeOfDay: number;
   private saveKey: string;
   private saveTimer = 0;
-  /** Dedicated session: the local bag mirrored the server once. */
-  private bagSynced = false;
   private powerVisT = 0;
   private cableVersion = -1;
   private stepAcc = 0;
@@ -969,13 +967,9 @@ export class Game {
         scene: this.scene,
         hooks: {
           onInventory: () => {
-            // First server inventory replaces the solo starter bag; later
-            // craft/inventory receipts keep it in step (consumables are a
-            // separate authority slice and stay local for now).
-            if (!this.bagSynced && this.multiplayer) {
-              this.bagSynced = true;
-              this.inventory.applyCounts(this.multiplayer.net.inventory);
-            }
+            // Counts reach the local bag from craft/inventory receipts, not
+            // eagerly: replacing the starter bag mid-frame would change the
+            // held item and start a holster the player never asked for.
             if (this.menus.open === 'craft') this.menus.refresh();
           },
           onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); this.menus.refreshDoorReach(); },
@@ -1053,7 +1047,6 @@ export class Game {
   private onBagReceipt(p: Record<string, unknown>): void {
     const net = this.multiplayer?.net;
     if (!net) return;
-    this.bagSynced = true;
     this.inventory.applyCounts(net.inventory);
     if (p.equippedArmour === 'hide_vest') this.inventory.setWorn('hide_vest');
     else if (p.equippedArmour === null) this.inventory.setWorn(null);
