@@ -3,25 +3,27 @@ import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
-import type { ClanView, ShopView } from '../game/Multiplayer';
+import type { ClanView, ShopView, DoorView } from '../game/Multiplayer';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
  * the blueprint research tree on top), Tab = inventory (24 slots,
  * click-to-swap), C = clan (multiplayer roster + shared storage),
- * B = trade post (server-owned shop).
+ * B = trade post (server-owned shop), O = door controls.
  */
 export class Menus {
-  open: 'craft' | 'inv' | 'clan' | 'shop' | null = null;
+  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | null = null;
 
   private craftEl: HTMLElement;
   private invEl: HTMLElement;
   private clanEl: HTMLElement;
   private shopEl: HTMLElement;
+  private doorEl: HTMLElement;
   private invSel = -1;
   private inspectedRecipe: string | null = null;
   private renderedFurnaceReach = false;
   private renderedShopPost: number | null = null;
+  private renderedDoor: number | null = null;
 
   constructor(
     private inventory: Inventory,
@@ -41,12 +43,16 @@ export class Menus {
       nearShop?: () => number | null;
       shopCounts?: () => Record<string, number> | undefined;
       onShopAction?: (op: string, payload?: Record<string, unknown>) => void;
+      door?: () => DoorView | null;
+      nearDoor?: () => number | null;
+      onDoorAction?: (op: string, payload?: Record<string, unknown>) => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
     this.invEl = document.getElementById('menu-inv')!;
     this.clanEl = document.getElementById('menu-clan')!;
     this.shopEl = document.getElementById('menu-shop')!;
+    this.doorEl = document.getElementById('menu-door')!;
     this.craftEl.addEventListener('click', (e) => {
       const el = e.target as HTMLElement;
       const recipeBtn = el.closest<HTMLButtonElement>('button[data-recipe],button[data-smelt-batch]');
@@ -125,6 +131,19 @@ export class Menus {
         this.opts.onShopAction?.(op);
       }
     });
+    // Door: the code is read once, sent, and never rendered back.
+    this.doorEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-door]');
+      if (!btn) return;
+      const near = this.opts.nearDoor?.() ?? null;
+      if (near === null) return;
+      const op = btn.dataset.door!;
+      const code = this.doorEl.querySelector<HTMLInputElement>('#door-code')?.value ?? '';
+      if (op === 'open' || op === 'lock') this.opts.onDoorAction?.(op, { placedId: near, code });
+      else this.opts.onDoorAction?.(op, { placedId: near });
+      const input = this.doorEl.querySelector<HTMLInputElement>('#door-code');
+      if (input) input.value = '';
+    });
   }
 
   /** Shared item detail markup (inventory + crafting strips). */
@@ -168,7 +187,7 @@ export class Menus {
     box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
-  toggle(which: 'craft' | 'inv' | 'clan' | 'shop'): void {
+  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door'): void {
     if (this.open === which) this.close();
     else {
       this.open = which;
@@ -182,6 +201,7 @@ export class Menus {
     this.invEl.classList.add('hidden');
     this.clanEl.classList.add('hidden');
     this.shopEl.classList.add('hidden');
+    this.doorEl.classList.add('hidden');
   }
 
   /** Show/hide + re-render the open menu. */
@@ -190,10 +210,12 @@ export class Menus {
     this.invEl.classList.toggle('hidden', this.open !== 'inv');
     this.clanEl.classList.toggle('hidden', this.open !== 'clan');
     this.shopEl.classList.toggle('hidden', this.open !== 'shop');
+    this.doorEl.classList.toggle('hidden', this.open !== 'door');
     if (this.open === 'craft') this.renderCraft();
     if (this.open === 'inv') this.renderInv();
     if (this.open === 'clan') this.renderClan();
     if (this.open === 'shop') this.renderShop();
+    if (this.open === 'door') this.renderDoor();
   }
 
   /** Trade-post reach changes rebuild only when the panel is open. */
@@ -201,6 +223,13 @@ export class Menus {
     if (this.open !== 'shop') return;
     const near = this.opts.nearShop?.() ?? null;
     if (near !== this.renderedShopPost) this.renderShop();
+  }
+
+  /** Door aim changes rebuild only when the panel is open. */
+  refreshDoorReach(): void {
+    if (this.open !== 'door') return;
+    const near = this.opts.nearDoor?.() ?? null;
+    if (near !== this.renderedDoor) this.renderDoor();
   }
 
   // ------------------------------------------------------------ crafting
@@ -547,5 +576,51 @@ export class Menus {
       }
     }
     this.shopEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------ door
+
+  private renderDoor(): void {
+    const near = this.opts.nearDoor?.() ?? null;
+    this.renderedDoor = near;
+    const view = this.opts.door?.() ?? null;
+    const known = !!view && near !== null && (view.placedId === near || view.placedId === null);
+    const locked = known ? view!.locked : null;
+    const open = known ? view!.open : null;
+    const stateChip = open ? 'OPEN' : open === false ? 'CLOSED' : 'UNKNOWN';
+
+    let html = `<div class="menu-head">
+      <h2>Door</h2>
+      <div class="menu-sub">O to close &middot; server-owned &middot; codes never shown</div>
+    </div><div class="door-body">`;
+
+    if (!view) {
+      html += `<div class="clan-empty">Doors are controlled in online worlds.<br><span>Join a server and aim at a door.</span></div></div>`;
+    } else {
+      html += `<div class="clan-status">${view.status || 'Aim at a door within reach.'}</div>`;
+      if (near === null) {
+        html += `<section class="clan-card"><p class="clan-note">No door in reach. Aim at a door within 6 m.</p></section></div>`;
+      } else {
+        html += `<section class="clan-card">
+          <div class="clan-card-head"><h3>Door #${near}</h3><span class="clan-chip">${stateChip}</span></div>
+          <div class="door-state">
+            <span class="door-pill ${locked ? 'bad' : locked === false ? 'ok' : ''}">${locked === null ? 'LOCK UNKNOWN' : locked ? 'LOCKED' : 'UNLOCKED'}</span>
+            <span class="door-pill ${open ? 'ok' : ''}">${open === null ? 'POSITION UNKNOWN' : open ? 'OPEN' : 'CLOSED'}</span>
+          </div>
+          <div class="door-code">
+            <input id="door-code" type="password" inputmode="numeric" maxlength="12" placeholder="4-12 digit code" autocomplete="off" />
+            <button data-door="open">Open</button>
+            <button data-door="close">Close</button>
+          </div>
+          <div class="door-owner">
+            <span class="clan-chip">OWNER</span>
+            <button data-door="lock">Set lock</button>
+            <button data-door="clear" class="shop-owner">Clear lock</button>
+          </div>
+          <p class="clan-note">Codes go straight to the server and are never shown again. Anyone in reach can close an open door; owner-only actions are checked server-side.</p>
+        </section></div>`;
+      }
+    }
+    this.doorEl.querySelector('.menu-body')!.innerHTML = html;
   }
 }

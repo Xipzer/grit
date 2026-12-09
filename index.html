@@ -1158,6 +1158,38 @@
         .shop-list-form { grid-template-columns: 1fr 1fr; }
         .shop-listing { grid-template-columns: 22px 1fr auto auto auto; gap: 4px; }
       }
+
+      /* Door controls panel. */
+      .door-body { display: flex; flex-direction: column; gap: 8px; padding: 12px 18px 2px; }
+      .door-body button {
+        padding: 5px 12px; border: none; cursor: pointer;
+        font-family: inherit; font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+        color: #0c0e11; background: linear-gradient(180deg, #f0b45a, #d9912b);
+        clip-path: var(--cut-sm);
+      }
+      .door-body button:hover { filter: brightness(1.12); }
+      .door-state { display: flex; gap: 6px; margin: 4px 0 8px; }
+      .door-pill {
+        font-size: 9px; font-weight: 700; letter-spacing: 0.16em; padding: 2px 8px;
+        color: var(--muted); background: rgba(255, 255, 255, 0.03);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+      }
+      .door-pill.ok { color: var(--green); box-shadow: inset 0 0 0 1px rgba(111, 158, 88, 0.5); }
+      .door-pill.bad { color: var(--red); box-shadow: inset 0 0 0 1px rgba(224, 96, 80, 0.5); }
+      .door-code { display: flex; gap: 6px; margin-bottom: 6px; }
+      .door-code input {
+        flex: 1; min-width: 0; padding: 6px 8px;
+        background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #fff; font: inherit; font-size: 12px; letter-spacing: 0.3em;
+        clip-path: var(--cut-sm);
+      }
+      .door-code input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber); }
+      .door-owner { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+      @media (max-width: 600px) {
+        .door-body { padding: 10px 12px 2px; }
+        .door-code { flex-wrap: wrap; }
+        .door-code input { flex-basis: 100%; }
+      }
       @media (max-width: 600px) {
         .menu-shell { padding: 22px 18px 18px; }
         .menu-shell .brand h1 { font-size: 44px; letter-spacing: 0.26em; }
@@ -1230,6 +1262,7 @@
     <div id="menu-inv" class="menu hidden"><div class="menu-body"></div></div>
     <div id="menu-clan" class="menu hidden"><div class="menu-body"></div></div>
     <div id="menu-shop" class="menu hidden"><div class="menu-body"></div></div>
+    <div id="menu-door" class="menu hidden"><div class="menu-body"></div></div>
 
     <div id="overlay">
       <div class="menu-shell">
