@@ -49,6 +49,8 @@ export interface Species {
   water?: boolean;
   /** 0 passive-weak, 1 mild, 2 aggressive, 3 apex. */
   tier: 0 | 1 | 2 | 3;
+  /** Spawn weight (default: the tier weight). Lower it for swarms or rarities. */
+  weight?: number;
   /** Steepest coarse terrain slope this species spawns on (default 0.9).
    *  Sure-footed climbers raise it so rugged biomes are not empty. */
   maxSlope?: number;
@@ -91,7 +93,7 @@ const TIER_WEIGHT = [40, 30, 20, 8];
  *  Keep in sync with SPECIES; default 'front' covers the quadruped majority. */
 const HEAD_KIND: Record<string, 'top' | 'front' | 'none'> = {
   chick: 'top', bird: 'top', eagle: 'top', skeleton: 'top',
-  slime: 'none',
+  slime: 'none', dartfrog: 'none',
 };
 export function headKind(id: string): 'top' | 'front' | 'none' {
   return HEAD_KIND[id] ?? 'front';
@@ -241,6 +243,17 @@ export const SPECIES: Species[] = [
     clips: { idle: 'Idle', move: 'Jump' },
   },
 
+  {
+    // Jungle understory identity: a bright azure swarm on the slime blob at
+    // a fraction of its size. Poison sacs and blowpipe darts are the drop.
+    id: 'dartfrog', name: 'Dart Frog', model: 'slime', tint: 0x2ea8d8, biome: ['jungle'], tier: 1,
+    weight: 6, pack: 4,
+    hp: 8, damage: 4, speed: 4, aggro: 7, attackRange: 1.0, attackInterval: 1.1,
+    drops: [{ id: 'slime_gel', min: 1, max: 2 }, { id: 'dart', min: 1, max: 2 }],
+    dnaChance: 0.05, size: 0.32,
+    clips: { idle: 'Slime_Idle', move: 'Slime_Walk', attack: 'Slime_Attack', death: 'Slime_Death' },
+  },
+
   // ---- tier 2: aggressive ------------------------------------------------
   {
     id: 'wolf', name: 'Wolf', biome: ['forest', 'snow', 'jungle'], tier: 2,
@@ -273,7 +286,7 @@ export const SPECIES: Species[] = [
     drops: [{ id: 'meat', min: 6, max: 10 }, { id: 'hide', min: 2, max: 3 }, { id: 'bone', min: 2, max: 3 }],
     dnaChance: 0.15, size: 16, altitude: [2, 3],
     clips: { idle: 'ArmatureAction', swim: 'ArmatureAction' }, mod: true,
-    // rare: weighted 1 (vs 20 for other tier 2) in spawnForChunk.
+    weight: 1, // rare: a whale should not be a common shore sighting
   },
 
   // ---- tier 3: apex -------------------------------------------------------
@@ -334,11 +347,11 @@ export function spawnForChunk(cx: number, cz: number, seed: number): Spawn[] {
     if (pool.length === 0) continue;
 
     let total = 0;
-    for (const s of pool) total += s.id === 'whale' ? 1 : TIER_WEIGHT[s.tier];
+    for (const s of pool) total += s.weight ?? TIER_WEIGHT[s.tier];
     let r = rng() * total;
     let pick = pool[0];
     for (const s of pool) {
-      r -= s.id === 'whale' ? 1 : TIER_WEIGHT[s.tier];
+      r -= s.weight ?? TIER_WEIGHT[s.tier];
       if (r <= 0) { pick = s; break; }
     }
     out.push({ species: pick.id, x, z });
