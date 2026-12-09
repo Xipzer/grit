@@ -383,6 +383,7 @@ export class CreatureManager {
   damage(id: string, dmg: number, x: number, y: number, z: number): boolean {
     const l = this.live.get(id);
     if (!l || l.c.state === 'dead') return false;
+    l.c.react(x, z);
     l.c.hp -= dmg;
     if (l.c.hp > 0) return true;
     l.c.kill();
@@ -395,6 +396,22 @@ export class CreatureManager {
     if (Math.random() < sp.dnaChance) items.push(['dna', 1]);
     if (items.length) this.onDrops(items, x, y, z);
     return true;
+  }
+
+  /** Place one creature of a species at (x, z), bypassing streaming
+   *  (test and capture hook). Returns its id, or null when the proto is
+   *  not loaded. */
+  spawnAt(speciesId: string, x: number, z: number): string | null {
+    const sp = SPECIES_BY_ID[speciesId];
+    const proto = this.protos.get(speciesId);
+    if (!sp || !proto) return null;
+    const id = `c${this.nextId++}`;
+    const c = new Creature(id, sp, proto, x, z, this.seed,
+      (dmg, hx, hy, hz) => this.onPlayerHit(dmg, hx, hy, hz));
+    this.scene.add(c.group);
+    // Owned by its chunk like a streamed spawn, so it leaves with that chunk.
+    this.live.set(id, { c, chunk: `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}` });
+    return id;
   }
 
   /** Live creature summary (test hook). */
