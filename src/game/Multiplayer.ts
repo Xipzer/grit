@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { NetClient } from '../net/NetClient';
-import { ENTITY_KIND } from '../net/protocol';
+import { ENTITY_KIND, materialFromFlags } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
+import type { StructureMaterial } from '../world/structureMaterials';
 import type { MoveWorld } from './movement';
 import { Vehicle, type SeaFrame } from './Vehicle';
 import type { Assets } from '../world/assets';
@@ -316,7 +317,7 @@ export class Multiplayer {
         this.ensureAvatar(e.id);
       } else if (e.kind === ENTITY_KIND.PLACED) {
         seenPlaced.add(e.id);
-        this.ensurePlaced(e.id, e.aux, e.x, e.y, e.z, e.hp);
+        this.ensurePlaced(e.id, e.aux, e.x, e.y, e.z, e.hp, e.flags);
       } else if (e.kind === ENTITY_KIND.RESOURCE) {
         // Loot bag dropped on death (aux 0). Press E next to it to loot.
         seenBags.add(e.id);
@@ -406,24 +407,38 @@ export class Multiplayer {
     this.avatars.delete(id);
   }
 
-  private ensurePlaced(id: number, aux: number, x: number, y: number, z: number, hp: number): void {
+  private ensurePlaced(id: number, aux: number, x: number, y: number, z: number, hp: number, flags: number): void {
     const type = placedTypeAt(aux);
+    const material = materialFromFlags(flags);
     const h = PLACED_RENDER_HEIGHT[type] ?? 1;
     let mesh = this.placed.get(id);
     if (!mesh) {
-      mesh = new THREE.Mesh(PLACED_GEO, this.placedMaterial(type));
+      // Per-mesh clone: damage tinting must not leak between structures.
+      mesh = new THREE.Mesh(PLACED_GEO, this.placedMaterial(type, material).clone());
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData.id = id;
+      mesh.userData.material = material;
       this.group.add(mesh);
       this.placed.set(id, mesh);
+    } else if (mesh.userData.material !== material) {
+      // Materials are fixed per structure, but never render a stale one.
+      const old = mesh.material as THREE.MeshStandardMaterial;
+      mesh.material = this.placedMaterial(type, material).clone();
+      old.dispose();
+      mesh.userData.material = material;
     }
     mesh.position.set(x, y + h / 2, z);
     mesh.scale.set(1, h, 1);
     // Damaged structures darken toward red.
     const mat = mesh.material as THREE.MeshStandardMaterial;
+    const base = this.placedMaterial(type, material).color;
     const frac = Math.max(0, Math.min(1, hp / 15));
-    mat.color.setRGB(0.55 + (1 - frac) * 0.4, 0.42 * frac + 0.1, 0.28 * frac + 0.1);
+    mat.color.setRGB(
+      base.r * (0.7 + (1 - frac) * 0.5),
+      base.g * (frac * 0.6 + 0.15),
+      base.b * (frac * 0.5 + 0.15),
+    );
   }
 
   private onEvent(e: EventMsg): void {
@@ -636,12 +651,16 @@ export class Multiplayer {
     return m;
   }
 
-  private placedMaterial(type: string): THREE.MeshStandardMaterial {
-    let m = this.placedMats.get(type);
+  private placedMaterial(type: string, material: StructureMaterial = 'wood'): THREE.MeshStandardMaterial {
+    const key = `${type}:${material}`;
+    let m = this.placedMats.get(key);
     if (!m) {
       const wood = type === 'foundation' || type === 'wall' || type === 'roof' || type === 'door';
-      m = new THREE.MeshStandardMaterial({ color: wood ? 0x8a6a42 : 0x777777, roughness: 0.9 });
-      this.placedMats.set(type, m);
+      // Mirror the solo palette: stone reads as rock, metal as a steel shell.
+      if (material === 'stone') m = new THREE.MeshStandardMaterial({ color: 0x8a8a86, roughness: 0.95 });
+      else if (material === 'metal') m = new THREE.MeshStandardMaterial({ color: 0x8d99a6, roughness: 0.35, metalness: 0.65 });
+      else m = new THREE.MeshStandardMaterial({ color: wood ? 0x8a6a42 : 0x777777, roughness: 0.9 });
+      this.placedMats.set(key, m);
     }
     return m;
   }

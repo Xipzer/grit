@@ -109,7 +109,11 @@ for structures. v1 used 20-byte absolute records; v2→v3 added `renderTick`.
 
 Buttons: jump `1`, sprint `2`, fire `4`, aim `8`, reload `16`, use `32`,
 place `64`. Entity flags: on-ground `1`, in-water `2`, flying `4`, dead `8`,
-sprinting `16`, firing `32`.
+sprinting `16`, firing `32`. For **placed** entities the flag byte is a
+separate namespace: bits 0-1 are the structure material (0 wood, 1 stone,
+2 metal, see `placedFlags`/`materialFromFlags`). Movement flags are
+player-only and old clients ignore placed flags, so `aux` stays the plain
+type index and an old client still renders the right structure in wood.
 
 ### Rafts
 
