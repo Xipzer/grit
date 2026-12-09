@@ -219,6 +219,31 @@ removes the structure, so raiders still get through, and the owner receives
 the `structureHit` event. `tools/verify-net-door.cjs` covers owner lock,
 wrong-code refusal, right-code open and destroy bypass.
 
+**Crafting.** `ACTION craft {recipeId, count}` is the only way a dedicated
+client creates an item from a recipe. The server checks the recipe exists
+(unknown ids, smelt recipes and the solo-only kits are refused), that the
+player stands within 8 m of a workbench of the recipe's level or higher
+(computed over the server's own placed structures), and that every unit's
+cost is affordable and its output fits the 24-slot bag. Units are staged on
+detached bags and committed together; a refused unit leaves neither cost nor
+output behind (up to 10 per request). The private receipt
+(`action: craft, ok, reason, recipeId, produced, inventory`) goes only to the
+requester, and the client's item bag mirrors `inventory` from it. The
+blueprint-book gate is client research state and stays client-side; the
+server cannot be tricked into creating an item because it always charges the
+recipe cost from its own counts.
+
+**Inventory intents.** `ACTION inventory {op, ...}` covers `move`, `merge`
+and `split` (stack layout) and `equip` (armour). None of them can change
+counts: the server validates slots and item references against its own
+counts, tracks the worn armour, and acks with the same counts plus
+`equippedArmour`. A client may rearrange its view, but only the server can
+create, consume or transfer an item. Consumable use (eating, bandages) is a
+later authority slice and stays local for now.
+`tools/verify-net-inventory.cjs` covers two clients crafting independently,
+the pre-ack mirror, over-cost and forged refusals, the workbench gate,
+duplicate suppression and validated intents.
+
 **Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
 dedicated server. Chunk populations come from the browser's own deterministic
 `spawnForChunk` table, spawned for the two-chunk ring around each player and

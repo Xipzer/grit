@@ -161,4 +161,34 @@ export class Inventory {
     this.worn = data.equippedArmour === 'hide_vest' && this.has('hide_vest') ? 'hide_vest' : null;
     this.emit();
   }
+
+  /** Set the worn armour (a server ack decides it in dedicated sessions). */
+  setWorn(item: Armour): void {
+    this.worn = item;
+    this.emit();
+  }
+
+  /**
+   * Reconcile this slot bag with authoritative counts: keep matching stacks
+   * in place, trim excess, and add what is missing into free space. Used by a
+   * dedicated client to mirror the server's inventory after a receipt.
+   */
+  applyCounts(counts: Record<string, number>): void {
+    const want: Record<string, number> = { ...counts };
+    for (let i = 0; i < this.size; i++) {
+      const id = this.slots[i];
+      if (!id) continue;
+      const keep = Math.min(this.counts[i], want[id] ?? 0);
+      if (keep <= 0) {
+        this.slots[i] = null;
+        this.counts[i] = 0;
+      } else {
+        this.counts[i] = keep;
+        want[id] -= keep;
+      }
+    }
+    for (const [id, n] of Object.entries(want)) if (n > 0) this.add(id, n);
+    if (!this.has('hide_vest')) this.worn = null;
+    this.emit();
+  }
 }

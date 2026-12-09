@@ -27,6 +27,10 @@ export interface SimPlayer {
   lastShop: Record<string, unknown> | null;
   /** Last door receipt, replayed once on a short reconnect. */
   lastDoor: Record<string, unknown> | null;
+  /** Last craft/inventory receipt, replayed once on a short reconnect. */
+  lastInventoryAction: Record<string, unknown> | null;
+  /** Worn armour (server-owned; toggled by the equip intent). */
+  equippedArmour: string | null;
   dead: boolean;
   /** Server tick at which a dead player respawns. */
   respawnTick: number;
@@ -91,6 +95,8 @@ export function createSimPlayer(
     lastClan: null,
     lastShop: null,
     lastDoor: null,
+    lastInventoryAction: null,
+    equippedArmour: null,
     dead: false,
     respawnTick: 0,
     inputQueue: [],

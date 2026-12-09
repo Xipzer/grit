@@ -149,8 +149,33 @@ export class NetClient {
       && Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8);
   }
 
+  /** Highest workbench level the server says is within reach (8 m). */
+  workbenchLevel(): number {
+    const snap = this.lastSnapshot;
+    if (!snap) return 0;
+    let level = 0;
+    for (const e of snap.entities) {
+      if (e.kind !== ENTITY_KIND.PLACED) continue;
+      const type = placedTypeAt(e.aux);
+      const n = type === 'workbench3' ? 3 : type === 'workbench2' ? 2 : type === 'workbench1' ? 1 : 0;
+      if (!n) continue;
+      if (Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8) level = Math.max(level, n);
+    }
+    return level;
+  }
+
   smelt(recipeId: string, batches = 1): number {
     return this.sendAction('smelt', { recipeId, batches });
+  }
+
+  /** Ask the server to craft a recipe (it validates gate, cost and space). */
+  craft(recipeId: string, count = 1): number {
+    return this.sendAction('craft', { recipeId, count });
+  }
+
+  /** Stack rearrangement / equip intent (never changes counts). */
+  inventoryIntent(op: string, payload: Record<string, unknown> = {}): number {
+    return this.sendAction('inventory', { op, ...payload });
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */
@@ -262,7 +287,8 @@ export class NetClient {
         if (e.type === 'inventory') this.inventory = e.payload.counts as Record<string, number>;
         if (e.type === 'action') {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
-            || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door')
+            || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
+            || e.payload.action === 'craft' || e.payload.action === 'inventory')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }

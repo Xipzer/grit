@@ -51,6 +51,7 @@ const BATTERIES = [
   'verify-net-door',
   'verify-net-material',
   'verify-net-creatures',
+  'verify-net-inventory',
   'net-smelt-menu-test',
   'verify-multiplayer-browser',
   'verify-raft-multiplayer',
