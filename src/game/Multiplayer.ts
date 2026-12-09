@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { NetClient } from '../net/NetClient';
-import { ENTITY_KIND, materialFromFlags } from '../net/protocol';
+import { ENTITY_KIND, materialFromFlags, creatureHp } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
+import { speciesAt } from './creatures';
 import type { StructureMaterial } from '../world/structureMaterials';
 import type { MoveWorld } from './movement';
 import { Vehicle, type SeaFrame } from './Vehicle';
@@ -14,6 +15,8 @@ export interface MultiplayerHooks {
   onClan?(): void;
   onShop?(): void;
   onDoor?(): void;
+  /** Interpolated server fauna, pushed once per frame (empty prunes). */
+  onCreatures?(list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }[], dt: number): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
   onContainer?(payload: Record<string, unknown>): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
@@ -112,6 +115,8 @@ export class Multiplayer {
   private doorView: DoorView = { placedId: null, locked: null, open: null, status: '' };
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
   private placedMats = new Map<string, THREE.MeshStandardMaterial>();
+  /** Fauna from the last snapshot: species and authoritative hp per entity. */
+  private creatureInfo = new Map<number, { species: string; hp: number }>();
 
   constructor(private opts: MultiplayerOptions) {
     this.hooks = opts.hooks;
@@ -166,6 +171,16 @@ export class Multiplayer {
       a.group.position.set(pose.x, pose.y, pose.z);
       a.group.rotation.y = pose.yaw;
       this.animateAvatar(a, pose.x, pose.y, pose.z, dt);
+    }
+    // Fauna: the same interpolator as players, handed to the renderer.
+    if (this.hooks.onCreatures) {
+      const list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }[] = [];
+      for (const [id, info] of this.creatureInfo) {
+        const pose = this.net.sampleEntity(id);
+        if (!pose) continue;
+        list.push({ id, species: info.species, x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, hp: info.hp });
+      }
+      this.hooks.onCreatures(list, dt);
     }
   }
 
@@ -310,6 +325,7 @@ export class Multiplayer {
     const seenPlaced = new Set<number>();
     const seenBags = new Set<number>();
     const seenPlayers = new Set<number>();
+    const seenCreatures = new Set<number>();
     for (const e of snap.entities) {
       if (e.kind === ENTITY_KIND.PLAYER) {
         if (e.id === this.net.playerId) continue;
@@ -318,6 +334,10 @@ export class Multiplayer {
       } else if (e.kind === ENTITY_KIND.PLACED) {
         seenPlaced.add(e.id);
         this.ensurePlaced(e.id, e.aux, e.x, e.y, e.z, e.hp, e.flags);
+      } else if (e.kind === ENTITY_KIND.CREATURE) {
+        // Server-owned fauna: species in aux, hp packed into flags.
+        seenCreatures.add(e.id);
+        this.creatureInfo.set(e.id, { species: speciesAt(e.aux)?.id ?? '', hp: creatureHp(e.flags, e.hp) });
       } else if (e.kind === ENTITY_KIND.RESOURCE) {
         // Loot bag dropped on death (aux 0). Press E next to it to loot.
         seenBags.add(e.id);
@@ -346,6 +366,7 @@ export class Multiplayer {
         this.bags.delete(id);
       }
     }
+    for (const id of [...this.creatureInfo.keys()]) if (!seenCreatures.has(id)) this.creatureInfo.delete(id);
   }
 
   private ensureAvatar(id: number): void {

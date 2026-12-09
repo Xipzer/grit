@@ -206,7 +206,11 @@ function near(a, b, eps = 1e-6) {
     const p1 = sim.players.get(1);
     check('positions finite', Number.isFinite(p1.ms.x) && Number.isFinite(p1.ms.y) && Number.isFinite(p1.ms.z));
     const snap = sim.buildSnapshot(p1);
-    check('snapshot sees all other players', snap.entities.length === 127, String(snap.entities.length));
+    const seenPlayers = snap.entities.filter((e) => e.kind === P.ENTITY_KIND.PLAYER);
+    check('snapshot sees all other players', seenPlayers.length === 127, String(seenPlayers.length));
+    const seenBeasts = snap.entities.filter((e) => e.kind === P.ENTITY_KIND.CREATURE);
+    check('snapshot carries server fauna', seenBeasts.length > 0
+      && seenBeasts.every((e) => e.id >= 20000 && e.id < 40000 && e.aux < 64), String(seenBeasts.length));
     const fast = sim.encodeSnapshotInto(p1, new P.SnapshotEncoder());
     const slow = P.encodeSnapshot(snap);
     check('fast snapshot encoder is byte-identical', fast.length === slow.length && fast.every((b, i) => b === slow[i]), `${fast.length} vs ${slow.length} first diff at ${fast.findIndex((b, i) => b !== slow[i])}`);

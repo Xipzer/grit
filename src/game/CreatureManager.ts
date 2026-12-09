@@ -67,6 +67,10 @@ export class CreatureManager {
   /** Master switch (test hook / future setting): off = no spawns, no
    *  simulation, no raycast refs, and any live creatures are despawned. */
   enabled = true;
+  /** Dedicated session: creatures come from the server, never local AI. */
+  private remoteMode = false;
+  /** Remote creature pose as the renderer consumes it. */
+  private remoteSeen = new Map<string, { species: string; x: number; y: number; z: number; yaw: number; hp: number }>();
 
   setEnabled(on: boolean): void {
     if (this.enabled === on) return;
@@ -75,6 +79,54 @@ export class CreatureManager {
       for (const id of [...this.live.keys()]) this.despawn(id);
       this.pending.length = 0;
       this.world.creatures.clear();
+    }
+  }
+
+  /**
+   * Remote mode: the dedicated server owns spawns, AI, damage and drops.
+   * This manager then only renders the snapshot stream.
+   */
+  setRemote(on: boolean): void {
+    if (this.remoteMode === on) return;
+    this.remoteMode = on;
+    if (on) {
+      for (const id of [...this.live.keys()]) this.despawn(id);
+      this.pending.length = 0;
+      this.chunkSpawns.clear();
+      this.world.creatures.clear();
+    } else {
+      this.remoteSeen.clear();
+    }
+  }
+
+  get remote(): boolean {
+    return this.remoteMode;
+  }
+
+  /** Render one interpolated server creature (called every frame). */
+  syncRemote(
+    list: Iterable<{ id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }>,
+    dt: number,
+  ): void {
+    if (!this.remoteMode) return;
+    this.remoteSeen.clear();
+    for (const e of list) {
+      this.remoteSeen.set(String(e.id), e);
+      const sp = SPECIES_BY_ID[e.species];
+      const proto = this.protos.get(e.species);
+      if (!sp || !proto) continue; // proto still loading
+      const id = String(e.id);
+      let l = this.live.get(id);
+      if (!l) {
+        const c = new Creature(id, sp, proto, e.x, e.z, this.seed, () => {});
+        this.scene.add(c.group);
+        l = { c, chunk: 'remote' };
+        this.live.set(id, l);
+      }
+      l.c.presentRemote(dt, e.x, e.y, e.z, e.yaw, e.hp);
+    }
+    for (const [id, l] of this.live) {
+      if (l.chunk === 'remote' && !this.remoteSeen.has(id)) this.despawn(id);
     }
   }
 
@@ -282,6 +334,8 @@ export class CreatureManager {
     this.player.sprinting = sprinting;
     this.player.inWater = inWater;
 
+    // Remote mode: Multiplayer.update drives rendering from snapshots.
+    if (this.remoteMode) return;
     if (!this.enabled) return;
 
     if (this.noiseEv) {

@@ -112,6 +112,33 @@ async function waitFor(port, route, label) {
       console.error(`[verify] ${name} joined`);
     }
 
+    // Server-owned fauna is rendered from snapshots: both clients must draw
+    // the same creature id (the world is the same, so the intersection is
+    // the shared player-visible set). A backgrounded page stops rendering,
+    // so bring each page forward in turn and read its persisted list.
+    const faunaIds = (page) => page.evaluate(() =>
+      window.__game.creatures.list().map((c) => c.id));
+    let sharedBeast = '';
+    let lastA = [], lastB = [];
+    const faunaDeadline = Date.now() + 120000;
+    while (!sharedBeast && Date.now() < faunaDeadline) {
+      await clients[0].page.bringToFront();
+      await sleep(800);
+      lastA = await faunaIds(clients[0].page);
+      await clients[1].page.bringToFront();
+      await sleep(800);
+      lastB = await faunaIds(clients[1].page);
+      sharedBeast = lastA.find((id) => lastB.includes(id)) ?? '';
+    }
+    if (!sharedBeast) {
+      const dbg = await Promise.all(clients.map(({ page }) => page.evaluate(() => ({
+        protos: window.__game.creatures.protoCount(),
+        remote: window.__game.creatures.remote,
+      }))));
+      throw Error(`both clients never rendered the same creature: a=${lastA} b=${lastB} ${JSON.stringify(dbg)}`);
+    }
+    console.error(`[verify] both clients render creature ${sharedBeast}`);
+
     // Idle join, then leave Bob in a menu. Confirm neutral input on a live
     // frame before simulating Chrome suspending rAF for a background tab.
     const bobPage = clients[1].page;
@@ -194,23 +221,26 @@ async function waitFor(port, route, label) {
     const ok = moved > 1 && alice.connected && bob.connected && bob.id === idle.id && bob.seq <= idle.seq + 1
       && alice.entities >= 1 && bob.entities >= 1
       && alice.avatars >= 1 && bob.avatars >= 1 && errors.length === 0;
-    // A real close must remove both the server slot and each presentation's ghosts.
+    // A real close must remove both the server slot and each presentation's
+    // ghosts. Server-owned fauna legitimately stays in the entity map, so
+    // only remote PLAYER entities (kind 0) and avatars must clear.
     await bobPage.evaluate(() => window.__game.multiplayer.net.close());
     // Poll from Node, not with an in-page timer: a background/frozen page can
-    // stop observing its own already-cleared state, which timed out despite
-    // entities = avatars = 0. The 10 s budget is unchanged.
+    // stop observing its own already-cleared state. The 10 s budget is unchanged.
     for (const { page, name } of clients) {
       const deadline = Date.now() + 10000;
       let st;
       do {
         st = await page.evaluate(() => {
           const m = window.__game.multiplayer;
-          return { e: m.net.entities.size, a: m.avatars.size };
+          const peers = (m.net.lastSnapshot?.entities ?? [])
+            .filter((e) => e.kind === 0 && e.id !== m.net.playerId).length;
+          return { peers, a: m.avatars.size };
         });
-        if (!st.e && !st.a) break;
+        if (!st.peers && !st.a) break;
         await sleep(100);
       } while (Date.now() < deadline);
-      if (st.e || st.a) throw Error(`${name} view not cleared within 10 s: ${JSON.stringify(st)}`);
+      if (st.peers || st.a) throw Error(`${name} view not cleared within 10 s: ${JSON.stringify(st)}`);
     }
     if (JSON.parse(await get(WS_PORT, '/health')).players !== 1) throw Error('slot not released');
     console.log(`Idle ${bob.tick - idle.tick} ticks, ${bob.seq - idle.seq} extra inputs; explicit disconnect cleaned both views`);
