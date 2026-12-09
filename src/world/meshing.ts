@@ -247,13 +247,19 @@ float gritNoise(vec2 p) {
 // Shared per-fragment sampling warp, so the photo layers never repeat on
 // one readable grid.
 vec2 gritWarp;
+// World-space rock normal detail, blended from three projections and folded
+// into the tangent frame by the normal chunk.
+vec3 gritRockN;
+// Slope-aware detail plane: horizontal ground keeps xz, steep faces switch
+// to the vertical plane that faces the viewer, so nothing stretches.
+vec2 gritProj;
 
 // Two-scale, rotated sampling hides texture repetition; far away the
 // coarse scale dominates so distant hills do not show a tiling grid.
 void gritSample(int layer, float w, float farMix, inout vec3 albedo, inout vec3 tn) {
   if (w < 0.003) return;
   float tile = uGritTile[layer];
-  vec2 uvA = (vGritPos.xz + gritWarp) / tile;
+  vec2 uvA = (gritProj + gritWarp) / tile;
   vec2 uvB = mat2(0.8, -0.6, 0.6, 0.8) * (vGritPos.xz - gritWarp * 0.6) / (tile * 3.7) + 0.37;
   vec3 dA = texture(tGritDiff, vec3(uvA, float(layer))).rgb;
   vec3 dB = texture(tGritDiff, vec3(uvB, float(layer))).rgb;
@@ -275,9 +281,14 @@ void gritRock(int layer, float w, inout vec3 albedo, inout vec3 tn, vec3 N) {
   vec3 cy = texture(tGritDiff, vec3(rp.x, rp.y, float(layer))).rgb;
   vec3 cz = texture(tGritDiff, vec3(rp.x, vGritPos.y, float(layer))).rgb;
   albedo += (cx * bw.x + cy * bw.y + cz * bw.z) * uGritTint[layer] * w;
+  // The normal map is blended in the same three projections: on a vertical
+  // cliff the horizontal projection has no weight, so a single sample there
+  // was a flat smear. Each projection maps (u, v, out) to world axes.
+  vec3 nx = texture(tGritNor, vec3(rp.y, vGritPos.y, float(layer))).rgb * 2.0 - 1.0;
   vec3 ny = texture(tGritNor, vec3(rp / tile, float(layer))).rgb * 2.0 - 1.0;
-  ny.y = -ny.y;
-  tn += ny * w * bw.y;
+  vec3 nz = texture(tGritNor, vec3(rp.x, vGritPos.y, float(layer))).rgb * 2.0 - 1.0;
+  nx.y = -nx.y; ny.y = -ny.y; nz.y = -nz.y;
+  gritRockN += (nx.zyx * bw.x + ny.xzy * bw.y + nz.xyz * bw.z) * w;
 }
 `;
 
@@ -295,8 +306,13 @@ const FRAG_MAP = `
                   cos(vGritPos.z * 0.27 - vGritPos.x * 0.11)) * 0.6;
   vec3 gritAlbedo = vec3(0.0);
   vec3 gritTN = vec3(0.0);
+  gritRockN = vec3(0.0);
   vec3 gritN = normalize(vGritNrm);
   float gritDist = length(vGritPos - cameraPosition);
+  // Steep faces sample on the plane that faces the viewer; the blend keeps
+  // the transition continuous across the shoulder of a slope.
+  float gritSteepN = 1.0 - smoothstep(0.25, 0.75, gritN.y);
+  gritProj = mix(vGritPos.xz, abs(gritN.x) > abs(gritN.z) ? vGritPos.zy : vGritPos.xy, gritSteepN);
   float gritFar = smoothstep(25.0, 140.0, gritDist);
   gritSample(0, vSplatA.x, gritFar, gritAlbedo, gritTN);
   gritSample(1, vSplatA.y, gritFar, gritAlbedo, gritTN);
@@ -327,11 +343,30 @@ const FRAG_MAP = `
   // Damp sand and rock darken toward the waterline.
   float gritWet = 1.0 - smoothstep(0.1, 1.25, vGritPos.y - 12.0);
   gritAlbedo *= 1.0 - 0.24 * gritWet;
-  // Bedded rock: courses of strata cut by vertical joints on steep faces.
+  // Cliffs: warped horizontal strata, a crack network and a per-biome tint,
+  // all faded in with steepness so flatter ground keeps its own family.
   float gritSteep = smoothstep(0.3, 0.75, 1.0 - gritN.y);
-  float gritStrata = gritNoise(vec2(vGritPos.x + vGritPos.z, vGritPos.y * 3.2) * 0.9);
-  float gritJoint = smoothstep(0.72, 0.9, gritNoise(vec2((vGritPos.x - vGritPos.z) * 0.31, vGritPos.y * 0.42)));
-  gritAlbedo *= mix(1.0, 0.80 + 0.30 * gritStrata - 0.12 * gritJoint, gritSteep);
+  if (gritSteep > 0.01) {
+    float warp = gritNoise(vGritPos.xz * 0.05) * 5.0 + gritNoise(vGritPos.xz * 0.17 + 4.0) * 1.6;
+    float course = vGritPos.y * 1.35 + warp;
+    float band = fract(course);
+    // Each bed is a solid slab with a soft seam at its top and bottom.
+    float bedding = smoothstep(0.0, 0.1, band) * smoothstep(1.0, 0.88, band);
+    float grain = 0.5 + 0.5 * sin(course * 6.0 + gritNoise(vGritPos.xz * 0.3) * 4.0);
+    float crack = abs(gritNoise(vGritPos.xz * 0.6 + vGritPos.y * 0.4) - 0.5) * 2.0;
+    float crevice = 1.0 - smoothstep(0.04, 0.2, crack);
+    vec3 strataTint = mix(vec3(0.78, 0.74, 0.68), vec3(1.12, 1.07, 0.99), grain);
+    int bi = int(vBiome + 0.5);
+    vec3 rockTint = vec3(1.0);
+    if (bi == 2) rockTint = vec3(1.14, 1.02, 0.84);      // desert: warm sandstone
+    else if (bi == 3) rockTint = vec3(0.90, 0.98, 1.14); // snow: cold granite
+    else if (bi == 5) rockTint = vec3(0.88, 1.05, 0.84); // jungle: mossy
+    else if (bi == 1) rockTint = vec3(0.92, 0.99, 0.90); // forest
+    else if (bi == 0) rockTint = vec3(1.03, 1.00, 0.93); // meadow
+    gritAlbedo *= mix(vec3(1.0), strataTint * rockTint, gritSteep);
+    gritAlbedo *= mix(1.0, 0.66 + 0.34 * bedding, gritSteep * 0.7);
+    gritAlbedo *= 1.0 - crevice * gritSteep * 0.45;
+  }
   // Broad field tone breaks the flat olive before fog takes over, with a
   // warm dry / cool green shift rather than one flat hue.
   gritAlbedo *= 0.82 + 0.36 * gritField;
@@ -390,26 +425,35 @@ const FRAG_MAP = `
 
 const FRAG_NORMAL = `
   {
-    vec3 T = normalize(vec3(1.0, 0.0, 0.0) - gritN * gritN.x);
+    // Robust tangent frame: the x-projected tangent collapses on a cliff
+    // that faces east or west, so fall back to z there.
+    vec3 ref = abs(gritN.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 T = normalize(ref - gritN * dot(ref, gritN));
     vec3 B = cross(T, gritN);
     vec3 tnn = gritTN;
+    tnn.xy += vec2(dot(gritRockN, T), dot(gritRockN, B));
     tnn.z = max(tnn.z, 0.0);
+    // Detail follows the same slope-aware plane as the splat sampling.
+    vec2 dp = gritProj;
+    bool zy = abs(gritN.x) > abs(gritN.z);
+    vec3 dU = mix(vec3(1.0, 0.0, 0.0), zy ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), gritSteepN);
+    vec3 dV = mix(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), gritSteepN);
     vec3 nw = normalize(T * tnn.x * 0.9 + B * tnn.y * 0.9 + gritN * max(tnn.z, 0.35));
     float gritMidN = 1.0 - smoothstep(10.0, 70.0, gritDist);
     if (gritMidN > 0.01) {
       float me = 0.35;
-      float m0 = gritNoise(vGritPos.xz * 0.6);
-      vec2 mg = vec2(gritNoise((vGritPos.xz + vec2(me, 0.0)) * 0.6),
-                    gritNoise((vGritPos.xz + vec2(0.0, me)) * 0.6)) - m0;
-      nw = normalize(nw + vec3(-mg.x, 0.0, -mg.y) * 1.2 * gritMidN);
+      float m0 = gritNoise(dp * 0.6);
+      vec2 mg = vec2(gritNoise((dp + vec2(me, 0.0)) * 0.6),
+                    gritNoise((dp + vec2(0.0, me)) * 0.6)) - m0;
+      nw = normalize(nw + (dU * -mg.x + dV * -mg.y) * 1.2 * gritMidN);
     }
     float gritNearN = 1.0 - smoothstep(2.0, 18.0, gritDist);
     if (gritNearN > 0.01) {
       float e = 0.09;
-      float n0 = gritNoise(vGritPos.xz * 8.0);
-      vec2 grad = vec2(gritNoise((vGritPos.xz + vec2(e, 0.0)) * 8.0),
-                      gritNoise((vGritPos.xz + vec2(0.0, e)) * 8.0)) - n0;
-      nw = normalize(nw + vec3(-grad.x, 0.0, -grad.y) * 1.4 * gritNearN);
+      float n0 = gritNoise(dp * 8.0);
+      vec2 grad = vec2(gritNoise((dp + vec2(e, 0.0)) * 8.0),
+                      gritNoise((dp + vec2(0.0, e)) * 8.0)) - n0;
+      nw = normalize(nw + (dU * -grad.x + dV * -grad.y) * 1.4 * gritNearN);
     }
     // Distance flattens the relief toward the vertical: a far island keeps
     // its outline but loses the hard card-like shading contrast.
