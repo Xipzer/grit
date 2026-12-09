@@ -6,7 +6,7 @@
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
 import {
-  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, qpos, qangle8, placedFlags,
+  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
 } from '../protocol.ts';
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
@@ -19,6 +19,7 @@ import {
 import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
+import { SimCreatures } from './SimCreatures.ts';
 import { smelt } from './smelt.ts';
 import { openContainer } from './containers.ts';
 import { packBag, unpackBag } from './bag.ts';
@@ -32,6 +33,7 @@ import {
 import { raySphere, rayAABB, viewDir } from './raycast.ts';
 import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
+import { SPECIES_INDEX } from '../../game/creatures.ts';
 import { recipeById } from '../../game/recipes.ts';
 
 export interface SimEvent {
@@ -128,9 +130,12 @@ export class Simulation {
   events: SimEvent[] = [];
 
   readonly bags = new Map<number, LootBag>();
+  /** Server-owned fauna: spawns, movement, attacks and drops. */
+  readonly creatures: SimCreatures;
   private nextBag = 0;
   private bagGrid = new SpatialGrid();
   private nearBags = new Set<number>();
+  private nearCreatures = new Set<number>();
   private tmpPos = { x: 0, y: 0, z: 0 };
   private playerGrid = new SpatialGrid();
   private placedGrid = new SpatialGrid();
@@ -140,6 +145,7 @@ export class Simulation {
   constructor(seed: number, opts: SimulationOptions = {}) {
     this.world = new SimWorld(seed, opts.worldDef ?? null);
     this.rafts = new RaftFleet(seed);
+    this.creatures = new SimCreatures(seed);
     this.opts = opts;
   }
 
@@ -258,6 +264,15 @@ export class Simulation {
       if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       recordHistory(p, this.tick);
     }
+    // Fauna: chunk populations follow players, then one AI tick.
+    this.creatures.syncChunks(this.players.values());
+    this.creatures.step({
+      players: () => this.players.values(),
+      attackPlayer: (targetId, dmg, name) => {
+        const target = this.players.get(targetId);
+        if (target) this.damageFromCreature(target, dmg, name);
+      },
+    });
     for (const b of this.bags.values()) {
       if (this.tick >= b.expiresTick) this.removeBag(b.id);
     }
@@ -483,6 +498,7 @@ export class Simulation {
 
     // Placed structures (AABB over the grid cell), via the interest grid.
     let placedId = 0;
+    let creatureId = 0;
     this.placedGrid.queryInto(p.ms.x, p.ms.z, this.nearPlaced, rangeChunks);
     for (const sid of this.nearPlaced) {
       const s = this.world.placedById(sid);
@@ -492,11 +508,37 @@ export class Simulation {
         { x: s.x, y: s.y, z: s.z },
         { x: s.x + 1, y: s.y + h, z: s.z + 1 },
         bestT);
-      if (t >= 0 && t < bestT) { bestT = t; placedId = s.id; victim = null; }
+      if (t >= 0 && t < bestT) { bestT = t; placedId = s.id; victim = null; creatureId = 0; }
     }
+
+    // Server-owned fauna, nearest-hit against the same ray.
+    const beast = this.creatures.raycast(origin, dir, bestT, raySphere, this.nearCreatures, rangeChunks);
+    if (beast && beast.t < bestT) { bestT = beast.t; creatureId = beast.id; victim = null; placedId = 0; }
 
     if (victim) {
       this.damagePlayer(victim, def.damage, p);
+    } else if (creatureId) {
+      const result = this.creatures.damage(creatureId, def.damage);
+      if (result) {
+        const c = result.creature;
+        if (!result.killed) {
+          this.events.push({
+            type: 'creatureHit',
+            payload: { id: c.id, species: c.species, by: p.id, dmg: def.damage, hp: c.hp, maxHp: c.maxHp },
+            to: 'all',
+          });
+        } else {
+          // The killing blow rolls the drops once and turns the creature
+          // dead in the same call, so no later hit can roll them again.
+          const bag = this.dropBagAt(c.x, c.y, c.z, result.drops, 0);
+          this.events.push({
+            type: 'creatureDied',
+            payload: { id: c.id, species: c.species, by: p.id, x: c.x, y: c.y, z: c.z,
+              drops: result.drops, bag: bag?.id ?? null },
+            to: 'all',
+          });
+        }
+      }
     } else if (placedId) {
       const post = this.world.placedById(placedId);
       const destroyed = this.world.damagePlaced(placedId, def.damage, weaponDamageKind(def));
@@ -530,12 +572,24 @@ export class Simulation {
     if (target.health <= 0) this.kill(target, attacker);
   }
 
-  private kill(victim: SimPlayer, killer: SimPlayer): void {
+  /** A server-owned creature wounded a player (no player gets kill credit). */
+  private damageFromCreature(target: SimPlayer, dmg: number, speciesName: string): void {
+    if (target.dead) return;
+    target.health = clamp(target.health - dmg, 0, 100);
+    this.events.push({
+      type: 'hit',
+      payload: { target: target.id, by: 0, dmg, health: target.health, from: speciesName },
+      to: 'all',
+    });
+    if (target.health <= 0) this.kill(target, null, speciesName);
+  }
+
+  private kill(victim: SimPlayer, killer: SimPlayer | null, byName?: string): void {
     this.rafts.release(victim);
     victim.dead = true;
     victim.health = 0;
     victim.deaths++;
-    killer.kills++;
+    if (killer) killer.kills++;
     victim.respawnTick = this.tick + RESPAWN_SECONDS * TICK_RATE;
     const dropped = this.opts.dropInventoryOnDeath === false ? {} : victim.inventory;
     if (this.opts.dropInventoryOnDeath !== false) { victim.inventory = {}; victim.inventoryRevision++; }
@@ -543,7 +597,8 @@ export class Simulation {
     this.events.push({
       type: 'death',
       payload: {
-        id: victim.id, name: victim.name, by: killer.id, byName: killer.name,
+        id: victim.id, name: victim.name, by: killer?.id ?? 0,
+        byName: killer?.name ?? byName ?? 'the wild',
         dropped, bag: bag ? bag.id : null,
       },
       to: 'all',
@@ -939,6 +994,7 @@ export class Simulation {
     const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
     this.world.wipe(seed, def);
     this.rafts = new RaftFleet(seed);
+    this.creatures.clear();
     this.clans.clear();
     this.clanStorage.clear();
     this.clanParkedAt.clear();
@@ -1007,6 +1063,19 @@ export class Simulation {
       });
     }
 
+    // Fauna through the same interest grid as players.
+    this.creatures.visible(p.ms, this.nearCreatures, INTEREST_CHUNKS);
+    for (const id of this.nearCreatures) {
+      const c = this.creatures.byId.get(id);
+      if (!c) continue;
+      entities.push({
+        id: c.id, kind: ENTITY_KIND.CREATURE,
+        flags: creatureFlags(c.hp),
+        x: c.x, y: c.y, z: c.z, yaw: c.heading,
+        hp: c.hp & 0xff, aux: SPECIES_INDEX[c.species] ?? 0,
+      });
+    }
+
     return {
       tick: this.tick,
       ackedSeq: p.ackedSeq,
@@ -1057,6 +1126,13 @@ export class Simulation {
       const b = this.bags.get(id);
       if (!b) continue;
       enc.entity(b.id, ENTITY_KIND.RESOURCE, 0, qpos(b.x), qpos(b.y), qpos(b.z), 0, 0, 0);
+    }
+    this.creatures.visible(p.ms, this.nearCreatures, INTEREST_CHUNKS);
+    for (const id of this.nearCreatures) {
+      const c = this.creatures.byId.get(id);
+      if (!c) continue;
+      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp),
+        qpos(c.x), qpos(c.y), qpos(c.z), qangle8(c.heading), c.hp & 0xff, SPECIES_INDEX[c.species] ?? 0);
     }
     return enc.finish(this.rafts.visible(p.ms.x, p.ms.z));
   }

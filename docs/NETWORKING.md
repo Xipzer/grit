@@ -115,6 +115,12 @@ separate namespace: bits 0-1 are the structure material (0 wood, 1 stone,
 player-only and old clients ignore placed flags, so `aux` stays the plain
 type index and an old client still renders the right structure in wood.
 
+For **creature** entities (kind 3) `aux` is the species index
+(`SPECIES_INDEX`) and the flag byte holds the high bits of hp
+(`creatureFlags`/`creatureHp`: (flags & 7) << 8 | hp), because hp is a u8
+and apex species exceed 255. Creature ids live in 20000..39999, between
+placed structures (1000+) and loot bags (40000+).
+
 ### Rafts
 
 Each snapshot carries the complete visible raft list within the normal chunk
@@ -212,6 +218,23 @@ with the world; an opened door no longer blocks movement or shots because
 removes the structure, so raiders still get through, and the owner receives
 the `structureHit` event. `tools/verify-net-door.cjs` covers owner lock,
 wrong-code refusal, right-code open and destroy bypass.
+
+**Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
+dedicated server. Chunk populations come from the browser's own deterministic
+`spawnForChunk` table, spawned for the two-chunk ring around each player and
+capped at 256. Each tick the server moves them (wander near home, chase a
+player inside the species' aggro radius, attack in range with the species'
+damage), applies them to players through the same death path as PvP
+(`by: 0`, no kill credit) and expires corpses 30 ticks after death. Players
+damage creatures only through the validated `shoot`/fire path: the shot ray
+tests server creature spheres alongside players and structures, nearest hit
+wins. The killing blow rolls the species drop table once and drops one loot
+bag, which is then consumed by the first looter (the normal bag rules), so
+loot is paid exactly once. Clients render creature entities from snapshots
+through the same interest grid and interpolator as players; a dedicated
+client runs no local fauna AI and its local bag never gains creature drops.
+`tools/verify-net-creatures.cjs` covers shared visibility, one applied shot,
+death seen by both clients, one bag and one loot payout.
 
 **Structure materials.** `ACTION place {type, x, z, material?}` accepts
 `wood` (default), `stone` or `metal`. A carried crafted wood item is spent

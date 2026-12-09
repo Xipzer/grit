@@ -154,6 +154,20 @@ export class Creature {
     );
   }
 
+  /**
+   * Drive this creature purely from an authoritative snapshot: the server
+   * owns position, hp and death, so no local AI runs here.
+   */
+  presentRemote(dt: number, x: number, y: number, z: number, yaw: number, hp: number): void {
+    this.hp = hp;
+    if (hp <= 0 && this.state !== 'dead') this.kill();
+    const g = this.group;
+    if (this.species.fly || this.species.water) g.position.set(x, y - this.proto.centerOff, z);
+    else g.position.set(x, y - this.proto.feetOff, z);
+    g.rotation.y = yaw;
+    this.mixer?.update(dt);
+  }
+
   /** Unit facing (x, z) for the headshot front test: the creature turns to
    *  face the player, so the head is in this direction. */
   heading(out: { x: number; z: number }): { x: number; z: number } {

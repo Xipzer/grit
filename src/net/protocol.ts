@@ -78,6 +78,19 @@ export function materialFromFlags(flags: number): StructureMaterial {
   return normalizeMaterial(STRUCTURE_MATERIAL_LIST[flags & 0x03]);
 }
 
+/**
+ * CREATURE entities pack the high bits of hp into flags (hp is an 11-bit
+ * value: flags bits 0-2 + the u8 hp). Creature flags are their own namespace,
+ * so old clients ignore them and keep decoding the rest of the record.
+ */
+export function creatureFlags(hp: number): number {
+  return (Math.max(0, Math.min(2047, Math.round(hp))) >> 8) & 0x07;
+}
+
+export function creatureHp(flags: number, hpByte: number): number {
+  return ((flags & 0x07) << 8) | (hpByte & 0xff);
+}
+
 // ---------------------------------------------------------------- quantize
 
 const TAU = Math.PI * 2;

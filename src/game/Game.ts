@@ -954,6 +954,8 @@ export class Game {
     // server. Movement becomes server-authoritative with client prediction;
     // the rest of the single-player systems keep running locally for now.
     if (serverUrl) {
+      // Dedicated sessions: the server owns fauna; this client renders it.
+      this.creatures.setRemote(true);
       this.multiplayer = new Multiplayer({
         assets: this.assets,
         url: serverUrl,
@@ -968,6 +970,7 @@ export class Game {
           onShop: () => { if (this.menus.open === 'shop') this.menus.refresh(); },
           onDoor: () => { if (this.menus.open === 'door') this.menus.refresh(); },
           onContainer: (p) => this.onContainerReceipt(p),
+          onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
         },

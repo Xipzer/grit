@@ -305,6 +305,15 @@ export const SPECIES_BY_ID: Record<string, Species> = Object.fromEntries(
   SPECIES.map((s) => [s.id, s]),
 );
 
+/** Stable wire index for a species (the snapshot's `aux` byte). */
+export const SPECIES_INDEX: Record<string, number> = Object.fromEntries(
+  SPECIES.map((s, i) => [s.id, i]),
+);
+
+export function speciesAt(index: number): Species | undefined {
+  return SPECIES[index];
+}
+
 // ---------------------------------------------------------------- spawning
 
 function mulberry32(a: number): () => number {
