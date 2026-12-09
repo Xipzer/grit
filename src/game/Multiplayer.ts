@@ -12,6 +12,7 @@ export interface MultiplayerHooks {
   onStationSnapshot?(): void;
   onClan?(): void;
   onShop?(): void;
+  onDoor?(): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
   onContainer?(payload: Record<string, unknown>): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
@@ -82,6 +83,14 @@ export interface ShopView {
   status: string;
 }
 
+/** Last server-confirmed door state (the code itself never reaches the client). */
+export interface DoorView {
+  placedId: number | null;
+  locked: boolean | null;
+  open: boolean | null;
+  status: string;
+}
+
 /**
  * Browser-side multiplayer presentation: remote avatars, placed structures
  * and event toasts. Movement authority and prediction live in NetClient;
@@ -99,6 +108,7 @@ export class Multiplayer {
   private hooks: MultiplayerHooks;
   private clanView: ClanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
   private shopView: ShopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
+  private doorView: DoorView = { placedId: null, locked: null, open: null, status: '' };
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
   private placedMats = new Map<string, THREE.MeshStandardMaterial>();
 
@@ -133,8 +143,10 @@ export class Multiplayer {
         this.names.clear();
         this.clanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
         this.shopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
+        this.doorView = { placedId: null, locked: null, open: null, status: '' };
         this.hooks.onClan?.();
         this.hooks.onShop?.();
+        this.hooks.onDoor?.();
         this.hooks.onInventory?.(); // disconnect cleared both authoritative stock and reach
         this.hooks.toast(reason || 'Disconnected from server', { kind: 'damage' });
       },
@@ -243,6 +255,33 @@ export class Multiplayer {
     const postId = this.nearTradePost() ?? this.shopView.postId;
     if (postId === null) return;
     this.net.sendAction('shop', { op, postId, ...payload });
+  }
+
+  /** Door the player is aiming at within reach (server uses the same 6 m). */
+  nearDoor(yaw: number): number | null {
+    const snap = this.net.lastSnapshot;
+    if (!snap) return null;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let best: number | null = null, bestScore = -1;
+    for (const e of snap.entities) {
+      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== 'door') continue;
+      const dx = e.x + 0.5 - snap.self.x, dz = e.z + 0.5 - snap.self.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 6) continue;
+      const dot = d < 0.01 ? 1 : (dx * fx + dz * fz) / d;
+      if (dot < 0.35) continue; // must be roughly in front, not behind
+      const score = dot - d * 0.01;
+      if (score > bestScore) { best = e.id; bestScore = score; }
+    }
+    return best;
+  }
+
+  door(): DoorView { return this.doorView; }
+
+  /** Sends the code to the server; the panel never stores or echoes it. */
+  doorAction(op: string, payload: Record<string, unknown> = {}): void {
+    if (payload.placedId === undefined) return;
+    this.net.sendAction('door', { op, ...payload });
   }
 
   private setClan(patch: Partial<ClanView>): void {
@@ -560,15 +599,27 @@ export class Multiplayer {
 
   /** Private door receipt: lock/open state only, never the code. */
   private doorReceipt(p: Record<string, unknown>): void {
-    if (!p.ok) {
+    const op = String(p.op);
+    const ok = !!p.ok;
+    const id = Number(p.placedId);
+    const known = Number.isSafeInteger(id);
+    const locked = known && typeof p.locked === 'boolean' ? p.locked : this.doorView.locked;
+    const open = known && typeof p.open === 'boolean' ? p.open : this.doorView.open;
+    const state = open ? 'open' : locked ? 'locked' : 'closed';
+    this.doorView = {
+      placedId: known ? id : this.doorView.placedId,
+      locked, open,
+      status: ok ? `${op} · ${state}` : String(p.reason ?? 'Door action failed'),
+    };
+    this.hooks.onDoor?.();
+    if (!ok) {
       this.hooks.toast(String(p.reason ?? 'Door action failed'), { kind: 'damage' });
       return;
     }
     if (p.recovered) {
-      this.hooks.toast(`Last door action: ${String(p.op)}`, { kind: 'good' });
+      this.hooks.toast(`Last door action: ${op}`, { kind: 'good' });
       return;
     }
-    const state = p.open ? 'open' : p.locked ? 'locked' : 'closed';
     this.hooks.toast(`Door ${String(p.placedId)}: ${state}`, { kind: 'good' });
   }
 

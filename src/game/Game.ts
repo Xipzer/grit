@@ -468,6 +468,9 @@ export class Game {
       nearShop: () => this.multiplayer?.nearTradePost() ?? null,
       shopCounts: () => this.multiplayer?.net.inventory,
       onShopAction: (op, payload) => this.multiplayer?.shopAction(op, payload),
+      door: () => this.multiplayer ? this.multiplayer.door() : null,
+      nearDoor: () => this.multiplayer?.nearDoor(this.player.yaw) ?? null,
+      onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -798,7 +801,14 @@ export class Game {
     window.addEventListener('keydown', (e) => {
       // Text fields own their keys (clan name input); shortcuts resume after.
       if ((e.target as HTMLElement)?.matches?.('input, textarea, select')) return;
-      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB')) return;
+      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO')) return;
+      if (e.code === 'KeyO') {
+        this.menus.toggle('door');
+        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+        this.overlay.classList.toggle('hidden', !!this.menus.open);
+        this.syncPointer();
+        return;
+      }
       if (e.code === 'KeyB') {
         this.menus.toggle('shop');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
@@ -928,7 +938,7 @@ export class Game {
     });
 
     // Menu backdrops close the menu.
-    for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop')]) {
+    for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door')]) {
       el?.addEventListener('click', (e) => {
         if (e.target === el) {
           this.menus.close();
@@ -953,9 +963,10 @@ export class Game {
         scene: this.scene,
         hooks: {
           onInventory: () => { if (this.menus.open === 'craft') this.menus.refresh(); },
-          onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); },
+          onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); this.menus.refreshDoorReach(); },
           onClan: () => { if (this.menus.open === 'clan') this.menus.refresh(); },
           onShop: () => { if (this.menus.open === 'shop') this.menus.refresh(); },
+          onDoor: () => { if (this.menus.open === 'door') this.menus.refresh(); },
           onContainer: (p) => this.onContainerReceipt(p),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => this.hud.damageFlash(),
@@ -1635,6 +1646,9 @@ export class Game {
       const networkHull = this.multiplayer?.net.nearestRaft();
       if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
         hint: networkHull.driver ? 'Occupied' : 'E · Board' };
+    }
+    if (!target && playing && !this.survival.dead && this.multiplayer?.nearDoor(this.player.yaw) !== null) {
+      target = { name: 'Door', hp: 0, maxHp: 0, kind: 'object', hint: 'O · Door controls' };
     }
     this.hud.updateAmmo(this.weapon);
     this.hud.update(
