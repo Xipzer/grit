@@ -196,6 +196,19 @@ held scrap are part of `Simulation.save`; a raided post drops them in a loot
 bag. `tools/verify-net-shop.cjs` covers place, list, browse, buy, held payment,
 full bag and duplicate purchase.
 
+**Door locks.** `ACTION door {op, placedId, code?}` is owner-gated door state
+within 6 m. `lock` sets a 4-12 digit code (owner only, closes the door),
+`clear` removes it (owner only), and `open {code}` / `close` are available to
+anyone in reach. A locked door refuses `open` without the exact code
+(`Wrong code`). The code never leaves the server: the private receipt is
+`{op, ok, reason, placedId, locked, open, inventory}` and snapshots carry only
+the placed type and hp. The open state lives on the placed door and is saved
+with the world; an opened door no longer blocks movement or shots because
+`placedHeight(type, id)` returns zero for it. Destroying the door (10 hp)
+removes the structure, so raiders still get through, and the owner receives
+the `structureHit` event. `tools/verify-net-door.cjs` covers owner lock,
+wrong-code refusal, right-code open and destroy bypass.
+
 **Reconnect.** HELLO can append `str resumeKey` after the world identity. The
 server issues a rotated key and action watermark via a private `session` event.
 The browser stores the key per server and world in tab-scoped session storage.
