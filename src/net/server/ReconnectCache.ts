@@ -4,7 +4,7 @@ import type { SimPlayer } from '../sim/SimPlayer.ts';
 // Seats, admin authority, old entity IDs and pending inputs never transfer.
 // Clan membership is parked here (the live clan set drops the disconnected
 // id) so a resumed player rejoins the same clan and box within the window.
-type SavedPlayer = Pick<SimPlayer, 'inventory' | 'lastSmelt' | 'lastContainer' | 'lastClan' | 'lastShop' | 'ackedAction' | 'ms' | 'yaw' | 'pitch' |
+type SavedPlayer = Pick<SimPlayer, 'inventory' | 'lastSmelt' | 'lastContainer' | 'lastClan' | 'lastShop' | 'lastDoor' | 'ackedAction' | 'ms' | 'yaw' | 'pitch' |
   'health' | 'stamina' | 'dead' | 'respawnTick' | 'fireCooldown' | 'kills' | 'deaths'> & { clan: string | null };
 interface Entry { state: SavedPlayer; expires: number; wipe: number }
 export class ReconnectCache {
@@ -16,9 +16,9 @@ export class ReconnectCache {
       if (e.expires > now && e.wipe === wipe && this.entries.size < 256) break;
       this.entries.delete(k);
     }
-    const { inventory, lastSmelt, lastContainer, lastClan, lastShop, ackedAction, ms, yaw, pitch, health, stamina,
+    const { inventory, lastSmelt, lastContainer, lastClan, lastShop, lastDoor, ackedAction, ms, yaw, pitch, health, stamina,
       dead, respawnTick, fireCooldown, kills, deaths } = p;
-    this.entries.set(key,{ wipe, expires: now + 300_000, state: { clan, inventory, lastSmelt, lastContainer, lastClan, lastShop, ackedAction, ms,
+    this.entries.set(key,{ wipe, expires: now + 300_000, state: { clan, inventory, lastSmelt, lastContainer, lastClan, lastShop, lastDoor, ackedAction, ms,
       yaw, pitch, health, stamina, dead, respawnTick, fireCooldown, kills, deaths } });
   }
 

@@ -82,6 +82,18 @@ export interface LootBag {
   expiresTick: number;
 }
 
+/** Outcome of one door action, mirrored in the private receipt. */
+export interface DoorResult {
+  op: string;
+  reason: string | null;
+  placedId: number | null;
+  locked: boolean;
+  open: boolean;
+}
+
+const DOOR_REACH = 6;
+const CODE_RE = /^\d{4,12}$/;
+
 /** Outcome of one clan/storage action, mirrored in the private receipt. */
 export interface ClanResult {
   op: string;
@@ -407,6 +419,15 @@ export class Simulation {
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastShop });
         break;
       }
+      case 'door': {
+        const result = this.doorAction(p, String(cmd.payload.op ?? ''), cmd.payload);
+        p.lastDoor = {
+          action: 'door', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastDoor });
+        break;
+      }
       case 'respawn':
         if (p.dead) this.respawn(p);
         ok();
@@ -463,7 +484,7 @@ export class Simulation {
     for (const sid of this.nearPlaced) {
       const s = this.world.placedById(sid);
       if (!s) continue;
-      const h = this.world.placedHeight(s.type);
+      const h = this.world.placedHeight(s.type, s.id);
       const t = rayAABB(origin, dir,
         { x: s.x, y: s.y, z: s.z },
         { x: s.x + 1, y: s.y + h, z: s.z + 1 },
@@ -647,6 +668,48 @@ export class Simulation {
       });
     }
     return undefined;
+  }
+
+  // ----------------------------------------------------------------- doors
+
+  /**
+   * Owner-locked doors. The code never leaves the server (receipts carry only
+   * locked/open), an opened door stops blocking movement, and destroying it
+   * still clears the way because the placed structure itself is gone.
+   */
+  private doorAction(p: SimPlayer, op: string, payload: Record<string, unknown>): DoorResult {
+    const postId = Number(payload.placedId);
+    const door = Number.isSafeInteger(postId) ? this.world.placedById(postId) : undefined;
+    const view = (reason: string | null): DoorResult => ({
+      op, reason, placedId: door?.id ?? null, locked: !!door?.extra?.code, open: !!door?.extra?.open,
+    });
+    if (p.dead) return view('Cannot use a door while dead');
+    if (!door || door.type !== 'door' || door.hp <= 0) return view('No door here');
+    if (Math.hypot(door.x + 0.5 - p.ms.x, door.z + 0.5 - p.ms.z) > DOOR_REACH) return view('Stand next to the door');
+    const owner = door.ownerId === p.id;
+    if (op === 'lock') {
+      if (!owner) return view('Only the owner can lock this door');
+      const code = String(payload.code ?? '');
+      if (!CODE_RE.test(code)) return view('Code must be 4 to 12 digits');
+      door.extra = { ...door.extra, code, open: false };
+      return view(null);
+    }
+    if (op === 'clear') {
+      if (!owner) return view('Only the owner can unlock this door');
+      door.extra = { ...door.extra, code: undefined };
+      return view(null);
+    }
+    if (op === 'open') {
+      if (door.extra?.open) return view(null);
+      if (door.extra?.code && String(payload.code ?? '') !== door.extra.code) return view('Wrong code');
+      door.extra = { ...door.extra, open: true };
+      return view(null);
+    }
+    if (op === 'close') {
+      door.extra = { ...door.extra, open: false };
+      return view(null);
+    }
+    return view(`Unknown door op ${op.slice(0, 24)}`);
   }
 
   // ----------------------------------------------------------------- clans
@@ -884,6 +947,7 @@ export class Simulation {
       p.lastContainer = null;
       p.lastClan = null;
       p.lastShop = null;
+      p.lastDoor = null;
       p.inputQueue.length = 0;
       p.clan = null;
       p.kills = 0;
