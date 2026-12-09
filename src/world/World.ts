@@ -1022,8 +1022,31 @@ export class World {
     return out;
   }
 
-  objectById(id: string): WorldObject | undefined {
-    const [cx, cz] = id.split(':').map(Number);
+  /**
+   * Obstacles for a land vehicle centred at (x, z): placed structures, tree
+   * trunks, props and other hulls. The hull being driven is skipped so it
+   * never collides with itself.
+   */
+  vehicleBlocked(x: number, z: number, radius: number, ignoreId?: string): boolean {
+    const y = this.heightAt(x, z);
+    for (const p of this.placed.values()) {
+      const h = this.placedHeight(p.type);
+      if (y + 1.2 < p.y || y > p.y + h) continue;
+      const cx = Math.max(p.x, Math.min(x, p.x + 1));
+      const cz = Math.max(p.z, Math.min(z, p.z + 1));
+      if (Math.hypot(x - cx, z - cz) < radius) return true;
+    }
+    for (const o of this.objectsNear(x, z, radius + 4)) {
+      if (o.id === ignoreId || o.hp <= 0) continue;
+      const r = o.type === 'tree_oak' || o.type === 'tree_pine'
+        ? 0.45 * o.scale
+        : o.radius * o.scale;
+      if (Math.hypot(o.x - x, o.z - z) < r + radius) return true;
+    }
+    return false;
+  }
+
+  objectById(id: string): WorldObject | undefined {    const [cx, cz] = id.split(':').map(Number);
     const c = this.chunks.get(this.key(cx, cz));
     if (c) {
       const o = c.objects.get(id);

@@ -591,17 +591,25 @@ export class Game {
       this.carts.pushing = null;
       this.player.vel.set(0, 0, 0);
       this.player.sprinting = false;
+      if (v.kind === 'buggy') return;
       this.audio.splash();
       this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
     };
     this.vehicles.onLocalExit = (v) => {
       // Drop over the side into the swim state, carrying the boat's
-      // momentum so the exit does not stop dead.
+      // momentum so the exit does not stop dead. The buggy sets the
+      // driver down on the ground beside it.
       v.exitPosition(this.seat);
       this.player.pos.copy(this.seat);
       this.player.eyePosition(this.eye);
       this.exitViewOffset.subVectors(this.camera.position, this.eye);
       this.exitViewRemaining = EXIT_VIEW_SECONDS;
+      if (v.kind === 'buggy') {
+        this.player.vel.set(0, 0, 0);
+        this.player.inWater = false;
+        this.player.onGround = true;
+        return;
+      }
       this.player.vel.set(v.state.vx, 0, v.state.vz);
       this.player.inWater = true;
       this.player.onGround = false;
@@ -1068,8 +1076,8 @@ export class Game {
       if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
       return;
     }
-    if (this.multiplayer && r.id === 'skiff_kit') {
-      this.hud.toast('Steam skiffs are available in solo worlds');
+    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit')) {
+      this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
       return;
     }
     const placed = this.world.placedList();
@@ -1514,7 +1522,8 @@ export class Game {
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
-        raftThrottle: ridingRaft && this.vehicles.boarded?.kind !== 'skiff' ? raftThrottle : undefined,
+        // Network rafts have no local hull: they paddle too.
+        raftThrottle: ridingRaft && (this.vehicles.boarded?.kind ?? 'raft') === 'raft' ? raftThrottle : undefined,
         swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
@@ -1648,7 +1657,8 @@ export class Game {
     const helm = playing && atHelm && !this.survival.dead;
     const driver = this.vehicles.boarded;
     this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
-      driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined);
+      driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined,
+      driver?.kind === 'buggy' ? Math.hypot(driver.state.vx, driver.state.vz) : undefined);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;

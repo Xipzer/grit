@@ -17,7 +17,7 @@ import { hash2 } from '../world/noise.ts';
 import { findSpawn } from '../world/gen.ts';
 import { worldFor } from '../world/worldgen.ts';
 
-export type VehicleKind = 'raft' | 'skiff';
+export type VehicleKind = 'raft' | 'skiff' | 'buggy';
 /** Seconds at full throttle. Idle and unoccupied boats consume nothing. */
 export const SKIFF_TANK = 120;
 export const SKIFF_SERVICE_SPEED = 0.4;
@@ -57,6 +57,8 @@ export interface VehicleWorld {
   heightAt(x: number, z: number): number;
   /** Placed structures can obstruct powered hulls independently of bed depth. */
   blocksSkiff?(from: VehicleState, x: number, z: number, heading: number): boolean;
+  /** Land vehicles: structures, trunks and other hulls at (x, z). */
+  vehicleBlocked?(x: number, z: number, radius: number): boolean;
   /** Sea surface height at (x, z). Flat WATER_LEVEL today; deep-sea areas
    *  can vary it later. */
   waterLevelAt?(x: number, z: number): number;
@@ -88,6 +90,32 @@ export const RAFT_PIVOT = 0.35;
 export const RAFT_SHALLOW = 0.6;
 /** Water depth (m) under which the hull is aground and cannot advance. */
 export const RAFT_AGROUND = 0.15;
+
+// Land vehicle (buggy) tuning: grip and weight, a brake that becomes a
+// reverse, and a slope pull that slows climbs and speeds descents.
+export const BUGGY_ACCEL = 9;
+export const BUGGY_BRAKE = 14;
+export const BUGGY_REVERSE = 0.6;
+export const BUGGY_TOP = 13;
+export const BUGGY_REVERSE_TOP = 5;
+/** Powered drag (1/s) and coasting rolling resistance. */
+export const BUGGY_DRAG = 0.28;
+export const BUGGY_ROLL = 1.2;
+/** Lateral grip: the wheels hold the line, so crabbing dies fast. */
+export const BUGGY_LAT_DRAG = 6;
+export const BUGGY_TURN = 1.35;
+export const BUGGY_YAW_RESPONSE = 8;
+/** Speed (m/s) at which steering is at full lock. */
+export const BUGGY_TURN_SPEED = 3;
+/** Slope pull along the nose (m/s^2 per unit grade). */
+export const BUGGY_GRAVITY = 5;
+/** Collision footprint and tallest step it can climb. */
+export const BUGGY_RADIUS = 1.1;
+export const BUGGY_STEP = 0.55;
+/** Deepest water it will ford: ground this far under the surface blocks it. */
+export const BUGGY_FORD = 0.35;
+/** Seat height above the chassis base (feet in the footwell). */
+export const BUGGY_SEAT = 0.55;
 
 /** Gameplay distances shared by the local interaction and the server. */
 export const BOARD_RANGE = 4.5;
@@ -128,6 +156,10 @@ export function stepVehicle(
 ): void {
   const throttle = Math.max(-1, Math.min(1, input.throttle));
   const steer = Math.max(-1, Math.min(1, input.steer));
+  if (s.kind === 'buggy') {
+    stepLand(s, throttle, steer, world, dt);
+    return;
+  }
 
   // Buoyancy: the waterline relaxes onto the sea surface at (x, z).
   const water = waterAt(world, s.x, s.z);
@@ -200,6 +232,80 @@ export function stepVehicle(
     s.x = nx;
     s.z = nz;
     s.grounded = depth < RAFT_AGROUND;
+  }
+
+  const b = world.bounds;
+  if (b) {
+    if (s.x < b.minX) { s.x = b.minX; s.vx = 0; }
+    else if (s.x > b.maxX) { s.x = b.maxX; s.vx = 0; }
+    if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
+    else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
+  }
+}
+
+/**
+ * Land vehicle step: terrain-following suspension, grip, brake/reverse and
+ * slope pull. The chassis sits exactly on the ground at its centre (the
+ * browser adapter tilts the body with the slope); a move is refused when it
+ * would enter water deeper than a ford, climb a wall or hit a structure,
+ * trunk or another hull, so the car can never sink, fly or clip through.
+ */
+function stepLand(
+  s: VehicleState,
+  throttle: number,
+  steer: number,
+  world: VehicleWorld,
+  dt: number,
+): void {
+  const ground = world.heightAt(s.x, s.z);
+  s.y = ground;
+  s.vy = 0;
+  s.grounded = true;
+
+  const fx = -Math.sin(s.heading);
+  const fz = -Math.cos(s.heading);
+  let fwd = s.vx * fx + s.vz * fz;
+  let lat = s.vx * -fz + s.vz * fx;
+
+  // W accelerates; S brakes hard, then reverses once nearly stopped.
+  if (throttle > 0) fwd += throttle * BUGGY_ACCEL * dt;
+  else if (throttle < 0) fwd += throttle * (fwd > 0.3 ? BUGGY_BRAKE : BUGGY_ACCEL * BUGGY_REVERSE) * dt;
+
+  // The grade along the nose always pulls downhill.
+  const grade = (world.heightAt(s.x + fx * 1.2, s.z + fz * 1.2) -
+    world.heightAt(s.x - fx * 1.2, s.z - fz * 1.2)) / 2.4;
+  fwd -= grade * BUGGY_GRAVITY * dt;
+
+  fwd *= Math.exp(-(throttle === 0 ? BUGGY_ROLL : BUGGY_DRAG) * dt);
+  fwd = Math.max(-BUGGY_REVERSE_TOP, Math.min(BUGGY_TOP, fwd));
+  lat *= Math.exp(-BUGGY_LAT_DRAG * dt);
+
+  // A car turns only while rolling; reversing swaps the sense.
+  const speed = Math.hypot(fwd, lat);
+  const target = -steer * BUGGY_TURN * Math.min(1, speed / BUGGY_TURN_SPEED) * (fwd < -0.3 ? -1 : 1);
+  s.yawRate += (target - s.yawRate) * (1 - Math.exp(-BUGGY_YAW_RESPONSE * dt));
+  const nextHeading = s.heading + s.yawRate * dt;
+
+  const nfx = -Math.sin(nextHeading);
+  const nfz = -Math.cos(nextHeading);
+  s.vx = nfx * fwd - nfz * lat;
+  s.vz = nfz * fwd + nfx * lat;
+
+  const nx = s.x + s.vx * dt;
+  const nz = s.z + s.vz * dt;
+  const nGround = world.heightAt(nx, nz);
+  const blocked = nGround < waterAt(world, nx, nz) - BUGGY_FORD
+    || nGround - ground > BUGGY_STEP
+    || world.vehicleBlocked?.(nx, nz, BUGGY_RADIUS) === true;
+  if (blocked) {
+    s.vx = 0;
+    s.vz = 0;
+    s.yawRate = 0;
+  } else {
+    s.x = nx;
+    s.z = nz;
+    s.heading = nextHeading;
+    s.y = world.heightAt(nx, nz);
   }
 
   const b = world.bounds;

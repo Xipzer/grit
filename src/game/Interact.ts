@@ -37,7 +37,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff',
+  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', buggy: 'Dune Buggy',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -181,7 +181,7 @@ export class Interact {
       const o = h.obj;
       if (o.hp <= 0) return null;
       // A ray hit alone does not make a distant hull boardable.
-      if (o.type === 'raft' || o.type === 'skiff') {
+      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'buggy') {
         return null;
       }
       const woodSource = o.type === 'tree_oak' || o.type === 'tree_pine' || o.type === 'stump';
@@ -530,6 +530,13 @@ export class Interact {
       } else this.toast('Find clear, dry ground for the cart');
       return;
     }
+    if (this.inventory.selectedId() === 'buggy_kit' && this.vehicles) {
+      if (this.vehicles.launchBuggy(this.player.pos, this.input.yaw)) {
+        this.inventory.remove('buggy_kit', 1);
+        this.toast('Dune buggy parked. Press E to drive.');
+      } else this.toast('Find clear, level, dry ground for the buggy');
+      return;
+    }
     if (this.inventory.selectedId() === 'skiff_kit' && this.vehicles) {
       if (this.vehicles.launchSkiff(this.player.pos, this.input.yaw)) {
         this.inventory.remove('skiff_kit', 1);
@@ -831,6 +838,11 @@ export class Interact {
       return;
     }
     const sel = this.inventory.selectedId();
+    if (this.input.locked && sel === 'buggy_kit' && this.vehicles) {
+      this.ghost.visible = false;
+      this.onBuildPreview?.('Dune buggy', true, 'Right-click to park');
+      return;
+    }
     if (this.input.locked && sel === 'skiff_kit' && this.vehicles) {
       const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
       this.ghost.visible = false;

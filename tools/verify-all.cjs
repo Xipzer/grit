@@ -74,6 +74,7 @@ const BATTERIES = [
   'verify-atmosphere',
   'verify-polish',
   'vehicle-test',
+  'verify-land-vehicle',
   'paddle-pose-test',
   'raft-dismount-test',
   'raft-hud-test',

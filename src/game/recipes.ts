@@ -16,6 +16,7 @@ export const RECIPES: Recipe[] = [
   // ---- tier 0 (hands) ----
   { id: 'handcart_kit', level: 0, cost: { wood: 60, metal_fragment: 10 } },
   { id: 'skiff_kit', level: 0, cost: { wood: 100, metal_fragment: 50, scrap: 10 } },
+  { id: 'buggy_kit', level: 1, cost: { wood: 200, metal_fragment: 150, scrap: 25 } },
   { id: 'bandage', level: 0, cost: { cloth: 4 } },
   { id: 'hide_vest', level: 0, cost: { hide: 4, cloth: 8 } },
   { id: 'stone_hatchet', level: 0, cost: { wood: 200, stone: 100 } },
