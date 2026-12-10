@@ -110,6 +110,13 @@ export class Weapon {
   private def: ItemDef | null = null;
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
+  /** Reused Shot records and the list handed to onShot. The consumer fires
+   *  them into the projectile pool (which copies every field) before the
+   *  next shot, so a spray allocates nothing per trigger pull. */
+  private shotPool: Shot[] = [];
+  private shotList: Shot[] = [];
+  /** Golden-angle step: pellets land in distinct slots around the cone. */
+  private static readonly GOLDEN = 2.399963;
 
   get reloading(): boolean {
     return this.reloadT > 0;
@@ -349,36 +356,51 @@ export class Weapon {
     this.muzzleWorld(this.v1);
     const o = this.v1;
     const d = this.viewDir(this.v2);
-    const shots: Shot[] = [];
-    for (let i = 0; i < pellets; i++) {
-      const dir = new THREE.Vector3().copy(d);
-      // Bloom widens the cone per shot; ADS tightens it; moving and
-      // sprinting widen it; the first shot is base. The offset is applied in
-      // the view's own right/up basis so the cone is round at any pitch.
-      const sp = s.spread ?? 0;
-      if (sp > 0) {
-        const a = Math.random() * Math.PI * 2;
-        const move = this.moving ? 1.35 - 0.25 * this.ads : 1;
-        const rr = Math.sqrt(Math.random()) * sp * (1 + this.bloom) * (1 - this.ads * 0.6) * (sprinting ? 1.5 : 1) * move;
-        const right = this.tmpR.crossVectors(d, UP);
-        if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
-        right.normalize();
-        const up = this.tmpU.crossVectors(right, d).normalize();
-        dir.addScaledVector(right, Math.cos(a) * rr).addScaledVector(up, Math.sin(a) * rr).normalize();
-      }
-      shots.push({
-        origin: o.clone(),
-        dir,
-        damage: dmg,
-        speed: s.speed ?? 300,
-        range: s.range ?? 100,
-        fullRange: s.fullRange ?? (s.range ?? 100) * 0.4,
-        arrow: false,
-        gun: this.id,
-      });
+    // Bloom widens the cone per shot; ADS tightens it; moving and
+    // sprinting widen it; the first shot is base. The offset is applied in
+    // the view's own right/up basis so the cone is round at any pitch.
+    const sp = s.spread ?? 0;
+    const move = this.moving ? 1.35 - 0.25 * this.ads : 1;
+    const cone = sp * (1 + this.bloom) * (1 - this.ads * 0.6) * (sprinting ? 1.5 : 1) * move;
+    if (cone > 0) {
+      const right = this.tmpR.crossVectors(d, UP);
+      if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+      right.normalize();
+      this.tmpU.crossVectors(right, d).normalize();
     }
+    for (let i = 0; i < pellets; i++) {
+      let shot = this.shotPool[i];
+      if (!shot) {
+        shot = {
+          origin: new THREE.Vector3(), dir: new THREE.Vector3(), damage: 0, speed: 0,
+          range: 0, fullRange: 0, arrow: false, gun: '',
+        };
+        this.shotPool[i] = shot;
+      }
+      const dir = shot.dir.copy(d);
+      if (cone > 0) {
+        // Stratified pellet pattern: each pellet takes its own golden-angle
+        // slot and radial band, jittered, so a shotgun shell covers the cone
+        // instead of sometimes clustering into one blob. Single bullets use
+        // the plain uniform disc.
+        const a = pellets > 1 ? i * Weapon.GOLDEN + Math.random() * 0.6 : Math.random() * Math.PI * 2;
+        const band = pellets > 1
+          ? Math.sqrt(Math.max(0, (i + 0.5 + (Math.random() - 0.5) * 0.7) / pellets))
+          : Math.sqrt(Math.random());
+        const rr = band * cone;
+        dir.addScaledVector(this.tmpR, Math.cos(a) * rr).addScaledVector(this.tmpU, Math.sin(a) * rr).normalize();
+      }
+      shot.origin.copy(o);
+      shot.damage = dmg;
+      shot.speed = s.speed ?? 300;
+      shot.range = s.range ?? 100;
+      shot.fullRange = s.fullRange ?? (s.range ?? 100) * 0.4;
+      shot.gun = this.id;
+      this.shotList[i] = shot;
+    }
+    this.shotList.length = pellets;
     this.bloom = Math.min(2.2, this.bloom + 0.55);
-    this.onShot?.(shots);
+    this.onShot?.(this.shotList);
   }
 
   // ------------------------------------------------------------------ bow
@@ -407,7 +429,15 @@ export class Weapon {
     this.muzzleWorld(this.v1);
     const o = this.v1;
     const d = this.viewDir(this.v2);
-    const dir = new THREE.Vector3().copy(d);
+    let shot = this.shotPool[0];
+    if (!shot) {
+      shot = {
+        origin: new THREE.Vector3(), dir: new THREE.Vector3(), damage: 0, speed: 0,
+        range: 0, fullRange: 0, arrow: false, gun: '',
+      };
+      this.shotPool[0] = shot;
+    }
+    const dir = shot.dir.copy(d);
     const sp = s.spread ?? 0;
     if (sp > 0) {
       const a = Math.random() * Math.PI * 2;
@@ -416,18 +446,16 @@ export class Weapon {
       dir.y += Math.sin(a) * r;
       dir.normalize();
     }
-    this.onShot?.([
-      {
-        origin: o.clone(),
-        dir,
-        damage: (this.def?.damage ?? 15) * power,
-        speed: (s.speed ?? 38) * (0.75 + 0.25 * power),
-        range: s.range ?? 80,
-        fullRange: s.fullRange ?? (s.range ?? 80) * 0.4,
-        arrow: true,
-        gun: 'bow',
-      },
-    ]);
+    shot.origin.copy(o);
+    shot.damage = (this.def?.damage ?? 15) * power;
+    shot.speed = (s.speed ?? 38) * (0.75 + 0.25 * power);
+    shot.range = s.range ?? 80;
+    shot.fullRange = s.fullRange ?? (s.range ?? 80) * 0.4;
+    shot.arrow = true;
+    shot.gun = 'bow';
+    this.shotList[0] = shot;
+    this.shotList.length = 1;
+    this.onShot?.(this.shotList);
     this.onBowRelease?.();
   }
 

@@ -546,6 +546,10 @@ export class Game {
     this.cartPose = new CartPushPose(assets.fp?.body, gender === 'f' ? 0.95 : 1);
     this.camera.add(this.character.group);
     this.character.group.traverse((o) => o.layers.set(1));
+    // The muzzle light is the one exception: it also has to reach the world
+    // (layer 0), or a shot at night lights nothing but the gun.
+    this.character.flashLight.layers.set(0);
+    this.character.flashLight.layers.enable(1);
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
     this.torchLight.position.set(0.3, -0.1, -0.5);
     this.camera.add(this.torchLight);

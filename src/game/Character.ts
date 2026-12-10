@@ -244,8 +244,15 @@ export class Character {
 
   // ---- muzzle flash ------------------------------------------------------
   private flashSprite: THREE.Sprite;
-  private flashLight: THREE.PointLight;
+  /** Gunshot light. It sits on the world layer (0) as well as the viewmodel
+   *  layer (1), so a shot lights the ground and trees around the player, not
+   *  just the gun. */
+  readonly flashLight: THREE.PointLight;
   private flashT = 0;
+  private flashDur = FLASH_DUR;
+  private flashEnergy = 0;
+  private flashLightT = 0;
+  private flashLightDur = 0.12;
 
   private v1 = new THREE.Vector3();
   private v2 = new THREE.Vector3();
@@ -271,7 +278,11 @@ export class Character {
       }),
     );
     this.flashSprite.visible = false;
-    this.flashLight = new THREE.PointLight(0xffa050, 0, 8, 1.5);
+    // Decay 2 (physical): the intensity is in candela, so a shot is a real
+    // pool of light on the ground a few metres away rather than a dim tint.
+    this.flashLight = new THREE.PointLight(0xffa050, 0, 14, 2);
+    this.flashLight.layers.set(0);
+    this.flashLight.layers.enable(1);
     this.group.add(this.flashSprite, this.flashLight);
     // Viewmodel-only fill (layer 1): AAA viewmodels carry their own soft
     // key/fill so the gun never sinks into the world's shadow side.
@@ -553,13 +564,20 @@ export class Character {
 
   playMuzzleFlash(): void {
     const g = this.gun;
-    this.flashT = FLASH_DUR;
     const s = g?.flash ?? 0.18;
+    // Bigger bores flash longer and throw more light. The sprite is a short
+    // blink; the light lingers a little so the lit patch reads as a flash
+    // instead of a one-frame pop (research: sprite 30-50 ms, light ~10x).
+    this.flashDur = 0.045 + s * 0.1;
+    this.flashT = this.flashDur;
+    this.flashLightDur = 0.09 + s * 0.2;
+    this.flashLightT = this.flashLightDur;
+    this.flashEnergy = 30 + s * 180;
     this.flashSprite.scale.setScalar(s * (0.8 + Math.random() * 0.4));
     this.flashSprite.material.rotation = Math.random() * Math.PI * 2;
     this.flashSprite.material.opacity = 1;
     this.flashSprite.visible = true;
-    this.flashLight.intensity = 3;
+    this.flashLight.intensity = this.flashEnergy;
   }
 
   /**
@@ -653,20 +671,19 @@ export class Character {
     this.punch.step(dt);
 
     // ---- muzzle flash -------------------------------------------------------
-    if (this.flashT > 0) {
+    if (this.flashT > 0 || this.flashLightT > 0) {
       this.flashT = Math.max(0, this.flashT - dt);
-      const k = this.flashT / FLASH_DUR;
-      this.flashSprite.material.opacity = k;
-      this.flashLight.intensity = k * 3;
+      this.flashLightT = Math.max(0, this.flashLightT - dt);
+      this.flashSprite.material.opacity = this.flashT / this.flashDur;
+      const lk = this.flashLightT / this.flashLightDur;
+      this.flashLight.intensity = lk * lk * this.flashEnergy;
       if (this.muzzleVisualWorld(this.v1)) {
         this.group.worldToLocal(this.v1);
         this.flashSprite.position.copy(this.v1);
         this.flashLight.position.copy(this.v1);
       }
-      if (this.flashT === 0) {
-        this.flashSprite.visible = false;
-        this.flashLight.intensity = 0;
-      }
+      if (this.flashT === 0) this.flashSprite.visible = false;
+      if (this.flashLightT === 0) this.flashLight.intensity = 0;
     }
     this.updateCasings(dt);
 
