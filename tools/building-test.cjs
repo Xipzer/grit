@@ -131,7 +131,12 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
       const a = B.resolveAnchor('foundation', hit, g.player.pos, g.world);
       const v = B.validateAnchor('foundation', a, g.world);
       const y = g.world.heightAt(x+.5,z+.5);
-      fixtures[name] = { x,z,y,ok: a.x === x && a.z === z && a.y === y &&
+      const gr = B.groundUnder(g.world, x, z);
+      // The clicked point may raise the floor within one piece height, but
+      // the base stays inside the ground under the cell.
+      fixtures[name] = { x,z,y,ok: a.x === x && a.z === z &&
+        a.y >= gr.center - 1e-6 && a.y <= gr.max + 1e-6 &&
+        a.y - gr.center <= B.maxRaise + 1e-6 &&
         a.level === 0 && a.edge === -1 && (name === 'wet' ? !v.ok && /water/i.test(v.reason) : v.ok) };
     };
     for (let x=1500; x<3000; x+=2) {

@@ -163,6 +163,14 @@ storey above the one below it and a roof caps the walls under it. The cell
 key gains the level and edge (`x:z:level:edge`); level-0 full-cell pieces
 keep the legacy `x:z` key so old saves load.
 
+A floor has one Y. The first foundation of a floor sets it: aiming up can
+raise it by at most `MAX_FOUNDATION_RAISE` (1.5 m), and the base is clamped to
+the ground under its footprint so it never floats over the whole cell. Every
+foundation attached to that structure snaps to the same floor Y instead of
+the local terrain, and an attached foundation that would hang detached from
+the ground (`Would float`) or rise more than one piece height (`Too high`) is
+refused. Walls, doors and roofs then share that floor level.
+
 The placement ghost reuses the real structure mesh (transparent, green when
 valid, red when invalid) at the resolved anchor. Anchoring comes from the
 raycast hit: a top face stacks, a side face picks that edge, and the player's

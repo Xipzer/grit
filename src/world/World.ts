@@ -1077,6 +1077,12 @@ export class World {
     return this.placed.get(this.placedKey(x, z, level, edge));
   }
 
+  /** Base Y of the placed foundation at a cell/level (floor snapping). */
+  foundationY(x: number, z: number, level: number): number | null {
+    const p = this.placedAt(x, z, level);
+    return p && p.type === 'foundation' ? p.y : null;
+  }
+
   /** Every placed structure in a cell (any level/edge), or one level. */
   placedInCell(x: number, z: number, level?: number): Placed[] {
     const out: Placed[] = [];

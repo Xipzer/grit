@@ -14,7 +14,7 @@ import {
 } from './world/terrain';
 import { monumentLayout } from './world/monuments';
 import {
-  resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, STOREY, BUILD_RANGE,
+  resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, groundUnder, STOREY, BUILD_RANGE, MAX_FOUNDATION_RAISE,
 } from './world/building';
 import {
   generateWorld, worldFor, landMaskAt, isLand, WORLD_EXTENT, MAIN_ISLAND_RADIUS,
@@ -159,7 +159,8 @@ function build(assets: Assets, seed: number): void {
   };
   // Anchor-model building (Part B) for headless verification.
   (window as unknown as Record<string, unknown>).__building = {
-    resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, storey: STOREY, range: BUILD_RANGE,
+    resolveAnchor, validateAnchor, nearestEdge, edgeFromNormal, groundUnder,
+    storey: STOREY, range: BUILD_RANGE, maxRaise: MAX_FOUNDATION_RAISE,
   };
   // Base upkeep (roadmap 1.2) for headless verification.
   (window as unknown as Record<string, unknown>).__upkeep = {
