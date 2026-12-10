@@ -81,7 +81,7 @@ export interface ItemDef {
 
 /** Options for HUD toasts: kind styling + an item icon with rarity colour. */
 export interface ToastOpts {
-  kind?: 'damage' | 'item' | 'good';
+  kind?: 'damage' | 'item' | 'good' | 'warn';
   /** Item id: prepends the 3D icon and colours the toast by rarity. */
   item?: string;
 }

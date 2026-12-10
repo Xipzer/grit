@@ -175,6 +175,12 @@ export class Hud {
       this.buildMats.push(el);
     });
     this.buildBar.appendChild(mats);
+    const hint = document.createElement('div');
+    hint.className = 'bhint';
+    hint.id = 'buildbar-hint';
+    hint.innerHTML = '<span><kbd>RMB</kbd> place</span><span><kbd>Wheel</kbd> piece</span>'
+      + '<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span><span><kbd>V</kbd> exit</span>';
+    this.buildBar.appendChild(hint);
 
     for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
       const row = document.getElementById(`ci-${id}`)!;

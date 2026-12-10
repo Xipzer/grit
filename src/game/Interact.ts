@@ -545,7 +545,14 @@ export class Interact {
       return;
     }
     const h = this.hit;
-    if (!h) return;
+    if (!h) {
+      // Right-click also aims down sights: only a placeable item expects
+      // something to happen where the crosshair sees nothing.
+      if (ITEMS[this.inventory.selectedId() ?? '']?.placeable) {
+        this.toast('Aim at the ground or a structure', { kind: 'warn' });
+      }
+      return;
+    }
 
     // Relight a campfire (5 wood).
     if (h.kind === 'placed' && h.placed?.type === 'campfire') {
@@ -555,7 +562,7 @@ export class Interact {
         if (this.onPlace) this.onPlace(h.x, h.y + 0.5, h.z, 'spark');
         this.toast('Campfire relit');
       } else {
-        this.toast('Need 5 Wood to relight');
+        this.toast('Need 5 Wood to relight', { kind: 'warn' });
       }
       return;
     }
@@ -582,7 +589,10 @@ export class Interact {
     }
 
     const cell = this.placeCell(h);
-    if (!cell) return;
+    if (!cell) {
+      this.toast('Out of range', { kind: 'warn' });
+      return;
+    }
     const mountLevel = cell.mount?.level ?? 0;
     const id = cell.mount
       ? this.world.mountKey(cell.x, cell.z, mountLevel, def.placeable)
@@ -591,13 +601,13 @@ export class Interact {
       ? this.world.mountAt(cell.x, cell.z, mountLevel, def.placeable) !== undefined
       : this.world.placedAt(cell.x, cell.z) !== undefined;
     if (occupied) {
-      this.toast('Cell occupied');
+      this.toast('Cell occupied', { kind: 'warn' });
       return;
     }
     const ph = this.world.placedHeight(def.placeable);
-    if (this.carts?.blocksBuild(cell.x,cell.y,cell.z,ph)) { this.toast('Handcart in the way'); return; }
+    if (this.carts?.blocksBuild(cell.x,cell.y,cell.z,ph)) { this.toast('Handcart in the way', { kind: 'warn' }); return; }
     if (ph >= 0.5 && this.player.overlapsCell(cell.x, cell.y, cell.z, ph)) {
-      this.toast('Too close');
+      this.toast('Too close', { kind: 'warn' });
       return;
     }
     if (this.inventory.remove(sel, 1) < 1) return;
@@ -644,17 +654,30 @@ export class Interact {
     return undefined;
   }
 
+  /** Why the crosshair cannot anchor a piece, as a short HUD reason. */
+  private anchorHint(kind: BuildKind, h: ReturnType<World['raycast']>): string {
+    if (!h || h.kind === 'object' || h.kind === 'creature') return 'Aim at the ground or a structure';
+    if (kind === 'roof' && h.kind === 'terrain') return 'Roof needs a wall or foundation';
+    return 'Nothing to build on here';
+  }
+
   /** Place an anchor-model building piece (foundation, wall, roof, door). */
   private placeBuilding(sel: string, kind: BuildKind, h: NonNullable<ReturnType<World['raycast']>>): void {
     const anchor = this.anchorFor(kind, h);
-    if (!anchor) return;
+    if (!anchor) {
+      this.toast(this.anchorHint(kind, h), { kind: 'warn' });
+      return;
+    }
     const problem = this.placementProblem(kind, anchor);
     if (problem) {
-      this.toast(problem);
+      this.toast(problem, { kind: 'warn' });
       return;
     }
     const name = ITEMS[sel]?.name ?? kind;
-    if (this.inventory.remove(sel, 1) < 1) return;
+    if (this.inventory.remove(sel, 1) < 1) {
+      this.toast(`No ${name} left`, { kind: 'warn' });
+      return;
+    }
 
     this.world.setPlaced({
       id: this.world.placedKey(anchor.x, anchor.z, anchor.level, anchor.edge),
@@ -676,19 +699,25 @@ export class Interact {
    */
   private placeBuildPiece(): void {
     const h = this.hit;
-    if (!h) return;
     const kind = this.buildKind;
+    if (!h) {
+      this.toast('Aim at the ground or a structure', { kind: 'warn' });
+      return;
+    }
     const anchor = this.anchorFor(kind, h);
-    if (!anchor) return;
+    if (!anchor) {
+      this.toast(this.anchorHint(kind, h), { kind: 'warn' });
+      return;
+    }
     const problem = this.placementProblem(kind, anchor);
     if (problem) {
-      this.toast(problem);
+      this.toast(problem, { kind: 'warn' });
       return;
     }
     if (this.buildMaterial !== 'wood' || this.inventory.remove(kind, 1) < 1) {
       const cost = this.buildCost(kind);
       if (!this.inventory.pay(cost)) {
-        this.toast(this.buildShortfall(kind));
+        this.toast(this.buildShortfall(kind) || 'Not enough materials', { kind: 'warn' });
         return;
       }
     }
@@ -819,7 +848,7 @@ export class Interact {
     const anchor = this.anchorFor(kind, this.hit);
     if (!anchor) {
       this.ghost.visible = false;
-      this.onBuildPreview?.(null, true);
+      this.onBuildPreview?.(name, false, this.anchorHint(kind, this.hit));
       return;
     }
     let problem = this.placementProblem(kind, anchor);
@@ -850,7 +879,9 @@ export class Interact {
         && this.hit.kind !== 'object' && this.hit.kind !== 'creature';
       if (!show) {
         this.ghost.visible = false;
-        this.onBuildPreview?.(null, true);
+        // Still say why nothing appears: silence reads as a broken build key.
+        if (this.input.locked) this.onBuildPreview?.(this.buildLabel(), false, this.anchorHint(kind, this.hit));
+        else this.onBuildPreview?.(null, true);
         return;
       }
       this.updateAnchorGhost(kind, this.buildLabel());
@@ -1034,32 +1065,41 @@ export class Interact {
 
   eat(): void {
     const sel = this.inventory.selectedId();
+    const ate = (ok: boolean): boolean => {
+      if (!ok) this.toast('Not hungry', { kind: 'warn' });
+      return ok;
+    };
     if (sel === 'food') {
-      if (this.survival.eat(40, 5)) {
+      if (ate(this.survival.eat(40, 5))) {
         this.inventory.remove('food', 1);
         this.toast('Ate food (+40 hunger)', { item: 'food' });
       }
     } else if (sel === 'meat') {
-      if (this.survival.eat(15, 0)) {
+      if (ate(this.survival.eat(15, 0))) {
         this.inventory.remove('meat', 1);
         this.toast('Ate raw meat (+15 hunger)', { item: 'meat' });
       }
     } else if (sel === 'cooked_meat') {
-      if (this.survival.eat(60, 10)) {
+      if (ate(this.survival.eat(60, 10))) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
       }
     } else if (sel === 'milk') {
-      if (this.survival.eat(10, 5)) {
+      if (ate(this.survival.eat(10, 5))) {
         this.survival.drink(25);
         this.inventory.remove('milk', 1);
         this.toast('Drank milk (+25 thirst, +10 hunger, +5 HP)', { item: 'milk' });
       }
     }
+    // Any other held item: E is the interact key, silence is correct when
+    // nothing is under the crosshair.
   }
 
   drink(): void {
-    if (!this.player.inWater) return;
+    if (!this.player.inWater) {
+      this.toast('Stand in water to drink', { kind: 'warn' });
+      return;
+    }
     if (this.survival.drink()) this.toast('Drank water (+60 thirst)');
   }
 }

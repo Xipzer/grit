@@ -73,18 +73,26 @@ export class Menus {
         return;
       }
       if (el.closest('button[data-cancel-research]')) this.opts.onCancelResearch();
+      // A tap on the row inspects it: the only way on touch, where there
+      // is no hover for the detail strip.
+      const row = el.closest<HTMLElement>('.recipe[data-item]');
+      if (row) this.showCraftDetail(row.dataset.item!);
     });
     this.invEl.addEventListener('click', (e) => {
       const el = (e.target as HTMLElement).closest('.inv-slot');
       if (!el) return;
       const i = parseInt((el as HTMLElement).dataset.slot ?? '', 10);
       if (Number.isNaN(i)) return;
-      if (this.invSel < 0) this.invSel = i;
-      else {
+      if (this.invSel < 0) {
+        this.invSel = i;
+        this.renderInv();
+        // Touch has no hover: selecting a slot is the only way to inspect it.
+        this.showInvDetail(i);
+      } else {
         this.inventory.swap(this.invSel, i);
         this.invSel = -1;
+        this.renderInv();
       }
-      this.renderInv();
     });
     // Hovering a slot previews it in the detail strip below the grid.
     this.invEl.addEventListener('mouseover', (e) => {
@@ -226,17 +234,31 @@ export class Menus {
     else {
       this.open = which;
       this.refresh();
+      // Move focus off whatever was focused before (possibly an input in the
+      // menu just replaced) so shortcuts keep reaching the window handler.
+      this.elFor(which)?.focus();
     }
   }
 
   close(): void {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && active.closest?.('.menu')) active.blur();
     this.open = null;
+    this.invSel = -1;
     this.craftEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
     this.clanEl.classList.add('hidden');
     this.shopEl.classList.add('hidden');
     this.doorEl.classList.add('hidden');
     this.settingsEl.classList.add('hidden');
+  }
+
+  private elFor(which: NonNullable<Menus['open']>): HTMLElement | null {
+    const map: Record<string, HTMLElement> = {
+      craft: this.craftEl, inv: this.invEl, clan: this.clanEl,
+      shop: this.shopEl, door: this.doorEl, settings: this.settingsEl,
+    };
+    return map[which] ?? null;
   }
 
   /** Show/hide + re-render the open menu. */
@@ -339,7 +361,7 @@ export class Menus {
 
     let html = `<div class="menu-head">
       <h2>Crafting</h2>
-      <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''}${nearWb ? ' · at workbench' : ''} — Q to close</div>
+      <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''}${nearWb ? ' · at workbench' : ''} · Q / Esc to close</div>
     </div><div class="craft-list" tabindex="0" aria-label="Research and recipes">`;
 
     // ---- Blueprint research (roadmap 1.1): fragment -> page -> book ----
@@ -394,7 +416,7 @@ export class Menus {
         `<div class="recipe ${dim ? 'dim' : ''}">` +
         `<span class="r-icon">${iconHtml(bp.page)}</span>` +
         `<span class="r-name">${bp.name}<small class="r-guide">${status}</small></span>` +
-        `<span class="r-cost">${costHtml(ready ? bookRecipe.cost : bp.pageCost)}</span>` +
+        `<span class="r-cost">${owned ? '' : costHtml(ready ? bookRecipe.cost : bp.pageCost)}</span>` +
         action +
         `</div>`;
     }
@@ -421,9 +443,12 @@ export class Menus {
   private renderInv(): void {
     const inv = this.inventory;
     const used = inv.slots.filter(Boolean).length;
+    const hint = this.invSel >= 0
+      ? `Slot ${this.invSel + 1} selected -- click another to swap -- Esc to cancel`
+      : 'Click two slots to swap -- Tab / Esc to close';
     let html = `<div class="menu-head">
       <h2>Inventory</h2>
-      <div class="menu-sub">Click two slots to swap -- Tab to close</div>
+      <div class="menu-sub">${hint}</div>
     </div>
     <div class="inv-meta"><span><b>${used}</b> / ${inv.size} slots used</span><span>Hotbar <b>1-6</b></span><span>Backpack <b>7+</b></span></div>
     <div class="inv-grid">`;
@@ -448,8 +473,8 @@ export class Menus {
 
   private invDetailDefault(): string {
     const inv = this.inventory;
-    let i = inv.selectedId() ? inv.selected : inv.slots.findIndex(Boolean);
-    if (i < 0) return '<span class="id-empty">Backpack empty</span>';
+    let i = this.invSel >= 0 ? this.invSel : inv.selectedId() ? inv.selected : inv.slots.findIndex(Boolean);
+    if (i < 0) return '<span class="id-empty">Backpack empty -- gather or craft something to carry</span>';
     const id = inv.slots[i]!;
     return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`);
   }
@@ -463,7 +488,7 @@ export class Menus {
 
     let html = `<div class="menu-head">
       <h2>Clan</h2>
-      <div class="menu-sub">C to close &middot; server-owned &middot; private receipts</div>
+      <div class="menu-sub">C / Esc to close &middot; server-owned &middot; private receipts</div>
     </div><div class="clan-body">`;
 
     if (!view) {
@@ -572,7 +597,7 @@ export class Menus {
 
     let html = `<div class="menu-head">
       <h2>Trade Post</h2>
-      <div class="menu-sub">B to close &middot; server-owned &middot; private receipts</div>
+      <div class="menu-sub">B / Esc to close &middot; server-owned &middot; private receipts</div>
     </div><div class="shop-body">`;
 
     if (!view) {
@@ -628,7 +653,7 @@ export class Menus {
 
     let html = `<div class="menu-head">
       <h2>Door</h2>
-      <div class="menu-sub">O to close &middot; server-owned &middot; codes never shown</div>
+      <div class="menu-sub">O / Esc to close &middot; server-owned &middot; codes never shown</div>
     </div><div class="door-body">`;
 
     if (!view) {
@@ -673,7 +698,7 @@ export class Menus {
       `<button class="set-toggle ${on ? 'on' : ''}" data-graphics="toggle" data-key="${key}" aria-pressed="${on}">${label}<b>${on ? 'ON' : 'OFF'}</b></button>`;
     this.settingsEl.querySelector('.menu-body')!.innerHTML = `<div class="menu-head">
       <h2>Settings</h2>
-      <div class="menu-sub">Graphics &middot; saved on this device &middot; P to close</div>
+      <div class="menu-sub">Graphics &middot; saved on this device &middot; P / Esc to close</div>
     </div><div class="clan settings-body">
       <section class="clan-card">
         <div class="clan-card-head"><h3>Quality preset</h3><span class="clan-chip">${s.preset.toUpperCase()}</span></div>
