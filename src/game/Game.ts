@@ -843,8 +843,25 @@ export class Game {
     });
 
     window.addEventListener('keydown', (e) => {
+      // Escape always leaves a menu, even from a field inside it: a focused
+      // input that is then hidden would swallow every later shortcut.
+      if (e.code === 'Escape' && this.menus.open) {
+        e.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        this.menus.close();
+        // Without Pointer Lock there is nothing to resume: keep playing.
+        if (!this.input.lockFree) this.overlay.classList.remove('hidden');
+        this.audio.uiClick();
+        return;
+      }
       // Text fields own their keys (clan name input); shortcuts resume after.
-      if ((e.target as HTMLElement)?.matches?.('input, textarea, select')) return;
+      // A slider or button keeps focus without owning letters, so only real
+      // text entry blocks the shortcuts.
+      const field = e.target as HTMLInputElement | null;
+      const tag = field?.tagName;
+      const typing = tag === 'TEXTAREA' || tag === 'SELECT'
+        || (tag === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes(field!.type));
+      if (typing) return;
       if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP')) return;
       if (e.code === 'KeyP') {
         this.menus.toggle('settings');
@@ -886,21 +903,16 @@ export class Game {
         return;
       }
       if (e.code === 'Tab') {
+        // Tab is the inventory shortcut here: stop the browser moving focus
+        // behind the open menu.
+        e.preventDefault();
         this.menus.toggle('inv');
         this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
         this.overlay.classList.toggle('hidden', !!this.menus.open);
         this.syncPointer();
         return;
       }
-      if (this.menus.open) {
-        if (e.code === 'Escape') {
-          this.menus.close();
-          // Without Pointer Lock there is nothing to resume: keep playing.
-          if (!this.input.lockFree) this.overlay.classList.remove('hidden');
-          this.audio.uiClick();
-        }
-        return;
-      }
+      if (this.menus.open) return;
       if (!this.input.locked) return;
       if (!this.multiplayer && !this.vehicles.boarded && (e.code === 'KeyG' || e.code === 'KeyH')) {
         const cart = this.carts.target(this.player,this.input.yaw);
@@ -945,7 +957,7 @@ export class Game {
         this.interact.setBuildMode(on);
         this.hud.renderBuild(on, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
         this.hud.toast(on
-          ? `Build mode · ${this.interact.buildLabel()} · 1-4 piece · 5-7 material · RMB place`
+          ? `Build mode · ${this.interact.buildLabel()} · 1-4 piece · 5-7 material · RMB / Place`
           : 'Build mode off');
       }
       if (e.code === 'KeyE') {
@@ -1765,7 +1777,8 @@ export class Game {
       if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
         hint: networkHull.driver ? 'Occupied' : 'E · Board' };
     }
-    if (!target && playing && !this.survival.dead && this.multiplayer?.nearDoor(this.player.yaw) !== null) {
+    if (!target && playing && !this.survival.dead && this.multiplayer
+        && this.multiplayer.nearDoor(this.player.yaw) !== null) {
       target = { name: 'Door', hp: 0, maxHp: 0, kind: 'object', hint: 'O · Door controls' };
     }
     this.hud.updateAmmo(this.weapon);

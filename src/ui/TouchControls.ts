@@ -72,6 +72,12 @@ export class TouchControls {
     });
     const buildbar = document.getElementById('buildbar')!;
     buildbar.addEventListener('pointerdown', (e) => {
+      const mat = (e.target as HTMLElement).closest('.bmat');
+      if (mat && buildbar.contains(mat)) {
+        const i = [...buildbar.querySelectorAll('.bmat')].indexOf(mat as HTMLElement);
+        if (i >= 0) this.hooks.pressKey(`Digit${i + 5}`);
+        return;
+      }
       const slot = (e.target as HTMLElement).closest('.bslot');
       if (!slot || !buildbar.contains(slot)) return;
       const i = [...buildbar.querySelectorAll('.bslot')].indexOf(slot as HTMLElement);

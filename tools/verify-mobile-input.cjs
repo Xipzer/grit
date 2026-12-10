@@ -102,6 +102,33 @@ const DT = 1 / 60;
     assert.equal(selected, 2, 'digit keys select hotbar slots');
     console.log('PASS keyboard V/R/digits');
 
+    // ---- Touch: the build bar chips pick piece and material -----------
+    // The bar is the only build menu on touch: a tap on a piece slot or a
+    // material chip must run the same shortcut the keyboard uses.
+    await page.keyboard.press('KeyV'); // back into build mode
+    assert.equal(await page.evaluate(() => window.__game.interact.buildMode), true);
+    const pieceTap = await centre('#buildbar .bslot:nth-child(3)');
+    await touch('touchStart', pieceTap.x, pieceTap.y);
+    await touch('touchEnd', 0, 0);
+    const kind = await page.evaluate((DT) => {
+      for (let i = 0; i < 2; i++) window.__game.update(DT);
+      return window.__game.interact.buildKind;
+    }, DT);
+    assert.equal(kind, 'roof', `tapping the third piece slot picks the roof (${kind})`);
+    const matTap = await centre('#buildbar .bmat:nth-child(2)');
+    await touch('touchStart', matTap.x, matTap.y);
+    await touch('touchEnd', 0, 0);
+    const material = await page.evaluate((DT) => {
+      for (let i = 0; i < 2; i++) window.__game.update(DT);
+      return window.__game.interact.buildMaterial;
+    }, DT);
+    assert.equal(material, 'stone', `tapping the second material chip picks stone (${material})`);
+    const hintsHidden = await page.evaluate(() =>
+      getComputedStyle(document.querySelector('#buildbar .bhint')).display === 'none');
+    assert.equal(hintsHidden, true, 'the desktop key hints stay hidden on touch');
+    await page.keyboard.press('KeyV');
+    console.log('PASS touch build bar (piece + material)');
+
     // ---- Magic Trackpad: wheel steps the hotbar ------------------------
     const wheelSel = await page.evaluate((DT) => {
       const g = window.__game;

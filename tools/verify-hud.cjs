@@ -187,6 +187,112 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: a === '1' && b === '0', a, b };
   `);
 
+  // ---- sandbox UX sweep: feedback and menu hygiene -------------------
+  await run('build tag: says why nothing can be placed instead of hiding', `
+    g.interact.setBuildMode(true);
+    g.input.pitch = 1.2; // straight up: no surface under the crosshair
+    steps(5);
+    const tag = $('#build-tag');
+    const sky = { shown: tag.style.display !== 'none', bad: tag.classList.contains('bad'), text: tag.textContent };
+    g.inventory.add('wood', 200);
+    g.input.pitch = -1.2; // straight down: valid ground
+    steps(5);
+    const ground = { shown: tag.style.display !== 'none', bad: tag.classList.contains('bad'), text: tag.textContent };
+    g.interact.setBuildMode(false);
+    steps(2);
+    return { ok: sky.shown && sky.bad && sky.text.includes('Aim at the ground') &&
+      ground.shown && !ground.bad && ground.text.includes('PLACE'), sky, ground };
+  `);
+
+  await run('build refusal: a warn toast, not silence, when materials are short', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.interact.setBuildMode(true);
+    g.input.pitch = -1.2;
+    steps(5);
+    g.interact.place();
+    const last = [...document.querySelectorAll('#toasts .toast')].pop();
+    const text = last ? last.textContent : '';
+    const warn = last ? last.classList.contains('warn') : false;
+    g.interact.setBuildMode(false);
+    g.inventory.add('rock', 1);
+    steps(2);
+    return { ok: warn && /NEED|cannot|aim|place/i.test(text), text, warn };
+  `);
+
+  await run('solo target: no phantom Door prompt without a multiplayer', `
+    g.menus.close();
+    g.input.locked = true;
+    g.input.pitch = -1.2;
+    steps(3);
+    const text = $('#target').style.display === 'none' ? '' : $('#target').textContent;
+    return { ok: !text.includes('Door'), text };
+  `);
+
+  await run('menu focus: Escape closes from a focused slider', `
+    g.menus.toggle('settings');
+    $('#gfx-scale').focus();
+    const focused = document.activeElement.id;
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
+    return { ok: focused === 'gfx-scale' && g.menus.open === null && document.activeElement === document.body,
+      focused, open: g.menus.open, active: document.activeElement.id || document.activeElement.tagName };
+  `);
+
+  await run('menu shortcuts: P still works while a slider has focus', `
+    g.menus.toggle('settings');
+    $('#gfx-scale').focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', key: 'p', bubbles: true, cancelable: true }));
+    const closed = g.menus.open === null;
+    g.menus.toggle('settings');
+    const reopened = g.menus.open === 'settings';
+    g.menus.close();
+    return { ok: closed && reopened, closed, reopened };
+  `);
+
+  await run('inventory: a tap selects, shows the detail strip and the swap hint', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 7);
+    g.menus.toggle('inv');
+    const first = $('#menu-inv .inv-slot');
+    first.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const detail = $('#menu-inv .item-detail').textContent;
+    const hint = $('#menu-inv .menu-sub').textContent;
+    const sel = $('#menu-inv .inv-slot.sel') !== null;
+    g.menus.close();
+    return { ok: detail.includes('Wood') && hint.includes('selected') && sel, detail, hint, sel };
+  `);
+
+  await run('crafting: a tap on a recipe inspects it', `
+    g.menus.toggle('craft');
+    const row = $('#menu-craft .recipe[data-item]');
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const detail = $('#menu-craft .item-detail').textContent;
+    g.menus.close();
+    return { ok: detail.length > 0 && !detail.includes('Inspect a recipe'), detail: detail.slice(0, 80) };
+  `);
+
+  await run('build bar: key hints are visible in the HUD', `
+    g.interact.setBuildMode(true);
+    steps(1);
+    const hint = $('#buildbar .bhint');
+    const text = hint ? hint.textContent : '';
+    g.interact.setBuildMode(false);
+    return { ok: !!hint && text.includes('place') && text.includes('material'), text };
+  `);
+
+  await run('eat/drink: a full belly and dry land still answer', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('food', 1);
+    g.inventory.setSelected(g.inventory.slots.indexOf('food'));
+    g.survival.stats.hunger = 100;
+    g.interact.eat();
+    const eatToast = [...document.querySelectorAll('#toasts .toast')].pop();
+    g.player.inWater = false;
+    g.interact.drink();
+    const drinkToast = [...document.querySelectorAll('#toasts .toast')].pop();
+    return { ok: eatToast.textContent.includes('Not hungry') && drinkToast.textContent.includes('Stand in water'),
+      eat: eatToast.textContent, drink: drinkToast.textContent };
+  `);
+
   await run('integration: g.update keeps the HUD in sync with live state', `
     g.survival.stats.health = 77;
     g.input.locked = true;

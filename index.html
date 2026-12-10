@@ -432,6 +432,7 @@
       .toast.damage { --tone: var(--red); color: #ffb0a8; }
       .toast.item { --tone: var(--amber); color: #ffd9a0; }
       .toast.good { --tone: var(--green); }
+      .toast.warn { --tone: #f0a53a; color: #ffe0b0; }
       .toast.r-common { --tone: #9aa4ad; }
       .toast.r-uncommon { --tone: var(--green); }
       .toast.r-rare { --tone: var(--blue); }
@@ -441,7 +442,8 @@
       /* Build mode bar: replaces the hotbar while build mode is on. */
       #buildbar {
         position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
-        display: flex; flex-direction: row; gap: 3px; align-items: stretch;
+        display: flex; flex-direction: row; flex-wrap: wrap; justify-content: center;
+        gap: 3px; align-items: stretch;
         padding: 4px; background: rgba(8, 10, 13, 0.72);
         box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.28);
         clip-path: var(--cut-lg);
@@ -487,7 +489,7 @@
       }
       /* Build placement tag (above the hotbar). */
       #build-tag {
-        position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%);
+        position: absolute; left: 50%; bottom: 116px; transform: translateX(-50%);
         display: none; align-items: center; gap: 9px; padding: 5px 14px;
         background: rgba(8, 10, 13, 0.84);
         clip-path: var(--cut-sm);
@@ -503,6 +505,19 @@
       #build-tag.bad { box-shadow: inset 0 0 0 1px rgba(224, 96, 80, 0.55); color: var(--red); }
       #build-tag.bad .bt-state { color: var(--red); animation: build-blink 0.6s steps(2) infinite; }
       @keyframes build-blink { 50% { opacity: 0.25; } }
+      /* Persistent key hints under the build bar (hidden on touch, where the
+         on-screen buttons carry the same actions). */
+      #buildbar .bhint {
+        flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center;
+        gap: 2px 12px; padding: 4px 6px 1px;
+        font-size: 8.5px; font-weight: 600; letter-spacing: 0.12em;
+        text-transform: uppercase; color: rgba(255, 255, 255, 0.42);
+      }
+      #buildbar .bhint kbd {
+        font: inherit; font-weight: 700; margin-right: 3px; color: var(--amber);
+      }
+      body.touch #buildbar .bhint { display: none; }
+      body.touch #build-tag .bt-key { display: none; }
 
       /* Research indicator (top-left). */
       #research {
@@ -537,6 +552,7 @@
         background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px);
       }
       .menu.hidden { display: none; }
+      .menu:focus { outline: none; }
       .menu-body {
         position: relative;
         width: min(780px, 94vw); max-height: 86vh; overflow-y: auto;
@@ -900,6 +916,7 @@
       body.touch #hotbar-name { font-size: 10px; }
       body.touch #buildbar { bottom: calc(env(safe-area-inset-bottom) + 214px); }
       body.touch #buildbar .bslot { pointer-events: auto; }
+      body.touch #buildbar .bmat { pointer-events: auto; }
       body.touch #build-tag { bottom: calc(env(safe-area-inset-bottom) + 280px); }
       body.touch #charinfo { bottom: calc(env(safe-area-inset-bottom) + 282px); right: calc(env(safe-area-inset-right) + 10px); transform: scale(0.78); transform-origin: bottom right; }
       body.touch #ammo { bottom: calc(env(safe-area-inset-bottom) + 360px); }
@@ -924,7 +941,7 @@
         #ammo { right: 12px; bottom: 104px; }
         .ammo-mag { font-size: 32px; }
         .toast { font-size: 11px; }
-        #build-tag { bottom: 78px; }
+        #build-tag { bottom: 104px; }
         .menu-body { width: min(700px, 96vw); }
         .menu-shell { padding: 22px 24px 18px; }
         .menu-shell .brand h1 { font-size: 52px; }
@@ -1424,12 +1441,12 @@
       </div>
     </div>
 
-    <div id="menu-craft" class="menu hidden"><div class="menu-body"></div></div>
-    <div id="menu-inv" class="menu hidden"><div class="menu-body"></div></div>
-    <div id="menu-clan" class="menu hidden"><div class="menu-body"></div></div>
-    <div id="menu-shop" class="menu hidden"><div class="menu-body"></div></div>
-    <div id="menu-door" class="menu hidden"><div class="menu-body"></div></div>
-    <div id="menu-settings" class="menu hidden"><div class="menu-body"></div></div>
+    <div id="menu-craft" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <div id="menu-inv" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <div id="menu-clan" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <div id="menu-shop" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <div id="menu-door" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <div id="menu-settings" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
 
     <div id="overlay">
       <div class="menu-shell">
@@ -1465,7 +1482,8 @@
           <div><b>Shift</b> sprint<br><b>Space</b> jump / swim</div>
           <div><b>Left click</b> hold harvest<br><b>Right click</b> place</div>
           <div><b>1-6</b> / wheel hotbar<br><b>E</b> eat · <b>R</b> drink</div>
-          <div><b>Q</b> craft · <b>Tab</b> inventory<br><b>V</b> build · <b>F</b> fly (sandbox only)</div>
+          <div><b>Q</b> craft · <b>Tab</b> inventory<br><b>V</b> build · <b>F</b> fly (sandbox)</div>
+          <div><b>C</b> clan · <b>B</b> trade · <b>O</b> door<br><b>P</b> settings · <b>Esc</b> pause</div>
         </div>
       </div>
     </div>
