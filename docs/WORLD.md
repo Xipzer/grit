@@ -176,6 +176,12 @@ valid, red when invalid) at the resolved anchor. Anchoring comes from the
 raycast hit: a top face stacks, a side face picks that edge, and the player's
 direction picks the edge when aiming at a foundation top.
 
+Ground-cell deployables (campfire, workbench, generator, crop plot, ...)
+can be mounted on a foundation top: they inherit the foundation floor Y so
+they sit flush, share the cell under an `x:z:mount:level:type` key (so a fire
+and a bench can share one floor), save and restore like any placed piece, and
+a foundation takes its mounts with it when it is destroyed.
+
 The Rust economy is unchanged: one item per placement, `PLACED_HP`, decay
 (`upkeep.ts`), tier gating, and the 8 m build range. Foundations cannot be
 placed in water (ground must be at least `WATER_LEVEL + 0.5`). Right-click

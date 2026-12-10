@@ -212,6 +212,40 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
   `);
 
 
+  await run('mountables: campfire and workbench sit flush on a level-1 foundation and survive save/restore', `
+    clearPlaced(); clearBag();
+    const B = window.__building, F = g.world;
+    const x = Math.floor(g.player.pos.x) + 3, z = Math.floor(g.player.pos.z);
+    const y0 = ground(x + 0.5, z + 0.5);
+    F.setPlaced({ id: F.placedKey(x, z), type: 'foundation', x, y: y0, z, level: 0, edge: -1 });
+    F.setPlaced({ id: F.placedKey(x, z, 1), type: 'foundation', x, y: y0 + B.storey, z, level: 1, edge: -1 });
+    const top = y0 + B.storey + 0.15; // foundation slab top
+    const hit = { kind: 'placed', x: x + 0.5, y: top, z: z + 0.5, nx: 0, ny: 1, nz: 0, dist: 2, placed: F.placedAt(x, z, 1) };
+    const put = (item) => { select(item, 1); g.interact.hit = hit; g.interact.place(); };
+    put('campfire');
+    put('workbench1');
+    const fire = F.mountAt(x, z, 1, 'campfire');
+    const bench = F.mountAt(x, z, 1, 'workbench1');
+    g.save();
+    const payload = JSON.parse(localStorage.getItem(g.saveKey)).placed;
+    const mine = payload.filter((p) => p.id.startsWith(x + ':' + z + ':mount:1:'));
+    for (const p of [...F.placedList()]) F.removePlaced(p.id);
+    F.loadPlaced(payload);
+    const fire2 = F.mountAt(x, z, 1, 'campfire');
+    const bench2 = F.mountAt(x, z, 1, 'workbench1');
+    const at = (p) => (p ? +p.y.toFixed(3) : null);
+    return {
+      ok: !!fire && !!bench && Math.abs(fire.y - top) < 1e-6 && Math.abs(bench.y - top) < 1e-6
+        && mine.length === 2 && !!fire2 && !!bench2
+        && Math.abs(fire2.y - top) < 1e-6 && Math.abs(bench2.y - top) < 1e-6
+        && fire2.extra && fire2.extra.lit > 0.9,
+      top: +top.toFixed(3), fire: at(fire), bench: at(bench),
+      saved: mine.map((p) => [p.type, +p.y.toFixed(3)]), fire2: at(fire2), bench2: at(bench2),
+      lit: fire2 && fire2.extra ? fire2.extra.lit : null,
+    };
+  `);
+
+
   await run('structures: HP per type, damage survives then destroys + removes mesh', `
     clearPlaced();
     const meshes = () => g.world.placedGroup.children.length;
