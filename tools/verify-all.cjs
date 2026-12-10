@@ -59,6 +59,7 @@ const BATTERIES = [
   'verify-raft-multiplayer',
   'mechanics-test',
   'verify-weapons',
+  'verify-weapon-feel',
   'verify-tiers',
   'damage-test',
   'melee-contact-test',
