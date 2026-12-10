@@ -152,6 +152,7 @@ export class Projectiles {
         b.pos.x, b.pos.y, b.pos.z,
         b.dir.x, b.dir.y, b.dir.z,
         step,
+        { ignoreOpenDoors: true },
       );
       if (h && h.dist <= step + 1e-4) {
         b.active = false;
@@ -177,6 +178,7 @@ export class Projectiles {
           a.pos.x, a.pos.y, a.pos.z,
           dir.x, dir.y, dir.z,
           d,
+          { ignoreOpenDoors: true },
         );
         if (h && h.dist <= d + 1e-4) {
           hit = h;
