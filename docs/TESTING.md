@@ -51,13 +51,14 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | Terrain | `verify-world` | height range, non-negative slope, unit normals, height is a pure function of (x,z,seed) whether or not the chunk is loaded, same-seed reload determinism, different seed differs |
 | World queries | `verify-world`, `mechanics-test` | `objectsNear` radius, `objectById`, terrain/object raycasts, DDA reach |
 | Survival | `verify-survival` | hunger/thirst rates, sprint hunger, temperature targets (day/night/fire/water/weather), stamina, starvation/dehydration/cold damage, regen, eat/drink caps, death + respawn |
+| Armour | `verify-armour` | hide vest shaves a quarter of every hit (rounded down, floor 1), a real creature hit is mitigated with the vest and not without it, toggling twice is one layer, no protection without the item, worn state round-trips through save/load |
 | Inventory | `verify-inventory-crafting` | stacking across slots, overflow leftover, partial remove, atomic pay, swap, hotbar selection bounds, serialize/load clamping |
 | Crafting | `verify-inventory-crafting`, `verify-research` | hands recipe, workbench tier gate, blueprint book gate, furnace smelting, book assembly grants the permanent unlock, disabled rows do nothing, research progress/pause/completion |
-| Building / placement | `verify-building`, `building-test`, `mechanics-test` | right-click placement, Too close / Cell occupied, floor-Y snapping on uneven terrain with float/raise clamps, mountables on foundation floors with save/restore, structure HP + mesh removal, campfire burn-down/relight, sapling growth, placed heights, wall collision |
+| Building / placement | `verify-building`, `building-test`, `mechanics-test`, `verify-vertical-world` | right-click placement, Too close / Cell occupied, floor-Y snapping on uneven terrain with float/raise clamps, mountables on foundation floors with save/restore, structure HP + mesh removal, campfire burn-down/relight, sapling growth, placed heights, wall collision; multi-storey floor support, clearance under an upper wall, buried pieces |
 | Weapons | `verify-weapons`, `verify-tiers` | magazine drain, semi/auto cadence, pellets, reload timing + reserve, dry click, bow draw, melee swing, projectiles, ADS, every tier gun/melee |
 | Damage model | `damage-test` | distance falloff, headshot multipliers + body-plan regions, sprint-to-fire stagger, sprint spread |
 | Melee contact | `melee-contact-test`, `tool-sway-test` | hits land on the authored contact beat, tool sway/bob |
-| Creatures / fauna | `creature-test`, `verify-flyers` | all species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts |
+| Creatures / fauna | `creature-test`, `verify-flyers`, `verify-creature-ai` | all species load + opaque materials, chunk-scoped spawns, clip-name resolution, raycast target + HUD readout, shot/melee damage, drops, attacks, noise alerts; AI state machine (predator alert->pursue, passive flee, 3 s give-up, hearing, nocturnal sight, attack hit timing) |
 | Flyers | `verify-flyers` | terrain-relative spawn altitude (eagle, bat, dragon), home orbit, stoop lunge + pull-away, attackOnce mixer loop state |
 | Swimmers | `verify-flyers` | fish, piranha and whale body centres stay above the river/lake bed |
 | Power grid | `verify-power` | wire links form grids, a fuelled generator powers consumers, batteries store charge |
@@ -75,6 +76,30 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | Monuments / airdrops | `verify-monuments` | deterministic site mask, flattened pads, stamped layouts, tier-scaled loot, airdrop spawn/beacon/loot/expiry |
 | Weather / atmosphere | `verify-atmosphere`, `verify-polish` | sky at four times of day, stars/moon, harvest particles, weather states, rain field, lightning/thunder, biome decoration |
 | Input / movement / collision | `mechanics-test` | key/mouse/wheel mapping, walk/sprint/jump/fall/swim/fly, AABB collisions, step-up, slope walls |
+
+### Gameplay domain coverage audit
+
+The matrix above lists what is asserted. This table is the domain-level audit behind it: for each player-facing domain, the registered battery(s) plus the probes in `tools/`, and the biggest player-visible behaviour still uncovered.
+
+| Domain | Existing coverage | Biggest uncovered player-visible behaviour |
+| --- | --- | --- |
+| Building / placement | `verify-building`, `building-test`, `mechanics-test`, `verify-vertical-world` | Ground alignment of stacked floors (foundation per-cell terrain height) is being fixed by the content lane; `verify-building` intentionally untouched. Ghost preview of multi-storey shapes is only partly covered. |
+| Combat / weapons | `verify-weapons`, `damage-test`, `melee-contact-test`, `tool-sway-test`, `verify-tiers` | Melee contact is pinned per weapon type; projectile travel through walls/objects is not asserted. |
+| Creatures / fauna | `creature-test`, `verify-flyers`, `verify-creature-ai` | Spawns, protos, materials, damage, drops, the AI state machine and attack timing are covered. Pack behaviour and loot-table distribution are not. |
+| Vehicles | `vehicle-test`, `verify-land-vehicle`, `skiff-*`, `raft-*`, `handcart-test`, `cart-*` | Boarding, driving, collision, save/reload are covered per vehicle. Drowning/underwater state while swimming is not. |
+| Inventory / crafting | `verify-inventory-crafting`, `verify-research`, `verify-batch-smelt`, `starter-journey-test`, `replay-progression` | Stack, overflow, atomic pay, gates and research are covered. No drop-item path exists in the game, so nothing to cover there. |
+| Water / swimming | `mechanics-test` (swim speed, Space rises), `shore-tool-test`, `deep-salvage-test`, `verify-flyers` (swimmers) | No battery asserts the underwater camera/fog/horizon state or breath/drowning (there is no breath meter yet). |
+| Saves | `verify-save-load`, `verify-save-compat`, `generation-save-test`, `island-save-test`, `raft-save-*`, `research-resume-test`, `archive-*` | Round trip, old formats, generation selection and autosave journeys are covered. Container remainders (`containerRemainders`) are not asserted through a reload. |
+| Multiplayer authority | `verify-net*` family, `verify-multiplayer-browser`, `verify-raft-multiplayer`, `net-smelt-menu-test`, `door-panel-test`, `clan-panel-test`, `shop-panel-test` | Server-owned bags, containers, clans, shops, doors, materials and creatures are covered. Reconnect/resume exists (`src/net/NetClient.ts` resume key) but only `net-reconnect-probe` exercises it, and it is not registered. |
+| UI / menus | `verify-hud`, `verify-menu-sandbox`, `verify-graphics-settings`, `verify-mobile-input` | HUD, pause, Q menu, sandbox, graphics settings and mobile input are covered. The P settings panel's non-graphics content and the door panel in solo are thin. |
+| Armour | `verify-armour`, `verify-survival` | Vest mitigation, real creature hits, no stacking and save round trip are covered. |
+
+Gaps the audit surfaced, worth a lane:
+- **Creatures ignore placed structures.** `Creature.move` only collides with rad-town panels, so walls do not shelter the player: a pursued wolf started east of a placed wall, crossed it (x 4.0 -> 0.0) and killed the player. Owner: creatures/world.
+- **Underwater state is untested.** Camera, fog and horizon switch on submersion (`Game.frame`, `SUBMERGED_HOR`) but no battery asserts them.
+- **Reconnect/resume is only probed.** The resume path is real but unregistered.
+
+Three of the largest gaps were closed here with new batteries: `verify-creature-ai` (behaviour states), `verify-armour` (protection contract), `verify-vertical-world` (multi-storey support and clearance).
 
 ### Diagnostics (not batteries)
 
