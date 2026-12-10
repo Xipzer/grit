@@ -51,6 +51,7 @@ const BATTERIES = [
   'verify-net-clan',
   'verify-net-shop',
   'verify-net-door',
+  'door-panel-test',
   'verify-net-material',
   'verify-net-creatures',
   'verify-net-inventory',
