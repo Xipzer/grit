@@ -566,6 +566,9 @@ export class Hud {
       this.target.dataset.kind = target.kind;
     } else {
       this.target.style.display = 'none';
+      // Clear the text too: a hidden node must not keep the last target's
+      // hint around for tests, screen readers or a later re-show.
+      this.target.textContent = '';
       delete this.target.dataset.kind;
     }
     // Crosshair state: colour + gap tell you what is under the reticle
