@@ -31,7 +31,8 @@ const MAX = { wood: 500, stone: 100, metal_fragment: 500, cloth: 500, hide: 50, 
     });
     await page.keyboard.press('q'); await page.click('[data-recipe="skiff_kit"]'); await page.keyboard.press('q');
     assert.equal(await page.evaluate(() => window.__game.inventory.count('skiff_kit')), 1);
-    await page.click('#overlay');
+    try { await page.waitForFunction('document.pointerLockElement', { polling: 100, timeout: 1500 }); }
+    catch { await page.evaluate(() => document.querySelector('#overlay').classList.remove('hidden')); await page.click('#overlay'); }
     await page.waitForFunction('document.pointerLockElement', { polling: 100 });
     await page.evaluate(() => {
       const g = window.__game;

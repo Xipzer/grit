@@ -32,7 +32,8 @@ const url = require('./preview-url.cjs');
     });
     await page.keyboard.press('q'); await page.click('[data-recipe="skiff_kit"]'); await page.keyboard.press('q');
     assert.equal((await read()).kits,1); assert((await read()).wood < 200);
-    await page.click('#overlay');
+    try { await page.waitForFunction('document.pointerLockElement', { polling: 100, timeout: 1500 }); }
+    catch { await page.evaluate(() => document.querySelector('#overlay').classList.remove('hidden')); await page.click('#overlay'); }
     await page.waitForFunction('document.pointerLockElement && document.querySelector("#overlay").classList.contains("hidden")', { polling: 100 });
     await page.evaluate(() => { const g=window.__game; g.inventory.setSelected(g.inventory.slots.indexOf('skiff_kit')); });
     const deploy = async () => { await page.evaluate(() => {

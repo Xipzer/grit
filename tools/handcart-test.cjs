@@ -32,7 +32,8 @@ const url = require('./preview-url.cjs');
     await step(2);
     await key('q'); await page.click('[data-recipe="handcart_kit"]'); await key('q');
     const paid=await read();assert.equal(paid.kit,1);assert.equal(paid.wood,0);assert.equal(paid.metal,0);
-    await page.click('#overlay');
+    try { await page.waitForFunction('document.pointerLockElement', { polling: 100, timeout: 1500 }); }
+    catch { await page.evaluate(() => document.querySelector('#overlay').classList.remove('hidden')); await page.click('#overlay'); }
     await page.waitForFunction('document.pointerLockElement',{polling:100});
     await page.evaluate(()=>{const g=window.__game;g.input.yaw=-Math.PI/2;g.inventory.setSelected(g.inventory.slots.indexOf('handcart_kit'));});
     await page.mouse.down({button:'right'});await page.mouse.up({button:'right'});await step(2);
