@@ -1069,6 +1069,13 @@ export class World {
     return level === 0 && edge < 0 ? `${x}:${z}` : `${x}:${z}:${level}:${edge}`;
   }
 
+  /** Key for a ground-cell deployable mounted on a foundation floor. It
+   *  shares the cell with the foundation, so it needs its own namespace;
+   *  the type is part of it so a fire and a bench can share one floor. */
+  mountKey(x: number, z: number, level = 0, type = ''): string {
+    return `${x}:${z}:mount:${level}:${type}`;
+  }
+
   placedList(): Placed[] {
     return [...this.placed.values()];
   }
@@ -1081,6 +1088,11 @@ export class World {
   foundationY(x: number, z: number, level: number): number | null {
     const p = this.placedAt(x, z, level);
     return p && p.type === 'foundation' ? p.y : null;
+  }
+
+  /** A deployable mounted on the foundation floor at (x, z, level). */
+  mountAt(x: number, z: number, level = 0, type = ''): Placed | undefined {
+    return this.placed.get(this.mountKey(x, z, level, type));
   }
 
   /** Every placed structure in a cell (any level/edge), or one level. */
@@ -1124,6 +1136,14 @@ export class World {
     const p = this.placed.get(id);
     if (!p) return;
     this.placed.delete(id);
+    // A foundation takes whatever is mounted on its floor with it, so no
+    // campfire keeps hanging in the air.
+    if (p.type === 'foundation') {
+      const prefix = `${p.x}:${p.z}:mount:${p.level ?? 0}:`;
+      for (const mountId of [...this.placed.keys()]) {
+        if (mountId.startsWith(prefix)) this.removePlaced(mountId);
+      }
+    }
     for (const child of [...this.placedGroup.children]) {
       if (child.userData.placedId === id) {
         this.placedGroup.remove(child);
