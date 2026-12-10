@@ -20,6 +20,12 @@ import { WATER_LEVEL } from './terrain';
 export const STOREY = 2.0;
 /** Maximum placement distance from the player (metres). */
 export const BUILD_RANGE = 8;
+/** How far a first foundation may be raised above the cell's centre ground
+ *  by aiming up, within one piece height. */
+export const MAX_FOUNDATION_RAISE = 1.5;
+/** A base this far above the highest ground under its footprint counts as
+ *  floating (detached) rather than grounded. */
+const GROUND_EPS = 0.05;
 
 export const FOUNDATION_H = 0.15;
 export const WALL_H = 1.8;
@@ -67,6 +73,10 @@ export interface BuildGrid {
   hasWall(x: number, z: number, level: number, edge?: number): boolean;
   hasRoof(x: number, z: number, level: number): boolean;
   hasAny(x: number, z: number, level: number): boolean;
+  /** Base Y of the placed foundation at (x, z, level), when the grid knows.
+   *  This is the structure's floor Y: every piece on that floor snaps to it
+   *  instead of re-deriving a height from local terrain. */
+  foundationY?(x: number, z: number, level: number): number | null;
 }
 
 export interface Anchor {
@@ -77,6 +87,8 @@ export interface Anchor {
   edge: number;
   /** Base world height of the piece. */
   y: number;
+  /** Level-0 foundation snapped to an existing structure floor. */
+  snapped?: boolean;
 }
 
 export interface Validation {
@@ -91,6 +103,18 @@ export const EDGE_DZ = [-1, 0, 1, 0];
 /** Base height of a level: the ground at the cell plus whole storeys. */
 export function levelY(grid: BuildGrid, x: number, z: number, level: number): number {
   return grid.heightAt(x + 0.5, z + 0.5) + level * STOREY;
+}
+
+/** Terrain heights under a 1x1 cell: centre plus four inset corners. */
+export function groundUnder(grid: BuildGrid, x: number, z: number): { min: number; max: number; center: number } {
+  const center = grid.heightAt(x + 0.5, z + 0.5);
+  let min = center, max = center;
+  for (const [dx, dz] of [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]] as const) {
+    const h = grid.heightAt(x + dx, z + dz);
+    if (h < min) min = h;
+    if (h > max) max = h;
+  }
+  return { min, max, center };
 }
 
 /** The cell edge nearest a point (used when aiming at a foundation top). */
@@ -123,7 +147,12 @@ export function resolveAnchor(
     const x = Math.floor(hit.x);
     const z = Math.floor(hit.z);
     if (kind === 'foundation') {
-      return { x, z, level: 0, edge: -1, y: grid.heightAt(x + 0.5, z + 0.5) };
+      // The first foundation of a floor sets the floor Y. Aiming up can
+      // raise it within one piece height, but the base may never rise above
+      // the ground under it: clamp to the highest point of the footprint.
+      const gr = groundUnder(grid, x, z);
+      const raised = Math.max(gr.center, Math.min(hit.y, gr.center + MAX_FOUNDATION_RAISE));
+      return { x, z, level: 0, edge: -1, y: Math.min(raised, gr.max) };
     }
     if (kind === 'wall' || kind === 'door') {
       return {
@@ -143,12 +172,17 @@ export function resolveAnchor(
 
   if (kind === 'foundation') {
     if (p.type === 'foundation' && top) {
-      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: levelY(grid, p.x, p.z, level + 1) };
+      // The storey above shares the floor's Y plus one storey.
+      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: p.y + STOREY };
     }
     // Side of anything: build a ground foundation in the adjacent cell.
     if (!top) {
       const x = p.x + Math.round(hit.nx);
       const z = p.z + Math.round(hit.nz);
+      if (p.type === 'foundation') {
+        // Snap to the structure's floor Y, not this cell's terrain.
+        return { x, z, level: 0, edge: -1, y: p.y, snapped: true };
+      }
       return { x, z, level: 0, edge: -1, y: grid.heightAt(x + 0.5, z + 0.5) };
     }
     return null;
@@ -157,12 +191,12 @@ export function resolveAnchor(
   if (kind === 'wall' || kind === 'door') {
     if (p.type === 'foundation') {
       const e = top ? nearestEdge(player.x, player.z, p.x, p.z) : edgeFromNormal(hit.nx, hit.nz);
-      return { x: p.x, z: p.z, level, edge: e, y: levelY(grid, p.x, p.z, level) };
+      return { x: p.x, z: p.z, level, edge: e, y: p.y };
     }
     if (p.type === 'wall' || p.type === 'door') {
       // Another edge of the same cell at the same level.
       const e = (edge + 2) % 4;
-      return { x: p.x, z: p.z, level, edge: e, y: levelY(grid, p.x, p.z, level) };
+      return { x: p.x, z: p.z, level, edge: e, y: p.y };
     }
     return null;
   }
@@ -170,10 +204,10 @@ export function resolveAnchor(
   // Roof: on top of walls, or over a foundation that already has walls.
   if (kind === 'roof') {
     if (p.type === 'wall' || p.type === 'door') {
-      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: levelY(grid, p.x, p.z, level + 1) };
+      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: p.y + STOREY };
     }
     if (p.type === 'foundation' && top && grid.hasWall(p.x, p.z, level)) {
-      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: levelY(grid, p.x, p.z, level + 1) };
+      return { x: p.x, z: p.z, level: level + 1, edge: -1, y: p.y + STOREY };
     }
     return null;
   }
@@ -185,8 +219,16 @@ export function validateAnchor(kind: BuildKind, a: Anchor, grid: BuildGrid): Val
   if (kind === 'foundation') {
     if (grid.hasAny(a.x, a.z, a.level)) return { ok: false, reason: 'Cell occupied' };
     if (a.level === 0) {
-      if (grid.heightAt(a.x + 0.5, a.z + 0.5) < WATER_LEVEL + 0.5) {
+      const gr = groundUnder(grid, a.x, a.z);
+      if (gr.center < WATER_LEVEL + 0.5) {
         return { ok: false, reason: 'Cannot build in water' };
+      }
+      // No floating pieces: the base must touch the ground somewhere under
+      // its footprint, and a first foundation may only rise one piece
+      // height above the cell's centre ground.
+      if (a.y > gr.max + GROUND_EPS) return { ok: false, reason: 'Would float' };
+      if (a.y - gr.center > MAX_FOUNDATION_RAISE + GROUND_EPS) {
+        return { ok: false, reason: 'Too high' };
       }
     } else if (!grid.hasFoundation(a.x, a.z, a.level - 1)) {
       return { ok: false, reason: 'No foundation below' };

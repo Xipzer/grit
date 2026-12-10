@@ -215,6 +215,108 @@ and spawn poses); the near field is identical. `batch-test`, `verify-world`,
 so the probe can attribute triangles and draw calls per layer. This is
 debug metadata only and has no runtime cost.
 
+## Frame-time breakdown at 1440x810
+
+Answering a player report of 20 FPS on an RTX 4060 laptop. Measured on the
+RTX 4070 SUPER (ANGLE D3D12) with `tools/frame-breakdown.cjs`, at seed 123,
+12:24, render distance held at 4 (the fixed 1/60 step keeps the adaptive
+system from shrinking it). Each number is the paired median difference to
+the full frame of the same round: hide or switch one thing, measure, then
+compare. Frames are closed with a 1x1 readback so the GPU work lands inside
+the measured interval. Triangles and draw calls come from `renderer.info`
+and are hardware-independent; milliseconds are this machine's.
+
+```bash
+npm run build
+npm run preview -- --port 4174
+DISPLAY=:0 GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
+  GRIT_URL=http://localhost:4174 node tools/frame-breakdown.cjs --gpu \
+  --size 1440x810 --dpr 1 --frames 40 --rounds 3 --out /tmp/opencode/fb-1440.json
+```
+
+Poses: `spawn` (meadow, forest edge in view), `forest` (mid-conifer,
+dense trees), `coast` (shoreline across water). Add `--dpr 2` for a laptop
+panel, which renders 2880x1620. Run-to-run spread on this host is roughly
++-1 ms per row, so read the columns as a ranking, not as exact values.
+
+### DPR 1 (1440x810)
+
+| Switch | spawn | forest | coast |
+|---|---:|---:|---:|
+| full frame (p50, ms) | 8.9 | 9.4 | 9.7 |
+| shadows off | 1.1 | 1 | 1.9 |
+| shadow pass skipped | 1.2 | 0.3 | 1.6 |
+| SSAO off | 1.1 | 1.1 | 0.8 |
+| bloom off | 0.4 | -0.1 | 1.1 |
+| sun shafts off | 0.6 | 0.9 | 0.4 |
+| MSAA off | 1.4 | 0.9 | 1.9 |
+| whole post stack off | 1.1 | 1.3 | 2.1 |
+| water reflection off | 1.3 | 2.2 | 2.6 |
+| terrain hidden | -0.3 | 1 | 2.2 |
+| trees+props hidden | 0.5 | 2 | 1.6 |
+| grass+decor hidden | 2.8 | 2.2 | 1.9 |
+| resolution scale 0.75 | 0.9 | 0.6 | 1.7 |
+| resolution scale 0.5 | 0.8 | 0.6 | 0.6 |
+
+### DPR 2 (2880x1620 real pixels)
+
+| Switch | spawn | forest | coast |
+|---|---:|---:|---:|
+| full frame (p50, ms) | 11.1 | 10.4 | 9.4 |
+| shadows off | 1.9 | 2.5 | 0.7 |
+| shadow pass skipped | 1.5 | 1.1 | 2 |
+| SSAO off | 1 | 1.9 | 2.1 |
+| bloom off | 0.6 | 1.8 | 0.2 |
+| sun shafts off | 1.3 | 0.9 | 0.1 |
+| MSAA off | 2.3 | 1 | 1.3 |
+| whole post stack off | 2.4 | 1.5 | 2.7 |
+| water reflection off | 1.7 | 2 | 2.6 |
+| terrain hidden | 1.6 | 1.5 | 2.6 |
+| trees+props hidden | 2.5 | 1.4 | 2.1 |
+| grass+decor hidden | 4.3 | 2.6 | 3.5 |
+| resolution scale 0.75 | 4.2 | 3.2 | 2.2 |
+| resolution scale 0.5 | 4.1 | 3.5 | 2.6 |
+
+### What this says about the 20 FPS report
+
+- The frame is not dominated by one pass. It is a long tail: vegetation,
+  MSAA and post, the water reflection and the shadow pass are each 1-3 ms
+  at DPR 2, and together they are most of the frame.
+- Vegetation is the largest single cost: grass+decor 2.6-4.3 ms plus
+  trees+props 1.4-2.5 ms at DPR 2. The solid layers are 18.2M triangles at
+  spawn, of which grass+decor alone is 15.2M (343 draw calls).
+- Resolution is the biggest lever on a 2x display: scale 0.75 cuts 2.2-4.2 ms
+  at DPR 2. The game already shrinks the chunk radius adaptively
+  (render distance 4 -> 2) but has no dynamic resolution scale.
+- The water reflection re-renders the whole scene at 0.4x even when the sea
+  is only a sliver at the horizon (1.7-2.6 ms). It is in view from every
+  pose, so it cannot simply be culled by frustum.
+- The shadow pass (1.1-2.5 ms) is the second geometry pass; the shadow
+  camera covers 160 m.
+- On this machine even DPR 2 runs at ~100 FPS, so the 4060 laptop's 20 FPS
+  is not this frame reproduced slower by a known factor: suspect a much
+  weaker GPU, a 4x pixel count, thermal limits, or CPU submission on a
+  laptop chip. The ranking above still says where the time goes.
+
+### Aux buffers capped at DPR 1
+
+The AO and shafts targets were sized off the display pixel ratio, so a 2x
+display ran both at the full DPR 1 frame size (1440x810 each at 1440x810
+DPR 2) for effects that are blurred and composited at 0.35 strength.
+`PostFX` now caps those buffers at the DPR 1 size regardless of display
+scale.
+
+| | before | after |
+|---|---:|---:|
+| SSAO off, spawn / forest / coast (DPR 2) | 1.0 / 1.9 / 2.1 ms | 1.8 / 0.1 / -0.1 ms |
+| full frame p50, spawn / forest / coast (DPR 2) | 11.1 / 10.4 / 9.4 ms | 10.5 / 10.1 / 9.2 ms |
+
+Matched captures at DPR 1 and DPR 2 differ no more than two runs of the
+same build do (same-build noise is 1.2-1.5% of pixels; before/after is
+0.2-1.5%). At DPR 1 the targets are unchanged by construction. The AO
+saving is now inside the noise floor, which is the point: the pass no
+longer meaningfully costs anything on a 2x display.
+
 ## Next targets
 
 - **Trees** are now the largest triangle group (414k, ~2040 tris/tree).

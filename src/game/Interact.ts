@@ -17,7 +17,7 @@ import type { Vehicles } from './Vehicle';
 import type { Handcarts } from './Handcarts';
 import { WATER_LEVEL, monumentSiteAt, monumentTier } from '../world/terrain';
 import {
-  Anchor, BuildKind, BUILD_PIECE_LIST, BUILD_RANGE, isBuildKind, resolveAnchor, validateAnchor,
+  Anchor, BuildKind, BUILD_PIECE_LIST, BUILD_RANGE, FOUNDATION_H, isBuildKind, resolveAnchor, validateAnchor,
 } from '../world/building';
 import {
   DamageKind, StructureMaterial, STRUCTURE_MATERIALS,
@@ -574,7 +574,9 @@ export class Interact {
     // Base upkeep (roadmap 1.2): repair a damaged structure or refuel a
     // powered station. Holding a building item aims THROUGH the structure
     // instead, so you can stack walls/roofs on it.
-    if (h.kind === 'placed' && h.placed && !(placeable && isBuildKind(placeable))) {
+    const mounting = h.kind === 'placed' && h.placed?.type === 'foundation' && h.ny > 0.5
+      && !!placeable && !isBuildKind(placeable);
+    if (h.kind === 'placed' && h.placed && !mounting && !(placeable && isBuildKind(placeable))) {
       this.servicePlaced(h.placed);
       return;
     }
@@ -591,7 +593,14 @@ export class Interact {
       this.toast('Out of range', { kind: 'warn' });
       return;
     }
-    if (this.world.placedAt(cell.x, cell.z)) {
+    const mountLevel = cell.mount?.level ?? 0;
+    const id = cell.mount
+      ? this.world.mountKey(cell.x, cell.z, mountLevel, def.placeable)
+      : this.world.placedKey(cell.x, cell.z);
+    const occupied = cell.mount
+      ? this.world.mountAt(cell.x, cell.z, mountLevel, def.placeable) !== undefined
+      : this.world.placedAt(cell.x, cell.z) !== undefined;
+    if (occupied) {
       this.toast('Cell occupied', { kind: 'warn' });
       return;
     }
@@ -604,7 +613,7 @@ export class Interact {
     if (this.inventory.remove(sel, 1) < 1) return;
 
     this.world.setPlaced({
-      id: this.world.placedKey(cell.x, cell.z),
+      id,
       type: def.placeable,
       x: cell.x,
       y: cell.y,
@@ -804,14 +813,24 @@ export class Interact {
     }
   }
 
-  /** Target 1x1 cell for placement, snapped to the terrain. */
-  private placeCell(h: NonNullable<ReturnType<World['raycast']>>): { x: number; y: number; z: number } | null {
+  /** Target 1x1 cell for placement, snapped to the terrain or to a
+   *  foundation floor when aiming at a foundation top. */
+  private placeCell(h: NonNullable<ReturnType<World['raycast']>>): { x: number; y: number; z: number; mount?: Placed } | null {
     let x: number, y: number, z: number;
+    let mount: Placed | undefined;
     if (h.kind === 'obstacle') return null;
     if (h.kind === 'terrain') {
       x = Math.floor(h.x);
       y = h.y;
       z = Math.floor(h.z);
+    } else if (h.kind === 'placed' && h.placed?.type === 'foundation' && h.ny > 0.5) {
+      // Mountables sit flush on the foundation slab and inherit its floor Y,
+      // so a campfire on a level-1 foundation is not buried at its base.
+      const p = h.placed;
+      x = p.x;
+      z = p.z;
+      y = p.y + FOUNDATION_H;
+      mount = p;
     } else {
       x = Math.floor(h.x + h.nx * 0.5);
       z = Math.floor(h.z + h.nz * 0.5);
@@ -820,7 +839,7 @@ export class Interact {
     const d = Math.hypot(x + 0.5 - this.player.pos.x, z + 0.5 - this.player.pos.z);
     if (d > 8) return null;
     if (y < WATER_LEVEL - 1 || y > 40) return null;
-    return { x, y, z };
+    return { x, y, z, mount };
   }
 
   /** Ghost and HUD tag for one anchor piece (foundation, wall, roof, door). */
@@ -917,7 +936,9 @@ export class Interact {
       this.ghost.position.copy(this.ghostTarget);
     } else this.ghost.position.lerp(this.ghostTarget, 1 - Math.exp(-dt * 28));
     this.ghost.visible = true;
-    const occupied = this.world.placedAt(cell.x, cell.z) !== undefined;
+    const occupied = cell.mount
+      ? this.world.mountAt(cell.x, cell.z, cell.mount.level ?? 0, placeable) !== undefined
+      : this.world.placedAt(cell.x, cell.z) !== undefined;
     this.ghostMat.color.setHex(occupied ? 0xff5040 : 0x40ff60);
     this.onBuildPreview?.(def!.name, !occupied, occupied ? 'BLOCKED' : undefined);
   }

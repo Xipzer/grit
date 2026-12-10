@@ -262,6 +262,7 @@ export class PostFX {
   private renderer: THREE.WebGLRenderer;
   private width = 1;
   private height = 1;
+  private pixelRatio = 1;
   private target: THREE.WebGLRenderTarget | null = null;
   private ao: THREE.WebGLRenderTarget | null = null;
   private aoBlur: THREE.WebGLRenderTarget | null = null;
@@ -323,6 +324,7 @@ export class PostFX {
   setSize(width: number, height: number, pixelRatio = 1): void {
     this.width = Math.max(1, Math.floor(width * pixelRatio));
     this.height = Math.max(1, Math.floor(height * pixelRatio));
+    this.pixelRatio = pixelRatio;
     this.allocate();
   }
 
@@ -338,7 +340,12 @@ export class PostFX {
       samples, depthTexture: depth, depthBuffer: true,
     });
     this.target.texture.minFilter = THREE.LinearFilter;
-    const aw = Math.max(1, Math.floor(w / 2)), ah = Math.max(1, Math.floor(h / 2));
+    // AO and shafts shade low-frequency terms that the blur and the 0.35
+    // composite weight already soften. Their buffers stay at the DPR 1 size,
+    // so a 2x display pays the same fill cost as a 1x one: at 1440x810 DPR 2
+    // that is 1440x810 instead of 2880x1620 for each of the three targets.
+    const aux = 1 / Math.max(1, this.pixelRatio);
+    const aw = Math.max(1, Math.floor(w / 2 * aux)), ah = Math.max(1, Math.floor(h / 2 * aux));
     this.ao = new THREE.WebGLRenderTarget(aw, ah, { type: THREE.HalfFloatType, depthBuffer: false });
     this.aoBlur = new THREE.WebGLRenderTarget(aw, ah, { type: THREE.HalfFloatType, depthBuffer: false });
     this.shafts = new THREE.WebGLRenderTarget(aw, ah, { type: THREE.HalfFloatType, depthBuffer: false });

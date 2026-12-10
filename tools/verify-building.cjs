@@ -130,6 +130,122 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
       walls, wall: g.inventory.count('wall'), toast: toastText() };
   `);
 
+  await run('floor: attached foundation snaps to the first foundation Y', `
+    clearPlaced();
+    const B = window.__building;
+    // Any adjacent cell pair with a real height difference.
+    let pair = null;
+    for (let r = 8; r <= 240 && !pair; r += 4) for (let a = 0; a < 32 && !pair; a++) {
+      const ang = a / 32 * Math.PI * 2;
+      const x = Math.floor(g.player.pos.x + Math.cos(ang) * r);
+      const z = Math.floor(g.player.pos.z + Math.sin(ang) * r);
+      const h0 = ground(x + 0.5, z + 0.5), h1 = ground(x + 1.5, z + 0.5);
+      if (h0 < 13.5 || h1 < 13.5) continue;
+      if (Math.abs(h1 - h0) < 0.5) continue;
+      if (g.world.objectsNear(x + 0.5, z + 0.5, 1.2).length) continue;
+      pair = { x, z, h0, h1 };
+    }
+    if (!pair) return { ok: false, reason: 'no uneven pair' };
+    // First foundation of the floor: its Y is the structure floor.
+    g.world.setPlaced({
+      id: g.world.placedKey(pair.x, pair.z), type: 'foundation',
+      x: pair.x, y: pair.h0, z: pair.z, level: 0, edge: -1,
+    });
+    const a = g.world.placedAt(pair.x, pair.z);
+    if (!a) return { ok: false, reason: 'first foundation missing' };
+    const hit = { kind: 'placed', x: pair.x + 1, y: a.y + 0.1, z: pair.z + 0.5, nx: 1, ny: 0, nz: 0, dist: 2, placed: a };
+    const an = B.resolveAnchor('foundation', hit, g.player.pos, g.world);
+    const v = B.validateAnchor('foundation', an, g.world);
+    // Snapped to the first floor; grounded exactly when the neighbour's
+    // ground reaches that floor.
+    const grounded = pair.h1 >= a.y - 0.05;
+    return {
+      ok: !!an && Math.abs(an.y - a.y) < 1e-6 && an.x === pair.x + 1 && an.z === pair.z && v.ok === grounded,
+      firstY: +a.y.toFixed(3), anchorY: an ? +an.y.toFixed(3) : null,
+      localGround: +pair.h1.toFixed(3), grounded, v, pair,
+    };
+  `);
+
+  await run('floor: floating foundation refused, grounded neighbour accepted', `
+    const B = window.__building;
+    const grid = (h) => ({
+      heightAt: h,
+      hasFoundation: () => false, hasWall: () => false, hasRoof: () => false, hasAny: () => false,
+      foundationY: () => null,
+    });
+    const placed = { id: 'qa:floor', type: 'foundation', x: 0, y: 20, z: 0, level: 0, edge: -1 };
+    const hit = { kind: 'placed', x: 1, y: 20.1, z: 0.5, nx: 1, ny: 0, nz: 0, dist: 2, placed };
+    const drop = grid((x) => (x < 1 ? 20.2 : 14));
+    const flat = grid((x) => (x < 1 ? 20.2 : 20.4));
+    const aDrop = B.resolveAnchor('foundation', hit, { x: 0, z: 0 }, drop);
+    const vDrop = B.validateAnchor('foundation', aDrop, drop);
+    const aFlat = B.resolveAnchor('foundation', hit, { x: 0, z: 0 }, flat);
+    const vFlat = B.validateAnchor('foundation', aFlat, flat);
+    return {
+      ok: aDrop && Math.abs(aDrop.y - 20) < 1e-6 && !vDrop.ok && /float/i.test(vDrop.reason || '') && aFlat && vFlat.ok,
+      dropY: aDrop && aDrop.y, vDrop, flatY: aFlat && aFlat.y, vFlat,
+    };
+  `);
+
+  await run('floor: base stays inside ground and raise is capped', `
+    const B = window.__building;
+    const mk = (h) => ({
+      heightAt: h,
+      hasFoundation: () => false, hasWall: () => false, hasRoof: () => false, hasAny: () => false,
+      foundationY: () => null,
+    });
+    const hit = { kind: 'terrain', x: 0.5, y: 26, z: 0.5, nx: 0, ny: 1, nz: 0 };
+    // Gentle slope: the ground clamp binds (base never above the highest
+    // ground under the footprint).
+    const gentle = mk((x) => 20 + x * 0.6);
+    const g1 = B.groundUnder(gentle, 0, 0);
+    const a1 = B.resolveAnchor('foundation', hit, { x: 0, z: 0 }, gentle);
+    // Steep slope: the raise cap binds before the ground clamp.
+    const steep = mk((x) => 20 + x * 5);
+    const g2 = B.groundUnder(steep, 0, 0);
+    const a2 = B.resolveAnchor('foundation', hit, { x: 0, z: 0 }, steep);
+    return {
+      ok: Math.abs(a1.y - g1.max) < 1e-6 && Math.abs(a2.y - (g2.center + B.maxRaise)) < 1e-6 && a2.y < g2.max,
+      gentle: { y: a1.y, max: g1.max, center: g1.center },
+      steep: { y: a2.y, max: g2.max, center: g2.center, raise: B.maxRaise },
+    };
+  `);
+
+
+  await run('mountables: campfire and workbench sit flush on a level-1 foundation and survive save/restore', `
+    clearPlaced(); clearBag();
+    const B = window.__building, F = g.world;
+    const x = Math.floor(g.player.pos.x) + 3, z = Math.floor(g.player.pos.z);
+    const y0 = ground(x + 0.5, z + 0.5);
+    F.setPlaced({ id: F.placedKey(x, z), type: 'foundation', x, y: y0, z, level: 0, edge: -1 });
+    F.setPlaced({ id: F.placedKey(x, z, 1), type: 'foundation', x, y: y0 + B.storey, z, level: 1, edge: -1 });
+    const top = y0 + B.storey + 0.15; // foundation slab top
+    const hit = { kind: 'placed', x: x + 0.5, y: top, z: z + 0.5, nx: 0, ny: 1, nz: 0, dist: 2, placed: F.placedAt(x, z, 1) };
+    const put = (item) => { select(item, 1); g.interact.hit = hit; g.interact.place(); };
+    put('campfire');
+    put('workbench1');
+    const fire = F.mountAt(x, z, 1, 'campfire');
+    const bench = F.mountAt(x, z, 1, 'workbench1');
+    g.save();
+    const payload = JSON.parse(localStorage.getItem(g.saveKey)).placed;
+    const mine = payload.filter((p) => p.id.startsWith(x + ':' + z + ':mount:1:'));
+    for (const p of [...F.placedList()]) F.removePlaced(p.id);
+    F.loadPlaced(payload);
+    const fire2 = F.mountAt(x, z, 1, 'campfire');
+    const bench2 = F.mountAt(x, z, 1, 'workbench1');
+    const at = (p) => (p ? +p.y.toFixed(3) : null);
+    return {
+      ok: !!fire && !!bench && Math.abs(fire.y - top) < 1e-6 && Math.abs(bench.y - top) < 1e-6
+        && mine.length === 2 && !!fire2 && !!bench2
+        && Math.abs(fire2.y - top) < 1e-6 && Math.abs(bench2.y - top) < 1e-6
+        && fire2.extra && fire2.extra.lit > 0.9,
+      top: +top.toFixed(3), fire: at(fire), bench: at(bench),
+      saved: mine.map((p) => [p.type, +p.y.toFixed(3)]), fire2: at(fire2), bench2: at(bench2),
+      lit: fire2 && fire2.extra ? fire2.extra.lit : null,
+    };
+  `);
+
+
   await run('structures: HP per type, damage survives then destroys + removes mesh', `
     clearPlaced();
     const meshes = () => g.world.placedGroup.children.length;
