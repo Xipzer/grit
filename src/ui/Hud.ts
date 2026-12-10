@@ -11,6 +11,14 @@ import {
 } from '../world/structureMaterials';
 import { recipeById } from '../game/recipes';
 
+/** Hit marker variant: body or headshot, each in a normal and a killing blow. */
+export type HitKind = 'body' | 'head' | 'kill' | 'head-kill';
+
+/** Marker variant for a hit: headshot colour, kill ring. */
+export function hitKind(head: boolean, kill: boolean): HitKind {
+  return kill ? (head ? 'head-kill' : 'kill') : head ? 'head' : 'body';
+}
+
 /**
  * Rust-style HUD:
  *  - horizontal compass across the top (BR/Skyrim scrolling degree tape)
@@ -283,40 +291,62 @@ export class Hud {
     this.hotbarName.className = sel ? `r-${rarityOf(sel)}` : '';
   }
 
-  /**
-   * Red vignette pulse + crosshair hit marker when the player takes damage.
-   * Restarts the CSS animation on every hit.
-   */
   private hitEl: HTMLElement | null = null;
-  private hitmarkerTimer = 0;
+  private hitRing: HTMLElement | null = null;
+  private hitDot: HTMLElement | null = null;
 
   /**
-   * Hit marker: a white X around the crosshair on a confirmed creature hit,
-   * red and larger on a headshot (2026-shooter convention). Pure feedback.
+   * Hit marker: a short pop (scale + fade) of an X around the crosshair on a
+   * confirmed creature hit. White for body hits, orange-red and bigger for a
+   * headshot; a kill adds a ring and a centre dot so it reads without relying
+   * on colour alone. One DOM subtree is built once and re-used for every hit,
+   * and the animation restarts by class swap (no timers, no new nodes).
    */
-  hitmarker(head: boolean): void {
+  hitmarker(kind: HitKind = 'body'): void {
     if (!this.hitEl) {
+      if (!document.getElementById('hitmarker-css')) {
+        const st = document.createElement('style');
+        st.id = 'hitmarker-css';
+        st.textContent = `
+#hitmarker{position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;opacity:0;--hm-scale:1.3}
+#hitmarker.hm-head,#hitmarker.hm-head-kill{--hm-scale:1.55;color:#ff8a2a}
+#hitmarker.hm-kill{--hm-scale:1.5;color:#fff}
+#hitmarker.hm-body{color:#fff}
+#hitmarker .hm-tick{position:absolute;left:-1px;top:-1px;width:2px;height:7px;background:currentColor;transform-origin:1px 1px;box-shadow:0 0 2px rgba(0,0,0,.8)}
+#hitmarker.hm-head .hm-tick,#hitmarker.hm-head-kill .hm-tick,#hitmarker.hm-kill .hm-tick{width:2.5px;height:9px}
+#hitmarker .hm-ring{display:none;position:absolute;left:-9px;top:-9px;width:18px;height:18px;border:1.5px solid currentColor;border-radius:50%;box-shadow:0 0 2px rgba(0,0,0,.7)}
+#hitmarker.hm-kill .hm-ring,#hitmarker.hm-head-kill .hm-ring{display:block}
+#hitmarker .hm-dot{display:none;position:absolute;left:-2px;top:-2px;width:4px;height:4px;border-radius:50%;background:currentColor}
+#hitmarker.hm-kill .hm-dot,#hitmarker.hm-head-kill .hm-dot{display:block}
+#hitmarker.hm-pop{animation:hm-pop .3s cubic-bezier(.2,.8,.3,1) forwards}
+@keyframes hm-pop{
+  0%{opacity:1;transform:scale(calc(var(--hm-scale) * .45))}
+  55%{opacity:1;transform:scale(calc(var(--hm-scale) * 1.05))}
+  100%{opacity:0;transform:scale(var(--hm-scale))}
+}`;
+        document.head.appendChild(st);
+      }
       const el = document.createElement('div');
       el.id = 'hitmarker';
-      el.style.cssText = 'position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;opacity:0;transition:opacity 0.18s ease-out;';
       for (const r of [45, 135, 225, 315]) {
         const t = document.createElement('div');
-        t.style.cssText = `position:absolute;left:-1px;top:-1px;width:2px;height:7px;background:currentColor;transform:rotate(${r}deg) translateY(-11px);transform-origin:1px 1px;box-shadow:0 0 2px rgba(0,0,0,0.8);`;
+        t.className = 'hm-tick';
+        t.style.transform = `rotate(${r}deg) translateY(-11px)`;
         el.appendChild(t);
       }
+      this.hitRing = document.createElement('div');
+      this.hitRing.className = 'hm-ring';
+      this.hitDot = document.createElement('div');
+      this.hitDot.className = 'hm-dot';
+      el.append(this.hitRing, this.hitDot);
       document.body.appendChild(el);
       this.hitEl = el;
     }
     const el = this.hitEl;
-    el.style.color = head ? '#ff4a3a' : '#ffffff';
-    el.style.transform = head ? 'scale(1.35)' : 'scale(1)';
-    el.style.transition = 'none';
-    el.style.opacity = '1';
-    clearTimeout(this.hitmarkerTimer);
-    this.hitmarkerTimer = window.setTimeout(() => {
-      el.style.transition = 'opacity 0.18s ease-out';
-      el.style.opacity = '0';
-    }, 90);
+    // Restart the pop even when the same variant lands twice in a row.
+    el.className = '';
+    void el.offsetWidth; // force reflow
+    el.className = `hm-${kind} hm-pop`;
   }
 
   damageFlash(): void {

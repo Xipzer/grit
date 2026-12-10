@@ -37,6 +37,35 @@ const LOOP_NAMES = [
   'rain', // synthesized in init(), not fetched
 ] as const;
 
+/**
+ * How each gun's shot is voiced. Tier guns share a sample but differ in
+ * rate, cutoff and body, so a Luger does not sound like a Pistol and an
+ * AK does not sound like an M16. `body` is the gain of the synthesized
+ * low thump layered under the sample (0 = none).
+ */
+interface GunVoice {
+  sample: string;
+  rate: number;
+  gain: number;
+  cutoff: number;
+  body: number;
+}
+
+const GUN_VOICES: Record<string, GunVoice> = {
+  pistol: { sample: 'gun_pistol', rate: 1.05, gain: 0.9, cutoff: 7000, body: 1 },
+  luger: { sample: 'gun_pistol', rate: 1.12, gain: 0.82, cutoff: 8400, body: 0.8 },
+  uzi: { sample: 'gun_pistol', rate: 1.28, gain: 0.66, cutoff: 9200, body: 0.6 },
+  suomi: { sample: 'gun_rifle', rate: 1.22, gain: 0.7, cutoff: 8200, body: 0.6 },
+  rifle: { sample: 'gun_rifle', rate: 1.0, gain: 0.9, cutoff: 6600, body: 1 },
+  m16: { sample: 'gun_rifle', rate: 1.08, gain: 0.9, cutoff: 7400, body: 0.95 },
+  ak47: { sample: 'gun_rifle', rate: 0.88, gain: 1.0, cutoff: 5200, body: 1.2 },
+  sniper: { sample: 'gun_sniper', rate: 1.0, gain: 1.0, cutoff: 5600, body: 1.3 },
+  shotgun: { sample: 'gun_shotgun', rate: 0.88, gain: 1.0, cutoff: 4200, body: 1.6 },
+};
+
+/** Order in which a missing gun sample falls back to another class. */
+const GUN_FALLBACK = ['gun_rifle', 'gun_pistol', 'gun_shotgun', 'gun_sniper'];
+
 export type HarvestSound =
   | 'wood' | 'stone' | 'metal' | 'sulfur' | 'cloth' | 'berry' | 'dust';
 
@@ -51,6 +80,8 @@ export class Audio {
   private sfxBus: GainNode | null = null;
   private ambBus: GainNode | null = null;
   private buffers: Record<string, AudioBuffer> = {};
+  private shotBodyBuf: AudioBuffer | null = null;
+  private hitNoiseBuf: AudioBuffer | null = null;
   private loops: Record<string, Loop> = {};
   private fireOn = false;
   private stepAlt = 0;
@@ -251,36 +282,129 @@ export class Audio {
     this.play('thunder', { rate: 0.9 + Math.random() * 0.2, gain: 0.9 });
   }
 
-  /** Gunshot: the sample through a lowpass + decay envelope so all four
-   *  guns read as one family. */
+  /** The shot voice for a weapon (shared record, never mutated). */
+  gunVoice(weapon: string): GunVoice {
+    return GUN_VOICES[weapon] ?? GUN_VOICES.rifle;
+  }
+
+  /** Sample a gun's shot uses right now, after the fallback chain. `synth`
+   *  means no gun sample is loaded and the shot is fully synthesized. */
+  gunSample(weapon: string): string {
+    const want = this.gunVoice(weapon).sample;
+    if (this.buffers[want]) return want;
+    return GUN_FALLBACK.find((n) => this.buffers[n]) ?? 'synth';
+  }
+
+  /** Gunshot: per-weapon voice (rate, cutoff, gain) plus a synthesized low
+   *  body, so every gun is distinguishable and a missing sample still
+   *  makes a shot. */
   gunshot(weapon: string): void {
-    // Tier guns share their class's sample (roadmap 1.1: uzi/m16, and the
-    // previously silent ak47/suomi/luger).
-    const name =
-      weapon === 'pistol' || weapon === 'luger' || weapon === 'uzi' ? 'gun_pistol'
-      : weapon === 'rifle' || weapon === 'ak47' || weapon === 'suomi' || weapon === 'm16' ? 'gun_rifle'
-      : weapon === 'sniper' ? 'gun_sniper'
-      : weapon === 'shotgun' ? 'gun_shotgun'
-      : null;
-    if (!name) return;
     const ctx = this.ctx;
-    const buf = ctx && this.buffers[name];
-    if (!ctx || !buf) return;
+    const bus = this.sfxBus;
+    if (!ctx || !bus) return;
+    const v = this.gunVoice(weapon);
+    const buf = this.buffers[this.gunSample(weapon)];
+    const t = ctx.currentTime;
+    if (buf) {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = v.rate * (0.95 + Math.random() * 0.1);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = v.cutoff;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(v.gain, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + buf.duration * 0.9);
+      src.connect(lp);
+      lp.connect(gain);
+      gain.connect(bus);
+      src.start();
+      src.onended = () => gain.disconnect();
+    }
+    this.shotBody(v.body, t);
+  }
+
+  /** Synthesized low thump + crack under a gunshot, so a shot has weight even
+   *  when no sample is available. The noise buffer is built once. */
+  private shotBody(level: number, t: number): void {
+    const ctx = this.ctx;
+    if (!ctx || level <= 0) return;
+    if (!this.shotBodyBuf) {
+      const n = Math.floor(ctx.sampleRate * 0.12);
+      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) {
+        const k = i / n;
+        d[i] = (Math.random() * 2 - 1) * Math.exp(-k * 18) * 0.7
+          + Math.sin(i * 0.9) * Math.exp(-k * 10) * 0.6;
+      }
+      this.shotBodyBuf = buf;
+    }
     const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = 0.95 + Math.random() * 0.1;
+    src.buffer = this.shotBodyBuf;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 7000;
+    lp.frequency.value = 900;
     const gain = ctx.createGain();
-    const t = ctx.currentTime;
-    gain.gain.setValueAtTime(0.85, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + buf.duration * 0.9);
+    gain.gain.value = 0.5 * level;
     src.connect(lp);
     lp.connect(gain);
     gain.connect(this.sfxBus!);
-    src.start();
+    src.start(t);
     src.onended = () => gain.disconnect();
+  }
+
+  /**
+   * Hit marker feedback: a punchy tick for a body hit, a sharper and brighter
+   * crack for a headshot, and a low boom layered on top for a kill. The noise
+   * buffer is built once and shared, so a hit costs no buffer allocation.
+   */
+  hitmarker(kind: string = 'body'): void {
+    const ctx = this.ctx;
+    const bus = this.sfxBus;
+    if (!ctx || !bus) return;
+    const head = kind === 'head' || kind === 'head-kill';
+    const kill = kind === 'kill' || kind === 'head-kill';
+    const t = ctx.currentTime;
+    if (!this.hitNoiseBuf) {
+      const n = Math.floor(ctx.sampleRate * 0.06);
+      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-(i / n) * 22);
+      this.hitNoiseBuf = buf;
+    }
+    // Crack: the noise transient, brighter for a headshot.
+    const src = ctx.createBufferSource();
+    src.buffer = this.hitNoiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = head ? 3600 : 1900;
+    bp.Q.value = 1.1;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(head ? 0.85 : 0.6, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(bus);
+    src.start(t);
+    src.onended = () => g.disconnect();
+    // Tone: a short pitched thump under the crack; kills drop it an octave.
+    const tone = (freq: number, gain: number, dur: number): void => {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.55, t + dur);
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(gain, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(og);
+      og.connect(bus);
+      o.start(t);
+      o.stop(t + dur + 0.01);
+      o.onended = () => og.disconnect();
+    };
+    tone(head ? 920 : 330, head ? 0.3 : 0.42, 0.08);
+    if (kill) tone(110, 0.5, 0.18);
   }
 
   /** Synthesized mechanical click: decaying noise burst through a bandpass. */

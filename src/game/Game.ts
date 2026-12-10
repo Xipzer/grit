@@ -40,7 +40,7 @@ import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
-import { Hud } from '../ui/Hud';
+import { Hud, hitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
@@ -546,6 +546,10 @@ export class Game {
     this.cartPose = new CartPushPose(assets.fp?.body, gender === 'f' ? 0.95 : 1);
     this.camera.add(this.character.group);
     this.character.group.traverse((o) => o.layers.set(1));
+    // The muzzle light is the one exception: it also has to reach the world
+    // (layer 0), or a shot at night lights nothing but the gun.
+    this.character.flashLight.layers.set(0);
+    this.character.flashLight.layers.enable(1);
     this.torchLight = new THREE.PointLight(0xff9030, 0, 18, 1.6);
     this.torchLight.position.set(0.3, -0.1, -0.5);
     this.camera.add(this.torchLight);
@@ -737,9 +741,12 @@ export class Game {
       }
       if (headshot) dmg *= item(shot.gun).weapon?.headshot ?? 1;
       if (hit.creature) {
-        if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
+        const res = this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z);
+        if (res) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
-          this.hud.hitmarker(headshot);
+          const kind = hitKind(headshot, res === 'kill');
+          this.hud.hitmarker(kind);
+          this.audio.hitmarker(kind);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -760,10 +767,12 @@ export class Game {
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
-      this.hud.hitmarker(false);
-      if (this.creatures.damage(id, dmg, x, y, z)) {
-        this.particles.burst(x, y, z, 'blood');
-      }
+      const res = this.creatures.damage(id, dmg, x, y, z);
+      if (!res) return;
+      const kind = hitKind(false, res === 'kill');
+      this.hud.hitmarker(kind);
+      this.audio.hitmarker(kind);
+      if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
       this.particles.burst(x, y, z, 'blood');
