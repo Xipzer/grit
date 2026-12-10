@@ -81,6 +81,7 @@ export class Audio {
   private ambBus: GainNode | null = null;
   private buffers: Record<string, AudioBuffer> = {};
   private shotBodyBuf: AudioBuffer | null = null;
+  private hitNoiseBuf: AudioBuffer | null = null;
   private loops: Record<string, Loop> = {};
   private fireOn = false;
   private stepAlt = 0;
@@ -351,6 +352,59 @@ export class Audio {
     gain.connect(this.sfxBus!);
     src.start(t);
     src.onended = () => gain.disconnect();
+  }
+
+  /**
+   * Hit marker feedback: a punchy tick for a body hit, a sharper and brighter
+   * crack for a headshot, and a low boom layered on top for a kill. The noise
+   * buffer is built once and shared, so a hit costs no buffer allocation.
+   */
+  hitmarker(kind: string = 'body'): void {
+    const ctx = this.ctx;
+    const bus = this.sfxBus;
+    if (!ctx || !bus) return;
+    const head = kind === 'head' || kind === 'head-kill';
+    const kill = kind === 'kill' || kind === 'head-kill';
+    const t = ctx.currentTime;
+    if (!this.hitNoiseBuf) {
+      const n = Math.floor(ctx.sampleRate * 0.06);
+      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-(i / n) * 22);
+      this.hitNoiseBuf = buf;
+    }
+    // Crack: the noise transient, brighter for a headshot.
+    const src = ctx.createBufferSource();
+    src.buffer = this.hitNoiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = head ? 3600 : 1900;
+    bp.Q.value = 1.1;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(head ? 0.85 : 0.6, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(bus);
+    src.start(t);
+    src.onended = () => g.disconnect();
+    // Tone: a short pitched thump under the crack; kills drop it an octave.
+    const tone = (freq: number, gain: number, dur: number): void => {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.55, t + dur);
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(gain, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(og);
+      og.connect(bus);
+      o.start(t);
+      o.stop(t + dur + 0.01);
+      o.onended = () => og.disconnect();
+    };
+    tone(head ? 920 : 330, head ? 0.3 : 0.42, 0.08);
+    if (kill) tone(110, 0.5, 0.18);
   }
 
   /** Synthesized mechanical click: decaying noise burst through a bandpass. */

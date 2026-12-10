@@ -40,7 +40,7 @@ import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
-import { Hud } from '../ui/Hud';
+import { Hud, hitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
@@ -741,9 +741,12 @@ export class Game {
       }
       if (headshot) dmg *= item(shot.gun).weapon?.headshot ?? 1;
       if (hit.creature) {
-        if (this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z)) {
+        const res = this.creatures.damage(hit.creature.id, dmg, hit.x, hit.y, hit.z);
+        if (res) {
           this.creatures.onCreatureHit(hit.x, hit.y, hit.z);
-          this.hud.hitmarker(headshot);
+          const kind = hitKind(headshot, res === 'kill');
+          this.hud.hitmarker(kind);
+          this.audio.hitmarker(kind);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -764,10 +767,12 @@ export class Game {
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
-      this.hud.hitmarker(false);
-      if (this.creatures.damage(id, dmg, x, y, z)) {
-        this.particles.burst(x, y, z, 'blood');
-      }
+      const res = this.creatures.damage(id, dmg, x, y, z);
+      if (!res) return;
+      const kind = hitKind(false, res === 'kill');
+      this.hud.hitmarker(kind);
+      this.audio.hitmarker(kind);
+      if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
       this.particles.burst(x, y, z, 'blood');

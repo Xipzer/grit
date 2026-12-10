@@ -377,15 +377,16 @@ export class CreatureManager {
   // ------------------------------------------------------------ combat
 
   /**
-   * Damage a creature. Returns true if it was alive and took the hit.
-   * On the killing blow the drop table rolls and `onDrops` fires.
+   * Damage a creature. Returns 'hit' if it was alive and took the hit, 'kill'
+   * on the killing blow (the drop table rolls and `onDrops` fires), null when
+   * there was nothing to hit.
    */
-  damage(id: string, dmg: number, x: number, y: number, z: number): boolean {
+  damage(id: string, dmg: number, x: number, y: number, z: number): 'hit' | 'kill' | null {
     const l = this.live.get(id);
-    if (!l || l.c.state === 'dead') return false;
+    if (!l || l.c.state === 'dead') return null;
     l.c.react(x, z);
     l.c.hp -= dmg;
-    if (l.c.hp > 0) return true;
+    if (l.c.hp > 0) return 'hit';
     l.c.kill();
     const sp = l.c.species;
     const items: [string, number][] = [];
@@ -395,7 +396,7 @@ export class CreatureManager {
     }
     if (Math.random() < sp.dnaChance) items.push(['dna', 1]);
     if (items.length) this.onDrops(items, x, y, z);
-    return true;
+    return 'kill';
   }
 
   /** Place one creature of a species at (x, z), bypassing streaming

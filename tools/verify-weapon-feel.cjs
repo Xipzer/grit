@@ -208,6 +208,51 @@ const fireOnce = () => { mdown(0); steps(1); mup(0); };
     return { ok: distinct && sh.kick > p.kick && p.kick > r.kick && p.settled < p.peak && p.settled >= -1e-4, out };
   `);
 
+  await run('hitmarker: one pooled element, white body vs orange headshot, kill ring', `
+    const node = () => document.getElementById('hitmarker');
+    g.hud.hitmarker('body');
+    const el = node();
+    const ticks = el.querySelectorAll('.hm-tick').length;
+    const body = { cls: el.className, color: getComputedStyle(el).color,
+      anim: getComputedStyle(el).animationName,
+      ring: getComputedStyle(el.querySelector('.hm-ring')).display };
+    g.hud.hitmarker('head');
+    const head = { cls: el.className, color: getComputedStyle(el).color,
+      ring: getComputedStyle(el.querySelector('.hm-ring')).display };
+    g.hud.hitmarker('kill');
+    const kill = { cls: el.className, ring: getComputedStyle(el.querySelector('.hm-ring')).display,
+      dot: getComputedStyle(el.querySelector('.hm-dot')).display };
+    g.hud.hitmarker('head-kill');
+    const hk = { cls: el.className, color: getComputedStyle(el).color,
+      ring: getComputedStyle(el.querySelector('.hm-ring')).display };
+    const same = node() === el;
+    const nodes = document.querySelectorAll('#hitmarker').length;
+    const ok = same && nodes === 1 && ticks === 4 && el.childElementCount === 6
+      && body.color !== head.color && body.color !== hk.color
+      && body.anim === 'hm-pop' && head.ring === 'none' && kill.ring !== 'none'
+      && kill.dot !== 'none' && hk.ring !== 'none' && hk.color === head.color;
+    return { ok, same, nodes, ticks, children: el.childElementCount, body, head, kill, hk };
+  `);
+
+  await run('hitmarker: impact wiring picks the variant and calls the sound', `
+    const sounds = [], markers = [];
+    const a0 = g.audio.hitmarker, h0 = g.hud.hitmarker, d0 = g.creatures.damage;
+    g.audio.hitmarker = (k) => sounds.push(k);
+    g.hud.hitmarker = (k) => markers.push(k);
+    let ret = 'hit';
+    g.creatures.damage = () => ret;
+    const c = { id: 't', head: 'top', x: 0, z: 0, y: 0, height: 2, radius: 0.5 };
+    const shot = { gun: 'rifle', damage: 10, range: 100, fullRange: 40, dist: 5 };
+    g.projectiles.onImpact({ creature: c, x: 0, y: 1.4, z: 0 }, shot); // headshot
+    g.projectiles.onImpact({ creature: c, x: 0, y: 0.2, z: 0 }, shot); // body
+    ret = 'kill';
+    g.projectiles.onImpact({ creature: c, x: 0, y: 1.4, z: 0 }, shot); // head kill
+    g.projectiles.onImpact({ creature: c, x: 0, y: 0.2, z: 0 }, shot); // body kill
+    g.audio.hitmarker = a0; g.hud.hitmarker = h0; g.creatures.damage = d0;
+    const want = ['head', 'body', 'head-kill', 'kill'];
+    return { ok: JSON.stringify(sounds) === JSON.stringify(want) && JSON.stringify(markers) === JSON.stringify(want), sounds, markers };
+  `);
+
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');
   console.log(results.length + ' tests, ' + failed.length + ' failed');
