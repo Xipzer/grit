@@ -240,6 +240,15 @@ export class Menus {
     }
   }
 
+  /** Clear an inventory slot selection (Escape's first layer).
+   *  Returns true when there was a selection to clear. */
+  cancelSelection(): boolean {
+    if (this.open !== 'inv' || this.invSel < 0) return false;
+    this.invSel = -1;
+    this.renderInv();
+    return true;
+  }
+
   close(): void {
     const active = document.activeElement as HTMLElement | null;
     if (active && active !== document.body && active.closest?.('.menu')) active.blur();

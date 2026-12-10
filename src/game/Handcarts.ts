@@ -74,8 +74,9 @@ export class Handcarts {
     for (const c of this.list) {
       const pos=c.model.position, dx=pos.x-p.pos.x,dz=pos.z-p.pos.z,d=Math.hypot(dx,dz);
       if (d>nearest || Math.abs(pos.y-p.pos.y)>1 || -Math.sin(yaw)*dx-Math.cos(yaw)*dz < 0.6*d) continue;
-      // Do not service or take the handles through a wall.
-      if (d && this.world.raycast(p.pos.x,p.pos.y+0.7,p.pos.z,dx/d,0,dz/d,d)?.kind === 'placed') continue;
+      // Do not service or take the handles through a wall (an open door is
+      // passable, so it does not count as one).
+      if (d && this.world.raycast(p.pos.x,p.pos.y+0.7,p.pos.z,dx/d,0,dz/d,d,{ ignoreOpenDoors: true })?.kind === 'placed') continue;
       best=c; nearest=d;
     }
     return best;

@@ -224,6 +224,7 @@ export class Interact {
         const piece = item(p.type).name.replace(/^Wood /, '');
         const name = `${materialName} ${piece}`;
         const parts: string[] = [];
+        if (p.type === 'door') parts.push(p.extra?.open ? 'E · Close' : 'E · Open');
         if (hp < max) parts.push(`Right-click to repair (${material})`);
         if (p.type === 'generator' || p.type === 'recycler') {
           parts.push(`Fuel ${Math.ceil(p.extra?.fuel ?? 0)}s`);
@@ -965,6 +966,12 @@ export class Interact {
     }
     if (h?.kind === 'object' && h.obj && LOOT_ONLY.has(h.obj.type) && h.obj.hp > 0) {
       this.openContainer(h.obj);
+      return;
+    }
+    // Doors: E swings them open and shut. The aim ray still sees an open
+    // door (only movement and projectiles ignore it), so E closes it again.
+    if (h?.kind === 'placed' && h.placed?.type === 'door') {
+      this.toast(this.world.toggleDoor(h.placed) ? 'Door opened' : 'Door closed');
       return;
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {

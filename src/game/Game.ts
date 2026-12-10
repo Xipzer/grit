@@ -198,6 +198,9 @@ export class Game {
   private cartPose: CartPushPose;
   /** Multiplayer session when launched with ?server=ws://... . */
   multiplayer: Multiplayer | null = null;
+  /** A menu opened from the pause screen returns to it when closed; one
+   *  opened while playing returns straight to play. */
+  private menuFromPause = false;
 
   private seed: number;
   private spawnPoint: { x: number; y: number; z: number };
@@ -825,9 +828,7 @@ export class Game {
     // Now the overlay itself asks for the lock; onLockChange hides it.
     this.overlay.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest?.('#settings-btn')) {
-        this.menus.toggle('settings');
-        this.overlay.classList.add('hidden');
-        this.syncPointer();
+        this.toggleMenu('settings');
         return;
       }
       if (this.menus.open) return; // menu backdrops handle themselves
@@ -843,15 +844,34 @@ export class Game {
     });
 
     window.addEventListener('keydown', (e) => {
-      // Escape always leaves a menu, even from a field inside it: a focused
-      // input that is then hidden would swallow every later shortcut.
-      if (e.code === 'Escape' && this.menus.open) {
-        e.preventDefault();
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        this.menus.close();
-        // Without Pointer Lock there is nothing to resume: keep playing.
-        if (!this.input.lockFree) this.overlay.classList.remove('hidden');
-        this.audio.uiClick();
+      // Escape peels one layer at a time: an inventory selection, then the
+      // open panel, then build mode, and only then the pause screen.
+      if (e.code === 'Escape') {
+        if (this.menus.cancelSelection()) {
+          e.preventDefault();
+          this.audio.uiClick();
+          return;
+        }
+        if (this.menus.open) {
+          e.preventDefault();
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          this.closeMenu();
+          return;
+        }
+        if (this.interact.buildMode) {
+          e.preventDefault();
+          this.interact.setBuildMode(false);
+          this.hud.renderBuild(false, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
+          this.hud.toast('Build mode off');
+          this.audio.uiClick();
+          return;
+        }
+        // Already paused: Escape resumes (a no-op while playing, where the
+        // browser itself releases the pointer lock and shows the pause).
+        if (!this.overlay.classList.contains('hidden') && !this.input.locked) {
+          e.preventDefault();
+          void this.input.lock();
+        }
         return;
       }
       // Text fields own their keys (clan name input); shortcuts resume after.
@@ -864,52 +884,33 @@ export class Game {
       if (typing) return;
       if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP')) return;
       if (e.code === 'KeyP') {
-        this.menus.toggle('settings');
-        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
-        this.overlay.classList.toggle('hidden', !!this.menus.open);
-        this.syncPointer();
+        this.toggleMenu('settings');
         return;
       }
       if (e.code === 'KeyO') {
-        this.menus.toggle('door');
-        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
-        this.overlay.classList.toggle('hidden', !!this.menus.open);
-        this.syncPointer();
+        this.toggleMenu('door');
         return;
       }
       if (e.code === 'KeyB') {
-        this.menus.toggle('shop');
-        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
-        this.overlay.classList.toggle('hidden', !!this.menus.open);
-        this.syncPointer();
+        this.toggleMenu('shop');
         const net = this.multiplayer;
         if (this.menus.open === 'shop' && net && net.nearTradePost() !== null) net.shopAction('browse');
         return;
       }
       if (e.code === 'KeyC') {
-        this.menus.toggle('clan');
-        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
-        this.overlay.classList.toggle('hidden', !!this.menus.open);
-        this.syncPointer();
+        this.toggleMenu('clan');
         if (this.menus.open === 'clan' && this.multiplayer?.clan().clan) this.multiplayer.clanAction('storage');
         return;
       }
       if (e.code === 'KeyQ') {
-        this.menus.toggle('craft');
-        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
-        // A menu opened above the resume overlay must not be hidden behind it.
-        this.overlay.classList.toggle('hidden', !!this.menus.open);
-        this.syncPointer();
+        this.toggleMenu('craft');
         return;
       }
       if (e.code === 'Tab') {
         // Tab is the inventory shortcut here: stop the browser moving focus
         // behind the open menu.
         e.preventDefault();
-        this.menus.toggle('inv');
-        this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
-        this.overlay.classList.toggle('hidden', !!this.menus.open);
-        this.syncPointer();
+        this.toggleMenu('inv');
         return;
       }
       if (this.menus.open) return;
@@ -969,7 +970,16 @@ export class Game {
             if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
             else if (!this.interact.useBandage() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
-              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useVest()) net.sendAction('harvest', {});
+              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useVest()) {
+                // A door within reach opens/closes with E; the O panel keeps
+                // the lock code. Nothing under the crosshair takes priority.
+                const doorId = this.interact.target ? null : this.multiplayer.nearDoor(this.player.yaw);
+                if (doorId !== null) {
+                  const view = this.multiplayer.door();
+                  const open = view.placedId === doorId && view.open;
+                  this.multiplayer.doorAction(open ? 'close' : 'open', { placedId: doorId });
+                } else net.sendAction('harvest', {});
+              }
             }
           }
         }
@@ -1001,11 +1011,7 @@ export class Game {
     // otherwise land its synthesized click on the backdrop and close it.
     for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door'), document.getElementById('menu-settings')]) {
       el?.addEventListener('pointerdown', (e) => {
-        if (e.target === el) {
-          this.menus.close();
-          if (!this.input.lockFree) this.overlay.classList.remove('hidden');
-          this.audio.uiClick();
-        }
+        if (e.target === el) this.closeMenu();
       });
     }
 
@@ -1092,6 +1098,38 @@ export class Game {
 
   private syncPointer(): void {
     if (this.menus.open && document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Toggle a panel, remembering where it was opened from. */
+  private toggleMenu(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings'): void {
+    if (this.menus.open === which) {
+      this.closeMenu();
+      return;
+    }
+    if (!this.menus.open) this.menuFromPause = !this.overlay.classList.contains('hidden');
+    this.menus.toggle(which);
+    this.audio.uiOpen();
+    this.overlay.classList.add('hidden');
+    this.syncPointer();
+  }
+
+  /** Close the top panel and return to where it was opened from: the pause
+   *  screen when it was opened there, otherwise straight back into play. */
+  private closeMenu(): void {
+    this.menus.close();
+    this.audio.uiClick();
+    if (this.menuFromPause) {
+      this.overlay.classList.remove('hidden');
+      return;
+    }
+    this.overlay.classList.add('hidden');
+    if (!this.input.locked) {
+      void this.input.lock().then((ok) => {
+        // Chrome refuses a lock right after an Escape release: the overlay
+        // is the documented retry path.
+        if (!ok && !this.menus.open) this.overlay.classList.remove('hidden');
+      });
+    }
   }
 
   private updateTorch(): void {
@@ -1777,9 +1815,14 @@ export class Game {
       if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
         hint: networkHull.driver ? 'Occupied' : 'E · Board' };
     }
-    if (!target && playing && !this.survival.dead && this.multiplayer
-        && this.multiplayer.nearDoor(this.player.yaw) !== null) {
-      target = { name: 'Door', hp: 0, maxHp: 0, kind: 'object', hint: 'O · Door controls' };
+    if (!target && playing && !this.survival.dead && this.multiplayer) {
+      const doorId = this.multiplayer.nearDoor(this.player.yaw);
+      if (doorId !== null) {
+        const view = this.multiplayer.door();
+        const known = view.placedId === doorId && view.open !== null;
+        const state = known ? (view.open ? 'E · Close' : 'E · Open') : 'E · Use';
+        target = { name: 'Door', hp: 0, maxHp: 0, kind: 'object', hint: `${state} · O controls` };
+      }
     }
     this.hud.updateAmmo(this.weapon);
     this.hud.update(

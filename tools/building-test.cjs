@@ -270,6 +270,64 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
     };
   `);
 
+  await run('door: E opens and closes, collision and shots follow, state saves', `
+    clearPlaced(); clearInv();
+    const c = cellNear();
+    g.input.locked = true;
+    g.interact.hit = terrainHit(c.x, c.z);
+    select('foundation'); g.interact.place();
+    const f = g.world.placedAt(c.x, c.z, 0, -1);
+    g.interact.hit = topHit(f);
+    select('door'); g.interact.place();
+    const door = g.world.placedList().find((p) => p.type === 'door');
+    if (!door) return { ok: false, why: 'no door placed' };
+    const mesh = () => g.world.placedGroup.children.find((m) => m.userData.placedId === door.id);
+    const hinge = () => mesh()?.getObjectByName('hinge');
+
+    // Aim at the closed door and press E.
+    const aim = () => { g.interact.hit = {
+      kind: 'placed', x: door.x + 0.5, y: door.y + 0.9, z: door.z + 0.5,
+      nx: 0, ny: 0, nz: 1, dist: 1, placed: door }; };
+    aim();
+    const closedHeight = g.world.placedHeight('door', door.id);
+    const swing0 = hinge()?.rotation.y ?? 0;
+    g.interact.interact();
+    const opened = g.world.doorOpen(door);
+    const openHeight = g.world.placedHeight('door', door.id);
+    for (let i = 0; i < 40; i++) g.update(DT);
+    const swung = Math.abs((hinge()?.rotation.y ?? 0) - swing0) > 0.5;
+
+    // The aim ray still targets the open door (so E can close it) while a
+    // projectile ray ignores it.
+    const e = door.edge ?? -1;
+    const dir = e === 0 ? [0,0,1] : e === 2 ? [0,0,-1] : e === 1 ? [-1,0,0] : [1,0,0];
+    const sx = door.x + 0.5 - dir[0], sz = door.z + 0.5 - dir[2];
+    const shotHit = (opts) => g.world.raycast(sx, door.y + 0.9, sz, dir[0], 0, dir[2], 3, opts)?.placed?.id;
+    const aimStill = shotHit() === door.id;
+    const shotPasses = shotHit({ ignoreOpenDoors: true }) !== door.id;
+
+    // E again closes it.
+    aim();
+    g.interact.interact();
+    const closedAgain = !g.world.doorOpen(door);
+    for (let i = 0; i < 40; i++) g.update(DT);
+    const swungBack = Math.abs(hinge()?.rotation.y ?? 1) < 0.05;
+
+    // Save round trip: extra.open rides the placed payload.
+    g.world.toggleDoor(door);
+    const saved = JSON.parse(JSON.stringify(g.world.savePlaced().find((p) => p.id === door.id)));
+    clearPlaced();
+    g.world.loadPlaced([saved]);
+    const back = g.world.placedList().find((p) => p.id === door.id);
+    const reloadedOpen = !!back && g.world.doorOpen(back) && g.world.placedHeight('door', back.id) === 0;
+    clearPlaced();
+    return {
+      ok: closedHeight === 1.8 && opened && openHeight === 0 && swung && aimStill && shotPasses &&
+        closedAgain && swungBack && !!saved?.extra?.open && reloadedOpen,
+      closedHeight, opened, openHeight, swung, aimStill, shotPasses, closedAgain, swungBack, reloadedOpen,
+    };
+  `);
+
   console.log('\n=== SUMMARY ===');
   const bad = results.filter((r) => !r.ok);
   console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));

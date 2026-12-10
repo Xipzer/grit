@@ -248,6 +248,94 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: closed && reopened, closed, reopened };
   `);
 
+  // ---- dismissal: Escape peels one layer, never skips to the pause -----
+  const pressKey = `
+    const press = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+    const stubLock = () => {
+      let locks = 0;
+      const real = g.input.lock;
+      g.input.lock = () => { locks++; g.input.locked = true; g.input.onLockChange?.(true); return Promise.resolve(true); };
+      return { count: () => locks, restore: () => { g.input.lock = real; } };
+    };
+  `;
+
+  await run('dismissal: Escape closes a panel back into play, not into pause', `
+    ${pressKey}
+    g.menus.close();
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    press('KeyQ');
+    const opened = g.menus.open === 'craft';
+    g.input.locked = false; // opening a menu releases the pointer
+    const lock = stubLock();
+    press('Escape');
+    const closed = g.menus.open === null;
+    const resumed = lock.count() === 1 && $('#overlay').classList.contains('hidden');
+    lock.restore();
+    return { ok: opened && closed && resumed, opened, closed, locks: lock.count() };
+  `);
+
+  await run('dismissal: Escape cancels an inventory selection before closing', `
+    ${pressKey}
+    g.menus.close();
+    $('#overlay').classList.add('hidden');
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 3);
+    g.menus.toggle('inv');
+    $('#menu-inv .inv-slot').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const selected = $('#menu-inv .inv-slot.sel') !== null;
+    press('Escape');
+    const stillOpen = g.menus.open === 'inv';
+    const cleared = $('#menu-inv .inv-slot.sel') === null;
+    g.input.locked = false;
+    const lock = stubLock();
+    press('Escape');
+    const closed = g.menus.open === null;
+    lock.restore();
+    return { ok: selected && stillOpen && cleared && closed, selected, stillOpen, cleared, closed };
+  `);
+
+  await run('dismissal: the opening key toggles its own panel', `
+    ${pressKey}
+    g.menus.close();
+    $('#overlay').classList.add('hidden');
+    press('Tab');
+    const opened = g.menus.open === 'inv';
+    g.input.locked = false;
+    const lock = stubLock();
+    press('Tab');
+    const closed = g.menus.open === null;
+    lock.restore();
+    return { ok: opened && closed, opened, closed };
+  `);
+
+  await run('dismissal: Escape leaves build mode before pausing', `
+    ${pressKey}
+    g.menus.close();
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    g.interact.setBuildMode(true);
+    press('Escape');
+    const off = !g.interact.buildMode;
+    const noMenu = g.menus.open === null;
+    const notPaused = $('#overlay').classList.contains('hidden');
+    return { ok: off && noMenu && notPaused, off, noMenu, notPaused };
+  `);
+
+  await run('dismissal: Escape on the pause screen resumes', `
+    ${pressKey}
+    g.menus.close();
+    $('#overlay').classList.remove('hidden');
+    g.input.locked = false;
+    const lock = stubLock();
+    press('Escape');
+    const resumed = lock.count() === 1;
+    lock.restore();
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    return { ok: resumed, locks: lock.count() };
+  `);
+
   await run('inventory: a tap selects, shows the detail strip and the swap hint', `
     g.inventory.slots.fill(null); g.inventory.counts.fill(0);
     g.inventory.add('wood', 7);

@@ -86,6 +86,8 @@ export interface Placed {
     produce?: number;
     /** Livestock pen: seconds toward the next birth. */
     breed?: number;
+    /** Door: swung open (collision and projectiles pass, the panel shows). */
+    open?: boolean;
   };
 }
 
@@ -240,6 +242,8 @@ const smoothstep = (a: number, b: number, x: number): number => {
 };
 
 export class World {
+  /** How far an opened door swings (95 degrees, so it never clips the wall). */
+  private static readonly DOOR_SWING = Math.PI * 0.475;
   private annexGeo = new THREE.BoxGeometry(1, 1, 1);
   private annexMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
   readonly seed: number;
@@ -249,6 +253,8 @@ export class World {
   private chunks = new Map<string, Chunk>();
   private placed = new Map<string, Placed>();
   private placedGroup = new THREE.Group();
+  /** Door hinges, animated toward the open/closed state in updatePlaced. */
+  private doorHinges = new Map<string, { hinge: THREE.Group; angle: number }>();
   /** Visible power cables (roadmap 1.3), rebuilt when links change. */
   private cableGroup = new THREE.Group();
   private cableMat = new THREE.LineBasicMaterial({ color: 0x9a6a2a });
@@ -1130,12 +1136,29 @@ export class World {
     const mesh = this.buildPlacedMesh(p);
     mesh.userData.placedId = p.id;
     this.placedGroup.add(mesh);
+    if (p.type === 'door') {
+      const hinge = mesh.getObjectByName('hinge') as THREE.Group | undefined;
+      if (hinge) this.doorHinges.set(p.id, { hinge, angle: p.extra?.open ? 1 : 0 });
+    }
+  }
+
+  /** Swing a door open or shut. Returns the new open state. */
+  toggleDoor(p: Placed): boolean {
+    const open = !p.extra?.open;
+    p.extra = { ...p.extra, open };
+    return open;
+  }
+
+  /** Is this door swung open? */
+  doorOpen(p: Placed): boolean {
+    return !!p.extra?.open;
   }
 
   removePlaced(id: string): void {
     const p = this.placed.get(id);
     if (!p) return;
     this.placed.delete(id);
+    this.doorHinges.delete(id);
     // A foundation takes whatever is mounted on its floor with it, so no
     // campfire keeps hanging in the air.
     if (p.type === 'foundation') {
@@ -1261,9 +1284,22 @@ export class World {
       case 'roof':
         box(1.04, 0.12, 1.04, shell, 0.06);
         break;
-      case 'door':
-        box(0.9, 1.8, 0.12, doorMat, 0.9);
+      case 'door': {
+        // A real hinge on one side, so opening swings the panel instead of
+        // making it vanish. The swing points into the cell (sign per edge).
+        const hinge = new THREE.Group();
+        hinge.name = 'hinge';
+        hinge.position.x = -0.45;
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.8, 0.12), doorMat);
+        panel.position.set(0.45, 0.9, 0);
+        hinge.add(panel);
+        const edge = p.edge ?? -1;
+        const swing = edge === 1 || edge === 2 ? 1 : -1;
+        hinge.userData.swing = swing;
+        hinge.rotation.y = swing * (p.extra?.open ? 1 : 0) * World.DOOR_SWING;
+        g.add(hinge);
         break;
+      }
       case 'campfire': {
         const pit = this.terrainAssets!.glb('campfire-pit');
         g.add(new THREE.Mesh(pit.geo, pit.mat));
@@ -1436,9 +1472,20 @@ export class World {
     return m;
   }
 
-  /** Campfire burn-down + sapling growth. */
+  /** Campfire burn-down, sapling growth and door swing. */
   updatePlaced(dt: number): void {
     for (const p of this.placed.values()) {
+      if (p.type === 'door') {
+        const d = this.doorHinges.get(p.id);
+        if (d) {
+          const target = p.extra?.open ? 1 : 0;
+          if (d.angle !== target) {
+            const step = Math.min(Math.abs(target - d.angle), dt * 4);
+            d.angle += Math.sign(target - d.angle) * step;
+            d.hinge.rotation.y = (d.hinge.userData.swing ?? -1) * d.angle * World.DOOR_SWING;
+          }
+        }
+      }
       if (p.type === 'campfire' && p.extra && (p.extra.lit ?? 0) > 0) {
         const newLit = Math.max(0, (p.extra.lit ?? 0) - dt / 600); // 10 min
         p.extra.lit = newLit;
@@ -1506,6 +1553,7 @@ export class World {
     ox: number, oy: number, oz: number,
     dx: number, dy: number, dz: number,
     maxDist: number,
+    opts: { ignoreOpenDoors?: boolean } = {},
   ): Hit | null {
     let best: Hit | null = null;
 
@@ -1624,6 +1672,9 @@ export class World {
 
     // Placed: ray vs AABB.
     for (const p of this.placed.values()) {
+      // Bullets and arrows fly through an open doorway; the aim ray keeps
+      // the door so it can be closed.
+      if (opts.ignoreOpenDoors && p.type === 'door' && p.extra?.open) continue;
       const h = this.placedHeight(p.type);
       let minx = p.x, maxx = p.x + 1;
       let minz = p.z, maxz = p.z + 1;
@@ -1675,7 +1726,11 @@ export class World {
     return best;
   }
 
-  placedHeight(type: string): number {
+  placedHeight(type: string, id?: number | string): number {
+    // An opened door stops blocking movement, support and projectiles. The
+    // aim ray calls this without an id, so an open door stays targetable
+    // (otherwise E could never close it again).
+    if (type === 'door' && id !== undefined && this.placed.get(String(id))?.extra?.open) return 0;
     switch (type) {
       case 'wall':
       case 'door':
