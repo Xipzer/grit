@@ -5,7 +5,9 @@ Fetch the CC0 sources used by the art-fidelity prop upgrades.
 Output (git-ignored):
   tools/staging/polyhaven/<id>/<gltf + bin + textures>   Poly Haven models
   tools/staging/ambientcg/<id>/<id>_1K-PNG_<map>.png       ambientCG maps
-The build scripts (tools/build-prop-upgrades.py, tools/author-bush.py) read
+  tools/staging/quaternius-nature/<name>.glb              Quaternius originals
+The build scripts (tools/build-prop-upgrades.py, tools/author-bush.py,
+tools/texture-decor.py) read
 them from there.
 
 Poly Haven and ambientCG assets are CC0 1.0
@@ -34,7 +36,18 @@ ACG_MATERIALS = {
     'Leaf001': ['Color', 'Opacity'],   # broadleaf cut-outs for bush sprays
     'Fabric030': ['Color'],            # woven canvas for the tent
     'Planks012': ['Color'],            # weathered planks for fence and tent
+    'Rock058': ['Color'],              # grey stone for the decor rocks
+    'Moss002': ['Color'],              # moss patches on rocks, stumps, logs
+    'Bark014': ['Color'],              # bark for logs and stumps
 }
+
+
+# Quaternius Ultimate Nature originals (HydeCo CC0 GLB mirror, the same files
+# tools/download-assets-v2.py shipped), re-textured by tools/texture-decor.py.
+HYDECO = 'https://hydecogames.com/art/models/data/glb/quaternius-ultimate-nature/'
+NATURE = os.path.join(STAGE, 'quaternius-nature')
+NATURE_MODELS = ['rock_moss_1', 'rock_moss_2', 'rock_moss_3', 'rock_moss_4',
+                 'woodlog', 'woodlog_moss', 'treestump_moss']
 
 
 def api_json(path: str) -> dict:
@@ -81,6 +94,8 @@ def main() -> None:
             get(inc['url'], os.path.join(d, rel))
     for aid, maps in ACG_MATERIALS.items():
         get_acg(aid, maps)
+    for name in NATURE_MODELS:
+        get(HYDECO + name + '.glb', os.path.join(NATURE, name + '.glb'))
 
 
 if __name__ == '__main__':

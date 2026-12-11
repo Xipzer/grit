@@ -113,6 +113,23 @@ The old Kenney campfire, workbench, tent and fence GLBs are removed;
 `src/world/assets.ts` no longer overrides their paths or scale, and the
 bush scale (0.75) is baked into the new bush GLBs.
 
+## Textured nature decor (`public/assets/models/`)
+
+The flat-coloured Quaternius Ultimate Nature decor the world scatters most
+(mossy rocks, fallen logs, mossy stump) is re-textured by
+`tools/texture-decor.py` in headless Blender. Each model keeps its original
+geometry, size and colours; the script smart-UV-projects a 512 px atlas and
+bakes, with Cycles on the GPU (CUDA, `tools/blender_gpu.py`), each material's
+own colour times the luminance grain of a CC0 ambientCG map, ambient
+occlusion and a darker ground line. Originals and maps are staged by
+`tools/fetch-art-sources.py`; the originals are byte-identical to the files
+`tools/download-assets-v2.py` shipped. Captures: `docs/captures/decor/`.
+
+| File | Source asset | Author | Licence | Source URL |
+|---|---|---|---|---|
+| `rock_moss_1.glb` to `rock_moss_4.glb`, `woodlog.glb`, `woodlog_moss.glb`, `treestump_moss.glb` | Ultimate Nature pack, same names (HydeCo CC0 GLB mirror) | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimatenature.html (mirror: https://hydecogames.com/art/models/data/glb/quaternius-ultimate-nature/) |
+| grain maps baked into the above | `Rock058` (rock), `Moss002` (moss), `Bark014` (bark) | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Rock058, https://ambientcg.com/view?id=Moss002, https://ambientcg.com/view?id=Bark014 |
+
 ## Vehicles (`public/assets/models/`)
 
 Naval Update. Loaded through the GLB catalog (`src/world/assets.ts`), which
