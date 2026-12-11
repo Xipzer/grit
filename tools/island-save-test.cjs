@@ -164,7 +164,16 @@ async function joinAndShutdown(browser, save, gen, phase) {
     const upgraded = JSON.parse(await fs.readFile(save,'utf8'));
     assert.equal(upgraded.world.generationVersion,gen,'server resave marker');
     assert.equal(upgraded.world.seed,123);
-    if (gen === 1) assert.deepEqual(upgraded.world.placed,require('./fixtures/pre-island-server.json').world.placed);
+    if (gen === 1) {
+      // Decay is server-owned now, so hp ticks down while the server runs:
+      // compare every other field exactly and keep hp within one point of max.
+      const expected = require('./fixtures/pre-island-server.json').world.placed;
+      const actual = upgraded.world.placed;
+      assert.equal(actual.length, expected.length, 'server placed count');
+      const strip = ({ hp, ...rest }) => rest;
+      assert.deepEqual(actual.map(strip), expected.map(strip));
+      for (const a of actual) assert.ok(a.hp > a.maxHp - 1 && a.hp <= a.maxHp, `decayed but alive: ${a.type} ${a.hp}/${a.maxHp}`);
+    }
   } finally {
     await ctx.close(); child.kill('SIGTERM'); await exited;
   }
