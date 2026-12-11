@@ -10,6 +10,7 @@ import {
 } from '../game/keybinds';
 import type { AudioSettings } from '../game/audioSettings';
 import { PALETTES, UI_SCALE_MAX, UI_SCALE_MIN, type AccessibilitySettings, type PaletteId } from '../game/accessibility';
+import { PAD_BINDS, padButtonLabel, type GamepadSettings, type PadAction } from '../game/gamepadSettings';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
@@ -35,7 +36,9 @@ export class Menus {
   private renderedShopPost: number | null = null;
   private renderedDoor: number | null = null;
   /** Settings tab shown in the P panel. */
-  private settingsTab: 'graphics' | 'audio' | 'keys' | 'access' = 'graphics';
+  private settingsTab: 'graphics' | 'audio' | 'keys' | 'controller' | 'access' = 'graphics';
+  /** Controller action waiting for its replacement button, if any. */
+  private pendingPadRebind: PadAction | null = null;
   /** Action waiting for its replacement key, if any. */
   private pendingRebind: KeybindAction | null = null;
   /** Pointer drag in the inventory grid (works for mouse and touch). */
@@ -83,6 +86,10 @@ export class Menus {
       onAudio?: (patch: Partial<AudioSettings>) => void;
       accessibility?: () => AccessibilitySettings | null;
       onAccessibility?: (patch: Partial<AccessibilitySettings>) => void;
+      gamepad?: () => { settings: GamepadSettings; connected: string | null } | null;
+      onGamepad?: (patch: Partial<GamepadSettings>) => void;
+      onPadBind?: (action: PadAction, button: number) => void;
+      resetPadBinds?: () => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
@@ -261,6 +268,21 @@ export class Menus {
       if (tabBtn) {
         this.settingsTab = tabBtn.dataset.setTab as Menus['settingsTab'];
         this.pendingRebind = null;
+        this.pendingPadRebind = null;
+        this.renderSettings();
+        return;
+      }
+      const padBtn = el.closest<HTMLButtonElement>('button[data-pad-bind],button[data-pad-reset],button[data-pad-invert]');
+      if (padBtn) {
+        if (padBtn.dataset.padBind) {
+          this.pendingPadRebind = padBtn.dataset.padBind as PadAction;
+        } else if (padBtn.dataset.padReset !== undefined) {
+          this.pendingPadRebind = null;
+          this.opts.resetPadBinds?.();
+        } else {
+          const s = this.opts.gamepad?.()?.settings;
+          if (s) this.opts.onGamepad?.({ invertY: !s.invertY });
+        }
         this.renderSettings();
         return;
       }
@@ -322,12 +344,30 @@ export class Menus {
         this.opts.onAccessibility?.({ uiScale: scale });
         const out = this.settingsEl.querySelector('#acc-scale-val');
         if (out) out.textContent = `${Math.round(scale * 100)}%`;
+      } else if (el.id === 'pad-deadzone') {
+        const v = Number(el.value);
+        this.opts.onGamepad?.({ deadzone: v });
+        const out = this.settingsEl.querySelector('#pad-deadzone-val');
+        if (out) out.textContent = `${Math.round(v * 100)}%`;
+      } else if (el.id === 'pad-look') {
+        const v = Number(el.value);
+        this.opts.onGamepad?.({ lookSensitivity: v });
+        const out = this.settingsEl.querySelector('#pad-look-val');
+        if (out) out.textContent = `${v.toFixed(1)}×`;
       }
     });
     // Rebind capture: while a key button waits, the next key press is
     // swallowed (capture phase, before the game's shortcuts) and becomes
     // the new binding. Esc cancels; a bare modifier keeps waiting.
     window.addEventListener('keydown', (e) => {
+      // Esc cancels a controller rebind that is waiting for a button.
+      if (this.pendingPadRebind && e.code === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.pendingPadRebind = null;
+        this.renderSettings();
+        return;
+      }
       if (!this.pendingRebind) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -457,12 +497,32 @@ export class Menus {
     return true;
   }
 
+  /** A controller rebind is waiting: the pad's next button belongs to it. */
+  get padCaptureActive(): boolean {
+    return this.pendingPadRebind !== null;
+  }
+
+  /** Bind the waiting controller action to `button` (from the pad poller). */
+  capturePadButton(button: number): void {
+    const action = this.pendingPadRebind;
+    if (!action) return;
+    this.pendingPadRebind = null;
+    this.opts.onPadBind?.(action, button);
+    this.renderSettings();
+  }
+
+  /** Re-render the Controller tab when a pad connects or disconnects. */
+  refreshControllerStatus(): void {
+    if (this.open === 'settings' && this.settingsTab === 'controller') this.renderSettings();
+  }
+
   close(): void {
     const active = document.activeElement as HTMLElement | null;
     if (active && active !== document.body && active.closest?.('.menu')) active.blur();
     this.open = null;
     this.invSel = -1;
     this.pendingRebind = null;
+    this.pendingPadRebind = null;
     this.dragCancel();
     this.craftEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
@@ -807,7 +867,7 @@ export class Menus {
         q && (!id || !this.itemMatch(id, q)) ? 'filtered' : '',
       ].join(' ');
       html +=
-        `<div class="${cls}" data-slot="${i}"${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
+        `<div class="${cls}" data-slot="${i}"${i === 0 ? ' data-pad-first' : ''}${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
         (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${inv.counts[i]}</span>` : '') +
         `</div>`;
     }
@@ -1095,6 +1155,49 @@ export class Menus {
           ${row('music', 'Music &amp; ambience', a.music)}
           <p class="clan-note">Saved on this device. Effects covers guns, harvest and UI; music rides the ambient beds (birds, crickets, wind, water, fire, rain).</p>
         </section>` : '';
+    } else if (this.settingsTab === 'controller') {
+      const pad = this.opts.gamepad?.() ?? null;
+      if (pad) {
+        const s = pad.settings;
+        const groups = new Map<string, typeof PAD_BINDS>();
+        for (const def of PAD_BINDS) {
+          const list = groups.get(def.group) ?? [];
+          list.push(def);
+          groups.set(def.group, list);
+        }
+        let rows = '';
+        for (const [group, defs] of groups) {
+          rows += `<div class="kb-group"><div class="kb-group-name">${group}</div>` + defs.map((def) => {
+            const waiting = this.pendingPadRebind === def.id;
+            const label = padButtonLabel(s.bindings[def.id]);
+            const face = /^[ABXY]$/.test(label) ? ` pad-face pad-${label.toLowerCase()}` : '';
+            return `<div class="kb-row"><span>${def.label}</span>
+              <button class="kb-key${waiting ? ' waiting' : ''}" data-pad-bind="${def.id}">${waiting ? 'Press a button…' : `<kbd class="glyph${face}">${label}</kbd>`}</button></div>`;
+          }).join('') + '</div>';
+        }
+        body = `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Controller</h3><span class="clan-chip">${pad.connected ? 'CONNECTED' : 'NONE'}</span></div>
+          <p class="clan-note pad-status">${pad.connected
+            ? `Using ${pad.connected.replace(/</g, '&lt;').slice(0, 60)}`
+            : 'No controller detected. Connect one and press any button.'}</p>
+          <label class="set-row"><span>Stick deadzone</span>
+            <input id="pad-deadzone" type="range" min="0.05" max="0.4" step="0.01" value="${s.deadzone}" />
+            <b id="pad-deadzone-val">${Math.round(s.deadzone * 100)}%</b></label>
+          <label class="set-row"><span>Look sensitivity</span>
+            <input id="pad-look" type="range" min="0.3" max="3" step="0.1" value="${s.lookSensitivity}" />
+            <b id="pad-look-val">${s.lookSensitivity.toFixed(1)}×</b></label>
+          <div class="set-toggles"><button class="set-toggle ${s.invertY ? 'on' : ''}" data-pad-invert aria-pressed="${s.invertY}">Invert look Y<b>${s.invertY ? 'ON' : 'OFF'}</b></button></div>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Buttons</h3><span class="clan-chip">THIS DEVICE</span></div>
+          <div class="kb-groups">${rows}</div>
+          <div class="kb-foot">
+            <button data-pad-reset>Reset defaults</button>
+            <span>Select an action, then press its new button. A button already in use swaps. Menus always use A to select and B to go back.</span>
+          </div>
+        </section>`;
+      }
     } else if (this.settingsTab === 'access') {
       const acc = this.opts.accessibility?.() ?? null;
       if (acc) {
@@ -1152,7 +1255,7 @@ export class Menus {
       <h2>Settings</h2>
       <div class="menu-sub">Saved on this device &middot; P / Esc to close</div>
     </div><div class="clan settings-body">
-      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}${tabBtn('access', 'Access')}</div>
+      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}${tabBtn('controller', 'Controller')}${tabBtn('access', 'Access')}</div>
       ${body}
     </div>`;
   }

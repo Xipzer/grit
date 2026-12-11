@@ -25,6 +25,9 @@
 //   - accessibility: UI scale (live, clamped, persisted, compass fit),
 //     colour-blind palettes measured under simulated deficiencies and
 //     wired to the real HUD, sound captions, reload restores everything
+//   - controller: a synthetic standard-mapping pad behind
+//     navigator.getGamepads() drives play, menus, rebinding, the map,
+//     pause/resume and the keyboard/controller prompt switch
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -1217,6 +1220,261 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const gone = document.querySelector('#compass-wp .c-wp') === null;
     return { ok: edgeR && centre && right && behind && title.includes('100 m') && gone,
       edgeR, centre, right, behind, title, gone };
+  `);
+
+  // ---- controller: synthetic Gamepad API pad ---------------------------
+  const padH = `
+    // A standard-mapping pad the game reads through navigator.getGamepads().
+    if (!window.__pad) {
+      window.__pad = {
+        id: 'Synthetic Pad (STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard', timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+      };
+    }
+    const pad = window.__pad;
+    const plug = (on = true) => Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true, value: () => (on ? [pad] : []) });
+    const btn = (i, on = true) => { pad.buttons[i].pressed = on; pad.buttons[i].value = on ? 1 : 0; };
+    const tapBtn = (i) => { btn(i); steps(1); btn(i, false); steps(1); };
+    const axes = (lx = 0, ly = 0, rx = 0, ry = 0) => { pad.axes = [lx, ly, rx, ry]; };
+    const neutral = () => { axes(); pad.buttons.forEach((b) => { b.pressed = false; b.value = 0; }); };
+    const play = () => { g.menus.close(); if (g.worldMap.active) g.worldMap.close(); $('#overlay').classList.add('hidden'); g.input.locked = true; };
+    const keyLog = [];
+    const watchKeys = () => { const f = (e) => { if (!e.isTrusted) keyLog.push(e.code); }; window.addEventListener('keydown', f, true); return () => window.removeEventListener('keydown', f, true); };
+  `;
+
+  await run('controller: sticks move and look, with deadzone, sensitivity and invert', `
+    ${padH}
+    plug(); neutral(); play();
+    g.applyGamepad({ deadzone: 0.18, lookSensitivity: 1, invertY: false });
+    axes(0.1, 0.1, 0.1, -0.1);
+    const yaw0 = g.input.yaw;
+    steps(1);
+    const inDeadzone = g.input.padX === 0 && g.input.padY === 0 && Math.abs(g.input.yaw - yaw0) < 1e-9;
+    axes(0, -1); steps(1);
+    const forward = g.input.moveForward() === 1;
+    axes(1, 0); steps(1);
+    const strafe = g.input.moveStrafe() === 1;
+    axes(); steps(1);
+    const stopped = g.input.moveForward() === 0 && g.input.moveStrafe() === 0;
+    // Right stick full right for 0.5 s: 2.6 rad/s x 1.0 sensitivity.
+    let y = g.input.yaw;
+    axes(0, 0, 1, 0); steps(30);
+    const turn1 = +(y - g.input.yaw).toFixed(3);
+    g.applyGamepad({ lookSensitivity: 2 });
+    y = g.input.yaw; steps(30);
+    const turn2 = +(y - g.input.yaw).toFixed(3);
+    // Stick up looks up; invert flips it.
+    g.input.pitch = 0; axes(0, 0, 0, -1); steps(6);
+    const up = g.input.pitch > 0;
+    g.applyGamepad({ invertY: true });
+    g.input.pitch = 0; steps(6);
+    const inverted = g.input.pitch < 0;
+    g.applyGamepad({ lookSensitivity: 1, invertY: false });
+    g.input.pitch = 0;
+    neutral(); steps(1);
+    const device = document.body.dataset.input;
+    return { ok: inDeadzone && forward && strafe && stopped && Math.abs(turn1 - 1.3) < 0.06 && Math.abs(turn2 - 2 * turn1) < 0.06
+      && up && inverted && device === 'pad', inDeadzone, forward, strafe, stopped, turn1, turn2, up, inverted, device };
+  `);
+
+  await run('controller: triggers, bumpers and face buttons drive the same actions', `
+    ${padH}
+    plug(); neutral(); play();
+    const stop = watchKeys();
+    btn(7); steps(1);
+    const harvest = g.input.harvestHeld === true;
+    btn(7, false); steps(1);
+    const released = g.input.harvestHeld === false;
+    btn(6); steps(1);
+    const aim = g.input.aimHeld === true;
+    btn(6, false); steps(1);
+    g.inventory.setSelected(2);
+    tapBtn(5);
+    const next = g.inventory.selected === 3;
+    tapBtn(4); tapBtn(4);
+    const prev = g.inventory.selected === 1;
+    btn(0); steps(1);
+    const jumpHeld = g.input.keys.has('Space');
+    btn(0, false); steps(1);
+    const jumpUp = !g.input.keys.has('Space');
+    tapBtn(3);
+    const buildOn = g.interact.buildMode === true;
+    // D-pad right in build mode cycles the material.
+    const mat0 = g.interact.buildMaterial;
+    tapBtn(15);
+    const matCycled = g.interact.buildMaterial !== mat0;
+    tapBtn(3);
+    const buildOff = g.interact.buildMode === false;
+    const calls = [];
+    const realInteract = g.interact.interact;
+    g.interact.interact = () => calls.push('interact');
+    tapBtn(2);
+    g.interact.interact = realInteract;
+    tapBtn(1);
+    stop();
+    const prompts = document.body.dataset.input;
+    return { ok: harvest && released && aim && next && prev && jumpHeld && jumpUp && buildOn && matCycled && buildOff
+      && calls.length === 1 && keyLog.includes('KeyE') && keyLog.includes('KeyV') && keyLog.includes('KeyR') && prompts === 'pad',
+      harvest, released, aim, next, prev, jumpHeld, jumpUp, buildOn, matCycled, buildOff, calls, keyLog, prompts };
+  `);
+
+  await run('controller: View opens the inventory, D-pad moves a visible focus, B backs out', `
+    ${padH}
+    plug(); neutral(); play();
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 5); g.inventory.add('stone', 5);
+    tapBtn(8);
+    const opened = g.menus.open === 'inv';
+    const auto = document.querySelector('#menu-inv .pad-focus')?.dataset.slot === '0';
+    const f0 = document.querySelector('#menu-inv .pad-focus');
+    const r0 = f0 && f0.getBoundingClientRect();
+    tapBtn(15);
+    const f1 = document.querySelector('#menu-inv .pad-focus');
+    const r1 = f1 && f1.getBoundingClientRect();
+    const movedRight = !!f0 && !!f1 && f0 !== f1 && r1.left > r0.left && f1.dataset.slot === '1';
+    // The detail strip follows the focus, as it follows the mouse.
+    const detail = $('#menu-inv .item-detail').textContent.includes('Stone');
+    const one = document.querySelectorAll('.pad-focus').length === 1;
+    const legend = !$('#pad-legend').classList.contains('hidden') && $('#pad-legend').textContent.includes('Select');
+    // A on a slot selects it, as a click would.
+    tapBtn(0);
+    const selected = $('#menu-inv .inv-slot.sel') !== null;
+    tapBtn(1); // first B cancels the selection (Escape layering)
+    const stillOpen = g.menus.open === 'inv';
+    tapBtn(1);
+    const closed = g.menus.open === null && $('#overlay').classList.contains('hidden');
+    const noRing = document.querySelectorAll('.pad-focus').length === 0;
+    return { ok: opened && auto && movedRight && detail && one && legend && selected && stillOpen && closed && noRing,
+      opened, auto, movedRight, detail, one, legend, selected, stillOpen, closed, noRing };
+  `);
+
+  await run('controller: A presses tabs (focus survives the re-render), sliders step', `
+    ${padH}
+    plug(); neutral(); play();
+    g.menus.toggle('settings');
+    steps(1);
+    g.padNav.mark(document.querySelector('#menu-settings button[data-set-tab="audio"]'));
+    tapBtn(0);
+    const audioTab = !!document.querySelector('#aud-master');
+    const kept = document.querySelector('.pad-focus')?.dataset.setTab === 'audio';
+    const m0 = g.audioSettings.master;
+    g.padNav.mark(document.querySelector('#aud-master'));
+    tapBtn(14);
+    const stepped = Math.abs(g.audioSettings.master - (m0 - 0.05)) < 1e-6;
+    tapBtn(15);
+    const back = Math.abs(g.audioSettings.master - m0) < 1e-6;
+    g.menus.close();
+    return { ok: audioTab && kept && stepped && back, audioTab, kept, m0, stepped, back };
+  `);
+
+  await run('controller: Settings > Controller rebinds by button press, swaps and persists', `
+    ${padH}
+    plug(); neutral(); play();
+    g.applyGamepad({ bindings: undefined });
+    g.menus.toggle('settings');
+    document.querySelector('#menu-settings button[data-set-tab="controller"]').click();
+    const status = document.querySelector('#menu-settings .pad-status').textContent;
+    document.querySelector('#menu-settings button[data-pad-bind="jump"]').click();
+    const waiting = document.querySelector('#menu-settings button[data-pad-bind="jump"]').textContent.includes('Press');
+    steps(1);
+    const legend = $('#pad-legend').textContent.includes('Press the new button');
+    tapBtn(3);
+    const b = g.gamepadSettings.bindings;
+    const swapped = b.jump === 3 && b.build === 0;
+    const saved = JSON.parse(localStorage.getItem('grit-gamepad-v1') || '{}').bindings?.jump === 3;
+    const shown = document.querySelector('#menu-settings button[data-pad-bind="jump"]').textContent.trim() === 'Y';
+    const glyphJump = window.__glyphs.glyph('jump', 'pad') === 'Y';
+    // Esc cancels a waiting capture without binding anything.
+    document.querySelector('#menu-settings button[data-pad-bind="map"]').click();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }));
+    const cancelled = !g.menus.padCaptureActive && g.menus.open === 'settings' && g.gamepadSettings.bindings.map === 13;
+    // Sliders and the invert toggle.
+    const dz = document.querySelector('#pad-deadzone');
+    dz.value = '0.3'; dz.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#menu-settings button[data-pad-invert]').click();
+    const opts = g.gamepadSettings.deadzone === 0.3 && g.gamepadSettings.invertY === true;
+    document.querySelector('#menu-settings button[data-pad-reset]').click();
+    const reset = g.gamepadSettings.bindings.jump === 0 && g.gamepadSettings.bindings.build === 3;
+    g.applyGamepad({ deadzone: 0.18, invertY: false });
+    g.menus.close();
+    return { ok: status.includes('Synthetic Pad') && waiting && legend && swapped && saved && shown && glyphJump && cancelled && opts && reset,
+      status, waiting, legend, swapped, saved, shown, glyphJump, cancelled, opts, reset };
+  `);
+
+  await run('controller: prompts switch between keyboard and controller glyphs', `
+    ${padH}
+    const G = window.__glyphs;
+    play();
+    const read = () => {
+      hudUpdate({ target: { name: 'Door', hint: 'E · Open' } });
+      const t = $('#target').textContent;
+      hudUpdate({ target: { name: 'Oak', hint: 'Hold LMB: gather wood' } });
+      const t2 = $('#target').textContent;
+      return { t, t2, build: $('#buildbar-hint').textContent, tag: $('#build-tag .bt-key').textContent,
+        resume: document.querySelector('#overlay .resume-hint')?.textContent ?? '' };
+    };
+    G.setInputDevice('kbm');
+    const kbm = read();
+    G.setInputDevice('pad');
+    const padP = read();
+    const ok = kbm.t.includes('E · Open') && kbm.t2.includes('Hold LMB') && kbm.build.includes('5-7') && kbm.tag === 'RMB'
+      && padP.t.includes('X · Open') && padP.t2.includes('Hold RT') && padP.build.includes('LB') && padP.build.includes('material')
+      && padP.tag === 'LT' && (padP.resume === '' || padP.resume.includes('Press A'));
+    return { ok, kbm, pad: padP };
+  `);
+
+  // A real (trusted) key press hands the prompts back to the keyboard;
+  // the controller's own synthetic key replays never do.
+  await page.keyboard.press('ShiftLeft');
+  await run('controller: a real key press switches prompts back to the keyboard', `
+    const device = document.body.dataset.input;
+    hudUpdate({ target: { name: 'Door', hint: 'E · Open' } });
+    return { ok: device === 'kbm' && $('#target').textContent.includes('E · Open'), device };
+  `);
+
+  await run('controller: Menu pauses, A resumes without pointer lock, map pans, zooms and pins', `
+    ${padH}
+    plug(); neutral(); play();
+    g.setWaypoints([]);
+    tapBtn(9);
+    const paused = g.input.locked === false && !$('#overlay').classList.contains('hidden') && g.padMode() === 'pause';
+    const legend = $('#pad-legend').textContent.includes('Resume');
+    tapBtn(0);
+    const resumed = g.input.locked === true && g.input.controllerEngaged && $('#overlay').classList.contains('hidden');
+    tapBtn(13);
+    const mapOpen = g.worldMap.active && g.padMode() === 'map';
+    const reticle = g.worldMap.reticle === true;
+    btn(7); steps(30); btn(7, false); steps(1);
+    const zoomed = g.worldMap.zoom > 1.5;
+    const cx0 = g.worldMap.view.cx;
+    axes(1, 0); steps(10); axes(); steps(1);
+    const panned = g.worldMap.view.cx > cx0;
+    tapBtn(0);
+    const pinned = g.waypoints.length === 1
+      && Math.abs(g.waypoints[0].x - g.worldMap.view.cx) < 2 && Math.abs(g.waypoints[0].z - g.worldMap.view.cz) < 2;
+    tapBtn(0);
+    const unpinned = g.waypoints.length === 0;
+    tapBtn(1);
+    const mapClosed = !g.worldMap.active && g.input.locked === true;
+    // Unplugging mid-game pauses.
+    plug(false); steps(1);
+    const unplugPause = g.input.locked === false && g.pad.connected === null;
+    plug(true); steps(1);
+    tapBtn(0);
+    play(); neutral();
+    return { ok: paused && legend && resumed && mapOpen && reticle && zoomed && panned && pinned && unpinned && mapClosed && unplugPause,
+      paused, legend, resumed, mapOpen, reticle, zoomed, panned, pinned, unpinned, mapClosed, unplugPause };
+  `);
+
+  await run('controller: no pad connected leaves input untouched', `
+    ${padH}
+    plug(false); play();
+    steps(2);
+    const ok = g.pad.connected === null && g.input.padX === 0 && g.input.padY === 0;
+    window.__glyphs.setInputDevice('kbm');
+    return { ok, connected: g.pad.connected };
   `);
 
   // Reload last: a fresh page must restore this device's waypoints (junk

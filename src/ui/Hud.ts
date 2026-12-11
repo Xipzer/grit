@@ -10,7 +10,7 @@ import {
   StructureMaterial, STRUCTURE_MATERIALS, STRUCTURE_MATERIAL_LIST, materialCost,
 } from '../world/structureMaterials';
 import { recipeById } from '../game/recipes';
-import { codeFor, keyLabel } from '../game/keybinds';
+import { glyph, glyphHtml, inputDevice, localizePrompt, onInputDeviceChange } from '../game/glyphs';
 import { angleDelta, bearingTo } from '../game/waypoints';
 
 /** Hit marker variant: body or headshot, each in a normal and a killing blow. */
@@ -209,10 +209,10 @@ export class Hud {
     const hint = document.createElement('div');
     hint.className = 'bhint';
     hint.id = 'buildbar-hint';
-    hint.innerHTML = '<span><kbd>RMB</kbd> place</span><span><kbd>Wheel</kbd> piece</span>'
-      + '<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span>'
-      + `<span><kbd data-key="build">${keyLabel(codeFor('build'))}</kbd> exit</span>`;
     this.buildBar.appendChild(hint);
+    this.renderBuildHints();
+    // Prompts follow the device in use (keyboard or controller).
+    onInputDeviceChange(() => this.refreshKeyHints());
 
     for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
       const row = document.getElementById(`ci-${id}`)!;
@@ -702,10 +702,24 @@ export class Hud {
     });
   }
 
-  /** Keep the build-bar key hints in step with a rebind. */
+  /** Keep the build-bar and build-tag prompts in step with a rebind or a
+   *  switch between keyboard and controller. */
   refreshKeyHints(): void {
-    const el = document.querySelector<HTMLElement>('#buildbar-hint kbd[data-key="build"]');
-    if (el) el.textContent = keyLabel(codeFor('build'));
+    this.renderBuildHints();
+    const key = this.buildTag.querySelector('.bt-key');
+    if (key) key.textContent = glyph('place');
+  }
+
+  /** The build bar legend, in the glyphs of the active device. */
+  private renderBuildHints(): void {
+    const el = document.getElementById('buildbar-hint');
+    if (!el) return;
+    const pad = inputDevice() === 'pad';
+    el.innerHTML = pad
+      ? `<span>${glyphHtml('place')} place</span><span>${glyphHtml('hotbarPrev')}${glyphHtml('hotbarNext')} piece</span>`
+        + `<span><kbd class="glyph pad">D←</kbd><kbd class="glyph pad">D→</kbd> material</span><span>${glyphHtml('build')} exit</span>`
+      : `<span>${glyphHtml('place')} place</span><span><kbd>Wheel</kbd> piece</span>`
+        + `<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span><span>${glyphHtml('build')} exit</span>`;
   }
 
   update(
@@ -792,7 +806,7 @@ export class Hud {
 
     if (target) {
       const hp = target.maxHp > 0 ? `  ${target.hp}/${target.maxHp}` : '';
-      const hint = target.hint ? `   ${target.hint}` : '';
+      const hint = target.hint ? `   ${localizePrompt(target.hint)}` : '';
       this.target.textContent = `${target.name}${hp}${hint}`;
       this.target.style.display = 'block';
       this.target.dataset.kind = target.kind;

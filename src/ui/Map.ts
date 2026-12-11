@@ -322,6 +322,15 @@ export class MapPanel {
     }
     const p = this.canvasPoint(e.clientX, e.clientY);
     if (!p) return;
+    this.toggleAt(p.x, p.y);
+  }
+
+  /** Draw a centre reticle (controller: A places at the centre). */
+  reticle = false;
+
+  /** Remove the waypoint under canvas (px, py), or place one there. */
+  toggleAt(px: number, py: number): void {
+    const p = { x: px, y: py };
     const list = this.hooks.waypoints();
     let hit: Waypoint | null = null;
     let best = 14;
@@ -575,5 +584,17 @@ export class MapPanel {
 
     const zoomEl = this.panel.querySelector('#map-zoom-val');
     if (zoomEl) zoomEl.textContent = `${this.zoom.toFixed(this.zoom < 10 ? 1 : 0)}×`;
+
+    if (this.reticle) {
+      const c = MAP_SIZE / 2;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(c - 12, c); ctx.lineTo(c - 4, c);
+      ctx.moveTo(c + 4, c); ctx.lineTo(c + 12, c);
+      ctx.moveTo(c, c - 12); ctx.lineTo(c, c - 4);
+      ctx.moveTo(c, c + 4); ctx.lineTo(c, c + 12);
+      ctx.stroke();
+    }
   }
 }

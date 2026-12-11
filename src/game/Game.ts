@@ -64,6 +64,15 @@ import {
   AccessibilitySettings, applyAccessibilityToDocument, defaultAccessibilitySettings,
   loadAccessibilitySettings, normalizeAccessibilitySettings, saveAccessibilitySettings,
 } from './accessibility';
+import {
+  GamepadSettings, defaultGamepadSettings, defaultPadBindings, loadGamepadSettings,
+  normalizeGamepadSettings, saveGamepadSettings, withPadBinding, type PadAction,
+} from './gamepadSettings';
+import { PadController, type PadMode } from './Gamepad';
+import { PadNav, type NavDir } from '../ui/PadNav';
+import {
+  glyph, glyphHtml, inputDevice, onInputDeviceChange, setInputDevice, setPadBindingsSource, watchKeyboardMouse,
+} from './glyphs';
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
@@ -254,6 +263,13 @@ export class Game {
   audioSettings: AudioSettings;
   /** Accessibility options for this device (scale, palette, captions). */
   accessibility: AccessibilitySettings;
+  /** Controller options and bindings for this device. */
+  gamepadSettings: GamepadSettings;
+  /** Gamepad API poller and the menu focus navigator it drives. */
+  readonly pad: PadController;
+  readonly padNav = new PadNav();
+  private padConnected: string | null = null;
+  private padLegendKey = '';
   /** The low-health caption fired; re-arms once health recovers. */
   private lowHpCaptioned = false;
   /** Craft jobs waiting to run, oldest first; the first one is in progress. */
@@ -325,6 +341,12 @@ export class Game {
     // first frame already has the right scale and palette.
     this.accessibility = loadAccessibilitySettings() ?? defaultAccessibilitySettings();
     applyAccessibilityToDocument(this.accessibility);
+    // Controller bindings feed the prompt glyphs; real keyboard / mouse use
+    // switches the prompts back.
+    this.gamepadSettings = loadGamepadSettings() ?? defaultGamepadSettings();
+    setPadBindingsSource(() => this.gamepadSettings.bindings);
+    watchKeyboardMouse();
+    document.body.dataset.input = inputDevice();
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -543,6 +565,22 @@ export class Game {
     this.input = new Input(canvas);
     this.hud = new Hud();
     this.hud.captionsEnabled = this.accessibility.captions;
+    this.pad = new PadController(this.input, {
+      mode: () => this.padMode(),
+      settings: () => this.gamepadSettings,
+      onActivity: () => setInputDevice('pad'),
+      tap: (code) => this.tapKey(code),
+      pause: () => this.padPause(),
+      resume: () => this.padResume(),
+      back: () => (this.padMode() === 'pause' ? this.padResume() : this.tapKey('Escape')),
+      navMove: (dir) => this.padNavMove(dir),
+      navConfirm: () => this.padNavConfirm(),
+      mapPan: (dx, dy) => this.worldMap.panBy(-dx, -dy),
+      mapZoom: (f) => this.worldMap.zoomAt(320, 320, f),
+      mapToggleWaypoint: () => this.worldMap.toggleAt(320, 320),
+      side: (dir) => this.padSide(dir),
+      capture: (button) => this.menus.capturePadButton(button),
+    });
     this.menus = new Menus(this.inventory, {
       craftLevel: () => this.multiplayer
         ? this.multiplayer.net.workbenchLevel()
@@ -583,6 +621,10 @@ export class Game {
       onAudio: (patch) => this.applyAudio(patch),
       accessibility: () => this.accessibility,
       onAccessibility: (patch) => this.applyAccessibility(patch),
+      gamepad: () => ({ settings: this.gamepadSettings, connected: this.pad.connected }),
+      onGamepad: (patch) => this.applyGamepad(patch),
+      onPadBind: (action, button) => this.applyPadBinding(action, button),
+      resetPadBinds: () => this.applyGamepad({ bindings: defaultPadBindings() }),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -592,6 +634,11 @@ export class Game {
     // restores this browser session's conversation; the player list stays
     // hidden until a server roster arrives.
     this.chat.loadSaved();
+    // Prompts that are not part of the HUD follow the device too.
+    onInputDeviceChange((d) => {
+      const hint = this.overlay.querySelector('.resume-hint');
+      if (hint) hint.textContent = d === 'pad' ? `Press ${glyph('confirm', 'pad')} to resume` : 'Click to resume';
+    });
     this.chatPanel = new ChatPanel(this.chat, {
       onSend: (text, channel) => this.sendChat(text, channel),
       onOpenChange: (open) => this.onChatOpen(open),
@@ -1120,7 +1167,9 @@ export class Game {
         this.interact.setBuildMode(on);
         this.hud.renderBuild(on, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
         this.hud.toast(on
-          ? `Build mode · ${this.interact.buildLabel()} · 1-4 piece · 5-7 material · RMB / Place`
+          ? `Build mode · ${this.interact.buildLabel()} · ${inputDevice() === 'pad'
+            ? `${glyph('hotbarPrev')}/${glyph('hotbarNext')} piece · D-pad material · ${glyph('place')} place`
+            : `1-4 piece · 5-7 material · ${glyph('place')} / Place`}`
           : 'Build mode off');
       }
       if (isAction(e.code, 'interact')) {
@@ -1837,6 +1886,9 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    // Controller first: it feeds this frame's movement, look and edges.
+    this.pad.update(dt);
+    this.updatePadUi();
     this.adaptQuality(dt);
     // Look deltas drive the viewmodel sway spring.
     const dYaw = this.input.yaw - this.lastYaw;
@@ -2538,6 +2590,115 @@ export class Game {
   captionAt(key: string, text: string, x: number, z: number, range: number, kind: 'threat' | 'info' = 'threat'): void {
     if (Math.hypot(x - this.player.pos.x, z - this.player.pos.z) > range) return;
     this.hud.caption(key, text, { x, z, kind });
+  }
+
+  // ------------------------------------------------------------ controller
+
+  /** Apply a controller option change and persist it for this device. */
+  applyGamepad(patch: Partial<GamepadSettings>): void {
+    this.gamepadSettings = normalizeGamepadSettings({ ...this.gamepadSettings, ...patch });
+    saveGamepadSettings(this.gamepadSettings);
+    this.hud.refreshKeyHints();
+  }
+
+  /** Bind (or swap) one controller action's button. */
+  applyPadBinding(action: PadAction, button: number): void {
+    this.applyGamepad(withPadBinding(this.gamepadSettings, action, button));
+  }
+
+  /** What the controller drives right now. */
+  padMode(): PadMode {
+    if (this.menus.padCaptureActive) return 'capture';
+    if (this.menus.open || this.chatPanel?.active) return 'menu';
+    if (this.worldMap?.active) return 'map';
+    if (!this.input.locked) return 'pause';
+    return 'play';
+  }
+
+  /** The panel the D-pad moves focus in: the open menu, or the pause screen. */
+  private padNavRoot(): HTMLElement | null {
+    if (this.menus.open) return document.querySelector<HTMLElement>('.menu:not(.hidden)');
+    if (!this.input.locked) return this.overlay.classList.contains('hidden') ? null : this.overlay;
+    return null;
+  }
+
+  private padNavMove(dir: NavDir): void {
+    if (this.padNav.move(this.padNavRoot(), dir)) this.audio.uiClick();
+  }
+
+  /** A on the pause screen resumes unless a pause-screen button has focus. */
+  private padNavConfirm(): void {
+    if (this.padMode() === 'pause') {
+      const el = this.padNavRoot() ? this.padNav.ensure(this.padNavRoot()) : null;
+      if (!el || el.classList.contains('resume-hint')) this.padResume();
+      else el.click();
+      return;
+    }
+    if (this.padNav.confirm(this.padNavRoot())) this.audio.uiClick();
+  }
+
+  /** Menu (Start) in play: pause. Closes the chat line first. */
+  private padPause(): void {
+    if (this.chatPanel?.active) { this.chatPanel.close(); return; }
+    this.pad.releaseHeld();
+    this.input.disengage();
+  }
+
+  /** Resume from the pause screen (no pointer lock needed for a pad). */
+  private padResume(): void {
+    this.padNav.clear();
+    this.input.engage();
+    this.overlay.classList.add('hidden');
+  }
+
+  /** D-pad left / right in play: cycle the build material in build mode. */
+  private padSide(dir: -1 | 1): void {
+    if (!this.interact.buildMode) return;
+    const list = STRUCTURE_MATERIAL_LIST;
+    const i = list.indexOf(this.interact.buildMaterial);
+    this.interact.setBuildMaterial(list[(i + dir + list.length) % list.length]);
+    this.hud.renderBuild(true, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
+  }
+
+  /**
+   * Per-frame controller presentation: the focus ring in menus, the map
+   * reticle, the button legend, the resume prompt and connection notices.
+   */
+  private updatePadUi(): void {
+    const connected = this.pad.connected;
+    if (connected !== this.padConnected) {
+      if (connected) this.hud.toast(`Controller connected`, { kind: 'good' });
+      else if (this.padConnected) {
+        this.hud.toast('Controller disconnected');
+        // Unplugged mid-game: pause rather than run on with no input.
+        if (this.input.controllerEngaged) this.input.disengage();
+      }
+      this.padConnected = connected;
+      this.menus.refreshControllerStatus();
+    }
+    const pad = inputDevice() === 'pad';
+    const mode = this.padMode();
+    if (pad && (mode === 'menu' || mode === 'pause')) this.padNav.ensure(this.padNavRoot());
+    else if (this.padNav.current) this.padNav.clear();
+    if (this.worldMap?.active && this.worldMap.reticle !== pad) {
+      this.worldMap.reticle = pad;
+      this.worldMap.draw();
+    }
+    const legendKey = pad && mode !== 'play' ? mode : '';
+    if (legendKey !== this.padLegendKey) {
+      this.padLegendKey = legendKey;
+      const el = document.getElementById('pad-legend');
+      if (el) {
+        const g = (a: Parameters<typeof glyphHtml>[0]): string => glyphHtml(a, 'pad');
+        const k = (t: string): string => `<kbd class="glyph pad">${t}</kbd>`;
+        el.innerHTML = legendKey === 'menu' ? `<span>${g('confirm')} Select</span><span>${g('back')} Back</span><span>${k('D-pad')} Move</span>`
+          : legendKey === 'map' ? `<span>${k('L-stick')} Pan</span><span>${k('RT')}${k('LT')} Zoom</span><span>${g('confirm')} Waypoint</span><span>${g('back')} Back</span>`
+          : legendKey === 'pause' ? `<span>${g('confirm')} Resume / select</span><span>${k('D-pad')} Move</span>`
+          : legendKey === 'capture' ? '<span>Press the new button &middot; Esc cancels</span>'
+          : '';
+        el.classList.toggle('hidden', !legendKey);
+      }
+    }
   }
 
   /** Current chunk radius (adaptive); exposed for tooling and HUD. */

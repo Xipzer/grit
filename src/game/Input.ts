@@ -22,6 +22,9 @@ export class Input {
   /** Virtual touch stick, -1..1; merged with WASD by the move helpers. */
   stickX = 0;
   stickY = 0;
+  /** Controller left stick (after its deadzone), -1..1; merged the same way. */
+  padX = 0;
+  padY = 0;
 
   /** Left mouse held (harvest / primary action: fire, draw, swing). */
   harvestHeld = false;
@@ -37,6 +40,9 @@ export class Input {
   private reloadQueued = false;
   /** Hotbar wheel scroll, consumed by the game each frame. */
   private wheel = 0;
+
+  /** Controller play without pointer lock (see engage()). */
+  private padEngaged = false;
 
   /** Called on pointer-lock changes; the Game decides what to show. */
   onLockChange: ((locked: boolean) => void) | null = null;
@@ -85,11 +91,13 @@ export class Input {
     if (this.lockFree) this.locked = true;
 
     this.canvas.addEventListener('click', () => {
-      if (!this.locked) void this.lock();
+      // A click while the controller drives hands over to the mouse.
+      if (!this.locked || (this.padEngaged && !this.lockFree && !document.pointerLockElement)) void this.lock();
     });
 
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.canvas;
+      if (this.locked) this.padEngaged = false;
       this.onLockChange?.(this.locked);
       if (!this.locked) {
         this.keys.clear();
@@ -103,6 +111,8 @@ export class Input {
       // Relative movement exists only under real pointer lock (a simulated
       // lock in tests counts); the lock-free mode looks while dragging.
       if (!this.locked || this.lockFree) return;
+      // Controller play without the lock: a resting mouse must not steer.
+      if (this.padEngaged && !document.pointerLockElement) return;
       this.lookBy(e.movementX, e.movementY);
     });
 
@@ -129,6 +139,7 @@ export class Input {
 
     this.canvas.addEventListener('mousedown', (e) => {
       if (!this.locked) return;
+      if (this.padEngaged && !this.lockFree && !document.pointerLockElement) return; // the click takes the lock
       if (e.button === 0) {
         this.harvestHeld = true;
         this.triggerEdge = true;
@@ -190,7 +201,7 @@ export class Input {
     const f = codeFor('forward');
     const b = codeFor('back');
     const key = (this.keys.has(f) ? 1 : 0) - (this.keys.has(b) ? 1 : 0);
-    return Math.max(-1, Math.min(1, key + this.stickY));
+    return Math.max(-1, Math.min(1, key + this.stickY + this.padY));
   }
 
   /** Strafe axis -1..1: WASD plus the touch stick. */
@@ -198,7 +209,45 @@ export class Input {
     const r = codeFor('right');
     const l = codeFor('left');
     const key = (this.keys.has(r) ? 1 : 0) - (this.keys.has(l) ? 1 : 0);
-    return Math.max(-1, Math.min(1, key + this.stickX));
+    return Math.max(-1, Math.min(1, key + this.stickX + this.padX));
+  }
+
+  /** Step the hotbar as a wheel notch would (controller bumpers). */
+  addWheel(n: number): void {
+    this.wheel += n;
+  }
+
+  /**
+   * Start playing from a controller. A gamepad press is not a user gesture
+   * for Pointer Lock, so controller play runs like the lock-free mode:
+   * input is live without the lock, and the mouse can take over later.
+   */
+  engage(): void {
+    if (this.locked) return;
+    this.locked = true;
+    this.padEngaged = true;
+    this.onLockChange?.(true);
+  }
+
+  /** True while a controller drives play without pointer lock. */
+  get controllerEngaged(): boolean {
+    return this.padEngaged;
+  }
+
+  /** Stop playing (controller pause): release a real lock if there is one. */
+  disengage(): void {
+    if (!this.locked) return;
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+      return; // pointerlockchange finishes the job
+    }
+    this.locked = false;
+    this.padEngaged = false;
+    this.keys.clear();
+    this.physical.clear();
+    this.harvestHeld = false;
+    this.aimHeld = false;
+    this.onLockChange?.(false);
   }
 
   /** Drop every held key (chat opened, focus lost). */
