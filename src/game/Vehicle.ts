@@ -13,7 +13,7 @@ import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
-  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, collisionDamage, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
+  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, seatPoint, collisionDamage, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -135,7 +135,7 @@ export class Vehicle {
   bank = 0;
   /** Network hulls: server hull integrity from the last snapshot. */
   netHp = 0;
-  /** Aircraft: the local occupant sits in the passenger seat. */
+  /** Minicopter / motorboat: the local occupant sits in the passenger seat. */
   seatPassenger = false;
   /** Network hulls: server tick of the last applied pose. */
   netTick = 0;
@@ -321,7 +321,11 @@ export class Vehicle {
     }
     const spec = landSpec(this.kind);
     if (spec) out.set(s.x, this.bodyY + spec.seat, s.z);
-    else out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
+    else if (this.seatPassenger) {
+      // The motorboat's stern bench, riding the same swell.
+      const seat = seatPoint(s, true, this.heave);
+      out.set(seat.x, seat.y, seat.z);
+    } else out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
     return out;
   }
 

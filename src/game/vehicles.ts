@@ -372,6 +372,26 @@ export function heliSeat(s: VehicleState, passenger: boolean): { x: number; y: n
   return { x: s.x + Math.cos(s.heading) * across, y: s.y + HELI_SEAT, z: s.z - Math.sin(s.heading) * across };
 }
 
+/** Kinds with a second seat: the minicopter's bench and the motorboat's
+ *  stern bench. The passenger never drives and is the shooter seat: the
+ *  held weapon fires from it (a driver's hands are on the controls). */
+export const hasPassengerSeat = (kind: VehicleKind): boolean => kind === 'minicopter' || kind === 'motorboat';
+
+/** Motorboat stern bench: how far behind the helm the passenger sits (m). */
+export const BOAT_PASSENGER_BACK = 0.62;
+
+/** Feet position of the driver's or the passenger's seat. `heave` is the
+ *  client's cosmetic swell (the server passes 0). */
+export function seatPoint(s: VehicleState, passenger: boolean, heave = 0): { x: number; y: number; z: number } {
+  if (isAircraft(s.kind)) return heliSeat(s, passenger);
+  const y = seatHeight(s) + heave;
+  if (passenger && s.kind === 'motorboat') {
+    // Nose toward -z: the stern is +sin/+cos of the heading.
+    return { x: s.x + Math.sin(s.heading) * BOAT_PASSENGER_BACK, y, z: s.z + Math.cos(s.heading) * BOAT_PASSENGER_BACK };
+  }
+  return { x: s.x, y, z: s.z };
+}
+
 /** Where a boat kit launches: 4 m ahead with water under the keel and both
  *  beams, from the waterline. Obstacles are the caller's check. */
 export function waterLaunchSite(feet: { x: number; y: number; z: number }, yaw: number, w: SiteWorld): string | { x: number; z: number } {

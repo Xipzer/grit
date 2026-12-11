@@ -63,8 +63,21 @@ export class Hud {
   private helmBoat?: string;
   private helmAir?: string;
   setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string, boatName = 'Steam Skiff',
-    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean }): void {
+    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean },
+    passengerOf?: { name: string; speed: number }): void {
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
+    if (passengerOf) {
+      // A passenger (shooter) seat on a boat: no controls but the weapon.
+      const key = `p|${passengerOf.name}|${Math.round(passengerOf.speed * 3.6)}|${hull ?? ''}`;
+      if (this.helmAir !== key) {
+        this.helmAir = key;
+        this.helmKmh = -1;
+        this.helmLand = undefined;
+        this.helmFuel = -1;
+        this.raftHelm.innerHTML = `<strong>${passengerOf.name} · Passenger</strong><span>${Math.round(passengerOf.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>LMB</kbd> Fire weapon</span><span><kbd>E</kbd> Exit</span>`;
+      }
+      return;
+    }
     if (air) {
       const key = `${Math.ceil(air.fuel)}|${Math.round(air.altitude)}|${Math.round(air.speed * 3.6)}|${hull ?? ''}|${air.passenger}`;
       if (this.helmAir !== key) {
@@ -75,7 +88,7 @@ export class Hud {
         const fuelText = air.fuel > 0 ? `Fuel ${Math.ceil(air.fuel)}s`
           : air.altitude > 0.5 ? 'Tank empty · Autorotating · Space flares' : 'Tank empty';
         this.raftHelm.innerHTML = air.passenger
-          ? `<strong>Minicopter · Passenger</strong><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>E</kbd> Exit</span>`
+          ? `<strong>Minicopter · Passenger</strong><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>LMB</kbd> Fire weapon</span><span><kbd>E</kbd> Exit</span>`
           : `<strong>Minicopter</strong><span>${fuelText}</span><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>Space</kbd>/<kbd>Ctrl</kbd> Climb · Sink</span><span><kbd>W/S</kbd> Pitch</span><span><kbd>A/D</kbd> Roll</span><span>Look / <kbd>←→</kbd> Yaw</span><span><kbd>G</kbd> Wood</span><span><kbd>E</kbd> Exit</span>`;
       }
       return;

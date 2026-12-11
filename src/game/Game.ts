@@ -38,7 +38,7 @@ import { Vehicles } from './Vehicle';
 import { HOLD_SLOTS, RAFT_HP, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS, isAircraft, usesFuel } from './vehicles';
+import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS, isAircraft, usesFuel, hasPassengerSeat } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -663,6 +663,9 @@ export class Game {
       mates: () => this.multiplayer?.mateMarkers() ?? [],
       waypoints: () => this.waypoints,
       setWaypoints: (list) => this.setWaypoints(list),
+      vehicles: () => this.multiplayer ? this.multiplayer.vehicleMarkers()
+        : this.vehicles.list.map((v) => ({ id: v.id, kind: v.kind, name: v.name, x: v.state.x, z: v.state.z,
+          heading: v.state.heading, state: v === this.vehicles.boarded ? 'aboard' as const : 'parked' as const })),
     }, document.getElementById('map-panel')!);
     this.hud.setWaypoints(this.waypoints);
 
@@ -1994,6 +1997,7 @@ export class Game {
     // player body IS the raft's deck: W/S paddle, A/D steer, and the
     // camera follows the boat this frame (no teleport pop).
     const ridingRaft = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
+    const driverSeat = !!this.vehicles.boarded || (!!this.multiplayer?.net.raftId && !this.multiplayer.net.passengerSeat);
     const flying = isAircraft(this.vehicles.boarded?.kind ?? this.multiplayer?.net.boardedHull()?.kind ?? 'raft');
     if (ridingRaft && playing) {
       this.paddle.throttle = this.input.moveForward();
@@ -2077,7 +2081,7 @@ export class Game {
           jump: this.input.keys.has(codeFor('jump')) || (flying && this.input.lift() > 0.3),
           descend: flying && this.input.lift() < -0.3,
           sprint: sprinting && !this.player.noSprint,
-          fire: this.input.harvestHeld,
+          fire: this.input.harvestHeld && !driverSeat,
           aim: this.input.aimHeld,
         });
         this.multiplayer.update(dt, this.vehicles.sea);
@@ -2137,10 +2141,12 @@ export class Game {
       }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
       // Weapon: fire / reload / draw / swing + viewmodel state.
-      const triggerEdge = this.input.consumeTriggerEdge();
+      // A driver's hands are on the controls: only a passenger (the shooter
+      // seat) or someone on foot fires the held weapon.
+      const triggerEdge = this.input.consumeTriggerEdge() && !driverSeat;
       if (this.input.harvestHeld || triggerEdge) this.exitViewRemaining = 0;
       this.weapon.update(dt, {
-        triggerHeld: this.input.harvestHeld,
+        triggerHeld: this.input.harvestHeld && !driverSeat,
         triggerEdge,
         aiming: this.input.aimHeld,
         moving,
@@ -2332,13 +2338,15 @@ export class Game {
       speed: Math.hypot(driver.state.vx, driver.state.vz),
       passenger: driver === netDriver && !!this.multiplayer?.net.passengerSeat,
     } : undefined;
+    const passengerOf = driver && driver === netDriver && this.multiplayer?.net.passengerSeat && !isAircraft(driver.kind)
+      ? { name: driver.name, speed: Math.hypot(driver.state.vx, driver.state.vz) } : undefined;
     this.hud.setRaftHelm(helm, boat?.state.fuel,
       boat?.kind === 'skiff' ? `Hold ${boat.cargo.length}/${HOLD_SLOTS}` : undefined,
       driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
       driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
       hullCondition,
       boat?.kind === 'motorboat' ? 'Motorboat' : 'Steam Skiff',
-      air);
+      air, passengerOf);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;
@@ -2376,7 +2384,7 @@ export class Game {
       if (networkHull) {
         const fix = this.inventory.selectedId() === 'repair_kit' && networkHull.hp < RAFT_HP;
         const seat = networkHull.hp <= 0 ? 'Wrecked' : !networkHull.driver ? 'E · Board'
-          : networkHull.kind === 'minicopter' && !networkHull.passenger ? 'E · Passenger seat' : 'Occupied';
+          : hasPassengerSeat(networkHull.kind) && !networkHull.passenger ? 'E · Passenger seat' : 'Occupied';
         target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
           hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
           hint: fix ? (networkHull.hp <= 0 ? 'Wrecked · E · Repair' : 'E · Repair') : seat };

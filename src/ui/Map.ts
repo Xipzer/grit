@@ -12,7 +12,28 @@ export interface MapPanelHooks {
   mates(): { id: number; name: string; x: number; z: number }[];
   waypoints(): Waypoint[];
   setWaypoints(list: Waypoint[]): void;
+  /** Parked and known vehicles (the parking indicator). */
+  vehicles?(): VehicleMarker[];
 }
+
+/** A vehicle on the map. `parked`: free to board; `occupied`: someone
+ *  else's seat; `aboard`: yours now; `wreck`: needs a repair kit;
+ *  `remembered`: one of yours out of sight, at its last known spot. */
+export interface VehicleMarker {
+  id: string;
+  kind: string;
+  name: string;
+  x: number;
+  z: number;
+  heading: number;
+  state: 'parked' | 'occupied' | 'aboard' | 'wreck' | 'remembered';
+}
+
+const VEHICLE_GLYPH: Record<string, string> = {
+  raft: 'R', skiff: 'S', motorboat: 'B', buggy: 'C', motorcycle: 'M', minicopter: 'H',
+};
+const VEHICLE_COLOR = '#5ec8c8';
+const WRECK_COLOR = '#c8644e';
 
 /** A square window onto the world: centre and half-size, in metres. */
 export interface MapView {
@@ -101,6 +122,10 @@ export class MapPanel {
   /** The fitted island frame (zoom 1) and the current view inside it. */
   frame: MapView = { cx: 0, cz: 0, half: WORLD_EXTENT };
   view: MapView = { cx: 0, cz: 0, half: WORLD_EXTENT };
+
+  /** Vehicle markers in the last draw, with their canvas position and
+   *  label (the parking indicator; read by the batteries). */
+  drawnVehicles: (VehicleMarker & { px: number; py: number; label: string })[] = [];
 
   /** Live pointers on the canvas (CSS px), for drag and pinch. */
   private pointers = new Map<number, { x: number; y: number }>();
@@ -510,6 +535,50 @@ export class MapPanel {
         ctx.textAlign = 'center';
         ctx.fillText('BASE', x, y + 20);
       }
+    }
+
+    // Vehicles (the parking indicator): a teal tile per hull with its kind
+    // glyph, a nose tick for the heading, and name + distance underneath.
+    // Wrecks are rust red; your out-of-sight ones are dimmed "last seen".
+    this.drawnVehicles = [];
+    const me = this.hooks.player();
+    for (const vm of this.hooks.vehicles?.() ?? []) {
+      if (vm.state === 'aboard') continue; // the player arrow is on it
+      const x = this.worldToPxX(vm.x);
+      const y = this.worldToPxZ(vm.z);
+      if (!inView(x, y)) continue;
+      const color = vm.state === 'wreck' ? WRECK_COLOR : VEHICLE_COLOR;
+      const dist = Math.round(Math.hypot(vm.x - me.x, vm.z - me.z));
+      const tag = vm.state === 'wreck' ? 'WRECK' : vm.state === 'remembered' ? 'LAST SEEN'
+        : vm.state === 'occupied' ? 'IN USE' : 'PARKED';
+      const label = `${vm.name.toUpperCase()} · ${dist >= 1000 ? `${(dist / 1000).toFixed(1)} km` : `${dist} m`}`;
+      ctx.save();
+      ctx.globalAlpha = vm.state === 'remembered' ? 0.55 : vm.state === 'occupied' ? 0.75 : 1;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(x - 6.5, y - 6.5, 13, 13, 3);
+      ctx.fill();
+      // Nose tick: the hull's facing (nose toward -z at heading 0).
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x - Math.sin(vm.heading) * 8, y - Math.cos(vm.heading) * 8);
+      ctx.lineTo(x - Math.sin(vm.heading) * 12, y - Math.cos(vm.heading) * 12);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#0c0e11';
+      ctx.font = '700 10px Rajdhani, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(VEHICLE_GLYPH[vm.kind] ?? 'V', x, y + 3.5);
+      ctx.fillStyle = 'rgba(200, 240, 240, 0.85)';
+      ctx.font = '600 9px Rajdhani, sans-serif';
+      ctx.fillText(label, x, y + 19);
+      ctx.fillStyle = vm.state === 'wreck' ? 'rgba(230, 150, 130, 0.8)' : 'rgba(170, 215, 215, 0.6)';
+      ctx.fillText(tag, x, y + 29);
+      ctx.restore();
+      this.drawnVehicles.push({ ...vm, px: x, py: y, label: `${label} · ${tag}` });
     }
 
     // Clan mates: green dots with names.

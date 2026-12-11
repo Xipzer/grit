@@ -74,6 +74,29 @@ const url = require('./preview-url.cjs');
     assert.deepEqual({ ...deployed, id: undefined }, { id: undefined, kits: 0, fuel: 0, grounded: true, onGround: true, hp: 40, padOk: true });
     console.log(`PASS deploy: ${deployed.id} set down on the ground, kit spent, empty tank, 40 hull`);
 
+    // Parking indicator: the world map draws the parked minicopter as a
+    // vehicle marker at its pose, with name, distance and state.
+    const mapped = await ev(`const v = heli();
+      g.player.pos.set(v.state.x + 30, g.world.heightAt(v.state.x + 30, v.state.z), v.state.z); steps(1);
+      g.worldMap.draw();
+      const m = g.worldMap.drawnVehicles.find((d) => d.id === v.id);
+      return m && { kind: m.kind, state: m.state, label: m.label, dx: r3(m.x - v.state.x), dz: r3(m.z - v.state.z),
+        legend: document.querySelector('.map-legend .lg-veh')?.textContent };`);
+    assert(mapped && mapped.kind === 'minicopter' && mapped.state === 'parked' && mapped.dx === 0 && mapped.dz === 0 &&
+      /^MINICOPTER · 30 m · PARKED$/.test(mapped.label) && mapped.legend === 'Vehicle', JSON.stringify(mapped));
+    console.log(`PASS map parking indicator: "${mapped.label}" at the hull's pose; legend "${mapped.legend}"`);
+
+    // The trigger on foot: the held pistol fires (aimed at the sky).
+    const trigger = (n) => `let shots = 0; const prev = g.weapon.onShot; g.weapon.onShot = (s) => { shots++; prev?.(s); };
+      const ammo0 = g.inventory.count('ammo_9');
+      // Repeated pulls (the pistol is semi-auto) through the real trigger path.
+      g.input.pitch = 1.2;
+      for (let k = 0; k < ${n} / 10; k++) { g.input.touchPrimary(true); steps(5); g.input.touchPrimary(false); steps(5); }
+      g.weapon.onShot = prev; g.input.pitch = 0; return { shots, mag: g.weapon.mag };`;
+    const onFoot = await ev(`g.inventory.add('pistol', 1); g.inventory.add('ammo_9', 24);
+      g.inventory.setSelected(g.inventory.slots.indexOf('pistol')); steps(60); g.weapon.startReload(); steps(150); ` + trigger(60));
+    assert(onFoot.shots > 0, JSON.stringify(onFoot));
+
     // Board with E, fuel with G (3 wood), read the helm.
     await ev(`const v = heli(); g.player.pos.set(v.state.x + 2, g.world.heightAt(v.state.x + 2, v.state.z), v.state.z); g.inventory.add('wood', 3); g.inventory.setSelected(0); steps(2);`);
     await page.keyboard.press('e'); await ev(`steps(30);`);
@@ -83,6 +106,11 @@ const url = require('./preview-url.cjs');
     assert(fuelled.boarded && fuelled.fuel > 149.5 && fuelled.fuel <= 150, JSON.stringify(fuelled)); // the engine idles while piloted
     assert.match(fuelled.helm, /^Minicopter.*Fuel 150s.*Alt 0 m/);
     console.log(`PASS board + G x3: tank 150 s; helm "${fuelled.helm}"`);
+    // The pilot's hands are on the controls: the same trigger fires nothing.
+    const aboard = await ev(`g.inventory.setSelected(g.inventory.slots.indexOf('pistol')); steps(60); const r = (() => { ` + trigger(60) + ` })();
+      g.inventory.setSelected(0); steps(2); return { ...r, boarded: g.vehicles.boarded === heli() };`);
+    assert(aboard.boarded && aboard.shots === 0, JSON.stringify(aboard));
+    console.log(`PASS pilot seat fires nothing: 6 trigger pulls with a loaded pistol fire ${onFoot.shots} shots on foot, ${aboard.shots} from the pilot's seat (mag ${aboard.mag})`);
 
     // Rotor visuals on the ground: the engine spools the rotor up (no lift
     // before flight RPM), the blades cone and blur into a disc at speed.

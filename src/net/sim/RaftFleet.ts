@@ -1,6 +1,6 @@
 import {
-  createVehicleState, raftExit, raftSites, stepVehicle, withinBoardReach, landSpec, hullRadius, seatHeight,
-  isAircraft, usesFuel, boatTank, landParkSite, heliPadProblem, heliSeat, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
+  createVehicleState, raftExit, raftSites, stepVehicle, withinBoardReach, landSpec, hullRadius,
+  isAircraft, usesFuel, boatTank, landParkSite, heliPadProblem, seatPoint, hasPassengerSeat, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
   collisionDamage, vehicleObstacleRadius, REPAIR_HULL,
 } from '../../game/vehicles.ts';
 import type { VehicleState, VehicleWorld, VehicleKind, VehicleInput } from '../../game/vehicles.ts';
@@ -219,8 +219,9 @@ export class RaftFleet {
     if (!withinBoardReach(hull.state, p.ms)) return 'Vehicle out of reach';
     if (hull.hp <= 0) return 'Wrecked: repair it first';
     if (hull.state.occupants.length) {
-      // An aircraft's second seat takes a passenger (who never flies it).
-      if (!isAircraft(hull.state.kind) || hull.state.passenger) return 'Seat occupied';
+      // A second seat (minicopter, motorboat) takes a passenger, who never
+      // drives it and may fire the held weapon.
+      if (!hasPassengerSeat(hull.state.kind) || hull.state.passenger) return 'Seat occupied';
       hull.state.passenger = String(p.id);
       p.raftId = hull.id;
       this.seat(p, hull.state, true);
@@ -249,6 +250,10 @@ export class RaftFleet {
       let x = s.x + rx * off, z = s.z + rz * off;
       if (world.heightAt(x, z) < WATER_LEVEL) { x = s.x - rx * off; z = s.z - rz * off; }
       point = { x, y: world.heightAt(x, z), z };
+    } else if (s.passenger === String(p.id)) {
+      // A boat passenger goes over the other gunwale from the helm's side.
+      const e = raftExit(s);
+      point = { x: 2 * s.x - e.x, y: e.y, z: 2 * s.z - e.z };
     } else point = raftExit(s);
     const b = world.bounds;
     if (b) {
@@ -259,6 +264,12 @@ export class RaftFleet {
     Object.assign(p.ms, point, { y: Math.max(bed, point.y), vx: 0, vy: 0, vz: 0,
       onGround: bed >= point.y, inWater: bed < WATER_LEVEL && bed < point.y, flying: false, sprinting: false });
     this.release(p);
+  }
+
+  /** True for a player in a passenger (shooter) seat. */
+  isPassenger(p: SimPlayer): boolean {
+    const hull = this.hulls.get(p.raftId);
+    return !!hull && !!hull.state.passenger && hull.state.passenger === String(p.id);
   }
 
   release(p: SimPlayer): void {
@@ -382,7 +393,7 @@ export class RaftFleet {
   }
 
   private seat(p: SimPlayer, s: VehicleState, passenger = false): void {
-    const at = isAircraft(s.kind) ? heliSeat(s, passenger) : { x: s.x, y: seatHeight(s), z: s.z };
+    const at = seatPoint(s, passenger);
     Object.assign(p.ms, { x: at.x, y: at.y, z: at.z, vx: s.vx, vy: s.vy, vz: s.vz,
       onGround: false, inWater: false, flying: false, sprinting: false });
   }

@@ -169,6 +169,22 @@ disc dry, within 0.9 m of relief and clear of tree canopies, structures and
 other hulls. The client estimates rotor speed for rendering (pilot and fuel:
 running; pilot, dry, airborne: windmilling).
 
+Passenger seats (`hasPassengerSeat`): the minicopter's bench and the
+motorboat's stern bench (`seatPoint`, 0.62 m behind the helm) take a second
+player's E. The passenger's movement INPUT never drives, and a boat passenger
+exits over the far gunwale. The passenger seat is the shooter seat: a
+seated player's INPUT FIRE (or `shoot` action) fires the held weapon only
+from a passenger seat, never from a driver's or pilot's seat, and never hits
+a player in the same hull. The client sends no FIRE from a driver's seat
+either. Seated players' fire cooldown runs on the tick and their render tick
+still feeds lag compensation.
+
+The world map draws a parking indicator per hull (`MapPanelHooks.vehicles`):
+every hull in the snapshot (parked, in use, wreck) plus the hulls this client
+deployed or rode, kept at their last seen pose once they leave the interest
+radius ("last seen"; session memory, dropped if the spot is in view and the
+hull is gone).
+
 A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
 (`buggy_kit`, `motorcycle_kit`, `motorboat_kit`, `minicopter_kit`): the server applies the solo
 park/launch site rules (`landParkSite`, `waterLaunchSite`), clears structures

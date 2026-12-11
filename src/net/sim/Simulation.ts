@@ -264,8 +264,13 @@ export class Simulation {
           p.ackedSeq = cmd.seq;
           p.yaw = cmd.yaw;
           p.pitch = cmd.pitch;
+          if (cmd.renderTick) p.renderTick = cmd.renderTick;
           this.rafts.paddle(p, cmd, this.tick);
         }
+        // The passenger seat is the shooter seat: the held weapon fires
+        // from it (drivers keep their hands on the controls).
+        p.fireCooldown = Math.max(0, p.fireCooldown - 1 / TICK_RATE);
+        if (cmd && cmd.buttons & BUTTON.FIRE) this.tryShoot(p);
         continue;
       }
       while (p.inputQueue.length > 0 && budget > 0) {
@@ -546,6 +551,7 @@ export class Simulation {
 
   private tryShoot(p: SimPlayer): void {
     if (p.dead || p.fireCooldown > 0) return;
+    if (p.raftId && !this.rafts.isPassenger(p)) return; // a driver cannot fire
     // Best owned firearm, else pistol, else melee.
     const weapon = this.heldWeapon(p);
     const def = ITEMS[weapon];
@@ -581,6 +587,7 @@ export class Simulation {
     for (const id of this.nearPlayers) {
       const other = this.players.get(id);
       if (!other || other.id === p.id || other.dead) continue;
+      if (p.raftId && other.raftId === p.raftId) continue; // never your own crew
       if (rewindTick >= this.tick || !positionAt(other, rewindTick, pos)) {
         pos.x = other.ms.x; pos.y = other.ms.y; pos.z = other.ms.z;
       }
