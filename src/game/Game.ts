@@ -23,7 +23,7 @@ import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT } from './recipes';
-import { item } from './items';
+import { item, ITEMS } from './items';
 import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
@@ -1833,7 +1833,14 @@ export class Game {
         this.exitViewRemaining = 0;
         if (this.multiplayer) {
           const type = this.interact.buildMode ? this.interact.buildKind : this.inventory.selectedId();
-          if (type) {
+          // A non-building item in hand services the nearest server structure
+          // (the snapshot is the only placed list this client has).
+          const target = !this.interact.buildMode && !(type ? ITEMS[type]?.placeable : false)
+            ? this.multiplayer.net.nearestPlaced()
+            : null;
+          if (target) {
+            this.multiplayer.net.sendAction('repair', { placedId: target.id });
+          } else if (type) {
             this.multiplayer.net.sendAction('place', {
               type,
               material: this.interact.buildMode ? this.interact.buildMaterial : 'wood',
