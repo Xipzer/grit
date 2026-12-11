@@ -12,7 +12,7 @@ import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
-  isPoweredBoat, boatTank, RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec,
+  isPoweredBoat, boatTank, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -43,7 +43,7 @@ const TILT = 2.2;
 const IDLE: VehicleInput = { throttle: 0, steer: 0 };
 
 /** Collision footprint per hull kind. */
-export const hullRadius = (kind: VehicleKind): number => landSpec(kind)?.radius ?? RAFT_RADIUS;
+export { hullRadius } from './vehicles';
 /** Buggy suspension travel (m) each way per wheel. */
 const WHEEL_TRAVEL = 0.3;
 /** Chassis suspension: how fast the body takes up a change of grade (1/s),
@@ -131,6 +131,10 @@ export class Vehicle {
   private planeY: number | null = null;
   /** Water hulls: lean into the current turn (rad, 0 when straight). */
   bank = 0;
+  /** Network hulls: server hull integrity from the last snapshot. */
+  netHp = 0;
+  /** Network hulls: server tick of the last applied pose. */
+  netTick = 0;
 
   private sw = { h: 0, dx: 0, dz: 0 };
   private wheels: THREE.Object3D[] = [];

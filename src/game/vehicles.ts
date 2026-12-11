@@ -25,6 +25,8 @@ export const MOTORBOAT_TANK = 90;
 /** Fuel burned per second at full throttle, relative to the skiff's 1. */
 export const MOTORBOAT_BURN = 1.5;
 export const SKIFF_SERVICE_SPEED = 0.4;
+/** Seconds of fuel one wood adds to a powered boat's tank. */
+export const BOAT_FUEL_PER_WOOD = 60;
 
 /** Water hulls with a fuel tank and an engine (skiff, motorboat). */
 export const isPoweredBoat = (kind: VehicleKind): boolean => kind === 'skiff' || kind === 'motorboat';
@@ -197,6 +199,62 @@ export function withinBoardReach(hull: { x: number; y: number; z: number }, feet
 export function raftExit(s: VehicleState) {
   const off = RAFT_RADIUS + 0.4;
   return { x: s.x + Math.cos(s.heading) * off, y: s.y - 0.2, z: s.z - Math.sin(s.heading) * off };
+}
+
+/** Collision footprint per hull kind (land radius, else the raft's). */
+export const hullRadius = (kind: VehicleKind): number => landSpec(kind)?.radius ?? RAFT_RADIUS;
+
+/** Feet height of a seated occupant, before any cosmetic swell or spring. */
+export function seatHeight(s: VehicleState): number {
+  const spec = landSpec(s.kind);
+  return spec ? s.y + spec.seat : s.y + RAFT_SEAT;
+}
+
+/** Wire ids for hull kinds (multiplayer snapshot byte). */
+export const KIND_CODES: readonly VehicleKind[] = ['raft', 'skiff', 'motorboat', 'buggy', 'motorcycle'];
+
+/** Kits that deploy a server-owned hull in multiplayer, and their kind. */
+export const NET_VEHICLE_KITS: Readonly<Record<string, VehicleKind>> = {
+  buggy_kit: 'buggy', motorcycle_kit: 'motorcycle', motorboat_kit: 'motorboat',
+};
+
+interface SiteWorld {
+  heightAt(x: number, z: number): number;
+  /** False outside a finite world (with margin). */
+  inBounds(x: number, z: number): boolean;
+}
+
+/** Where a land kit parks: `ahead` m in front of the feet on dry, gentle
+ *  ground, or the reason it cannot. Obstacles are the caller's check. */
+export function landParkSite(kind: VehicleKind, feet: { x: number; z: number }, yaw: number, w: SiteWorld): string | { x: number; z: number } {
+  const ahead = kind === 'motorcycle' ? 3 : 3.5;
+  const maxRelief = kind === 'motorcycle' ? 1.8 : 1.6;
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const x = feet.x + fx * ahead, z = feet.z + fz * ahead;
+  if (!w.inBounds(x, z)) return 'Too close to the edge of the world';
+  if (w.heightAt(x, z) < WATER_LEVEL + 0.3) return 'Find dry ground';
+  let lo = Infinity, hi = -Infinity;
+  for (const along of [-1.5, 0, 1.5]) for (const across of [-1, 0, 1]) {
+    const h = w.heightAt(x + fx * along - fz * across, z + fz * along + fx * across);
+    lo = Math.min(lo, h);
+    hi = Math.max(hi, h);
+  }
+  if (hi - lo > maxRelief || lo < WATER_LEVEL + 0.2) return 'Find clear, level, dry ground';
+  return { x, z };
+}
+
+/** Where a boat kit launches: 4 m ahead with water under the keel and both
+ *  beams, from the waterline. Obstacles are the caller's check. */
+export function waterLaunchSite(feet: { x: number; y: number; z: number }, yaw: number, w: SiteWorld): string | { x: number; z: number } {
+  if (Math.abs(feet.y - WATER_LEVEL) > 3) return 'Approach the waterline';
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const x = feet.x + fx * 4, z = feet.z + fz * 4;
+  for (const along of [-2.35, 0, 2.35]) for (const across of [-1.2, 0, 1.2]) {
+    const px = x + fx * along - fz * across, pz = z + fz * along + fx * across;
+    if (!w.inBounds(px, pz)) return 'Face back into the bay';
+    if (w.heightAt(px, pz) > WATER_LEVEL - 0.6) return 'Aim towards deeper water';
+  }
+  return { x, z };
 }
 
 export function createVehicleState(

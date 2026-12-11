@@ -34,10 +34,10 @@ import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
-import { HOLD_SLOTS, transferCargo, type FleetSave } from './Vehicle';
+import { HOLD_SLOTS, RAFT_HP, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank } from './vehicles';
+import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -1030,6 +1030,13 @@ export class Game {
           return;
         }
       }
+      if (e.code === 'KeyG' && !e.repeat && this.multiplayer) {
+        const hull = this.multiplayer.net.boardedHull();
+        if (hull && isPoweredBoat(hull.kind)) {
+          if (this.input.keys.has('KeyW') || this.input.keys.has('KeyS')) this.hud.toast('Release the throttle and stop to refuel');
+          else this.multiplayer.net.refuelVehicle();
+        }
+      }
       if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded && isPoweredBoat(this.vehicles.boarded.kind)) {
         const boat = this.vehicles.boarded;
         const s = boat.state;
@@ -1352,7 +1359,7 @@ export class Game {
       }
       return true;
     }
-    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'motorboat_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
+    if (this.multiplayer && r.id === 'skiff_kit') {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
       return false;
     }
@@ -1835,7 +1842,10 @@ export class Game {
         this.exitViewRemaining = 0;
         if (this.multiplayer) {
           const type = this.interact.buildMode ? this.interact.buildKind : this.inventory.selectedId();
-          if (type) {
+          if (type && !this.interact.buildMode && NET_VEHICLE_KITS[type]) {
+            // Vehicle kits deploy a server-owned hull ahead of the player.
+            this.multiplayer.net.deployVehicle(type, this.input.yaw);
+          } else if (type) {
             this.multiplayer.net.sendAction('place', {
               type,
               material: this.interact.buildMode ? this.interact.buildMaterial : 'wood',
@@ -1876,7 +1886,8 @@ export class Game {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
         // Network rafts have no local hull: they paddle too.
-        raftThrottle: ridingRaft && (this.vehicles.boarded?.kind ?? 'raft') === 'raft' ? raftThrottle : undefined,
+        raftThrottle: ridingRaft && (this.vehicles.boarded?.kind
+          ?? this.multiplayer?.net.boardedHull()?.kind ?? 'raft') === 'raft' ? raftThrottle : undefined,
         swimming: this.player.inWater && !ridingRaft,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
@@ -2014,13 +2025,14 @@ export class Game {
 
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
-    const driver = this.vehicles.boarded;
+    const netDriver = this.multiplayer ? this.multiplayer.hulls.get(this.multiplayer.net.raftId) ?? null : null;
+    const driver = this.vehicles.boarded ?? netDriver;
     // Hull condition only when it matters (damaged), with the repair hint
     // when a kit is selected.
     let hullCondition: string | undefined;
     if (driver) {
-      const { hp, max } = this.vehicles.hullHp(driver);
-      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+      const { hp, max } = driver === netDriver ? { hp: driver.netHp, max: RAFT_HP } : this.vehicles.hullHp(driver);
+      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' && !netDriver ? ' · E Repair' : ''}`;
     }
     const boat = driver && isPoweredBoat(driver.kind) ? driver : null;
     this.hud.setRaftHelm(helm, boat?.state.fuel,
@@ -2063,7 +2075,8 @@ export class Game {
     if (cart) target = { name:'Handcart', kind:'vehicle', hp:0, maxHp:0, hint:this.carts.hint(cart) };
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();
-      if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
+      if (networkHull) target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
+        hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
         hint: networkHull.driver ? 'Occupied' : 'E · Board' };
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {

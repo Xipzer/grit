@@ -60,6 +60,8 @@ const BATTERIES = [
   'net-smelt-menu-test',
   'verify-multiplayer-browser',
   'verify-raft-multiplayer',
+  'verify-net-vehicles',
+  'verify-vehicle-multiplayer',
   'mechanics-test',
   'verify-weapons',
   'verify-weapon-feel',
