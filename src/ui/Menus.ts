@@ -41,6 +41,9 @@ export class Menus {
   private drag: { from: number; x: number; y: number; active: boolean; ghost: HTMLElement | null } | null = null;
   /** The click synthesized after a drag must not also swap or select. */
   private suppressClick = false;
+  /** Live search text for the inventory and crafting panels. */
+  private invQuery = '';
+  private craftQuery = '';
 
   constructor(
     private inventory: Inventory,
@@ -49,6 +52,10 @@ export class Menus {
       nearFurnace: () => boolean;
       smeltCounts?: () => Record<string, number> | undefined;
       onCraft: (r: Recipe, batch: boolean) => void;
+      craftQueue?: () => { jobs: { recipe: { id: string }; batch: boolean }[]; progress: number; duration: number } | null;
+      onQueueCraft?: (r: Recipe, batch: boolean) => void;
+      onQueueCancel?: (i: number) => void;
+      onQueueClear?: () => void;
       research: Research;
       nearWorkbench: () => boolean;
       onResearch: (bpId: string) => void;
@@ -83,6 +90,21 @@ export class Menus {
     this.settingsEl = document.getElementById('menu-settings')!;
     this.craftEl.addEventListener('click', (e) => {
       const el = e.target as HTMLElement;
+      const queueBtn = el.closest<HTMLButtonElement>('button[data-queue]');
+      if (queueBtn) {
+        const r = RECIPES.find((x) => x.id === queueBtn.dataset.queue);
+        if (r) this.opts.onQueueCraft?.(r, queueBtn.dataset.batch !== undefined);
+        return;
+      }
+      const queueCancel = el.closest<HTMLButtonElement>('button[data-queue-cancel]');
+      if (queueCancel) {
+        this.opts.onQueueCancel?.(Number(queueCancel.dataset.queueCancel));
+        return;
+      }
+      if (el.closest('button[data-queue-clear]')) {
+        this.opts.onQueueClear?.();
+        return;
+      }
       const recipeBtn = el.closest<HTMLButtonElement>('button[data-recipe],button[data-smelt-batch]');
       if (recipeBtn) {
         const { recipe, smeltBatch } = recipeBtn.dataset;
@@ -173,6 +195,9 @@ export class Menus {
       if (!el) return;
       this.showCraftDetail(el.dataset.item!);
     });
+    // Live search in both panels.
+    this.wireSearch(this.invEl, (q) => { this.invQuery = q; this.applyInvFilter(); });
+    this.wireSearch(this.craftEl, (q) => { this.craftQuery = q; this.applyCraftFilter(); });
     // Clan panel: every action is a server-owned receipt; the panel only sends.
     this.clanEl.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-clan]');
@@ -296,6 +321,58 @@ export class Menus {
       this.opts.onKeybind?.(action, e.code);
       this.renderSettings();
     }, true);
+  }
+
+  /** Escape text for an HTML attribute. */
+  private esc(s: string): string {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  /** Case-insensitive match of a search query against an item's text. */
+  private itemMatch(id: string, q: string): boolean {
+    const d = item(id);
+    return `${id} ${d.name} ${d.desc ?? ''}`.toLowerCase().includes(q);
+  }
+
+  /**
+   * Wire a panel's search box: typing filters in place (no re-render, so the
+   * caret never jumps), and the first Escape clears the query instead of
+   * closing the panel.
+   */
+  private wireSearch(root: HTMLElement, onInput: (q: string) => void): void {
+    root.addEventListener('input', (e) => {
+      const el = e.target as HTMLInputElement;
+      if (!el.classList.contains('menu-search')) return;
+      onInput(el.value);
+    });
+    root.addEventListener('keydown', (e) => {
+      const el = e.target as HTMLInputElement;
+      if (!el.classList.contains('menu-search') || e.code !== 'Escape' || !el.value) return;
+      e.preventDefault();
+      e.stopPropagation();
+      el.value = '';
+      onInput('');
+    });
+  }
+
+  /** Focus + caret to restore after the next re-render replaces the input. */
+  private searchFocus: { id: string; caret: number } | null = null;
+
+  private captureSearchFocus(): void {
+    const el = document.activeElement as HTMLInputElement | null;
+    this.searchFocus = el && el.classList?.contains('menu-search')
+      ? { id: el.id, caret: el.selectionStart ?? el.value.length }
+      : null;
+  }
+
+  private restoreSearchFocus(): void {
+    const f = this.searchFocus;
+    this.searchFocus = null;
+    if (!f) return;
+    const el = document.getElementById(f.id) as HTMLInputElement | null;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(f.caret, f.caret);
   }
 
   /** Shared item detail markup (inventory + crafting strips). */
@@ -483,6 +560,8 @@ export class Menus {
     this.renderedFurnaceReach = furnace;
     const inv = this.inventory;
     const research = this.opts.research;
+    this.captureSearchFocus();
+    const queue = this.opts.craftQueue?.() ?? null;
 
     const serverCounts = this.opts.smeltCounts?.();
     const canAfford = (r: Recipe): boolean =>
@@ -517,12 +596,13 @@ export class Menus {
       if (!afford) steps.push(`${isBook ? 'Research or find' : 'Gather'} ${shortage(r.cost, id => this.recipeStock(id, r))}`);
       const cls = unlocked && afford ? '' : 'dim';
       return (
-        `<div class="recipe ${cls}" data-item="${r.id}">` +
+        `<div class="recipe ${cls}" data-item="${r.id}" data-search="${this.esc(`${r.id} ${def.name}`.toLowerCase())}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
         `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${serverCounts[r.id] ?? 0}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r.cost, r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         (r.smelt ? `<button data-smelt-batch="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Smelt up to ${SMELT_BATCH_LIMIT}</button>` : '') +
+        (queue ? `<button class="q-btn" data-queue="${r.id}"${r.smelt ? ' data-batch="1"' : ''} ${unlocked && afford ? '' : 'disabled'}>Queue</button>` : '') +
         `</div>`
       );
     };
@@ -536,10 +616,24 @@ export class Menus {
 
     const nearWb = this.opts.nearWorkbench();
 
+    let queueHtml = '';
+    if (queue && queue.jobs.length) {
+      const pct = Math.round(Math.min(1, queue.progress / Math.max(queue.duration, 1e-3)) * 100);
+      queueHtml = `<div class="craft-queue">
+        <div class="cq-head"><span class="cq-title">Craft queue</span><span class="cq-count">${queue.jobs.length}</span><button data-queue-clear>Clear</button></div>
+        ${queue.jobs.slice(0, 5).map((j, i) => `<div class="cq-job${i === 0 ? ' cq-active' : ''}">
+          <span class="cq-name">${item(j.recipe.id).name}${j.batch ? ' <em>batch</em>' : ''}</span>
+          ${i === 0 ? `<span class="cq-bar"><span class="cq-fill" style="width:${pct}%"></span></span>` : ''}
+          <button data-queue-cancel="${i}" title="Remove from queue">×</button>
+        </div>`).join('')}
+        ${queue.jobs.length > 5 ? `<div class="cq-more">+${queue.jobs.length - 5} more</div>` : ''}
+      </div>`;
+    }
+
     let html = `<div class="menu-head">
       <h2>Crafting</h2>
       <div class="menu-sub">Level ${level}${furnace ? ' · near furnace' : ''}${nearWb ? ' · at workbench' : ''} · Q / Esc to close</div>
-    </div><div class="craft-list" tabindex="0" aria-label="Research and recipes">`;
+    </div>${queueHtml}<div class="menu-search-row"><input id="craft-search" class="menu-search" type="text" placeholder="Search recipes" autocomplete="off" spellcheck="false" value="${this.esc(this.craftQuery)}"></div><div class="craft-list" tabindex="0" aria-label="Research and recipes">`;
 
     // ---- Blueprint research (roadmap 1.1): fragment -> page -> book ----
     html += `<div class="tier">Blueprint Research</div><p class="bp-guide">Find fragments in loot or creature drops. Research pages at a workbench, then craft the book to unlock its tier.</p>`;
@@ -590,7 +684,7 @@ export class Menus {
       }
 
       html +=
-        `<div class="recipe ${dim ? 'dim' : ''}">` +
+        `<div class="recipe ${dim ? 'dim' : ''}" data-search="${this.esc(`${bp.name} ${bp.page}`.toLowerCase())}">` +
         `<span class="r-icon">${iconHtml(bp.page)}</span>` +
         `<span class="r-name">${bp.name}<small class="r-guide">${status}</small></span>` +
         `<span class="r-cost">${owned ? '' : costHtml(ready ? bookRecipe.cost : bp.pageCost)}</span>` +
@@ -611,8 +705,32 @@ export class Menus {
     const body = this.craftEl.querySelector('.menu-body')!;
     const offset = body.querySelector('.craft-list')?.scrollTop ?? 0;
     body.innerHTML = html;
+    this.applyCraftFilter();
+    this.restoreSearchFocus();
     if (this.inspectedRecipe) this.showCraftDetail(this.inspectedRecipe);
     body.querySelector('.craft-list')!.scrollTop = offset;
+  }
+
+  /** Hide recipe rows that do not match the crafting search (and empty tiers). */
+  private applyCraftFilter(): void {
+    const q = this.craftQuery.trim().toLowerCase();
+    for (const row of this.craftEl.querySelectorAll<HTMLElement>('.recipe[data-search]')) {
+      row.classList.toggle('filtered', !!q && !row.dataset.search!.includes(q));
+    }
+    for (const tier of this.craftEl.querySelectorAll<HTMLElement>('.tier')) {
+      let any = false;
+      for (let el = tier.nextElementSibling; el && !el.classList.contains('tier'); el = el.nextElementSibling) {
+        if (el.classList.contains('recipe') && !el.classList.contains('filtered')) { any = true; break; }
+      }
+      tier.classList.toggle('filtered', !!q && !any);
+    }
+  }
+
+  /** Move the active queue bar without re-rendering the panel. */
+  updateQueueProgress(frac: number): void {
+    if (this.open !== 'craft') return;
+    const fill = this.craftEl.querySelector<HTMLElement>('.cq-active .cq-fill');
+    if (fill) fill.style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
   }
 
   // ------------------------------------------------------------ inventory
@@ -644,6 +762,8 @@ export class Menus {
 
   private renderInv(): void {
     const inv = this.mirrorInv();
+    this.captureSearchFocus();
+    const q = this.invQuery.trim().toLowerCase();
     const used = inv.slots.filter(Boolean).length;
     const hint = this.invSel >= 0
       ? `Slot ${this.invSel + 1} selected -- click another to swap -- Esc to cancel`
@@ -652,6 +772,7 @@ export class Menus {
       <h2>Inventory</h2>
       <div class="menu-sub">${hint}</div>
     </div>
+    <div class="menu-search-row"><input id="inv-search" class="menu-search" type="text" placeholder="Search items" autocomplete="off" spellcheck="false" value="${this.esc(this.invQuery)}"></div>
     <div class="inv-meta"><span><b>${used}</b> / ${inv.size} slots used</span><span>Hotbar <b>1-6</b></span><span>Backpack <b>7+</b></span>
       <button class="inv-sort" data-sort="bag" title="Tidy the backpack: rarest first, stacks merged. The hotbar keeps its order.">Sort bag</button></div>
     <div class="inv-grid">`;
@@ -662,6 +783,7 @@ export class Menus {
         i < inv.hotbar ? 'hot' : '',
         i === this.invSel ? 'sel' : '',
         i === inv.selected ? 'cur' : '',
+        q && (!id || !this.itemMatch(id, q)) ? 'filtered' : '',
       ].join(' ');
       html +=
         `<div class="${cls}" data-slot="${i}"${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
@@ -672,6 +794,16 @@ export class Menus {
     <div class="item-detail">${this.invDetailDefault()}</div>
     <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
     this.invEl.querySelector('.menu-body')!.innerHTML = html;
+    this.restoreSearchFocus();
+  }
+
+  /** Dim (never move) slots that do not match the inventory search. */
+  private applyInvFilter(): void {
+    const q = this.invQuery.trim().toLowerCase();
+    for (const slot of this.invEl.querySelectorAll<HTMLElement>('.inv-slot')) {
+      const id = this.inventory.slots[parseInt(slot.dataset.slot ?? '', 10)];
+      slot.classList.toggle('filtered', !!q && (!id || !this.itemMatch(id, q)));
+    }
   }
 
   private invDetailDefault(): string {

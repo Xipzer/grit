@@ -29,7 +29,10 @@ const MAX = { wood: 500, stone: 100, metal_fragment: 500, cloth: 500, hide: 50, 
       // Fund generously: the recipe cost is rebalanced independently.
       g.inventory.add('wood', 200); g.inventory.add('metal_fragment', 100); g.inventory.add('scrap', 20);
     });
-    await page.keyboard.press('q'); await page.click('[data-recipe="skiff_kit"]'); await page.keyboard.press('q');
+    await page.keyboard.press('q');
+    // Long craft list: bring the row fully into view like a player would.
+    await page.evaluate(() => document.querySelector('[data-recipe="skiff_kit"]').scrollIntoView({ block: 'center' }));
+    await page.click('[data-recipe="skiff_kit"]'); await page.keyboard.press('q');
     assert.equal(await page.evaluate(() => window.__game.inventory.count('skiff_kit')), 1);
     try { await page.waitForFunction('document.pointerLockElement', { polling: 100, timeout: 1500 }); }
     catch { await page.evaluate(() => document.querySelector('#overlay').classList.remove('hidden')); await page.click('#overlay'); }

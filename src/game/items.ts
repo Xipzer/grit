@@ -201,6 +201,10 @@ export const ITEMS: Record<string, ItemDef> = {
     weapon: { kind: 'melee', swingTime: 0.55, reach: 2.6, contactTime: 0.42 },
     harvest: { bush: 4, hemp: 4, tree_oak: 2, tree_pine: 2, stump: 2, barrel: 1, crate: 1, milcrate: 1, ammo: 1 },
   }),
+  fishing_rod: I({
+    id: 'fishing_rod', name: 'Fishing Rod', icon: '🎣', max: 1, kind: 'tool', rarity: 'common', damage: 1,
+    desc: '6 wood + 2 cloth. Face open water and press E to cast, then E again on the bite.',
+  }),
   blowpipe: I({
     id: 'blowpipe', name: 'Blowpipe', icon: '🎋', max: 1, kind: 'weapon', rarity: 'rare', damage: 8,
     desc: 'Workbench 1. Silent ranged dart (hold LMB, release). Does not spook creatures.',

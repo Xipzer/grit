@@ -41,8 +41,10 @@ import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED, landSpec } from './vehic
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
-import { Hud, hitKind } from '../ui/Hud';
+import { Hud, hitKind, HitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
+import { ChatPanel } from '../ui/Chat';
+import { ChatLog } from './ChatLog';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
   matchGraphicsPreset, normalizeGraphicsSettings, saveGraphicsSettings,
@@ -111,6 +113,16 @@ interface SaveData {
   /** Power grid wire links (roadmap 1.3). Battery charge rides on the
    *  placed structures' extra state. */
   power?: { links: [string, string][] };
+}
+
+/**
+ * One queued craft: the recipe, whether it is the furnace batch, and how
+ * long the job takes. The queue is session state, not saved.
+ */
+interface CraftJob {
+  recipe: Recipe;
+  batch: boolean;
+  duration: number;
 }
 
 /**
@@ -231,6 +243,15 @@ export class Game {
   readonly keybinds: Keybinds;
   /** Volume options for this device. */
   audioSettings: AudioSettings;
+  /** Craft jobs waiting to run, oldest first; the first one is in progress. */
+  private craftQueue: CraftJob[] = [];
+  /** Seconds spent on the first queued job. */
+  private craftProgress = 0;
+  /** In-game chat log (persisted per browser session) and its HUD panel. */
+  readonly chat = new ChatLog();
+  private chatPanel: ChatPanel | null = null;
+  /** The pointer was locked when the chat line opened: re-lock on close. */
+  private chatFromLock = false;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -241,6 +262,8 @@ export class Game {
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private frustum = new THREE.Frustum();
+  private shadowFrustum = new THREE.Frustum();
+  private shadowViewProj = new THREE.Matrix4();
   private viewProj = new THREE.Matrix4();
   private overlay: HTMLElement;
   /** On-screen touch controls on iOS/iPadOS; null on pointer devices. */
@@ -504,6 +527,10 @@ export class Game {
       nearFurnace: () => this.multiplayer ? this.multiplayer.net.nearFurnace() : furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       smeltCounts: () => this.multiplayer?.net.inventory,
       onCraft: (r, batch) => this.craft(r, batch),
+      craftQueue: () => this.craftQueueView(),
+      onQueueCraft: (r, batch) => this.queueCraft(r, batch),
+      onQueueCancel: (i) => this.cancelCraft(i),
+      onQueueClear: () => this.clearCraftQueue(),
       research: this.research,
       nearWorkbench: () =>
         (this.multiplayer ? this.multiplayer.net.workbenchLevel() : workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z)) >= 1,
@@ -535,6 +562,16 @@ export class Game {
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
     };
+
+    // Social HUD: chat log + line, kill feed and online list. The log
+    // restores this browser session's conversation; the player list stays
+    // hidden until a server roster arrives.
+    this.chat.loadSaved();
+    this.chatPanel = new ChatPanel(this.chat, {
+      onSend: (text, channel) => this.sendChat(text, channel),
+      onOpenChange: (open) => this.onChatOpen(open),
+    });
+    this.chatPanel.setPlayers([]);
 
     // Airdrops (roadmap 1.5): periodic supply drops with a beacon.
     this.airdrop = new Airdrop(this.world, this.scene, assets);
@@ -620,9 +657,19 @@ export class Game {
       this.hud.pickup(id, n);
       this.audio.pickup();
     };
+    // A hit on a placed structure had no sound at all (melee or bullet): route
+    // the material through the same impact palette as harvesting, at the hit
+    // point so the dust/spark burst matches the sound.
+    this.interact.onPlacedHit = (material, kind, x, y, z) => {
+      const burst = material === 'metal' ? 'spark' : material === 'stone' ? 'dust' : 'wood';
+      this.particles.burst(x, y, z, burst);
+      this.audio.harvest(material === 'metal' ? 'metal' : material === 'stone' ? 'stone' : 'wood');
+      if (kind === 'melee') this.audio.meleeImpact(false);
+    };
     this.interact.onPlace = (x, y, z, kind) => {
       this.particles.burst(x, y, z, kind);
-      this.audio.place(kind === 'spark' ? 'metal' : 'dust');
+      if (kind === 'splash') this.audio.splash();
+      else this.audio.place(kind === 'spark' ? 'metal' : 'dust');
     };
     this.interact.onOpen = (x, y, z) => {
       this.particles.burst(x, y, z, 'dust');
@@ -777,6 +824,7 @@ export class Game {
           const kind = hitKind(headshot, res === 'kill');
           this.hud.hitmarker(kind);
           this.audio.hitmarker(kind);
+          this.showDamageNumber(hit.x, hit.y + 0.35, hit.z, dmg, kind);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -803,6 +851,9 @@ export class Game {
       const kind = hitKind(false, res === 'kill');
       this.hud.hitmarker(kind);
       this.audio.hitmarker(kind);
+      this.showDamageNumber(x, y + 0.35, z, dmg, kind);
+      // Melee contact also lands a wet thump under the marker tick.
+      this.audio.meleeImpact(res === 'kill');
       if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
@@ -837,7 +888,7 @@ export class Game {
       if (locked) {
         this.overlay.classList.add('hidden');
         startAudio();
-      } else if (!this.menus.open) this.overlay.classList.remove('hidden');
+      } else if (!this.menus.open && !this.chatPanel?.active) this.overlay.classList.remove('hidden');
     };
 
     this.inventory.onChange = () => {
@@ -885,6 +936,12 @@ export class Game {
       // Escape peels one layer at a time: an inventory selection, then the
       // open panel, then build mode, and only then the pause screen.
       if (e.code === 'Escape') {
+        // The chat line is the topmost layer while it is open.
+        if (this.chatPanel?.active) {
+          e.preventDefault();
+          this.chatPanel.close();
+          return;
+        }
         if (this.menus.cancelSelection()) {
           e.preventDefault();
           this.audio.uiClick();
@@ -953,6 +1010,13 @@ export class Game {
       }
       if (this.menus.open) return;
       if (!this.input.locked) return;
+      // Enter opens the chat line; while it has focus its own handler owns
+      // the keys (the `typing` guard above returns first).
+      if (e.code === 'Enter' && !e.repeat) {
+        e.preventDefault();
+        this.chatPanel?.open();
+        return;
+      }
       if (!this.multiplayer && !this.vehicles.boarded && (e.code === 'KeyG' || e.code === 'KeyH')) {
         const cart = this.carts.target(this.player,this.input.yaw);
         if (cart) {
@@ -1083,6 +1147,9 @@ export class Game {
           onContainer: (p) => this.onContainerReceipt(p),
           onBagReceipt: (p) => this.onBagReceipt(p),
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
+          onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
+          onDeath: (name, byName) => this.reportDeath(name, byName),
+          onRoster: () => this.refreshPlayers(),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
         },
@@ -1137,6 +1204,50 @@ export class Game {
 
   private syncPointer(): void {
     if (this.menus.open && document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Route an incoming chat line into the log and the HUD feed. */
+  private receiveChat(_from: number, name: string, text: string, channel: 'global' | 'local'): void {
+    this.chatPanel?.append(this.chat.add(channel, name, text));
+  }
+
+  /** A death from the server: kill-feed line plus a system entry. */
+  private reportDeath(name: string, byName: string): void {
+    this.chatPanel?.killFeed(name, byName);
+    this.chatPanel?.append(this.chat.add('system', '', `${name} ${name === 'You' ? 'were' : 'was'} killed by ${byName}`));
+  }
+
+  /** Send a chat line typed in the input; solo worlds only note the fact. */
+  private sendChat(text: string, channel: 'global' | 'local'): void {
+    if (this.multiplayer) {
+      this.multiplayer.chat(text, channel);
+      return;
+    }
+    this.chatPanel?.append(this.chat.add('system', '', 'Chat is for online worlds'));
+  }
+
+  /** Re-render the online list from the roster and clan tags. */
+  private refreshPlayers(): void {
+    this.chatPanel?.setPlayers(this.multiplayer?.players() ?? []);
+  }
+
+  /**
+   * The chat line opened or closed. While typing, the keyboard belongs to
+   * the input (no movement) and the pointer is released; closing hands
+   * both back if the player had them.
+   */
+  private onChatOpen(open: boolean): void {
+    this.input.textMode = open;
+    if (open) {
+      this.input.clearKeys();
+      this.chatFromLock = this.input.locked;
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.overlay.classList.add('hidden');
+    } else {
+      const relock = this.chatFromLock;
+      this.chatFromLock = false;
+      if (relock && !this.input.locked && !this.menus.open) void this.input.lock();
+    }
   }
 
   /** Toggle a panel, remembering where it was opened from. */
@@ -1228,17 +1339,20 @@ export class Game {
     return true;
   }
 
-  private craft(r: Recipe, batch = false): void {
+  private craft(r: Recipe, batch = false): boolean {
     if (this.multiplayer && r.id === 'handcart_kit') {
-      this.hud.toast('Handcarts are available in solo worlds'); return;
+      this.hud.toast('Handcarts are available in solo worlds'); return false;
     }
     if (r.smelt && this.multiplayer) {
-      if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
-      return;
+      if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) {
+        this.hud.toast('Not connected');
+        return false;
+      }
+      return true;
     }
     if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
-      return;
+      return false;
     }
     const placed = this.world.placedList();
     const x = this.player.pos.x;
@@ -1250,11 +1364,11 @@ export class Game {
       : workbenchLevelAt(placed, x, z);
     if (craftLevel < r.level) {
       this.hud.toast(`Needs Workbench ${r.level}`);
-      return;
+      return false;
     }
     if (r.smelt && !furnaceAt(placed, x, z)) {
       this.hud.toast('Stand next to a furnace');
-      return;
+      return false;
     }
     // Blueprint books (roadmap 1.1): assembling a full page set also grants
     // the permanent unlock, so route through Research rather than a plain
@@ -1267,50 +1381,126 @@ export class Game {
       const gate = blueprintForTier(r.level);
       if (gate && !this.research.hasBook(gate.id)) {
         this.hud.toast(`Requires the ${gate.name} (research or loot)`);
-        return;
+        return false;
       }
     }
     if (bp) {
       if (this.research.hasBook(bp.id)) {
         this.hud.toast('Book already researched');
-        return;
+        return false;
       }
       if (!this.research.craftBook(bp, this.inventory)) {
         this.hud.toast('Not enough pages');
-        return;
+        return false;
       }
       this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
-      return;
+      return true;
     }
     if (r.smelt) {
       const yieldPerUnit = this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
       const plan = planSmelt(this.inventory.serialize(), r, batch ? SMELT_BATCH_LIMIT : 1, yieldPerUnit);
-      if (plan.reason !== null) { this.hud.toast(plan.reason); return; }
+      if (plan.reason !== null) { this.hud.toast(plan.reason); return false; }
       this.inventory.load(plan.nextBag);
       const name = item(r.id).name;
       const text = batch ? `Smelted ${plan.produced} ${name}` : `Crafted ${name}`;
       this.hud.toast(text + (yieldPerUnit === 2 ? (batch ? ' (powered furnace)' : ' ×2 (powered furnace)') : ''));
-      return;
+      return true;
     }
     // Dedicated sessions: the server validates the gate, cost and space and
     // commits the bag itself. The local bag updates only from its receipt.
     if (this.multiplayer) {
-      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
-      return;
+      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) {
+        this.hud.toast('Not connected');
+        return false;
+      }
+      return true;
     }
     // Payment can free the last slot. If the result still doesn't fit,
     // restore the inputs rather than spending cloth on a missing bandage.
     const before = this.inventory.serialize();
     if (!this.inventory.pay(r.cost)) {
       this.hud.toast('Not enough materials');
-      return;
+      return false;
     }
     if (this.inventory.add(r.id, 1) > 0) {
       this.inventory.load(before);
       this.hud.toast('Inventory full');
-      return;
+      return false;
     }
     this.hud.toast(`Crafted ${item(r.id).name}`);
+    return true;
+  }
+
+  /**
+   * Project a world hit point to screen pixels and pop a floating damage
+   * number there. Behind-camera hits are skipped.
+   */
+  private showDamageNumber(x: number, y: number, z: number, dmg: number, kind: HitKind): void {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    if (v.z > 1) return;
+    this.hud.damageNumber(
+      (v.x * 0.5 + 0.5) * window.innerWidth,
+      (-v.y * 0.5 + 0.5) * window.innerHeight,
+      dmg,
+      kind,
+    );
+  }
+
+  /**
+   * Queue one craft (solo only): the Q menu shows the queue and its bar,
+   * and jobs run while the menu is closed. Each job re-validates when it
+   * runs, so a stack spent elsewhere fails with the usual toast.
+   */
+  queueCraft(r: Recipe, batch = false): void {
+    if (this.multiplayer) return;
+    if (this.craftQueue.length >= 12) {
+      this.hud.toast('Queue full');
+      return;
+    }
+    this.craftQueue.push({ recipe: r, batch, duration: batch ? 2 : 0.8 });
+    this.hud.toast(`Queued ${item(r.id).name}`);
+    if (this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** Queue view for the craft panel; null in dedicated sessions. */
+  craftQueueView(): { jobs: CraftJob[]; progress: number; duration: number } | null {
+    if (this.multiplayer) return null;
+    const job = this.craftQueue[0];
+    return { jobs: this.craftQueue, progress: this.craftProgress, duration: job?.duration ?? 0 };
+  }
+
+  /** Drop one queued job (the running one loses its progress). */
+  cancelCraft(i: number): void {
+    if (i < 0 || i >= this.craftQueue.length) return;
+    const [job] = this.craftQueue.splice(i, 1);
+    if (i === 0) this.craftProgress = 0;
+    this.hud.toast(`Cancelled ${item(job.recipe.id).name}`);
+    if (this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** Drop every queued job. */
+  clearCraftQueue(): void {
+    if (!this.craftQueue.length) return;
+    this.craftQueue.length = 0;
+    this.craftProgress = 0;
+    if (this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** Advance the queue by dt; the first job crafts when its bar fills. */
+  private updateCraftQueue(dt: number): void {
+    const job = this.craftQueue[0];
+    if (!job) return;
+    this.craftProgress += dt;
+    if (this.craftProgress < job.duration) {
+      if (this.menus.open === 'craft') this.menus.updateQueueProgress(this.craftProgress / job.duration);
+      return;
+    }
+    this.craftQueue.shift();
+    this.craftProgress = 0;
+    const ok = this.craft(job.recipe, job.batch);
+    // A success refreshes the menu through inventory.onChange; a failure
+    // (materials gone, bag full) leaves the bag untouched, so refresh here.
+    if (!ok && this.menus.open === 'craft') this.menus.refresh();
   }
 
   /** True when the nearest station of one of `types` within reach is powered. */
@@ -1760,6 +1950,7 @@ export class Game {
           this.carts.pushing = null;
           this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
           this.hud.toast('You died. Respawning at spawn.');
+          this.reportDeath('You', 'the wild');
         }
       }
     }
@@ -1796,6 +1987,10 @@ export class Game {
         this.hud.toast(`Research complete: ${item(done.page).name}`, { item: done.page });
       }
     }
+
+    // Craft queue: runs whether or not the Q menu is open (that is the
+    // point of queuing), solo only.
+    if (!this.multiplayer) this.updateCraftQueue(dt);
 
     // Airdrops (roadmap 1.5): periodic supply drops + beacon pulse.
     this.airdrop.update(dt, this.player.pos.x, this.player.pos.z);
@@ -2297,8 +2492,15 @@ export class Game {
     const eye = this.camera.position;
     const token = `${Math.round(eye.x)},${Math.round(eye.y)},${Math.round(eye.z)},`
       + `${Math.round(this.input.yaw * 10)},${Math.round(this.input.pitch * 10)}`;
+    // Sun shadow camera, so solid instances outside both it and the view can
+    // be dropped. Its matrix is a frame stale at worst (the shadow pass
+    // refreshes it during render); the cull margin covers that.
+    const sc = this.sun.shadow.camera;
+    sc.updateMatrixWorld();
+    this.shadowFrustum.setFromProjectionMatrix(
+      this.shadowViewProj.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse));
     this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum,
-      this.player.pos.x, this.player.pos.z, { eye, token });
+      this.player.pos.x, this.player.pos.z, { eye, token, shadowFrustum: this.shadowFrustum });
   }
 
   // ------------------------------------------------------------ save

@@ -437,6 +437,80 @@
       .toast.r-uncommon { --tone: var(--green); }
       .toast.r-rare { --tone: var(--blue); }
       .toast.r-epic { --tone: var(--purple); }
+
+      /* Social corner: chat log (bottom-left, above the toasts), kill feed
+         and online players (top-right). Same field-manual plates as the
+         rest of the HUD: angular cuts, amber micro-labels, Rajdhani. */
+      #chat {
+        position: absolute; left: 18px; bottom: 200px; width: 340px;
+        display: flex; flex-direction: column; gap: 4px;
+      }
+      #chat-tabs { display: flex; gap: 4px; }
+      #chat-tabs button {
+        pointer-events: auto; padding: 2px 12px; cursor: pointer; border: 0;
+        background: rgba(10, 12, 16, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+        color: rgba(255, 255, 255, 0.48); font: 700 9px/1.7 var(--font);
+        letter-spacing: 0.18em; text-transform: uppercase;
+      }
+      #chat-tabs button:hover { color: #fff; }
+      #chat-tabs button.on { background: var(--amber); color: #0c0e11; }
+      #chat-tabs button[data-chat-tab="local"].on { background: var(--cyan); }
+      #chat-feed {
+        pointer-events: auto; max-height: 168px; overflow-y: auto; scrollbar-width: thin;
+        display: flex; flex-direction: column; gap: 2px; padding: 6px 9px;
+        background: linear-gradient(90deg, rgba(10, 12, 16, 0.62), rgba(10, 12, 16, 0.26));
+        clip-path: var(--cut-sm);
+      }
+      #chat-feed:empty { display: none; }
+      .chat-line { font-size: 11px; line-height: 1.45; color: rgba(255, 255, 255, 0.85); text-shadow: 0 1px 2px #000; }
+      .cl-ch { font-size: 8px; font-weight: 700; color: var(--amber); margin-right: 5px; }
+      .ch-local .cl-ch { color: var(--cyan); }
+      .cl-name { color: var(--amber); font-weight: 700; margin-right: 5px; }
+      .cl-name::after { content: ':'; color: rgba(255, 255, 255, 0.4); }
+      .ch-local .cl-name { color: var(--cyan); }
+      .ch-system .cl-text { color: rgba(255, 255, 255, 0.52); font-style: italic; }
+      #chat-input {
+        pointer-events: auto; padding: 6px 9px; outline: none;
+        background: rgba(10, 12, 16, 0.82); border: 1px solid rgba(232, 163, 61, 0.5);
+        color: #fff; font: 600 11px/1.4 var(--font); letter-spacing: 0.08em;
+      }
+      #chat-input.hidden { display: none; }
+      #chat-input::placeholder { color: rgba(255, 255, 255, 0.32); }
+      #killfeed {
+        position: absolute; right: 20px; top: 16px;
+        display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+      }
+      .kf-entry {
+        display: flex; gap: 8px; align-items: baseline; padding: 3px 10px;
+        background: linear-gradient(270deg, rgba(10, 12, 16, 0.78), rgba(10, 12, 16, 0.4));
+        box-shadow: inset -2px 0 0 rgba(232, 163, 61, 0.6);
+        font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
+        animation: kf-in 0.25s ease-out; transition: opacity 0.4s, transform 0.4s;
+      }
+      .kf-entry.out { opacity: 0; transform: translateX(12px); }
+      .kf-killer { color: var(--amber); font-weight: 700; }
+      .kf-victim { color: rgba(255, 255, 255, 0.78); }
+      .kf-arrow { color: rgba(255, 255, 255, 0.32); }
+      @keyframes kf-in { from { opacity: 0; transform: translateX(14px); } }
+      #playerlist {
+        position: absolute; right: 20px; top: 40%; min-width: 150px; max-width: 220px;
+        padding: 8px 10px;
+        background: linear-gradient(180deg, rgba(10, 12, 16, 0.62), rgba(10, 12, 16, 0.36));
+        clip-path: var(--cut-sm);
+      }
+      #playerlist.hidden { display: none; }
+      #playerlist-head {
+        font: 700 9px/1.6 var(--font); letter-spacing: 0.2em; text-transform: uppercase;
+        color: var(--muted); border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding-bottom: 4px; margin-bottom: 5px;
+      }
+      #playerlist-head b { color: var(--amber); }
+      .pl-row { display: flex; gap: 6px; font-size: 11px; padding: 1px 0; color: rgba(255, 255, 255, 0.8); }
+      .pl-self .pl-name { color: var(--amber); }
+      .pl-clan { margin-left: auto; color: var(--cyan); font-size: 9px; letter-spacing: 0.08em; }
+      @media (max-width: 600px) {
+        #chat, #killfeed, #playerlist { display: none; }
+      }
       @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
       /* Build mode bar: replaces the hotbar while build mode is on. */
@@ -677,6 +751,37 @@
         letter-spacing: 0.16em; text-transform: uppercase;
       }
       .inv-sort:hover { color: var(--amber); border-color: var(--amber); }
+      /* Search rows (inventory + crafting) and filtered-out entries. */
+      .menu-search-row { padding: 8px 18px 0; }
+      .menu-search {
+        width: 100%; padding: 7px 10px; box-sizing: border-box;
+        background: rgba(0, 0, 0, 0.3); border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #fff; font: 600 11px/1.4 var(--font); letter-spacing: 0.12em;
+        text-transform: uppercase; outline: none;
+      }
+      .menu-search:focus { border-color: var(--amber); }
+      .menu-search::placeholder { color: rgba(255, 255, 255, 0.3); }
+      .inv-slot.filtered { opacity: 0.22; pointer-events: none; }
+      .recipe.filtered, .tier.filtered { display: none; }
+      /* Craft queue strip above the recipe list. */
+      .craft-queue {
+        margin: 8px 18px 0; padding: 8px 10px;
+        background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.28);
+        clip-path: var(--cut-sm);
+      }
+      .cq-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+      .cq-title { font-size: 9px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); }
+      .cq-count { font-size: 9px; color: var(--muted); }
+      .cq-head button { margin-left: auto; padding: 2px 8px; font-size: 9px; }
+      .cq-job { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 10px; letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.75); }
+      .cq-job em { font-style: normal; color: var(--muted); font-size: 8px; text-transform: uppercase; }
+      .cq-name { min-width: 110px; text-transform: uppercase; font-weight: 600; }
+      .cq-bar { flex: 1; height: 6px; background: rgba(255, 255, 255, 0.1); position: relative; overflow: hidden; }
+      .cq-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--cyan), var(--green)); }
+      .cq-job button { padding: 1px 6px; font-size: 10px; line-height: 1; }
+      .cq-more { font-size: 9px; color: var(--muted); padding-top: 2px; }
+      .q-btn { background: rgba(255, 255, 255, 0.06) !important; color: rgba(255, 255, 255, 0.75) !important; }
+      .q-btn:hover:not([disabled]) { color: var(--amber) !important; }
       .inv-slot.hot { box-shadow: inset 0 -2px 0 rgba(232, 163, 61, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
       .inv-slot.sel { box-shadow: inset 0 0 0 2px var(--amber), 0 0 14px rgba(232, 163, 61, 0.25); }
       .inv-slot.cur { box-shadow: inset 0 0 0 2px var(--blue), 0 0 14px rgba(74, 144, 217, 0.2); }
@@ -1016,6 +1121,11 @@
       #menu-craft .menu-head, #menu-craft .item-detail { position: static; flex: none; }
       #menu-craft .craft-list { overflow: auto; scrollbar-color: #796343 #15191d; }
       #menu-craft .item-detail { margin: 0; padding-inline: 18px; clip-path: none; }
+      /* The panel is a column: the body takes only the space left above
+         the detail strip. The list used to extend underneath it
+         (z-index), leaving its bottom rows unclickable. */
+      #menu-craft:not(.hidden) { display: flex; flex-direction: column; }
+      #menu-craft .menu-body { flex: 1 1 auto; min-height: 0; }
       @media (max-width: 600px) {
         #menu-craft .recipe { grid-template-columns: 36px 1fr auto; row-gap: 4px; }
         #menu-craft .r-name { grid-column: 2 / -1; }
@@ -1466,6 +1576,21 @@
         <div class="ci-row" id="ci-temp"><div class="bar-fill"></div><span class="ci-ico"><svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor"><path d="M5.6 2.4a1.9 1.9 0 0 1 3.8 0v4.6a3.3 3.3 0 1 1-3.8 0Z"/></svg></span><span class="ci-label">TEMP</span><span class="ci-val">20&deg;</span></div>
       </div>
       <div id="toasts"></div>
+      <!-- Social corner: chat log + line (bottom left), kill feed and
+           online players (top right). Filled by ui/Chat.ts. -->
+      <div id="chat">
+        <div id="chat-tabs">
+          <button type="button" data-chat-tab="global" class="on">Global</button>
+          <button type="button" data-chat-tab="local">Local</button>
+        </div>
+        <div id="chat-feed"></div>
+        <input id="chat-input" class="hidden" type="text" maxlength="240" autocomplete="off" spellcheck="false" placeholder="Say something…" />
+      </div>
+      <div id="killfeed"></div>
+      <div id="playerlist" class="hidden">
+        <div id="playerlist-head">Online <b id="playerlist-count">0</b></div>
+        <div id="playerlist-body"></div>
+      </div>
     </div>
 
     <div id="touch" aria-hidden="true">

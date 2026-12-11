@@ -69,6 +69,7 @@ const BATTERIES = [
   'melee-contact-test',
   'tool-sway-test',
   'shore-tool-test',
+  'verify-fishing',
   'creature-test',
   'verify-creature-ai',
   'verify-armour',
