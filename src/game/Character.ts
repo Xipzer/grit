@@ -1230,6 +1230,19 @@ export class Character {
       this.harvestT = this.harvestReturn = 0;
       const s = swingAtContact(swing, w.contactTime);
       sampleSwing(s, w.swingT, pos, quat);
+      // Chain flavour fades to zero on the contact beat: the strike itself
+      // stays exactly on the crosshair for every combo step.
+      if (w.combo) {
+        const away = smooth(0.05, 0.24, Math.abs(w.swingT - w.contactTime));
+        if (w.combo === 1) {
+          pos.x += 0.06 * away;
+          quat.premultiply(this.q1.setFromEuler(new THREE.Euler(0, 0.35 * away, -0.45 * away)));
+        } else {
+          pos.y -= 0.04 * away;
+          pos.z += 0.05 * away;
+          quat.premultiply(this.q1.setFromEuler(new THREE.Euler(-0.35 * away, 0, 0.35 * away)));
+        }
+      }
       // Sway fades out around the contact beat so the strike lands on the
       // crosshair ray (the hit is raycast from the eye).
       swayW = smooth(0.06, 0.22, Math.abs(w.swingT - w.contactTime));

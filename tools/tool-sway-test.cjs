@@ -155,6 +155,19 @@ const arm = (id) => {
   `);
   results.push({ id: 'fireaxe', kind: 'bob', ...bob });
 
+  const combo = await run('combo-spear', `
+    arm('spear');
+    steps(40);
+    const at = (n) => {
+      g.weapon.swingT = 0.3; g.weapon.combo = n;
+      g.update(0);
+      return toolLocal();
+    };
+    const a = at(0), b = at(1);
+    return { ok: true, comboDelta: +Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z).toFixed(4) };
+  `);
+  results.push({ id: 'spear', kind: 'combo', ...combo });
+
   // ---- report + assert ---------------------------------------------------
   console.log('\n=== TOOL SWAY/BOB ===');
   let failed = 0;
@@ -162,11 +175,11 @@ const arm = (id) => {
     if (!r.ok) { console.log('FAIL ' + r.id + ' (' + r.kind + ')  ' + JSON.stringify(r).slice(0, 160)); failed++; continue; }
     let ok, thr;
     if (r.kind === 'sway') { thr = 0.004; ok = r.swayDisp >= thr; }
+    else if (r.kind === 'combo') { thr = 0.005; ok = r.comboDelta >= thr; }
     else { thr = 0.002; ok = r.bobOsc >= thr; }
-    const val = r.kind === 'sway' ? r.swayDisp : r.bobOsc;
-    console.log((ok ? 'PASS' : 'FAIL') + ' ' + r.id + ' ' + r.kind + '  ' +
-      (r.kind === 'sway' ? 'disp=' + r.swayDisp : 'osc=' + r.bobOsc) +
-      '  (threshold ' + thr + ')');
+    const val = r.kind === 'sway' ? 'disp=' + r.swayDisp
+      : r.kind === 'combo' ? 'delta=' + r.comboDelta : 'osc=' + r.bobOsc;
+    console.log((ok ? 'PASS' : 'FAIL') + ' ' + r.id + ' ' + r.kind + '  ' + val + '  (threshold ' + thr + ')');
     if (!ok) failed++;
   }
   console.log('\n=== SUMMARY ===');
