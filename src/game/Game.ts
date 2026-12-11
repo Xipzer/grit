@@ -142,6 +142,8 @@ export class Game {
   /** Take-off feet height and airborne flag (vault detection, presentation only). */
   private lastFeetY = 0;
   private airborne = false;
+  /** Fastest fall speed of the current airborne spell (landing roll). */
+  private fallV = 0;
   /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
   private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
@@ -1883,11 +1885,21 @@ export class Game {
       const threat = this.creatures.threat(this.player.pos.x, this.player.pos.z, this.input.yaw);
       // Landing well above the take-off height (a jump onto a ledge, crate
       // or slab) reads as a vault: both hands plant and push.
+      // A hard landing from a real drop tucks and rolls the viewmodel.
       if (this.player.onGround) {
         if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault();
+        // A flat jump lands at JUMP_SPEED (8.4 m/s); only real drops roll.
+        else if (this.airborne && this.fallV < -11) this.character.playLand((-this.fallV - 11) / 8 + 0.35);
         this.airborne = false;
+        this.fallV = 0;
         this.lastFeetY = this.player.pos.y;
-      } else if (!this.player.inWater) this.airborne = true;
+      } else if (!this.player.inWater) {
+        this.airborne = true;
+        this.fallV = Math.min(this.fallV, this.player.vel.y);
+      } else {
+        this.airborne = false;
+        this.fallV = 0;
+      }
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
@@ -1897,6 +1909,7 @@ export class Game {
         climbReach: !this.player.onGround && !this.player.inWater && !ridingRaft
           ? Math.min(1, Math.max(0, this.player.vel.y / 4)) : 0,
         threat: threat.k, threatSide: threat.side,
+        threatBearing: threat.bearing, threatAhead: threat.ahead, threatHeavy: threat.heavy,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
       });
