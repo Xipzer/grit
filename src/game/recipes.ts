@@ -26,6 +26,7 @@ export const RECIPES: Recipe[] = [
   { id: 'stone_pickaxe', level: 0, cost: { wood: 200, stone: 100 } },
   { id: 'spear', level: 0, cost: { wood: 300 } },
   { id: 'arrow', level: 0, cost: { wood: 2, stone: 1 } },
+  { id: 'fishing_rod', level: 0, cost: { wood: 6, cloth: 2 } },
   // ---- jungle tools (roadmap 1.7) ----
   { id: 'dart', level: 0, cost: { wood: 1, feather: 1 } },
   { id: 'boomerang', level: 1, cost: { wood: 200, cloth: 20, bone: 5 } },

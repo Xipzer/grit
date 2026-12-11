@@ -97,7 +97,7 @@ export class Interact {
   /** DROPS-table pickup: HUD pickup label instead of a toast. */
   onPickup: ((id: string, n: number) => void) | null = null;
   /** Placement / campfire relight: dust or spark burst. */
-  onPlace: ((x: number, y: number, z: number, kind: 'dust' | 'spark') => void) | null = null;
+  onPlace: ((x: number, y: number, z: number, kind: 'dust' | 'spark' | 'splash') => void) | null = null;
   /** E on a loot container: dust burst at the hit point. */
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
@@ -129,6 +129,10 @@ export class Interact {
   buildMaterial: StructureMaterial = 'wood';
   /** Anchor pieces offered by build mode, in bar order. */
   static readonly BUILD_PIECES: readonly BuildKind[] = BUILD_PIECE_LIST;
+
+  /** Active fishing cast: water point, seconds to the bite, then the
+   *  remaining bite window. Solo only (multiplayer never calls interact()). */
+  fishing: { x: number; y: number; z: number; biteIn: number; biteLeft: number } | null = null;
 
   private progress = 0;
   private targetId: string | null = null;
@@ -295,6 +299,7 @@ export class Interact {
 
     this.tickMelee();
     this.tickHarvest(dt);
+    this.tickFishing(dt);
     this.updateGhost(dt);
   }
 
@@ -961,6 +966,7 @@ export class Interact {
       return;
     }
     if (this.useMedical()) return;
+    if (this.useFishing()) return;
     const h = this.hit;
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
@@ -1041,6 +1047,63 @@ export class Interact {
       st.health = Math.min(100, st.health + 40);
       this.toast('Wounds treated', { item: 'medical_kit' });
     }
+    return true;
+  }
+
+  /** Count down the cast: the bite opens a short window, then the fish
+   *  escapes. Switching items drops the line. */
+  private tickFishing(dt: number): void {
+    const f = this.fishing;
+    if (!f) return;
+    if (this.inventory.selectedId() !== 'fishing_rod') { this.fishing = null; return; }
+    if (f.biteIn > 0) {
+      f.biteIn -= dt;
+      if (f.biteIn <= 0) {
+        f.biteIn = 0;
+        f.biteLeft = 1.4;
+        this.toast('Bite! Press E to reel in', { kind: 'good' });
+        this.onPlace?.(f.x, f.y, f.z, 'splash');
+      }
+    } else {
+      f.biteLeft -= dt;
+      if (f.biteLeft <= 0) {
+        this.fishing = null;
+        this.toast('The fish got away');
+      }
+    }
+  }
+
+  /** Fishing rod: E casts at open water, then reels in the bite. */
+  useFishing(): boolean {
+    if (this.inventory.selectedId() !== 'fishing_rod') return false;
+    const f = this.fishing;
+    if (f) {
+      this.fishing = null;
+      if (f.biteIn > 0) {
+        this.toast('Reeled in too early');
+      } else {
+        const meat = 1 + (Math.random() < 0.3 ? 1 : 0);
+        this.inventory.add('meat', meat);
+        if (Math.random() < 0.2) this.inventory.add('scrap', 1);
+        this.toast(`Caught ${meat} Raw Meat`, { item: 'meat', kind: 'good' });
+        this.onPlace?.(f.x, f.y, f.z, 'splash');
+      }
+      return true;
+    }
+    const h = this.hit;
+    // Water has no collider: the ray hits the bed, so a cast needs the hit
+    // point below the waterline.
+    if (!h || h.kind === 'creature' || h.kind === 'object' || h.y > WATER_LEVEL - 0.3) {
+      this.toast('Cast at open water');
+      return true;
+    }
+    if (Math.hypot(h.x - this.player.pos.x, h.z - this.player.pos.z) > 14) {
+      this.toast('Too far to cast');
+      return true;
+    }
+    this.fishing = { x: h.x, y: WATER_LEVEL, z: h.z, biteIn: 2.5 + Math.random() * 4, biteLeft: 0 };
+    this.toast('Line cast');
+    this.onPlace?.(h.x, WATER_LEVEL, h.z, 'splash');
     return true;
   }
 

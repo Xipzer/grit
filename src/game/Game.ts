@@ -595,7 +595,8 @@ export class Game {
     };
     this.interact.onPlace = (x, y, z, kind) => {
       this.particles.burst(x, y, z, kind);
-      this.audio.place(kind === 'spark' ? 'metal' : 'dust');
+      if (kind === 'splash') this.audio.splash();
+      else this.audio.place(kind === 'spark' ? 'metal' : 'dust');
     };
     this.interact.onOpen = (x, y, z) => {
       this.particles.burst(x, y, z, 'dust');
