@@ -88,6 +88,7 @@ The matrix above lists what is asserted. This table is the domain-level audit be
 | Combat / weapons | `verify-weapons`, `damage-test`, `melee-contact-test`, `tool-sway-test`, `verify-tiers` | Melee contact is pinned per weapon type; projectile travel through walls/objects is not asserted. |
 | Creatures / fauna | `creature-test`, `verify-flyers`, `verify-creature-ai` | Spawns, protos, materials, damage, drops, the AI state machine and attack timing are covered. Pack behaviour and loot-table distribution are not. |
 | Vehicles | `vehicle-test`, `verify-land-vehicle`, `skiff-*`, `raft-*`, `handcart-test`, `cart-*` | Boarding, driving, collision, save/reload are covered per vehicle. Drowning/underwater state while swimming is not. |
+| Mounts | `verify-mounts` | wild horse needs wheat, three feeds tame it, E mounts and dismounts, riding is faster with no stamina drain, the horse follows, save and restore |
 | Cooking | `verify-cooking` | campfire panel opens on E, recipes gated by ingredients and lit fire, all-or-nothing cook, fire-out refusal, meal effects, fish/porridge, the old meat shortcut |
 | Trapping | `verify-trapping` | snare craft and placement, catch of small ground animals with rolled drops, flyers and predators ignored, E collection and re-arm, save/restore, pickup |
 | Fishing | `verify-fishing` | rod hand-craft, cast only at open water, bite window, catch and both misses, line dropped on item switch |

@@ -84,6 +84,17 @@ export interface TargetInfo {
   hint?: string;
 }
 
+/** Mount actions Interact needs: Game owns the riding state. */
+export interface MountsApi {
+  /** Id of the horse being ridden, or null. */
+  mounted(): string | null;
+  isTamed(id: string): boolean;
+  /** Feed wheat to a wild horse: feed count and whether it tamed. */
+  feed(id: string): { fed: number; tamed: boolean } | null;
+  /** Mount a tamed horse, or dismount the current one. */
+  toggle(id: string): boolean;
+}
+
 /**
  * Interaction: hold-left harvesting with progress, drops and loot,
  * right-click placement (buildings, campfire relight), eat/drink.
@@ -126,6 +137,8 @@ export class Interact {
   farm: Farm | null = null;
   /** Vehicles (Naval Update), assigned by Game after construction. */
   vehicles: Vehicles | null = null;
+  /** Horse taming and riding, assigned by Game after construction. */
+  mounts: MountsApi | null = null;
   carts: Handcarts | null = null;
 
   /** Build mode (V): place anchor pieces straight from materials, with no
@@ -197,7 +210,10 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
+      const hint = c.species !== 'horse' || !this.mounts ? undefined
+        : this.mounts.isTamed(c.id) ? 'Press E to ride'
+        : this.inventory.selectedId() === 'wheat' ? 'Press E to feed (taming)' : 'Feed wheat to tame';
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature', hint };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
@@ -1009,7 +1025,32 @@ export class Interact {
     }
     if (this.useMedical()) return;
     if (this.useFishing()) return;
+    // Mounted: E steps off the horse, like exiting a vehicle.
+    const ridden = this.mounts?.mounted() ?? null;
+    if (ridden) {
+      this.mounts!.toggle(ridden);
+      return;
+    }
     const h = this.hit;
+    // Horses: a tamed one is ridden, a wild one is tamed with wheat.
+    const cr = h?.kind === 'creature' ? h.creature : undefined;
+    if (cr && cr.species === 'horse' && this.mounts) {
+      if (this.mounts.isTamed(cr.id)) {
+        this.mounts.toggle(cr.id);
+        return;
+      }
+      if (this.inventory.selectedId() === 'wheat') {
+        const r = this.mounts.feed(cr.id);
+        if (r) {
+          this.inventory.remove('wheat', 1);
+          this.toast(r.tamed ? 'Horse tamed · press E to ride' : `Horse calms (${r.fed}/3)`, r.tamed ? { kind: 'good' } : undefined);
+          return;
+        }
+      } else {
+        this.toast('Feed the horse wheat to tame it');
+        return;
+      }
+    }
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
       if (this.vehicles.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;

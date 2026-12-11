@@ -76,6 +76,9 @@ const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at
 const GEN_BUDGET_MS = 6;
 const SAVE_KEY = 'grit-save-v1';
 const EXIT_VIEW_SECONDS = 0.35;
+/** Ground speed multiplier while riding a tamed horse (walk 1.6x,
+ *  gallop 1.6x: a canter beats the player's sprint). */
+const MOUNT_SPEED = 1.6;
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
 // Preetham scattering model from the three.js Sky addon.
@@ -114,6 +117,8 @@ interface SaveData {
   /** Power grid wire links (roadmap 1.3). Battery charge rides on the
    *  placed structures' extra state. */
   power?: { links: [string, string][] };
+  /** Tamed horses (mounts). */
+  mounts?: import('./CreatureManager').TamedSave[];
 }
 
 /**
@@ -855,6 +860,12 @@ export class Game {
     this.creatures = new CreatureManager(this.scene, this.world, this.seed);
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
+    this.interact.mounts = {
+      mounted: () => this.mountedId,
+      isTamed: (id) => this.creatures.isTamed(id),
+      feed: (id) => (this.multiplayer ? null : this.creatures.feedHorse(id)),
+      toggle: (id) => this.toggleMount(id),
+    };
     this.interact.onDoor = () => this.character.playDoor();
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
       const res = this.creatures.damage(id, dmg, x, y, z);
@@ -1864,7 +1875,7 @@ export class Game {
         this.player.pitch = this.input.pitch;
       } else {
         if (this.carts.pushing) this.carts.walk(dt,this.player,this.input,this.survival.stats.stamina);
-        else this.player.update(dt, this.input, this.survival.stats.stamina);
+        else this.player.update(dt, this.input, this.survival.stats.stamina, false, this.mountedId ? MOUNT_SPEED : 1);
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
@@ -1946,6 +1957,20 @@ export class Game {
         sprinting,
         this.player.inWater,
       );
+      // A ridden horse follows the rider; a dead one drops the mount.
+      if (this.mountedId) {
+        if (!this.creatures.isTamed(this.mountedId)) {
+          this.mountedId = null;
+          this.creatures.riding = null;
+        } else {
+          const canter = Math.hypot(this.player.vel.x, this.player.vel.z) > 0.5;
+          this.creatures.presentTamed(
+            this.mountedId, dt,
+            this.player.pos.x, this.player.pos.y, this.player.pos.z,
+            this.player.yaw + Math.PI, canter,
+          );
+        }
+      }
 
       // Footsteps: accumulate ground distance, fire a biome-appropriate
       // slice every ~2.2 m (louder when sprinting, quiet on snow).
@@ -1978,7 +2003,8 @@ export class Game {
           radiation: dose,
           inWater: this.player.inWater,
           nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
-          sprinting,
+          // The horse does the galloping: riding never drains stamina.
+          sprinting: sprinting && !this.mountedId,
           moving,
           timeOfDay: this.timeOfDay,
           tempMod: this.weather.profile.tempMod,
@@ -2549,6 +2575,24 @@ export class Game {
   // ------------------------------------------------------------ save
 
   private trapAcc = 0;
+  /** Tamed horse being ridden (null on foot). */
+  private mountedId: string | null = null;
+
+  /** Mount a tamed horse, or step off the one being ridden. */
+  private toggleMount(id: string): boolean {
+    if (this.multiplayer) return false;
+    if (this.mountedId) {
+      this.mountedId = null;
+      this.creatures.riding = null;
+      this.hud.toast('Dismounted');
+      return true;
+    }
+    if (!this.creatures.isTamed(id)) return false;
+    this.mountedId = id;
+    this.creatures.riding = id;
+    this.hud.toast('Mounted · Shift to gallop');
+    return true;
+  }
 
   /** Check armed snares a few times a second for a catch. */
   private updateTraps(dt: number): void {
@@ -2578,6 +2622,7 @@ export class Game {
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
       power: this.power.serialize(),
+      mounts: this.creatures.serializeTamed(),
       vehicles: this.multiplayer ? undefined : this.vehicles.serialize(),
       carts: this.multiplayer ? undefined : this.carts.serialize(),
     };
@@ -2609,6 +2654,7 @@ export class Game {
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
       this.power.load(data.power);
+      this.creatures.restoreTamed(data.mounts);
       if (!new URLSearchParams(location.search).get('server')) this.carts.restore(data.carts);
       return data.vehicles;
     } catch {

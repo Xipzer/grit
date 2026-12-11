@@ -103,6 +103,8 @@ export interface Placed {
 /** Live creature reference, written by the CreatureManager each frame. */
 export interface CreatureRef {
   id: string;
+  /** Species id (e.g. 'horse'). */
+  species: string;
   /** Display name (species name). */
   name: string;
   x: number;

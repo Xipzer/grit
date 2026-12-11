@@ -46,6 +46,24 @@ interface Pending {
   chunk: string;
 }
 
+interface Tamed {
+  c: Creature;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  hp: number;
+}
+
+/** One tamed horse in a save payload. */
+export interface TamedSave {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  hp: number;
+}
+
 export class CreatureManager {
   private scene: THREE.Scene;
   private world: World;
@@ -57,6 +75,18 @@ export class CreatureManager {
   private chunkSpawns = new Map<string, Spawn[]>();
   private pending: Pending[] = [];
   private nextId = 1;
+
+  /** Tamed horses: kept across chunk streaming, driven by the mount code. */
+  private tamed = new Map<string, Tamed>();
+  /** Saved horses waiting for the horse proto to finish loading. */
+  private tamedPending: TamedSave[] = [];
+  /** Wheat fed per wild horse, toward TAME_FEEDS. */
+  private tameProgress = new Map<string, number>();
+  /** Feeds of wheat that tame a horse. */
+  static readonly TAME_FEEDS = 3;
+  /** The tamed horse being ridden (presented under the rider, never a
+   *  raycast target). Game sets it while mounted. */
+  riding: string | null = null;
 
   private noiseEv: NoiseEvent | null = null;
   private noiseT = 0;
@@ -336,6 +366,12 @@ export class CreatureManager {
 
     // Remote mode: Multiplayer.update drives rendering from snapshots.
     if (this.remoteMode) return;
+    // Tamed horses live outside chunk streaming: materialize saved ones
+    // once the proto is ready, then present every one that is not ridden.
+    this.flushTamed();
+    for (const [id, t] of this.tamed) {
+      if (id !== this.riding) t.c.presentMount(dt, t.x, t.y, t.z, t.heading, false);
+    }
     if (!this.enabled) return;
 
     if (this.noiseEv) {
@@ -359,6 +395,7 @@ export class CreatureManager {
       const fwd = l.c.heading(this.fwdV);
       this.world.creatures.set(l.c.id, {
         id: l.c.id,
+        species: l.c.species.id,
         name: l.c.species.name,
         x: this.refV.x,
         y: this.refV.y,
@@ -372,6 +409,26 @@ export class CreatureManager {
         head: headKind(l.c.species.id),
       });
     }
+    for (const [id, t] of this.tamed) {
+      if (id === this.riding) continue;
+      t.c.bodyCenter(this.refV);
+      const fwd = t.c.heading(this.fwdV);
+      this.world.creatures.set(id, {
+        id,
+        species: t.c.species.id,
+        name: t.c.species.name,
+        x: this.refV.x,
+        y: this.refV.y,
+        z: this.refV.z,
+        radius: t.c.hitRadius(),
+        height: t.c.species.size,
+        hp: t.hp,
+        maxHp: t.c.hp0,
+        fwdX: fwd.x,
+        fwdZ: fwd.z,
+        head: headKind(t.c.species.id),
+      });
+    }
   }
 
   // ------------------------------------------------------------ combat
@@ -382,6 +439,19 @@ export class CreatureManager {
    * there was nothing to hit.
    */
   damage(id: string, dmg: number, x: number, y: number, z: number): 'hit' | 'kill' | null {
+    const t = this.tamed.get(id);
+    if (t) {
+      t.hp -= dmg;
+      t.c.hp = t.hp;
+      t.c.react(x, z);
+      if (t.hp > 0) return 'hit';
+      this.scene.remove(t.c.group);
+      this.tamed.delete(id);
+      if (this.riding === id) this.riding = null;
+      const items = this.rollDrops(t.c.species);
+      if (items.length) this.onDrops(items, x, y, z);
+      return 'kill';
+    }
     const l = this.live.get(id);
     if (!l || l.c.state === 'dead') return null;
     l.c.react(x, z);
@@ -440,6 +510,104 @@ export class CreatureManager {
     // Owned by its chunk like a streamed spawn, so it leaves with that chunk.
     this.live.set(id, { c, chunk: `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}` });
     return id;
+  }
+
+  // ------------------------------------------------------------ taming
+
+  /** True when this id is a tamed horse. */
+  isTamed(id: string): boolean {
+    return this.tamed.has(id);
+  }
+
+  /**
+   * Feed wheat to a wild horse. Three feeds tame it: it leaves the wild set
+   * (no AI, no chunk despawn) and becomes a persistent mount. Returns the
+   * feed count and whether this feed tamed it, or null for a non-creature.
+   */
+  feedHorse(id: string): { fed: number; tamed: boolean } | null {
+    if (this.tamed.has(id)) return null;
+    const l = this.live.get(id);
+    if (!l || l.c.state === 'dead') return null;
+    const fed = (this.tameProgress.get(id) ?? 0) + 1;
+    if (fed < CreatureManager.TAME_FEEDS) {
+      this.tameProgress.set(id, fed);
+      return { fed, tamed: false };
+    }
+    this.tameProgress.delete(id);
+    const g = l.c.group;
+    this.tamed.set(id, {
+      c: l.c,
+      x: g.position.x,
+      y: l.c.feetY(),
+      z: g.position.z,
+      heading: g.rotation.y,
+      hp: l.c.hp,
+    });
+    this.live.delete(id);
+    return { fed, tamed: true };
+  }
+
+  /** Tamed horses in the world (id + pose + hp), for menus and tests. */
+  tamedList(): { id: string; x: number; y: number; z: number; hp: number }[] {
+    return [...this.tamed].map(([id, t]) => ({ id, x: t.x, y: t.y, z: t.z, hp: Math.round(t.hp) }));
+  }
+
+  /** Drive the ridden horse: follow the rider and walk while moving. */
+  presentTamed(id: string, dt: number, x: number, y: number, z: number, heading: number, moving: boolean): void {
+    const t = this.tamed.get(id);
+    if (!t) return;
+    t.x = x; t.y = y; t.z = z; t.heading = heading;
+    t.c.presentMount(dt, x, y, z, heading, moving);
+  }
+
+  /** Feed a tamed horse: restores health up to its maximum. */
+  healTamed(id: string, n: number): number {
+    const t = this.tamed.get(id);
+    if (!t) return 0;
+    const before = t.hp;
+    t.hp = Math.min(t.c.hp0, t.hp + n);
+    t.c.hp = t.hp;
+    return Math.round(t.hp - before);
+  }
+
+  /** HP of a tamed horse, or 0 when the id is not one. */
+  tamedHp(id: string): number {
+    return Math.round(this.tamed.get(id)?.hp ?? 0);
+  }
+
+  /** Save payload for every tamed horse. */
+  serializeTamed(): TamedSave[] {
+    return [...this.tamed.values()].map((t) => ({
+      x: t.x, y: t.y, z: t.z, heading: t.heading, hp: t.hp,
+    }));
+  }
+
+  /** Queue saved horses; they appear as soon as the horse proto loads. */
+  restoreTamed(list: TamedSave[] | undefined): void {
+    for (const s of list ?? []) {
+      if (![s.x, s.y, s.z, s.heading, s.hp].every(Number.isFinite) || s.hp <= 0) continue;
+      this.tamedPending.push({ ...s });
+    }
+    this.flushTamed();
+  }
+
+  private flushTamed(): void {
+    if (!this.tamedPending.length) return;
+    const sp = SPECIES_BY_ID.horse;
+    const proto = this.protos.get('horse');
+    if (!sp || !proto) return;
+    for (const s of this.tamedPending) {
+      const id = `c${this.nextId++}`;
+      const c = new Creature(id, sp, proto, s.x, s.z, this.seed,
+        (dmg, hx, hy, hz) => this.onPlayerHit(dmg, hx, hy, hz), s.y);
+      c.hp = s.hp;
+      // The species spawns on terrain; a saved horse may stand on a
+      // structure top, so put the body back at its saved feet height.
+      c.group.position.y = s.y - proto.feetOff;
+      this.scene.add(c.group);
+      this.tamed.set(id, { c, x: s.x, y: s.y, z: s.z, heading: s.heading, hp: s.hp });
+    }
+    this.tamedPending.length = 0;
   }
 
   /** Live creature summary (test hook). */

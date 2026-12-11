@@ -194,12 +194,29 @@ export class Creature {
     this.mixer?.update(dt);
   }
 
+  /**
+   * Drive a tamed mount: stand at the feet position (x, y, z), face `yaw`
+   * and walk when moving. No AI, no perception, no attacks.
+   */
+  presentMount(dt: number, x: number, y: number, z: number, yaw: number, moving: boolean): void {
+    this.setState(moving ? 'wander' : 'idle');
+    const g = this.group;
+    g.position.set(x, y - this.proto.feetOff, z);
+    g.rotation.y = yaw;
+    this.mixer?.update(dt);
+  }
+
   /** Unit facing (x, z) for the headshot front test: the creature turns to
    *  face the player, so the head is in this direction. */
   heading(out: { x: number; z: number }): { x: number; z: number } {
     out.x = Math.sin(this.group.rotation.y);
     out.z = Math.cos(this.group.rotation.y);
     return out;
+  }
+
+  /** Feet height of the rendered body (ground, not model origin). */
+  feetY(): number {
+    return this.group.position.y + this.proto.feetOff;
   }
 
   /** Hit radius for the raycast ref — scales with the species' world size
