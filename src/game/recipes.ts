@@ -34,6 +34,7 @@ export const RECIPES: Recipe[] = [
   { id: 'boomerang', level: 1, cost: { wood: 200, cloth: 20, bone: 5 } },
   { id: 'blowpipe', level: 1, cost: { wood: 150, cloth: 60 } },
   { id: 'campfire', level: 0, cost: { wood: 100 } },
+  { id: 'snare_trap', level: 0, cost: { wood: 20, cloth: 4 } },
   { id: 'torch', level: 0, cost: { wood: 25, cloth: 5 } },
   { id: 'sleeping_bag', level: 0, cost: { cloth: 30 } },
   { id: 'sapling', level: 0, cost: { wood: 10, cloth: 1 } },
