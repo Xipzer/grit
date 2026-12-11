@@ -150,13 +150,25 @@ export function monumentSiteAt(x: number, z: number, seed: number): MonumentSite
   return null;
 }
 
-/** A bounded hazard around the existing space-centre pad. No generation rolls. */
-export function inRadiationField(x: number, y: number, z: number, seed: number): boolean {
+/**
+ * Radiation dose per second at a point: 0 outside every field. Each hot site
+ * has its own rate, so the space-centre pad (2/s) and the oil rig's sour
+ * scale (4/s) read differently. No generation rolls.
+ */
+export function radiationRateAt(x: number, y: number, z: number, seed: number): number {
   const site = monumentSiteAt(x, z, seed);
-  if (site?.type !== 'space_center') return false;
+  if (!site) return 0;
   const dx = x - site.x, dz = z - site.z;
-  return dx * dx + dz * dz <= site.radius * site.radius &&
-    Math.abs(y - terrainHeight(site.x, site.z, seed)) <= 12;
+  if (dx * dx + dz * dz > site.radius * site.radius) return 0;
+  if (Math.abs(y - terrainHeight(site.x, site.z, seed)) > 12) return 0;
+  if (site.type === 'space_center') return 2;
+  if (site.type === 'oil_rig') return 4;
+  return 0;
+}
+
+/** A bounded hazard: true anywhere the dose rate is non-zero. */
+export function inRadiationField(x: number, y: number, z: number, seed: number): boolean {
+  return radiationRateAt(x, y, z, seed) > 0;
 }
 
 /** Loot tier of a monument: 1..3, rising with distance from the origin

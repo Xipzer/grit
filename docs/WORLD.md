@@ -145,7 +145,9 @@ The seed picks lots, entrance handedness and cache sockets. Each has two
 containers drawn from ordinary loot tables. Look in receiving for a bandage,
 the service depot for scrap, or the partitioned security archive for research
 fragments. A wolf and a skeleton spawn near the higher-value entrances using
-the streamed fauna system. The space-centre radiation field covers all three.
+the streamed fauna system. The space-centre radiation field (2 dose/s)
+covers all three. The oil rig carries its own hotter field (4 dose/s): dose
+lowers max stamina and recovers at 4/s once the player is clear.
 
 ## Building anchors (Part B)
 

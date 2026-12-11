@@ -30,6 +30,8 @@ import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from '
 export { LOOT, RARE, monumentLootTable } from './containers';
 
 const REACH = 6;
+/** Items that treat the player instead of the crosshair target. */
+const MEDICAL = new Set(['bandage', 'medical_kit']);
 const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
 
 export const OBJ_NAMES: Record<ObjType, string> = {
@@ -164,8 +166,8 @@ export class Interact {
       const p = h?.placed?.type;
       const otherAction = (h?.obj && h.obj.hp > 0 && LOOT_ONLY.has(h.obj.type)) ||
         (p && (CRAFT_STATIONS.has(p) || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
-      // A selected bandage consumes E before any boarding attempt.
-      if (!otherAction && this.inventory.selectedId() !== 'bandage') {
+      // A selected medical item consumes E before any boarding attempt.
+      if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
         const near = this.vehicles.nearestBoardable(x, z, y);
         if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'E · Board' };
@@ -958,7 +960,7 @@ export class Interact {
       this.vehicles.tryExit();
       return;
     }
-    if (this.useBandage()) return;
+    if (this.useMedical()) return;
     const h = this.hit;
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
@@ -983,7 +985,7 @@ export class Interact {
     // A raft within boarding range (crosshair off it, e.g. swimming
     // alongside): board it before falling through to cook/eat.
     if (this.vehicles?.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
-    if (this.useVest()) return;
+    if (this.useArmour()) return;
     // Cook raw meat at a lit campfire (3 m).
     const sel = this.inventory.selectedId();
     if (sel === 'meat' && this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
@@ -1006,21 +1008,38 @@ export class Interact {
     return this.onRemoteContainer(o, true);
   }
 
-  useVest(): boolean {
-    if (this.inventory.selectedId() !== 'hide_vest') return false;
-    this.inventory.toggleVest();
-    this.toast(this.inventory.equippedArmour ? 'Hide vest equipped' : 'Hide vest removed', { item: 'hide_vest' });
+  /** E on a wearable: equip the selected armour set (swapping) or remove it. */
+  useArmour(): boolean {
+    const sel = this.inventory.selectedId();
+    if (!sel || ITEMS[sel]?.kind !== 'armour') return false;
+    this.inventory.toggleArmour();
+    const worn = this.inventory.equippedArmour;
+    this.toast(worn ? `${item(worn).name} equipped` : `${item(sel).name} removed`, { item: sel });
     return true;
   }
 
-  /** A selected bandage treats the player rather than the crosshair target. */
-  useBandage(): boolean {
-    if (this.inventory.selectedId() !== 'bandage') return false;
-    if (!this.survival.stats.bleeding) {
+  /** A selected medical item treats the player rather than the crosshair
+   *  target. The bandage closes light wounds; the kit closes any wound and
+   *  restores health. */
+  useMedical(): boolean {
+    const sel = this.inventory.selectedId();
+    if (!sel || !MEDICAL.has(sel)) return false;
+    const st = this.survival.stats;
+    if (!st.bleeding && (sel !== 'medical_kit' || st.health >= 100)) {
       this.toast('Not bleeding');
-    } else if (this.inventory.remove('bandage', 1) === 1) {
+      return true;
+    }
+    if (sel === 'bandage') {
+      if (st.bleeding >= 2) {
+        this.toast('Heavy bleeding: use a Medical Kit');
+      } else if (this.inventory.remove('bandage', 1) === 1) {
+        this.survival.stopBleeding();
+        this.toast('Bleeding stopped', { item: 'bandage' });
+      }
+    } else if (this.inventory.remove('medical_kit', 1) === 1) {
       this.survival.stopBleeding();
-      this.toast('Bleeding stopped', { item: 'bandage' });
+      st.health = Math.min(100, st.health + 40);
+      this.toast('Wounds treated', { item: 'medical_kit' });
     }
     return true;
   }

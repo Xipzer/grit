@@ -552,6 +552,7 @@ export class Hud {
     // Character info (bottom-right).
     this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));
     this.bleedingEl.hidden = !stats.bleeding;
+    this.bleedingEl.textContent = stats.bleeding >= 2 ? 'HEAVY BLEEDING' : 'BLEEDING';
     this.hpEl.classList.toggle('low', stats.health < 30);
     const set = (id: string, v: number, max: number): void => {
       const pct = Math.max(0, Math.min(100, (v / max) * 100));

@@ -95,7 +95,8 @@ export const ITEMS: Record<string, ItemDef> = {
   skiff_kit: I({ id: 'skiff_kit', name: 'Steam Skiff Kit', icon: '🚤', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. W/S drive, A/D steer.' }),
   buggy_kit: I({ id: 'buggy_kit', name: 'Dune Buggy Kit', icon: '🛞', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, level, dry ground. E to drive; W/S throttle and brake, A/D steer.' }),
   // ---- resources ----
-  bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop bleeding. Does not restore health.' }),
+  bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop light bleeding. Does not restore health or close a heavy wound.' }),
+  medical_kit: I({ id: 'medical_kit', name: 'Medical Kit', icon: '🧰', max: 5, kind: 'consumable', rarity: 'uncommon', desc: 'Equip and press E to close any bleeding and restore 40 health.' }),
   wood: I({ id: 'wood', name: 'Wood', icon: '🪵', max: 500, kind: 'resource', rarity: 'common', desc: 'From trees, stumps and saplings.' }),
   stone: I({ id: 'stone', name: 'Stone', icon: '🪨', max: 100, kind: 'resource', rarity: 'common', desc: 'From stone nodes and boulders.' }),
   metal_ore: I({ id: 'metal_ore', name: 'Metal Ore', icon: '⚙️', max: 100, kind: 'resource', rarity: 'common', desc: 'Smelt in a furnace for metal fragments.' }),
@@ -114,6 +115,8 @@ export const ITEMS: Record<string, ItemDef> = {
 
   // ---- creature resources (fauna layer) ----
   hide_vest: I({ id: 'hide_vest', name: 'Hide Vest', icon: '🦺', max: 1, kind: 'armour', desc: 'Select and press E to wear or remove. Blocks 1 HP per 4 creature damage before bleeding is checked.' }),
+  bone_armour: I({ id: 'bone_armour', name: 'Bone Armour', icon: '🦴', max: 1, kind: 'armour', rarity: 'uncommon', desc: 'Select and press E to wear or remove. Blocks 1 HP per 3 creature damage. One armour set at a time.' }),
+  metal_armour: I({ id: 'metal_armour', name: 'Metal Armour', icon: '🛡️', max: 1, kind: 'armour', rarity: 'rare', desc: 'Select and press E to wear or remove. Blocks 1 HP per 2 creature damage. One armour set at a time.' }),
   meat: I({ id: 'meat', name: 'Raw Meat', icon: '🍖', max: 50, kind: 'consumable', rarity: 'common', desc: 'From creatures. Cook at a lit campfire (E) or eat raw: +15 hunger.' }),
   cooked_meat: I({ id: 'cooked_meat', name: 'Cooked Meat', icon: '🥩', max: 50, kind: 'consumable', rarity: 'common', desc: 'Cooked at a campfire. Eat (E): +60 hunger, +10 health.' }),
   hide: I({ id: 'hide', name: 'Hide', icon: '🟤', max: 50, kind: 'resource', rarity: 'common', desc: 'From creatures. Leather and clothing.' }),

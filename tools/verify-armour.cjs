@@ -32,9 +32,9 @@ const clean = () => {
   clearInv();
   inv.add('hide_vest', 1);
   inv.setSelected(0); // the vest only toggles when it is the selected item
-  while (inv.equippedArmour) inv.toggleVest();
+  while (inv.equippedArmour) inv.toggleArmour();
   s.stats.health = 100;
-  s.stats.bleeding = false;
+  s.stats.bleeding = 0;
   s.stats.hunger = 100;
   s.stats.thirst = 100;
 };
@@ -90,17 +90,23 @@ const clean = () => {
     })();
   `);
 
-  await run('mitigation: the vest shaves a quarter of every hit, rounded down', `
+  await run('mitigation: hide 1/4, bone 1/3, metal 1/2 of every hit, rounded down', `
     clean();
-    inv.toggleVest();
-    const worn = inv.equippedArmour === 'hide_vest';
     const table = [[12, 9], [9, 7], [4, 3], [3, 3], [1, 1]];
-    const got = table.map(([n]) => hit(n, inv.equippedArmour));
+    const wrapped = (armour, n) => hit(n, armour);
+    const hide = table.map(([n]) => wrapped('hide_vest', n));
     const expect = table.map(([, e]) => e);
-    s.stats.health = 100; s.damage(0, inv.equippedArmour);
+    const bone = [12, 9, 4, 3, 1].map((n) => wrapped('bone_armour', n));
+    const boneExpect = [12, 9, 4, 3, 1].map((n) => n - Math.floor(n / 3));
+    const metal = [12, 9, 4, 3, 1].map((n) => wrapped('metal_armour', n));
+    const metalExpect = [12, 9, 4, 3, 1].map((n) => n - Math.floor(n / 2));
+    s.stats.health = 100; s.damage(0, 'metal_armour');
     const zero = 100 - s.stats.health;
-    return { ok: worn && got.every((v, i) => v === expect[i]) && zero === 0,
-      worn, got, expect, zero };
+    return {
+      ok: hide.every((v, i) => v === expect[i]) && bone.every((v, i) => v === boneExpect[i])
+        && metal.every((v, i) => v === metalExpect[i]) && zero === 0,
+      hide, expect, bone, boneExpect, metal, metalExpect, zero,
+    };
   `);
 
   await run('real creature attack: mitigated with the vest, not without', `
@@ -114,7 +120,7 @@ const clean = () => {
     wolf.hp = 1e6;
     const trial = (worn) => {
       clean();
-      if (worn) inv.toggleVest();
+      if (worn) inv.toggleArmour();
       g.player.pos.set(0, g.world.heightAt(0, 0), 0);
       wolf.group.position.set(0.6, g.world.heightAt(0, 0), 0);
       wolf.setState('attack');
@@ -132,23 +138,27 @@ const clean = () => {
       bare: +bare.toFixed(3), clad: +clad.toFixed(3), expect: +expect.toFixed(3), species: wolf.species.id };
   `);
 
-  await run('no stacking: toggling the vest twice is one layer', `
+  await run('no stacking: toggling the vest twice is one layer, sets swap', `
     clean();
-    inv.toggleVest();
+    inv.toggleArmour();
     const once = hit(12, inv.equippedArmour);
-    inv.toggleVest(); // off
-    inv.toggleVest(); // on again
+    inv.toggleArmour(); // off
+    inv.toggleArmour(); // on again
     const twice = hit(12, inv.equippedArmour);
-    return { ok: once === twice && once === 9, once, twice, worn: inv.equippedArmour };
+    inv.add('metal_armour', 1);
+    inv.setSelected(inv.slots.indexOf('metal_armour'));
+    inv.toggleArmour();
+    const swapped = inv.equippedArmour === 'metal_armour' && hit(12, inv.equippedArmour) === 6;
+    return { ok: once === twice && once === 9 && swapped, once, twice, swapped, worn: inv.equippedArmour };
   `);
 
   await run('ownership: no vest in the bag means no protection, worn vest survives save/load', `
     clean();
-    inv.toggleVest();
+    inv.toggleArmour();
     const worn = inv.equippedArmour === 'hide_vest';
     const saved = inv.serialize(); // serialized while worn
     inv.remove('hide_vest', 1);
-    inv.toggleVest();
+    inv.toggleArmour();
     const lost = inv.equippedArmour === null;
     const ghostHit = hit(12, inv.equippedArmour);
     inv.load(saved);

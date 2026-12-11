@@ -678,7 +678,7 @@ export class Multiplayer {
         .map(([id, n]) => `${n} ${id}`).join(', ');
       this.hooks.toast(`Crafted ${made || 'nothing'}`, { kind: 'good' });
     } else if (p.op === 'equip') {
-      this.hooks.toast(p.equippedArmour ? 'Vest equipped' : 'Vest removed', { kind: 'good' });
+      this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
     }
   }
 

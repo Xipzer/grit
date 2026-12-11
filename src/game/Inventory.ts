@@ -1,6 +1,10 @@
 import { ITEMS } from './items';
 
-export type Armour = 'hide_vest' | null;
+/** Wearable armour sets, strongest last. One is worn at a time. */
+export const ARMOUR_IDS = ['hide_vest', 'bone_armour', 'metal_armour'] as const;
+export type Armour = (typeof ARMOUR_IDS)[number] | null;
+const isArmour = (id: string | null | undefined): id is Exclude<Armour, null> =>
+  !!id && (ARMOUR_IDS as readonly string[]).includes(id);
 export interface InventorySave {
   slots: (string | null)[];
   counts: number[];
@@ -21,9 +25,11 @@ export class Inventory {
   private worn: Armour = null;
   get equippedArmour(): Armour { return this.worn; }
 
-  toggleVest(): void {
-    if (this.selectedId() !== 'hide_vest' || !this.has('hide_vest')) return;
-    this.worn = this.worn ? null : 'hide_vest';
+  /** Wear the selected armour (swapping), or take the worn one off. */
+  toggleArmour(): void {
+    const sel = this.selectedId();
+    if (!isArmour(sel) || !this.has(sel)) return;
+    this.worn = this.worn === sel ? null : sel;
     this.emit();
   }
   onChange: (() => void) | null = null;
@@ -158,7 +164,7 @@ export class Inventory {
       }
     }
     this.selected = Math.max(0, Math.min(this.hotbar - 1, data.selected ?? 0));
-    this.worn = data.equippedArmour === 'hide_vest' && this.has('hide_vest') ? 'hide_vest' : null;
+    this.worn = isArmour(data.equippedArmour) && this.has(data.equippedArmour) ? data.equippedArmour : null;
     this.emit();
   }
 
@@ -188,7 +194,7 @@ export class Inventory {
       }
     }
     for (const [id, n] of Object.entries(want)) if (n > 0) this.add(id, n);
-    if (!this.has('hide_vest')) this.worn = null;
+    if (this.worn && !this.has(this.worn)) this.worn = null;
     this.emit();
   }
 }

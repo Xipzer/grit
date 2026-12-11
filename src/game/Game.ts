@@ -7,7 +7,7 @@ import { atmosphereUniforms, setHazeColors, updateCloudShadows } from '../world/
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { PostFX } from './PostFX';
-import { WATER_LEVEL, CHUNK, biomeAt, inRadiationField } from '../world/terrain';
+import { WATER_LEVEL, CHUNK, biomeAt, radiationRateAt } from '../world/terrain';
 import { Player } from './Player';
 import { diveSite } from '../world/diveSite';
 import { STRUCTURE_MATERIAL_LIST } from '../world/structureMaterials';
@@ -15,7 +15,7 @@ import { Input } from './Input';
 import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
 import { Interact } from './Interact';
-import { Inventory } from './Inventory';
+import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
@@ -972,14 +972,14 @@ export class Game {
       }
       if (e.code === 'KeyE') {
         if (this.carts.pushing) return;
-        if (e.repeat && this.inventory.selectedId() === 'hide_vest') return;
+        if (e.repeat && item(this.inventory.selectedId() ?? '').kind === 'armour') return;
         if (this.multiplayer) {
           const net = this.multiplayer.net;
           if (!e.repeat) {
             if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
-            else if (!this.interact.useBandage() && !net.useRaft()) {
+            else if (!this.interact.useMedical() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
-              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useVest()) {
+              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
                 // A door within reach opens/closes with E; the O panel keeps
                 // the lock code. Nothing under the crosshair takes priority.
                 const doorId = this.interact.target ? null : this.multiplayer.nearDoor(this.player.yaw);
@@ -1183,15 +1183,17 @@ export class Game {
     const net = this.multiplayer?.net;
     if (!net) return;
     this.inventory.applyCounts(net.inventory);
-    if (p.equippedArmour === 'hide_vest') this.inventory.setWorn('hide_vest');
-    else if (p.equippedArmour === null) this.inventory.setWorn(null);
+    const worn = p.equippedArmour;
+    if (typeof worn === 'string') this.inventory.setWorn(worn as Armour);
+    else if (worn === null) this.inventory.setWorn(null);
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
   }
 
   /** E on a wearable in a dedicated session: the server decides the equip. */
   private useWearableRemote(): boolean {
-    if (!this.multiplayer || this.inventory.selectedId() !== 'hide_vest') return false;
-    this.multiplayer.net.inventoryIntent('equip', { item: 'hide_vest' });
+    const sel = this.inventory.selectedId();
+    if (!this.multiplayer || !sel || item(sel).kind !== 'armour') return false;
+    this.multiplayer.net.inventoryIntent('equip', { item: sel });
     return true;
   }
 
@@ -1698,13 +1700,14 @@ export class Game {
       // Sandbox: stats are frozen at 100, no death.
       if (!this.sandbox) {
         const { x, y, z } = this.player.pos;
-        const irradiated = inRadiationField(x, y, z, this.seed);
+        const dose = radiationRateAt(x, y, z, this.seed);
+        const irradiated = dose > 0;
         if (irradiated && !this.inRadiation) {
-          this.hud.toast('Radiation: leave the space centre to recover stamina');
+          this.hud.toast('Radiation: leave the hot zone to recover stamina');
         }
         this.inRadiation = irradiated;
         this.survival.update(dt, {
-          irradiated,
+          radiation: dose,
           inWater: this.player.inWater,
           nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
           sprinting,

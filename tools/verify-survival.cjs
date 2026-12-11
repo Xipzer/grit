@@ -194,6 +194,32 @@ const reset = () => { s.respawn(); };
     return { ok: visible && treated && badge.hidden && s.stats.health > hp, treated, visible };
   `);
 
+  await run('wound: a big hit leaves heavy bleeding that drains 3x and refuses a bandage', `
+    reset();
+    const inv = g.inventory;
+    inv.slots.fill(null); inv.counts.fill(0); inv.setSelected(0);
+    const hit = n => g.creatures.onPlayerHit(n, 0, 0, 0);
+    hit(22);
+    const heavy = s.stats.bleeding === 2;
+    const hp0 = s.stats.health;
+    tick(4);
+    const drained = hp0 - s.stats.health;
+    inv.add('bandage', 2); inv.add('medical_kit', 1);
+    inv.setSelected(inv.slots.indexOf('bandage'));
+    steps(1);
+    const badge = document.querySelector('#ci-bleeding').textContent;
+    const use = () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
+    use();
+    const refused = s.stats.bleeding === 2 && inv.count('bandage') === 2;
+    inv.setSelected(inv.slots.indexOf('medical_kit'));
+    steps(1);
+    const hp1 = s.stats.health;
+    use();
+    const treated = s.stats.bleeding === 0 && inv.count('medical_kit') === 0 && s.stats.health === Math.min(100, hp1 + 40);
+    return { ok: heavy && Math.abs(drained - 6) < 0.1 && badge.includes('HEAVY') && refused && treated,
+      heavy, drained: +drained.toFixed(2), badge, refused, treated, hp: +s.stats.health.toFixed(1) };
+  `);
+
   await run('save: active wound persists, legacy stats and respawn clear it', `
     s.damage(10);
     const saved = JSON.parse(JSON.stringify(s.serialize()));
@@ -204,6 +230,16 @@ const reset = () => { s.respawn(); };
     delete saved.bleeding;
     s.load(saved);
     return { ok: clean && restored && !s.stats.bleeding && s.stats.health === saved.health };
+  `);
+
+  await run('save: heavy wound persists and a legacy boolean loads as light', `
+    reset(); s.damage(30);
+    const saved = JSON.parse(JSON.stringify(s.serialize()));
+    reset(); s.load(saved);
+    const heavy = s.stats.bleeding === 2;
+    s.load({ ...saved, bleeding: true });
+    const legacy = s.stats.bleeding === 1;
+    return { ok: heavy && legacy, saved: saved.bleeding, heavy, legacy };
   `);
 
   await run('armour: craft with hide and cloth, equip, compare identical creature hits', `
@@ -231,9 +267,28 @@ const reset = () => { s.respawn(); };
       short, paid, bare, existingWound, worn, threshold };
   `);
 
+  await run('armour sets: hide 1/4, bone 1/3, metal 1/2, one worn at a time', `
+    reset();
+    const inv = g.inventory;
+    inv.slots.fill(null); inv.counts.fill(0); inv.setSelected(0);
+    const hit = (n) => { reset(); g.creatures.onPlayerHit(n, 0, 0, 0); return 100 - s.stats.health; };
+    const bare = hit(12);
+    inv.add('hide_vest', 1); inv.add('bone_armour', 1); inv.add('metal_armour', 1);
+    const wear = (id) => { inv.setSelected(inv.slots.indexOf(id)); g.interact.useArmour(); };
+    wear('hide_vest'); const hide = hit(12);
+    wear('bone_armour'); const bone = hit(12); const swapped = inv.equippedArmour;
+    wear('metal_armour'); const metal = hit(12);
+    const saved = JSON.parse(JSON.stringify(inv.serialize()));
+    inv.load(saved); const restored = inv.equippedArmour === 'metal_armour';
+    inv.remove('metal_armour', 1); const lost = !inv.equippedArmour;
+    return { ok: bare === 12 && hide === 9 && bone === 8 && metal === 6 && swapped === 'bone_armour' && restored && lost,
+      bare, hide, bone, metal, swapped, restored, lost };
+  `);
+
   await run('armour: save round trip, legacy default, no protection without item', `
     const inv = g.inventory;
-    inv.toggleVest();
+    inv.setSelected(inv.slots.indexOf('hide_vest'));
+    inv.toggleArmour();
     const saved = JSON.parse(JSON.stringify(inv.serialize()));
     inv.remove('hide_vest', 1);
     const lost = !inv.equippedArmour;
@@ -252,29 +307,38 @@ const reset = () => { s.respawn(); };
     return { ok: h < 100, health: +h.toFixed(2) };
   `);
 
-  await run('radiation: only the space centre exposes the player; leaving restores stamina', `
+  await run('radiation: space centre 2/s and oil rig 4/s, leaving restores stamina', `
     reset();
     const sites = window.__monuments.sites(g.seed);
     const centre = sites.find(p => p.type === 'space_center');
+    const rig = sites.find(p => p.type === 'oil_rig');
     const go = (p, dx=0, dy=0) => {
       g.player.spawn(p.x + dx, g.world.heightAt(p.x + dx, p.z) + dy + 0.02, p.z);
       steps(1);
     };
-    for (const site of sites.filter(p => p !== centre)) go(site);
-    go(centre, 0, 25);
+    // Every monument without a hot zone stays clean.
+    for (const site of sites.filter(p => p !== centre && p !== rig)) go(site);
     const safe = s.stats.radiation === 0;
+    go(centre, 0, 25);
+    const high = s.stats.radiation === 0;
+    const label = () => document.querySelector('#ci-stamina .ci-label').textContent;
     go(centre);
-    const warned = s.stats.radiation > 0 && document.querySelector('#ci-stamina .ci-label').textContent.includes('RADIATION');
+    const warned = s.stats.radiation > 0 && label().includes('RADIATION');
+    s.stats.radiation = 0; steps(60);
+    const centreRate = +s.stats.radiation.toFixed(2);
+    go(rig);
+    s.stats.radiation = 0; steps(60);
+    const rigRate = +s.stats.radiation.toFixed(2);
     tick(60, { irradiated: true });
     const bounded = s.stats.radiation === 40 && s.stats.stamina === 60 && s.stats.health === 100 && !s.stats.bleeding;
     go(centre, centre.radius + 2);
-    const label = () => document.querySelector('#ci-stamina .ci-label').textContent;
     const recovering = s.stats.radiation < 40 && label().includes('RECOVERING');
     go(centre); const reentered = label().includes('RADIATION');
     go(centre, centre.radius + 2);
     tick(11); steps(1);
-    const recovered = s.stats.radiation === 0 && s.stats.stamina === 100 && document.querySelector('#ci-stamina .ci-label').textContent === 'STAMINA';
-    return { ok: safe && warned && bounded && recovering && reentered && recovered, safe, warned, bounded, recovering, reentered, recovered };
+    const recovered = s.stats.radiation === 0 && s.stats.stamina === 100 && label() === 'STAMINA';
+    return { ok: safe && high && warned && Math.abs(centreRate - 2) < 0.05 && Math.abs(rigRate - 4) < 0.05 && bounded && recovering && reentered && recovered,
+      safe, high, warned, centreRate, rigRate, bounded, recovering, reentered, recovered };
   `);
 
   await run('radiation: save dose, reset on respawn, accept legacy saves', `

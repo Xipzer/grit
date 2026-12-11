@@ -223,6 +223,14 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       box(g, 0.25, 0.018, 0.24, M.cloth, 0, -0.13, 0.12);
       break;
     }
+    case 'medical_kit': {
+      const red = new THREE.MeshStandardMaterial({ color: 0xc23a30, roughness: 0.6 });
+      box(g, 0.42, 0.3, 0.22, M.cloth);
+      box(g, 0.14, 0.04, 0.23, red);
+      box(g, 0.04, 0.14, 0.23, red);
+      box(g, 0.3, 0.05, 0.06, M.iron, 0, 0.17, 0);
+      break;
+    }
     case 'cloth':
       box(g, 0.34, 0.06, 0.26, M.cloth, 0, 0, 0);
       box(g, 0.3, 0.05, 0.24, M.cloth, 0.01, 0.06, 0);
@@ -371,6 +379,20 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       for (const side of [-1, 1]) box(g, 0.10, 0.19, 0.14, M.hideDark, side * 0.14, 0.17, 0);
       box(g, 0.43, 0.05, 0.17, M.hideDark, 0, -0.13, 0);
       for (const y of [-0.03, 0.04]) box(g, 0.075, 0.018, 0.02, M.cloth, 0, y, 0.08);
+      break;
+    }
+    case 'bone_armour': {
+      box(g, 0.42, 0.32, 0.16, M.bone, 0, -0.05, 0);
+      for (const side of [-1, 1]) box(g, 0.10, 0.19, 0.14, M.bone, side * 0.14, 0.17, 0);
+      box(g, 0.43, 0.05, 0.17, M.hideDark, 0, -0.13, 0);
+      for (const y of [-0.03, 0.04]) box(g, 0.075, 0.018, 0.02, M.hideDark, 0, y, 0.08);
+      break;
+    }
+    case 'metal_armour': {
+      box(g, 0.42, 0.32, 0.16, M.metal, 0, -0.05, 0);
+      for (const side of [-1, 1]) box(g, 0.10, 0.19, 0.14, M.metal, side * 0.14, 0.17, 0);
+      box(g, 0.43, 0.05, 0.17, M.iron, 0, -0.13, 0);
+      for (const y of [-0.03, 0.04]) box(g, 0.075, 0.018, 0.02, M.iron, 0, y, 0.08);
       break;
     }
     case 'hide': {
