@@ -98,6 +98,7 @@ export const ITEMS: Record<string, ItemDef> = {
   // ---- resources ----
   bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop light bleeding. Does not restore health or close a heavy wound.' }),
   medical_kit: I({ id: 'medical_kit', name: 'Medical Kit', icon: '🧰', max: 5, kind: 'consumable', rarity: 'uncommon', desc: 'Equip and press E to close any bleeding and restore 40 health.' }),
+  repair_kit: I({ id: 'repair_kit', name: 'Repair Kit', icon: '🔧', max: 5, kind: 'consumable', rarity: 'uncommon', desc: 'Equip and press E next to a damaged vehicle (or while riding) to restore 20 hull.' }),
   wood: I({ id: 'wood', name: 'Wood', icon: '🪵', max: 500, kind: 'resource', rarity: 'common', desc: 'From trees, stumps and saplings.' }),
   stone: I({ id: 'stone', name: 'Stone', icon: '🪨', max: 100, kind: 'resource', rarity: 'common', desc: 'From stone nodes and boulders.' }),
   metal_ore: I({ id: 'metal_ore', name: 'Metal Ore', icon: '⚙️', max: 100, kind: 'resource', rarity: 'common', desc: 'Smelt in a furnace for metal fragments.' }),

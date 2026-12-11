@@ -1815,10 +1815,18 @@ export class Game {
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
     const driver = this.vehicles.boarded;
+    // Hull condition only when it matters (damaged), with the repair hint
+    // when a kit is selected.
+    let hullCondition: string | undefined;
+    if (driver) {
+      const { hp, max } = this.vehicles.hullHp(driver);
+      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+    }
     this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
       driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined,
       driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
-      driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy');
+      driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
+      hullCondition);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;

@@ -169,8 +169,16 @@ export class Interact {
       // A selected medical item consumes E before any boarding attempt.
       if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
-        const near = this.vehicles.nearestBoardable(x, z, y);
-        if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'E · Board' };
+        const hull = this.vehicles.nearestHull(x, z, y);
+        if (hull) {
+          const { hp, max } = this.vehicles.hullHp(hull);
+          const free = !hull.state.occupants.length;
+          const fix = this.inventory.selectedId() === 'repair_kit' && hp > 0 && hp < max;
+          return {
+            name: hull.name, hp, maxHp: max, kind: 'vehicle',
+            hint: [free ? 'E · Board' : 'Occupied', fix ? 'E · Repair' : ''].filter(Boolean).join(' · '),
+          };
+        }
       }
     }
     if (!h) return null;
@@ -967,6 +975,9 @@ export class Interact {
    * Containers can still be destroyed with melee — both paths roll once.
    */
   interact(): void {
+    // A selected Repair Kit patches the hull you face (or ride) with E;
+    // elsewhere E keeps its usual board/exit meaning.
+    if (this.useRepairKit()) return;
     // Vehicles (Naval Update): aboard, E always exits.
     if (this.vehicles?.boarded) {
       this.vehicles.tryExit();
@@ -1018,6 +1029,22 @@ export class Interact {
     const o = h?.kind === 'object' ? h.obj : undefined;
     if (!o || o.hp <= 0 || !LOOT_ONLY.has(o.type) || !this.onRemoteContainer) return false;
     return this.onRemoteContainer(o, true);
+  }
+
+  /** E with a Repair Kit selected: patch the hull you ride or face within
+   *  reach. Returns false (no message) when there is nothing to fix, so E
+   *  keeps its normal meaning. Solo only: the caller never runs this in a
+   *  multiplayer session, where hull damage is server-owned. */
+  useRepairKit(): boolean {
+    if (!this.vehicles || this.inventory.selectedId() !== 'repair_kit') return false;
+    const v = this.vehicles.boarded
+      ?? this.vehicles.nearestHull(this.player.pos.x, this.player.pos.z, this.player.pos.y);
+    if (!v) return false;
+    const r = this.vehicles.repair(v);
+    if (!r.ok) return false;
+    this.inventory.remove('repair_kit', 1);
+    this.toast(r.message, { item: 'repair_kit' });
+    return true;
   }
 
   /** E on a wearable: equip the selected armour set (swapping) or remove it. */

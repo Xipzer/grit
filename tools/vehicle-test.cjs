@@ -269,6 +269,56 @@ const speedOf = (v) => Math.hypot(v.state.vx, v.state.vz);
       rightTurnRad: r3(right), leftTurnRad: r3(left), reverseMetres: r3(back) };
   `);
 
+  await run('hull: damage is visible, a Repair Kit patches it with E and is consumed', `
+    const v = g.vehicles.boarded;
+    const o = g.world.objectById(v.id);
+    g.interact.damageObject(o, 15, v.state.x, v.state.y + 0.5, v.state.z);
+    const damaged = o.hp;
+    steps(2);
+    const helmDamaged = document.querySelector('#raft-helm').textContent;
+    g.inventory.add('repair_kit', 2);
+    g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit'));
+    steps(1);
+    press('KeyE');
+    steps(2);
+    const after = o.hp;
+    // A second press with a full hull falls through to the normal E (exit).
+    press('KeyE');
+    steps(2);
+    return { ok: damaged === 25 && after === 40 && g.inventory.count('repair_kit') === 1 &&
+      /Hull 25\\/40/.test(helmDamaged) && !g.vehicles.boarded,
+      damaged, repaired: after, helmDamaged, exitedOnFullHull: !g.vehicles.boarded,
+      kits: g.inventory.count('repair_kit') };
+  `);
+
+  await run('bank: the hull leans into a turn and levels out when straight', `
+    // Board a free raft and put it in open water so it can get under way.
+    const sea = openSea();
+    const v = g.vehicles.list.find((h) => !h.state.occupants.length);
+    const home = { x: v.state.x, z: v.state.z, y: v.state.y, heading: v.state.heading };
+    v.state.x = sea.x; v.state.z = sea.z; v.state.y = WL; v.state.heading = sea.heading;
+    v.state.vx = v.state.vz = v.state.yawRate = 0;
+    g.player.pos.set(sea.x + 2.6, WL - 0.3, sea.z);
+    g.player.vel.set(0, 0, 0);
+    steps(2);
+    const boarded = g.vehicles.tryBoard(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+    hold('KeyW'); steps(150);
+    const level = v.bank;
+    hold('KeyD'); steps(90);
+    const right = v.bank;
+    release('KeyD'); hold('KeyA'); steps(90);
+    const left = v.bank;
+    release('KeyA'); steps(180);
+    const settled = v.bank;
+    release('KeyW');
+    // Back to where the shore run expects us.
+    v.state.x = home.x; v.state.z = home.z; v.state.y = home.y; v.state.heading = home.heading;
+    v.state.vx = v.state.vz = v.state.yawRate = 0;
+    steps(2);
+    return { ok: boarded && Math.abs(level) < 0.01 && right < -0.02 && left > 0.02 && Math.abs(settled) < 0.005,
+      level: r3(level), rightTurn: r3(right), leftTurn: r3(left), settled: r3(settled) };
+  `);
+
   await run('shore: the hull never drives onto land; reverse paddles it off', `
     const v = g.vehicles.boarded;
     // Point the nose at the island (back the way we came) and paddle.

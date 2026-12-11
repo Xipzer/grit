@@ -59,6 +59,9 @@ export interface VehicleWorld {
   blocksSkiff?(from: VehicleState, x: number, z: number, heading: number): boolean;
   /** Land vehicles: structures, trunks and other hulls at (x, z). */
   vehicleBlocked?(x: number, z: number, radius: number): boolean;
+  /** Push-out normal from the nearest obstacle at (x, z), or null when the
+   *  spot is clear. Lets a glancing contact slide instead of stopping dead. */
+  vehicleContact?(x: number, z: number, radius: number): { x: number; z: number } | null;
   /** Sea surface height at (x, z). Flat WATER_LEVEL today; deep-sea areas
    *  can vary it later. */
   waterLevelAt?(x: number, z: number): number;
@@ -350,22 +353,42 @@ function stepLand(
   s.vx = nfx * fwd - nfz * lat;
   s.vz = nfz * fwd + nfx * lat;
 
-  const nx = s.x + s.vx * dt;
-  const nz = s.z + s.vz * dt;
-  const nGround = world.heightAt(nx, nz);
-  const blocked = nGround < waterAt(world, nx, nz) - spec.ford
-    || nGround - ground > spec.step
-    || world.vehicleBlocked?.(nx, nz, spec.radius) === true;
-  if (blocked) {
-    s.vx = 0;
-    s.vz = 0;
-    s.yawRate = 0;
-  } else {
+  const dx = s.vx * dt, dz = s.vz * dt;
+  const nx = s.x + dx;
+  const nz = s.z + dz;
+  const canEnter = (x: number, z: number): boolean => {
+    const h = world.heightAt(x, z);
+    return h >= waterAt(world, x, z) - spec.ford
+      && h - ground <= spec.step
+      && world.vehicleBlocked?.(x, z, spec.radius) !== true;
+  };
+  if (canEnter(nx, nz)) {
     s.x = nx;
     s.z = nz;
-    s.heading = nextHeading;
-    s.y = world.heightAt(nx, nz);
+  } else {
+    // Glancing contact slides along the obstacle instead of stopping the
+    // vehicle dead: drop the velocity into the face, then move along it.
+    // (A jagged wall of separate cells can still wedge at a notch; the
+    // common straight runs slide.)
+    const n = world.vehicleContact?.(nx, nz, spec.radius) ?? null;
+    let mx = 0, mz = 0;
+    if (n) {
+      const vn = s.vx * n.x + s.vz * n.z;
+      if (vn < 0) { s.vx -= n.x * vn; s.vz -= n.z * vn; }
+      mx = s.vx * dt; mz = s.vz * dt;
+      if (!canEnter(s.x + mx, s.z + mz)) { mx = 0; mz = 0; }
+    }
+    if (mx || mz) {
+      s.x += mx;
+      s.z += mz;
+    } else {
+      s.vx = 0;
+      s.vz = 0;
+      s.yawRate = 0;
+    }
   }
+  s.heading = nextHeading;
+  s.y = world.heightAt(s.x, s.z);
 
   const b = world.bounds;
   if (b) {

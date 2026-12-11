@@ -416,6 +416,79 @@ const wheelGaps = (v) => {
       return { ok: !offered && !boarded && !g.vehicles.boarded && freeOffered, offered: !!offered, boarded, freeOffered };
     `);
 
+    await run('repair: a kit patches the buggy with E (no boarding); a full hull falls through to board', `
+      g.input.locked = true;
+      const v = g.vehicles.list.find((h) => h.kind === 'buggy');
+      const o = g.world.objectById(v.id);
+      // Stand beside it and shoot 25 off the hull.
+      g.player.pos.set(v.state.x + 2.4, g.world.heightAt(v.state.x + 2.4, v.state.z), v.state.z);
+      g.player.vel.set(0, 0, 0);
+      steps(2);
+      g.interact.damageObject(o, 25, v.state.x, v.state.y + 0.5, v.state.z);
+      const damaged = o.hp;
+      g.inventory.add('repair_kit', 3);
+      g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit'));
+      steps(1);
+      const hint = document.querySelector('#target').textContent;
+      const firstE = g.interact.useRepairKit();
+      const after1 = o.hp, kits1 = g.inventory.count('repair_kit');
+      const secondE = g.interact.useRepairKit();
+      const after2 = o.hp, kits2 = g.inventory.count('repair_kit');
+      // Full hull: E is no longer a repair, so it boards instead.
+      const thirdE = g.interact.useRepairKit();
+      g.vehicles.tryBoard(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+      const boarded = g.vehicles.boarded === v;
+      if (boarded) g.vehicles.tryExit();
+      steps(2);
+      return { ok: damaged === 15 && firstE && after1 === 35 && kits1 === 2 && secondE && after2 === 40 && kits2 === 1 &&
+        !thirdE && boarded && /Repair/.test(hint),
+        damaged, after1, after2, kits1, kits2, boarded, hint };
+    `);
+
+    await run('slide: a glancing wall contact slides along it instead of stopping dead', `
+      const v = g.vehicles.list.find((h) => h.kind === 'buggy');
+      // A gentle, clear 30 m run along +x, with 4 m of clear ground beside it.
+      const sp = g.world.findSpawn();
+      let lane = null;
+      for (let ring = 0; ring <= 160 && !lane; ring += 20) for (let k = 0; k < 24 && !lane; k++) {
+        const sx = sp.x + Math.cos(k) * ring, sz = sp.z + Math.sin(k) * ring;
+        if (g.world.heightAt(sx, sz) < WL + 0.6 || g.world.slopeAt(sx, sz) > 0.12) continue;
+        let ok = true;
+        for (let d = 0; d <= 30 && ok; d += 1) for (const off of [0, 2, 4]) {
+          const x = sx + d, z = sz + off;
+          if (g.world.heightAt(x, z) < WL + 0.4 || g.world.slopeAt(x, z) > 0.18 || g.world.vehicleBlocked(x, z, 1.8)) ok = false;
+        }
+        if (ok) lane = { x: sx, z: sz };
+      }
+      if (!lane) return { ok: false, detail: 'no clear lane' };
+      const ids = [];
+      const wz = Math.floor(lane.z + 4);
+      for (let i = -4; i <= 34; i++) {
+        const x = Math.floor(lane.x) + i;
+        const id = 'slide-wall:' + x + ':' + wz;
+        ids.push(id);
+        g.world.setPlaced({ id, type: 'wall', x, z: wz, y: g.world.heightAt(x + 0.5, wz + 0.5) - 0.3 });
+      }
+      // Aim 35 degrees into the wall and drive.
+      const h = Math.atan2(-Math.cos(0.61), -Math.sin(0.61));
+      v.state.x = lane.x; v.state.z = lane.z; v.state.y = g.world.heightAt(lane.x, lane.z);
+      v.state.heading = h;
+      v.state.vx = v.state.vz = v.state.yawRate = 0;
+      g.player.pos.set(v.state.x, v.state.y, v.state.z);
+      steps(1);
+      const boarded = g.vehicles.tryBoard(v.state.x, v.state.z, v.state.y);
+      g.input.keys.add('KeyW');
+      for (let i = 0; i < 240; i++) { g.input.yaw = v.state.heading; g.update(DT); }
+      g.input.keys.delete('KeyW');
+      const along = v.state.x - lane.x;
+      const perp = v.state.z - lane.z;
+      for (const id of ids) g.world.removePlaced(id);
+      g.vehicles.tryExit();
+      steps(2);
+      return { ok: boarded && along > 12 && perp <= 4 - 1.1 + 0.05 && perp > 2.0,
+        alongMetres: r3(along), perpendicular: r3(perp), wallAt: 4, hull: 1.1 };
+    `);
+
     if (process.argv[2]) {
       await evalIn(`
         const v = g.vehicles.list.find((h) => h.kind === 'motorcycle') ?? g.vehicles.list.find((h) => h.kind === 'buggy');

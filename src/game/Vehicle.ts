@@ -30,6 +30,8 @@ export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 export const RAFT_DRAFT = 0.3;
 /** Raft hull HP (projectiles chip it; no drops). */
 export const RAFT_HP = 40;
+/** Hull integrity restored by one repair kit. */
+export const REPAIR_HULL = 20;
 /** Seconds the camera body eases between the water and the deck. */
 export const BOARD_EASE = 0.35;
 /** The hull spans several metres, so it averages the swell: heave and tilt
@@ -116,6 +118,8 @@ export class Vehicle {
   heave = WATER_SURFACE_OFFSET;
   /** Buggy: rendered body height (mean of the wheel contacts). */
   bodyY = 0;
+  /** Water hulls: lean into the current turn (rad, 0 when straight). */
+  bank = 0;
 
   private sw = { h: 0, dx: 0, dz: 0 };
   private wheels: THREE.Object3D[] = [];
@@ -254,12 +258,16 @@ export class Vehicle {
     this.heave = WATER_SURFACE_OFFSET + w.h * HEAVE;
     const fx = -Math.sin(s.heading);
     const fz = -Math.cos(s.heading);
+    // Lean into a turn like a planing hull, easing back when straight. The
+    // sign matches the rider lean: a right turn (negative yaw rate) rolls
+    // the right side down.
+    const speed = Math.hypot(s.vx, s.vz);
+    this.bank = Math.max(-0.18, Math.min(0.18, s.yawRate * speed * 0.03));
     // Surface slope along the nose (forward = (-sin, -cos)) and across it.
     const along = w.dx * fx + w.dz * fz;
     const across = w.dx * -fz + w.dz * fx;
     const pitch = Math.atan(along) * TILT;
-    const roll = -Math.atan(across) * TILT;
-    // Deep-sea safe: the rendered hull bottom never goes under the bed,
+    const roll = -Math.atan(across) * TILT;    // Deep-sea safe: the rendered hull bottom never goes under the bed,
     // even in a swell trough over a shoal or a beached hull. In open water
     // the centre sample alone already proves there is room; near the bed,
     // refine across the whole footprint (bow, stern, both beams).
@@ -275,8 +283,9 @@ export class Vehicle {
       - Math.abs(Math.sin(roll)) * this.hullHalfX - Math.abs(Math.sin(pitch)) * this.hullHalfZ;
     this.heave = Math.max(this.heave, bed + 0.02 - s.y - lowest);
     this.group.position.set(s.x, s.y + this.heave, s.z);
-    // YXZ: yaw, then pitch (nose up when the sea rises ahead), then roll.
-    this.group.rotation.set(pitch, s.heading, roll);
+    // YXZ: yaw, then pitch (nose up when the sea rises ahead), then roll
+    // (swell slope plus the turn lean).
+    this.group.rotation.set(pitch, s.heading, roll + this.bank);
   }
 }
 
@@ -468,6 +477,7 @@ export class Vehicles {
     const vworld: VehicleWorld = state.kind === 'skiff' ? this.skiffWorld : landSpec(state.kind) ? {
       heightAt: (px, pz) => this.world.heightAt(px, pz),
       vehicleBlocked: (px, pz, r) => this.world.vehicleBlocked(px, pz, r, id),
+      vehicleContact: (px, pz, r) => this.world.vehicleContact(px, pz, r, id),
     } : this.world;
     const v = new Vehicle(id, x, z, heading, this.assets, vworld, state.kind);
     Object.assign(v.state, state, { occupants: [...state.occupants] });
@@ -524,6 +534,40 @@ export class Vehicles {
       bestD = d;
     }
     return best;
+  }
+
+  /** Nearest hull within reach of (x, z), occupied or not (repair/target). */
+  nearestHull(x: number, z: number, feetY: number): Vehicle | null {
+    let best: Vehicle | null = null;
+    let bestD = BOARD_RANGE;
+    for (const v of this.list) {
+      const s = v.state;
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d > bestD) continue;
+      if (!withinBoardReach(s, { x, y: feetY, z })) continue;
+      best = v;
+      bestD = d;
+    }
+    return best;
+  }
+
+  /** Current hull integrity from its world object (the damage authority). */
+  hullHp(v: Vehicle): { hp: number; max: number } {
+    const o = this.world.objectById(v.id);
+    return { hp: o ? Math.max(0, Math.ceil(o.hp)) : 0, max: o?.maxHp ?? RAFT_HP };
+  }
+
+  /** Patch a hull with one repair kit: restores up to REPAIR_HULL, never
+   *  past its maximum. The caller owns and consumes the kit on success. */
+  repair(v: Vehicle): { ok: boolean; message: string } {
+    const o = this.world.objectById(v.id);
+    if (!o) return { ok: false, message: `${v.name} is gone` };
+    if (o.hp >= o.maxHp) return { ok: false, message: `${v.name} is undamaged` };
+    const before = o.hp;
+    o.hp = Math.min(o.maxHp, o.hp + REPAIR_HULL);
+    // A repaired hull is no longer a destruction mark for later spawns.
+    if (this.world.objHp[v.id] === 0) delete this.world.objHp[v.id];
+    return { ok: true, message: `${v.name} repaired ${Math.round(o.hp - before)} · hull ${Math.round(o.hp)}/${o.maxHp}` };
   }
 
   /** E near a raft: board it. Returns true when a board happened. */
