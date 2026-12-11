@@ -14,6 +14,7 @@ async function until(fn, ms = 5000) {
   const { GameServer } = await import('../src/net/server/GameServer.ts');
   const { NetClient } = await import('../src/net/NetClient.ts');
   const { attachWebSocket } = await import('../server/ws.mjs');
+  const P = await import('../src/net/protocol.ts');
 
   const game = new GameServer({ seed: 123 });
   const server = http.createServer();
@@ -101,6 +102,38 @@ async function until(fn, ms = 5000) {
       assert(c.events.some(e => e.type === 'structureHit' && e.payload.id === wall2.id && e.payload.decay === true));
     }
     console.log('PASS: shot damage, paid repair, private receipt, refused repair and server decay.');
+
+    // 5. Door raid loop: the lock is server-owned and throttle wrong codes.
+    a.p.inventory = { door: 2 }; a.p.inventoryRevision++;
+    const dx = x + 3, dz = z;
+    assert((await receipt(a, a.net.sendAction('place', { type: 'door', x: dx, z: dz }))).ok);
+    const door = game.sim.world.placedList().find(q => q.type === 'door' && q.x === dx && q.z === dz);
+    assert(door);
+    const locked = await receipt(a, a.net.sendAction('door', { op: 'lock', placedId: door.id, code: '4321' }));
+    assert.equal(locked.ok, true);
+    assert.equal(locked.locked, true);
+    assert(!JSON.stringify(locked).includes('4321'), 'receipt leaked the code');
+    Object.assign(b.p.ms, { x: dx + 0.5, y: game.sim.world.heightAt(dx + 0.5, dz), z: dz - 3 });
+    await until(() => seen(b, door.id) && P.doorStateFromFlags(seen(b, door.id).flags).locked);
+
+    const wrong = [];
+    for (let i = 0; i < 3; i++) {
+      wrong.push(await receipt(b, b.net.sendAction('door', { op: 'open', placedId: door.id, code: '1111' })));
+    }
+    assert(wrong.every(q => !q.ok && q.reason === 'Wrong code'));
+    const throttled = await receipt(b, b.net.sendAction('door', { op: 'open', placedId: door.id, code: '1111' }));
+    assert.equal(throttled.ok, false);
+    assert.match(String(throttled.reason), /^Too many attempts/);
+    // Even the right code waits out the lockout.
+    const early = await receipt(b, b.net.sendAction('door', { op: 'open', placedId: door.id, code: '4321' }));
+    assert.match(String(early.reason), /^Too many attempts/);
+    for (let i = 0; i < 105; i++) game.tick(); // 5 s lockout
+    const opened = await receipt(b, b.net.sendAction('door', { op: 'open', placedId: door.id, code: '4321' }));
+    assert.equal(opened.ok, true);
+    assert.equal(opened.open, true);
+    await until(() => P.doorStateFromFlags(seen(a, door.id)?.flags ?? 0).open);
+    assert(!JSON.stringify([...a.events, ...b.events]).includes('4321'), 'the code leaked to a client');
+    console.log('PASS: locked door throttles wrong codes and its open state reaches both clients.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

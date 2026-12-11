@@ -232,6 +232,13 @@ uses the same `planContainerLoot` locally, so one ledger serves both paths,
 and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
 the archive manifest and the in-water salvage gate.
 
+**Loot bag pickups.** `E` (harvest with a bag in reach) or `ACTION loot` takes
+every stack from the nearest bag within 2.5 m. The contents ride in a private
+receipt `{action: loot, actionId, ok, reason, bag, items, inventory}` (kept as
+the player's last loot receipt and replayed once on a short reconnect); the
+broadcast `looted` event carries only `{bag, by}`, so peers never see what a
+bag held. The second looter gets `ok: false` because the bag is already gone.
+
 **Clan storage.** `ACTION clan {op, ...}` is the only way to touch membership
 or the shared box. `create {name}` makes a clan (the founder is the first
 member), `invite {target}` / `accept` add a player, and `leave` returns the box
@@ -258,23 +265,31 @@ by the shop until collection. Every op needs the actor within 6 m of the post.
 The receipt is private to the actor (`op, postId, listings, pendingScrap,
 moved, price, inventory`); nothing about a listing is broadcast. A full bag
 refuses the whole purchase (no charge, listing kept), a stale action id never
-pays twice, and a sold listing cannot be bought again. Listings, escrow and
-held scrap are part of `Simulation.save`; a raided post drops them in a loot
-bag. `tools/verify-net-shop.cjs` covers place, list, browse, buy, held payment,
-full bag and duplicate purchase.
+pays twice, and a sold listing cannot be bought again. A dead player cannot
+trade, and a listing whose count exceeds the item's stack limit (it could
+never be delivered) is refused at list time. Listings, escrow and held scrap
+are part of `Simulation.save`; a raided post drops them in a loot bag.
+`tools/verify-net-shop.cjs` covers place, list, browse, buy, held payment,
+full bag, duplicate purchase, validation and resume replay.
 
 **Door locks.** `ACTION door {op, placedId, code?}` is owner-gated door state
 within 6 m. `lock` sets a 4-12 digit code (owner only, closes the door),
 `clear` removes it (owner only), and `open {code}` / `close` are available to
 anyone in reach. A locked door refuses `open` without the exact code
-(`Wrong code`). The code never leaves the server: the private receipt is
+(`Wrong code`); three wrong codes start a 5 s lockout (`Too many attempts`)
+during which even the right code waits, so a short code cannot be brute
+forced. The code never leaves the server: the private receipt is
 `{op, ok, reason, placedId, locked, open, inventory}` and snapshots carry only
-the placed type and hp. The open state lives on the placed door and is saved
-with the world; an opened door no longer blocks movement or shots because
-`placedHeight(type, id)` returns zero for it. Destroying the door (10 hp)
-removes the structure, so raiders still get through, and the owner receives
-the `structureHit` event. `tools/verify-net-door.cjs` covers owner lock,
-wrong-code refusal, right-code open and destroy bypass.
+the placed type, hp and the door's open/locked bits in the placed flags
+(`PLACED_FLAG.DOOR_OPEN`, `DOOR_LOCKED`; old clients mask them off and keep the
+material). The open state lives on the placed door and is saved with the
+world; an opened door no longer blocks movement or shots because
+`placedHeight(type, id)` returns zero for it, and remote clients render it as
+a thin open slab. Destroying the door (10 hp) removes the structure, so
+raiders still get through, and the owner receives the `structureHit` event.
+`tools/verify-net-door.cjs` covers owner lock, wrong-code refusal, right-code
+open and destroy bypass; `verify-net-raid` adds the lockout and the open state
+reaching both clients.
 
 **Crafting.** `ACTION craft {recipeId, count}` is the only way a dedicated
 client creates an item from a recipe. The server checks the recipe exists
@@ -509,12 +524,23 @@ an endless test world when the module is absent.
 
 - The server owns positions, health, inventory, structures and clans;
   clients only send intent.
-- Inputs are dt-clamped (1–100 ms, 100 ms simulated per tick) so a client
-  cannot speed-hack by lying about frame time.
+- Inputs are dt-clamped (1–100 ms) and spend simulated-time credit: each
+  tick grants one tick of credit (capped at 100 ms), and a frame applies
+  whole only when its dt fits. A client lying about frame time cannot run
+  the world faster than real time, while a backlog drains at real time
+  instead of being dropped.
+- Every applied step is checked against the fastest speed for its dt plus
+  2.5 m of collision slack (`guardMovement`): a step that would outrun that
+  is pulled back and counted in `SimPlayer.anomalies`. At most 4 input
+  frames apply per player per tick (a 1 ms frame costs a full movement
+  step); the rest wait in the queue, so a frame flood cannot amplify CPU.
+- Harvest intents are limited by the held tool's swing time; a spam of
+  harvest actions lands one swing.
 - 400 messages/s per connection, 1 MiB max frame. Socket liveness uses
   WebSocket control pings every 10 s with a 30 s pong deadline. Idle,
   menu and background clients do not need movement input to keep their slot.
-- HELLO names are truncated to 32 chars. Admin actions require the HELLO
+- A new player starts with the solo starter kit (a rock). HELLO names are
+  truncated to 32 chars. Admin actions require the HELLO
   token to match `GRIT_ADMIN_TOKEN`.
 - Friendly fire inside a clan is rejected server-side.
 

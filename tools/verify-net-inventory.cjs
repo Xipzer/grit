@@ -37,7 +37,7 @@ async function until(fn) {
         world: game.sim.world, identity: { seed: 123, generationVersion: 2 }, onEvent: e => events.push(e) });
       clients.push(net); net.connect();
       await until(() => net.playerId && net.lastSnapshot);
-      await until(() => net.inventory.wood !== undefined); // first authoritative bag
+      await until(() => Object.keys(net.inventory).length > 0); // first authoritative bag
       return { net, events, p: game.sim.players.get(net.playerId) };
     }
     const receipt = async (client, id) => {

@@ -72,14 +72,32 @@ export type EntityKind = (typeof ENTITY_KIND)[keyof typeof ENTITY_KIND];
  * PLACED entities pack the structure material into the low bits of the
  * per-entity `flags` byte. Movement flags are PLAYER-only and old clients
  * ignore placed flags, so they keep rendering the correct structure type
- * from `aux` while a new client reads the material.
+ * from `aux` while a new client reads the material. Doors add their
+ * server-owned state above the material bits; old clients mask them off.
  */
-export function placedFlags(material: StructureMaterial): number {
-  return Math.max(0, STRUCTURE_MATERIAL_LIST.indexOf(material));
+export const PLACED_FLAG = {
+  MATERIAL_MASK: 0x03,
+  DOOR_OPEN: 1 << 2,
+  DOOR_LOCKED: 1 << 3,
+} as const;
+
+export function placedFlags(material: StructureMaterial, door?: { open?: boolean; locked?: boolean }): number {
+  let flags = Math.max(0, STRUCTURE_MATERIAL_LIST.indexOf(material));
+  if (door?.open) flags |= PLACED_FLAG.DOOR_OPEN;
+  if (door?.locked) flags |= PLACED_FLAG.DOOR_LOCKED;
+  return flags;
 }
 
 export function materialFromFlags(flags: number): StructureMaterial {
-  return normalizeMaterial(STRUCTURE_MATERIAL_LIST[flags & 0x03]);
+  return normalizeMaterial(STRUCTURE_MATERIAL_LIST[flags & PLACED_FLAG.MATERIAL_MASK]);
+}
+
+/** Door state carried by placed flags (the code itself never leaves the server). */
+export function doorStateFromFlags(flags: number): { open: boolean; locked: boolean } {
+  return {
+    open: (flags & PLACED_FLAG.DOOR_OPEN) !== 0,
+    locked: (flags & PLACED_FLAG.DOOR_LOCKED) !== 0,
+  };
 }
 
 /**

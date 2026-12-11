@@ -46,6 +46,8 @@ async function until(fn) {
     const seen = (client, id) => creaturesOf(client).find(e => e.id === id);
 
     const a = await join('Alice'), b = await join('Bob');
+    // Fixture: a loaded pistol for the shooter (new players only start with a rock).
+    a.p.inventory.pistol = 1; a.p.inventory.ammo_9 = 40; a.p.inventoryRevision++;
 
     // 1. Two clients in the same chunk see the same creature at the same place.
     await until(() => creaturesOf(a).length > 0 && creaturesOf(b).length > 0);

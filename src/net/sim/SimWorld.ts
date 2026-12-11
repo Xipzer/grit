@@ -43,9 +43,9 @@ export interface SimPlaced {
   ownerId: number;
   /** Authoritative station state. Absent on ordinary/unpowered placements. */
   powered?: boolean;
-  /** Door lock: key code (server-only, never in a snapshot), open state and
-   *  structure material. */
-  extra?: { code?: string; open?: boolean; material?: string; items?: Record<string, number> };
+  /** Door lock: key code (server-only, never in a snapshot), open state,
+   *  structure material, stored items and the failed-code throttle. */
+  extra?: { code?: string; open?: boolean; material?: string; items?: Record<string, number>; fails?: number; retryTick?: number };
 }
 
 /**
