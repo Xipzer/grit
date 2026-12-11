@@ -45,6 +45,11 @@ import { Hud, hitKind, HitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 import { ChatPanel } from '../ui/Chat';
 import { ChatLog } from './ChatLog';
+import { MapPanel } from '../ui/Map';
+import {
+  Waypoint, loadWaypoints, normalizeWaypoints, saveWaypoints,
+} from './waypoints';
+import { monumentSites } from '../world/terrain';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
   matchGraphicsPreset, normalizeGraphicsSettings, saveGraphicsSettings,
@@ -252,6 +257,11 @@ export class Game {
   private chatPanel: ChatPanel | null = null;
   /** The pointer was locked when the chat line opened: re-lock on close. */
   private chatFromLock = false;
+  /** Player waypoints (per device) and the world map panel that edits them. */
+  waypoints: Waypoint[] = [];
+  readonly worldMap: MapPanel;
+  /** The map was opened from the pause screen: closing returns there. */
+  private mapFromPause = false;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -573,6 +583,21 @@ export class Game {
     });
     this.chatPanel.setPlayers([]);
 
+    // World map (M): the island silhouette plus monuments, base, clan
+    // mates, the player and this device's waypoints. Waypoint edits go
+    // through setWaypoints, which persists them and moves the compass pips.
+    this.waypoints = loadWaypoints();
+    this.worldMap = new MapPanel({
+      seed: () => this.seed,
+      player: () => ({ x: this.player.pos.x, z: this.player.pos.z, yaw: this.input.yaw }),
+      monuments: () => monumentSites(this.seed),
+      base: () => this.baseMarker(),
+      mates: () => this.multiplayer?.mateMarkers() ?? [],
+      waypoints: () => this.waypoints,
+      setWaypoints: (list) => this.setWaypoints(list),
+    }, document.getElementById('map-panel')!);
+    this.hud.setWaypoints(this.waypoints);
+
     // Airdrops (roadmap 1.5): periodic supply drops with a beacon.
     this.airdrop = new Airdrop(this.world, this.scene, assets);
     this.airdrop.onSpawn = () => {
@@ -888,7 +913,7 @@ export class Game {
       if (locked) {
         this.overlay.classList.add('hidden');
         startAudio();
-      } else if (!this.menus.open && !this.chatPanel?.active) this.overlay.classList.remove('hidden');
+      } else if (!this.menus.open && !this.chatPanel?.active && !this.worldMap?.active) this.overlay.classList.remove('hidden');
     };
 
     this.inventory.onChange = () => {
@@ -920,7 +945,11 @@ export class Game {
         this.toggleMenu('settings');
         return;
       }
-      if (this.menus.open) return; // menu backdrops handle themselves
+      if ((e.target as HTMLElement).closest?.('#map-btn')) {
+        this.toggleMap();
+        return;
+      }
+      if (this.menus.open || this.worldMap.active) return; // menu backdrops handle themselves
       startAudio();
       void this.input.lock();
     });
@@ -940,6 +969,11 @@ export class Game {
         if (this.chatPanel?.active) {
           e.preventDefault();
           this.chatPanel.close();
+          return;
+        }
+        if (this.worldMap.active) {
+          e.preventDefault();
+          this.closeMap();
           return;
         }
         if (this.menus.cancelSelection()) {
@@ -977,7 +1011,15 @@ export class Game {
       const typing = tag === 'TEXTAREA' || tag === 'SELECT'
         || (tag === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes(field!.type));
       if (typing) return;
-      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP')) return;
+      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP' || e.code === 'KeyM')) return;
+      if (e.code === 'KeyM') {
+        this.toggleMap();
+        return;
+      }
+      // Any other panel replaces the map.
+      if (this.worldMap.active && ['KeyP', 'KeyO', 'KeyB', 'KeyC', 'KeyQ', 'Tab'].includes(e.code)) {
+        this.worldMap.close();
+      }
       if (e.code === 'KeyP') {
         this.toggleMenu('settings');
         return;
@@ -1009,6 +1051,7 @@ export class Game {
         return;
       }
       if (this.menus.open) return;
+      if (this.worldMap.active) return;
       if (!this.input.locked) return;
       // Enter opens the chat line; while it has focus its own handler owns
       // the keys (the `typing` guard above returns first).
@@ -1112,6 +1155,10 @@ export class Game {
     // Menu backdrops close the menu. Listen for a real pointerdown, not the
     // compatibility click after a touch: a tap that opens a menu would
     // otherwise land its synthesized click on the backdrop and close it.
+    const mapPanel = document.getElementById('map-panel');
+    mapPanel?.addEventListener('pointerdown', (e) => {
+      if (e.target === mapPanel) this.closeMap();
+    });
     for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door'), document.getElementById('menu-settings')]) {
       el?.addEventListener('pointerdown', (e) => {
         if (e.target === el) this.closeMenu();
@@ -1229,6 +1276,65 @@ export class Game {
   /** Re-render the online list from the roster and clan tags. */
   private refreshPlayers(): void {
     this.chatPanel?.setPlayers(this.multiplayer?.players() ?? []);
+  }
+
+  /** Replace the waypoints: persist them, repin the compass, redraw the map. */
+  setWaypoints(list: Waypoint[]): void {
+    this.waypoints = normalizeWaypoints(list);
+    saveWaypoints(this.waypoints);
+    this.hud.setWaypoints(this.waypoints);
+    if (this.worldMap?.active) this.worldMap.draw();
+  }
+
+  /**
+   * The base marker: the centre of the largest cluster of the player's
+   * placed structures (solo), so a lone campfire far away never drags it.
+   * Dedicated sessions have no local placed list, so no marker.
+   */
+  private baseMarker(): { x: number; z: number } | null {
+    if (this.multiplayer) return null;
+    const placed = this.world.placedList();
+    if (!placed.length) return null;
+    let best: { x: number; z: number } | null = null;
+    let bestN = 0;
+    for (const p of placed) {
+      let n = 0, sx = 0, sz = 0;
+      for (const q of placed) {
+        if (Math.abs(q.x - p.x) > 40 || Math.abs(q.z - p.z) > 40) continue;
+        n++; sx += q.x; sz += q.z;
+      }
+      if (n > bestN) { bestN = n; best = { x: sx / n, z: sz / n }; }
+    }
+    return best;
+  }
+
+  /** Open or close the world map, like a panel (M, or the pause menu). */
+  toggleMap(): void {
+    if (this.worldMap.active) {
+      this.closeMap();
+      return;
+    }
+    if (this.menus.open) this.menus.close();
+    this.mapFromPause = !this.overlay.classList.contains('hidden');
+    this.worldMap.open();
+    this.audio.uiOpen();
+    this.overlay.classList.add('hidden');
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Close the map and return to where it was opened from. */
+  private closeMap(): void {
+    this.worldMap.close();
+    this.audio.uiClick();
+    if (this.mapFromPause) {
+      this.overlay.classList.remove('hidden');
+      return;
+    }
+    if (!this.input.locked) {
+      void this.input.lock().then((ok) => {
+        if (!ok && !this.menus.open && !this.worldMap.active) this.overlay.classList.remove('hidden');
+      });
+    }
   }
 
   /**

@@ -274,6 +274,17 @@ export class Multiplayer {
     this.net.sendAction('chat', { text, channel });
   }
 
+  /** Online clan mates with their authoritative interpolated positions. */
+  mateMarkers(): { id: number; name: string; x: number; z: number }[] {
+    const out: { id: number; name: string; x: number; z: number }[] = [];
+    for (const m of this.clanView.members) {
+      if (m.id === this.net.playerId) continue;
+      const pose = this.net.sampleEntity(m.id);
+      if (pose) out.push({ id: m.id, name: m.name, x: pose.x, z: pose.z });
+    }
+    return out;
+  }
+
   /** Send one clan/storage action; the private receipt updates the mirror. */
   clanAction(op: string, payload: Record<string, unknown> = {}): void {
     this.net.sendAction('clan', { op, ...payload });

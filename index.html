@@ -1510,6 +1510,39 @@
         letter-spacing: 0.2em; text-transform: uppercase;
       }
       #settings-btn:hover { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
+      #map-btn {
+        display: block; margin: -10px auto 18px; padding: 10px 24px; cursor: pointer;
+        background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.16);
+        color: rgba(255, 255, 255, 0.8); font: 700 11px/1 var(--font);
+        letter-spacing: 0.2em; text-transform: uppercase;
+      }
+      #map-btn:hover { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
+      /* World map panel. */
+      .map-body { width: min(720px, 94vw); }
+      .map-wrap { padding: 12px 18px 6px; display: flex; justify-content: center; }
+      #map-canvas {
+        width: min(640px, 86vw, 72vh); aspect-ratio: 1; cursor: crosshair;
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 24px rgba(0, 0, 0, 0.5);
+        clip-path: var(--cut-sm);
+      }
+      .map-legend {
+        display: flex; flex-wrap: wrap; gap: 16px; padding: 4px 18px 14px;
+        font-size: 9px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted);
+      }
+      .map-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--c); }
+      .lg-you { --c: #fff; } .lg-base { --c: #e8a33d; } .lg-mate { --c: #7fc46a; }
+      .lg-mon { --c: #e0563f; } .lg-wp { --c: #f0c060; }
+      /* Waypoint pips on the compass: a diamond at the bearing, an arrow
+         pinned to the edge when the waypoint is outside the tape window. */
+      #compass-wp { position: absolute; inset: 0; pointer-events: none; }
+      .c-wp {
+        position: absolute; top: 2px; width: 8px; height: 8px; margin-left: -4px;
+        background: #f0c060; transform: rotate(45deg); box-shadow: 0 0 6px rgba(240, 192, 96, 0.8);
+      }
+      .c-wp.edge { width: 0; height: 0; margin-left: -5px; background: none; transform: none; box-shadow: none;
+        border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
+      .c-wp.edge[data-side="l"] { border-right: 7px solid #f0c060; }
+      .c-wp.edge[data-side="r"] { border-left: 7px solid #f0c060; }
       @media (max-width: 600px) {
         .menu-shell { padding: 22px 18px 18px; }
         .menu-shell .brand h1 { font-size: 44px; letter-spacing: 0.26em; }
@@ -1614,6 +1647,21 @@
     <div id="menu-shop" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
     <div id="menu-door" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
     <div id="menu-settings" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <!-- World map (M): canvas drawn by ui/Map.ts. Click to drop a waypoint,
+         click a pin to remove it. -->
+    <div id="map-panel" class="menu hidden" tabindex="-1">
+      <div class="menu-body map-body">
+        <div class="menu-head">
+          <h2>World map</h2>
+          <div class="menu-sub">Click to place a waypoint &middot; click a pin to remove &middot; M / Esc to close</div>
+        </div>
+        <div class="map-wrap"><canvas id="map-canvas"></canvas></div>
+        <div class="map-legend">
+          <span class="lg-you">You</span><span class="lg-base">Base</span><span class="lg-mate">Clan</span>
+          <span class="lg-mon">Monument</span><span class="lg-wp">Waypoint</span>
+        </div>
+      </div>
+    </div>
 
     <div id="overlay">
       <div class="menu-shell">

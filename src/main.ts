@@ -191,6 +191,7 @@ function build(assets: Assets, seed: number): void {
     </div>
     <div class="resume-hint">Click to resume</div>
     <button id="settings-btn" type="button">Graphics settings</button>
+    <button id="map-btn" type="button">World map (M)</button>
     ${gridHtml}
   `;
 }

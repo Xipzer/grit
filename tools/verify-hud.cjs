@@ -18,6 +18,9 @@
 //     DOM cap vs log cap, Enter opens the line (text mode owns keys), Tab
 //     switches channel, send routing, kill feed expiry, online list with
 //     clan tags, per-session persistence
+//   - world map: toggle (M, pause menu, Escape layering), drawn markers,
+//     click-to-place / click-to-remove waypoints, per-device persistence
+//     across a reload, compass pips at bearing and pinned to the edge
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -733,6 +736,152 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: saved && saved.messages.length === g.chat.messages.length && saved.tab === 'local'
       && restored && last.text === 'persist me' && fresh.tab === 'local',
       savedCount: saved?.messages.length, tab: saved?.tab, restored, last: last?.text, freshTab: fresh.tab };
+  `);
+
+  // ---- world map and waypoints -----------------------------------------
+  const mapH = `
+    const press = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+    const canvas = document.querySelector('#map-canvas');
+    const clickAt = (wx, wz) => {
+      const r = canvas.getBoundingClientRect();
+      const toPx = (v) => (v / (2 * 9500) + 0.5);
+      canvas.dispatchEvent(new MouseEvent('click', { bubbles: true,
+        clientX: r.left + toPx(wx) * r.width, clientY: r.top + toPx(wz) * r.height }));
+    };
+    const px = (wx, wz) => {
+      const ctx = canvas.getContext('2d');
+      const p = (v) => Math.round((v / (2 * 9500) + 0.5) * 640);
+      return [...ctx.getImageData(p(wx), p(wz), 1, 1).data];
+    };
+  `;
+
+  await run('map: M toggles the panel, Escape closes it back to play', `
+    ${mapH}
+    g.menus.close();
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    press('KeyM');
+    const opened = g.worldMap.active && !$('#map-panel').classList.contains('hidden');
+    g.input.locked = false;
+    let locks = 0;
+    const real = g.input.lock;
+    g.input.lock = () => { locks++; g.input.locked = true; return Promise.resolve(true); };
+    press('Escape');
+    const closed = !g.worldMap.active && $('#map-panel').classList.contains('hidden');
+    press('KeyM');
+    const reopened = g.worldMap.active;
+    press('KeyM');
+    const toggled = !g.worldMap.active;
+    g.input.lock = real;
+    return { ok: opened && closed && locks === 1 && reopened && toggled, opened, closed, locks, reopened, toggled };
+  `);
+
+  await run('map: the pause menu opens the map and closing returns to pause', `
+    ${mapH}
+    g.menus.close();
+    $('#overlay').classList.remove('hidden');
+    g.input.locked = false;
+    $('#map-btn').click();
+    const opened = g.worldMap.active && $('#overlay').classList.contains('hidden');
+    press('Escape');
+    const backToPause = !g.worldMap.active && !$('#overlay').classList.contains('hidden');
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    return { ok: opened && backToPause, opened, backToPause };
+  `);
+
+  await run('map: draws the island, monuments, base and the player', `
+    ${mapH}
+    g.setWaypoints([]);
+    for (const p of [...g.world.placedList()]) g.world.removePlaced(p.id);
+    const bx = Math.floor(g.player.pos.x) + 600, bz = Math.floor(g.player.pos.z);
+    for (const [dx, dz] of [[0, 0], [2, 0], [0, 2]]) {
+      g.world.setPlaced({ id: g.world.placedKey(bx + dx, bz + dz), type: 'foundation', x: bx + dx, y: g.world.heightAt(bx + dx, bz + dz), z: bz + dz, rot: 0 });
+    }
+    g.toggleMap();
+    const sites = window.__monuments.sites(g.seed);
+    const sea = px(9300, 9300);
+    const island = px(0, 0);
+    const base = px(bx + 0.7, bz + 0.7);
+    const site = sites[0];
+    const mon = site ? px(site.x, site.z + 0) : null;
+    const you = px(g.player.pos.x, g.player.pos.z);
+    g.toggleMap();
+    for (const p of [...g.world.placedList()]) g.world.removePlaced(p.id);
+    const amber = (c) => c && c[0] > 180 && c[1] > 110 && c[2] < 120;
+    return { ok: sea[2] > sea[0] && island[1] > sea[1] && amber(base) && you[0] > 200 && you[1] > 200 && you[2] > 200
+      && sites.length > 0, sea, island, base, you, mon, sites: sites.length };
+  `);
+
+  await run('waypoints: a click places one at the world spot, a click on it removes it', `
+    ${mapH}
+    g.setWaypoints([]);
+    g.toggleMap();
+    clickAt(1200, -800);
+    const placed = g.waypoints.length === 1;
+    const w = g.waypoints[0] || {};
+    const near = Math.abs(w.x - 1200) < 40 && Math.abs(w.z + 800) < 40;
+    const pin = px(w.x + 4 * 2 * 9500 / 640, w.z - 13 * 2 * 9500 / 640);
+    clickAt(2400, 2400);
+    const two = g.waypoints.length === 2 && g.waypoints[1].id === 2;
+    clickAt(w.x, w.z);
+    const removed = g.waypoints.length === 1 && g.waypoints[0].id === 2;
+    g.toggleMap();
+    return { ok: placed && near && two && removed && pin[0] > 200 && pin[1] > 150,
+      placed, w, near, two, removed, pin };
+  `);
+
+  await run('waypoints: every edit is saved to this device', `
+    g.setWaypoints([{ id: 3, x: 500, z: -250, label: 'Camp' }]);
+    const saved = JSON.parse(localStorage.getItem('grit-waypoints-v1') || '[]');
+    g.setWaypoints([]);
+    const cleared = JSON.parse(localStorage.getItem('grit-waypoints-v1') || 'null');
+    return { ok: saved.length === 1 && saved[0].x === 500 && saved[0].z === -250 && saved[0].label === 'Camp'
+      && Array.isArray(cleared) && cleared.length === 0, saved, cleared };
+  `);
+
+  await run('compass: a waypoint pip sits at its bearing and pins to the edge', `
+    g.input.locked = true;
+    g.setWaypoints([{ id: 1, x: g.player.pos.x + 100, z: g.player.pos.z, label: 'East' }]);
+    const pip = () => document.querySelector('#compass-wp .c-wp');
+    const half = document.querySelector('#compass').clientWidth / 2;
+    // Facing north: east is +90 deg -> 450 px right of centre, past the edge.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: 0 });
+    const edgeR = pip().classList.contains('edge') && pip().dataset.side === 'r';
+    // Facing east (yaw -PI/2): dead ahead, centred.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: -Math.PI / 2 });
+    const centre = Math.abs(parseFloat(pip().style.left) - half) < 1 && !pip().classList.contains('edge');
+    // Facing a little north of east (80 deg): 10 deg right -> 50 px right.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: -80 * Math.PI / 180 });
+    const right = Math.abs(parseFloat(pip().style.left) - (half + 50)) < 1;
+    // Facing west: behind -> pinned to an edge.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: Math.PI / 2 });
+    const behind = pip().classList.contains('edge');
+    const title = pip().title;
+    g.setWaypoints([]);
+    const gone = document.querySelector('#compass-wp .c-wp') === null;
+    return { ok: edgeR && centre && right && behind && title.includes('100 m') && gone,
+      edgeR, centre, right, behind, title, gone };
+  `);
+
+  // Reload last: a fresh page must restore this device's waypoints (junk
+  // entries dropped, duplicate ids made unique, coordinates clamped).
+  await page.evaluate(() => localStorage.setItem('grit-waypoints-v1', JSON.stringify([
+    { id: 1, x: 10, z: 20, label: 'Spring' },
+    { id: 1, x: 30, z: 40, label: '' },
+    { x: 'bad', z: 2 },
+    null,
+    { id: 4, x: 99999, z: 0 },
+  ])));
+  await page.reload({ waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+  await run('waypoints: a reload restores them, junk dropped and coordinates clamped', `
+    const w = g.waypoints;
+    const pips = document.querySelectorAll('#compass-wp .c-wp').length;
+    const ok = w.length === 3 && w[0].label === 'Spring' && w[0].x === 10
+      && w[1].id === 2 && w[1].label === 'WP 2' && w[2].x === 9500 && pips === 3;
+    localStorage.removeItem('grit-waypoints-v1');
+    return { ok, w, pips };
   `);
 
   const failed = results.filter((r) => !r.ok);

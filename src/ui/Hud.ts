@@ -11,6 +11,7 @@ import {
 } from '../world/structureMaterials';
 import { recipeById } from '../game/recipes';
 import { codeFor, keyLabel } from '../game/keybinds';
+import { angleDelta, bearingTo } from '../game/waypoints';
 
 /** Hit marker variant: body or headshot, each in a normal and a killing blow. */
 export type HitKind = 'body' | 'head' | 'kill' | 'head-kill';
@@ -89,6 +90,10 @@ export class Hud {
   private compassEl: HTMLElement;
   private compassTape: HTMLElement;
   private compassHalf = 310;
+  /** Waypoint markers over the compass and the waypoints they stand for. */
+  private wpWrap: HTMLElement;
+  private wpEls: HTMLElement[] = [];
+  private waypoints: { x: number; z: number; label: string }[] = [];
   private hpVal: HTMLElement;
   private bleedingEl = document.getElementById('ci-bleeding')!;
   private staminaLabel = document.querySelector<HTMLElement>('#ci-stamina .ci-label')!;
@@ -207,12 +212,51 @@ export class Hud {
 
     this.buildCompass();
     this.measureCompass();
+    // Waypoint pips ride above the tape, in the same pixel-per-degree frame.
+    this.wpWrap = document.createElement('div');
+    this.wpWrap.id = 'compass-wp';
+    this.compassEl.appendChild(this.wpWrap);
     window.addEventListener('resize', () => this.measureCompass());
   }
 
   /** Keep the heading centred when the responsive CSS resizes the compass. */
   private measureCompass(): void {
     this.compassHalf = (this.compassEl.clientWidth || 620) / 2;
+  }
+
+  /**
+   * Pin the player's waypoints on the compass: each pip sits at its bearing
+   * relative to the heading, clamped to the tape's edge (as a pointing
+   * arrow) when the target is outside the visible window.
+   */
+  setWaypoints(list: { x: number; z: number; label: string }[]): void {
+    this.waypoints = list.slice(0, 12);
+    this.wpWrap.innerHTML = '';
+    this.wpEls = this.waypoints.map((w) => {
+      const el = document.createElement('div');
+      el.className = 'c-wp';
+      el.title = w.label;
+      this.wpWrap.appendChild(el);
+      return el;
+    });
+  }
+
+  /** Per-frame placement of the waypoint pips (heading is 0..360). */
+  private updateWaypointPips(heading: number, pos: { x: number; z: number }): void {
+    const max = Math.max(10, this.compassHalf - 8);
+    for (let i = 0; i < this.waypoints.length; i++) {
+      const w = this.waypoints[i];
+      const el = this.wpEls[i];
+      if (!el) continue;
+      const raw = angleDelta(bearingTo(pos.x, pos.z, w.x, w.z), heading) * Hud.PX_PER_DEG;
+      const clamped = Math.max(-max, Math.min(max, raw));
+      el.style.left = `${this.compassHalf + clamped}px`;
+      const edge = Math.abs(raw) > max;
+      el.classList.toggle('edge', edge);
+      if (edge) el.dataset.side = raw < 0 ? 'l' : 'r';
+      else delete el.dataset.side;
+      el.title = `${w.label} · ${Math.round(Math.hypot(w.x - pos.x, w.z - pos.z))} m`;
+    }
   }
 
   /**
@@ -628,6 +672,7 @@ export class Hud {
     const deg = Math.round(heading) % 360;
     this.bearingDeg.textContent = `${deg}°`;
     this.bearingDir.textContent = COMPASS_DIRS[Math.round(heading / 45) % 8];
+    this.updateWaypointPips(heading, pos);
 
     // Character info (bottom-right).
     this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));
