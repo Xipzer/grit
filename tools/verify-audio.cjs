@@ -127,6 +127,10 @@ async function windTransition(page) {
     const an = g.audio.context.createAnalyser();
     an.fftSize = 2048;
     g.audio.master.connect(an);
+    // A tap alone is not always pulled in headless Chrome; the analyser
+    // passes its input through, so connecting it to the destination makes
+    // the measurement reliable (doubled audio is irrelevant headless).
+    an.connect(g.audio.context.destination);
     window.__an = an;
     return {
       ready: g.audio.ready,
@@ -147,6 +151,70 @@ async function windTransition(page) {
       fire: l.fire.gain.gain.value,
     };
   });
+
+  // ------------------------------------------- bus routing + mute
+  // Early in the session: the headless audio clock stays reliable here.
+  const buses = await run(page, `
+    const a = g.audio, an = window.__an;
+    const data = new Float32Array(an.fftSize);
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const peak = async (ms) => {
+      let p = 0;
+      const t0 = performance.now();
+      while (performance.now() - t0 < ms) {
+        await wait(40);
+        an.getFloatTimeDomainData(data);
+        for (let i = 0; i < data.length; i++) p = Math.max(p, Math.abs(data[i]));
+      }
+      return +p.toFixed(4);
+    };
+    const base = { ...a.volumeSettings };
+    const out = {};
+    // Routing: each slider schedules its target on exactly its own bus.
+    const spy = (node) => {
+      const param = node.gain, orig = param.setTargetAtTime.bind(param), seen = [];
+      param.setTargetAtTime = (v, t, c) => { seen.push(v); return orig(v, t, c); };
+      return { seen, restore: () => { param.setTargetAtTime = orig; } };
+    };
+    const sm = spy(a.master), ss = spy(a.sfxBus), su = spy(a.musicBus);
+    a.applyVolumes({ master: 0.3, sfx: 0.2, music: 0.1 });
+    sm.restore(); ss.restore(); su.restore();
+    out.routed = { master: sm.seen.slice(-1)[0], sfx: ss.seen.slice(-1)[0], music: su.seen.slice(-1)[0] };
+    a.applyVolumes(base);
+    await wait(500);
+    // Mute behaviour on energy for the beds (loops render headless) and on
+    // the bus gain for one-shots (see below).
+    out.bedOn = await peak(400);
+    a.applyVolumes({ ...base, music: 0 });
+    await wait(500);
+    out.bedMuted = await peak(400);
+    a.applyVolumes({ ...base, music: 0, master: 0 });
+    await wait(500);
+    out.bedMasterMuted = await peak(400);
+    a.applyVolumes(base);
+    await wait(500);
+    out.bedBack = await peak(400);
+    // One-shot buffer energy is not rendered in headless Chrome (only loops
+    // and oscillators are), so the sfx mute is checked on the real bus gain:
+    // the slider must drive it to 0 and back.
+    a.applyVolumes({ ...base, sfx: 0 });
+    await wait(600);
+    out.sfxMutedGain = +a.sfxBus.gain.value.toFixed(3);
+    a.applyVolumes({ ...base, sfx: 0.4 });
+    await wait(600);
+    out.sfxRestoredGain = +a.sfxBus.gain.value.toFixed(3);
+    a.applyVolumes(base);
+    await wait(600);
+    out.gainsBack = { master: a.master.gain.value, sfx: a.sfxBus.gain.value, music: a.musicBus.gain.value };
+    out.base = base;
+    out.chained = a.sfxBus.context === a.master.context && a.ambBus.context === a.musicBus.context
+      && a.musicBus.context === a.master.context;
+    const buffers = a.bufferCount;
+    try { a.meleeImpact(false); a.meleeImpact(true); out.impact = 'ok'; } catch (e) { out.impact = 'ERR ' + e.message; }
+    out.buffersStable = a.bufferCount === buffers;
+    return out;
+  `);
+  console.log('BUSES  ' + JSON.stringify(buses));
 
   // ------------------------------------------- ambient: noon targets
   await run(page, `
@@ -264,6 +332,65 @@ async function windTransition(page) {
   });
   console.log('NIGHT_ENERGY  ' + JSON.stringify({ peak: energy }));
 
+  // ------------------------------------------- biome beds follow position
+  const beds = await run(page, `
+    const loc = {};
+    for (let x = -1024; x <= 1024 && !(loc.forest && loc.jungle && loc.shore); x += 16) {
+      for (let z = -1024; z <= 1024; z += 16) {
+        const h = ground(x, z);
+        const biome = window.__terrain.biomeAt(x, z, g.seed);
+        if (!loc[biome] && h > 14) loc[biome] = { x, z };
+        if (!loc.shore && h >= g.water.position.y && h < g.water.position.y + 1.4) loc.shore = { x, z };
+      }
+    }
+    if (!loc.forest || !loc.jungle || !loc.shore) throw Error('no forest/jungle/shore fixture');
+    const read = () => ({
+      forest: +g.audio.loops.amb_forest.gain.gain.value.toFixed(3),
+      jungle: +g.audio.loops.amb_jungle.gain.gain.value.toFixed(3),
+      coast: +g.audio.loops.amb_coast.gain.gain.value.toFixed(3),
+    });
+    const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+    const go = async (p) => {
+      teleport(p.x, p.z, 0.2);
+      g.time = 600 * 0.25;
+      steps(5);
+      await settle(2600);
+      return read();
+    };
+    const pos = g.player.pos.clone();
+    try {
+      return { loc, forest: await go(loc.forest), jungle: await go(loc.jungle), shore: await go(loc.shore) };
+    } finally {
+      g.player.pos.copy(pos);
+      steps(5);
+    }
+  `);
+  console.log('BEDS  ' + JSON.stringify(beds));
+
+  // ------------------------------------------- wind timbre follows strength
+  const windTimbre = await run(page, `
+    const filter = g.audio.loops.amb_wind.filter;
+    if (!filter) return { hasFilter: false };
+    // The live loop keeps re-targeting the cutoff, so record the scheduled
+    // targets synchronously instead of reading the settled value.
+    const param = filter.frequency;
+    const orig = param.setTargetAtTime.bind(param);
+    const seen = [];
+    param.setTargetAtTime = (v, t, c) => { seen.push(Math.round(v)); return orig(v, t, c); };
+    const saved = g.weather.profile.wind;
+    try {
+      g.weather.profile.wind = 0.1; g.updateDayNight();
+      g.weather.profile.wind = 1.0; g.updateDayNight();
+    } finally {
+      param.setTargetAtTime = orig;
+      g.weather.profile.wind = saved;
+      g.updateDayNight();
+    }
+    const calm = seen[seen.length - 2], gale = seen[seen.length - 1];
+    return { calm, gale, hasFilter: true };
+  `);
+  console.log('WIND_TIMBRE  ' + JSON.stringify(windTimbre));
+
   const real404 = notFound.filter((u) => !u.includes('favicon'));
   const errs = pageErrors.filter((m) => {
     if (m.includes('favicon')) return false;
@@ -277,8 +404,8 @@ async function windTransition(page) {
     ['wind: weather and canopy change gain smoothly, return to clear', wind.ok],
     // Buffer/loop counts mirror Audio.ts (SFX_NAMES + LOOP_NAMES + the
     // synthesized rain/thunder/bow_draw buffers) — keep in sync.
-    ['init: 33 buffers decoded', init.buffers === 33 && init.ready && init.state === 'running'],
-    ['init: 9 loops started', init.loops === 9],
+    ['init: 36 buffers decoded', init.buffers === 36 && init.ready && init.state === 'running'],
+    ['init: 12 loops started', init.loops === 12],
     ['noon: day bed ~0.5', noon.day > 0.35 && noon.day < 0.65],
     ['noon: night bed ~0', noon.night < 0.08],
     ['noon: wind bed audible within weather mix range', noon.wind > 0.1 && noon.wind < 0.42],
@@ -292,6 +419,32 @@ async function windTransition(page) {
     ['harvest: SFX energy measured', harvest.peak > 0.005],
     ['smoke: all one-shots clean', Object.entries(smoke).every(([k, v]) => k === 'walked' || v === true)],
     ['smoke: footstep driver walked', smoke.walked > 5],
+    // Biome beds: only the current biome is up; the shore raises the coast bed.
+    ['beds: forest bed up in forest, others down',
+      beds.forest.forest > 0.25 && beds.forest.jungle < 0.08 && beds.forest.coast < 0.08],
+    ['beds: jungle bed up in jungle, forest down',
+      beds.jungle.jungle > 0.25 && beds.jungle.forest < 0.08],
+    ['beds: coast bed up at the shore',
+      beds.shore.coast > 0.2 && beds.shore.forest < 0.08 && beds.shore.jungle < 0.08],
+    // Wind timbre follows weather strength (brightness, not only gain).
+    ['wind: lowpass opens with a gale and closes in calm',
+      windTimbre.hasFilter && windTimbre.gale > windTimbre.calm + 500],
+    // Bus routing: every sound goes through master, sfx through its slider,
+    // beds through the music slider.
+    ['bus: context chained sfx/amb/music/master', buses.chained === true],
+    ['bus: each slider routes to its own bus',
+      buses.routed.master === 0.3 && buses.routed.sfx === 0.2 && buses.routed.music === 0.1],
+    ['bus: bed audible', buses.bedOn > 0.002],
+    ['bus: music slider mutes the beds', buses.bedMuted < 0.001],
+    ['bus: music slider restores them', buses.bedBack > 0.002],
+    ['bus: sfx slider drives the bus to 0 and back',
+      buses.sfxMutedGain < 0.01 && Math.abs(buses.sfxRestoredGain - 0.4) < 0.01],
+    ['bus: master slider mutes everything', buses.bedMasterMuted < 0.001],
+    ['bus: gains restored to the saved settings',
+      Math.abs(buses.gainsBack.master - buses.base.master) < 0.01
+      && Math.abs(buses.gainsBack.sfx - buses.base.sfx) < 0.01
+      && Math.abs(buses.gainsBack.music - buses.base.music) < 0.01],
+    ['impact: melee impact runs clean, no new buffers', buses.impact === 'ok' && buses.buffersStable === true],
     ['night: ambience audible', energy > 0.001],
     ['no page errors', errs.length === 0 && real404.length === 0],
   ];

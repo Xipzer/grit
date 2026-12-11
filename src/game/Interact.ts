@@ -104,8 +104,10 @@ export class Interact {
   onCraftStation: ((type: string) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
-  /** Melee swing landed on a creature: Game routes it to the creature manager. */
+  /** A melee swing landed on a creature: Game routes it to the creature manager. */
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
+  /** A hit landed on a placed structure: Game plays the material impact. */
+  onPlacedHit: ((material: StructureMaterial, kind: DamageKind, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
   onBlueprintLoot: ((bookId: string) => void) | null = null;
   /** Dedicated session: the server owns the container roll. Returning true
@@ -415,9 +417,10 @@ export class Interact {
    * killing blow the structure is removed and its refund drops are granted
    * in the structure's material.
    */
-  damagePlaced(p: Placed, dmg: number, _x: number, _y: number, _z: number, kind: DamageKind = 'bullet'): void {
+  damagePlaced(p: Placed, dmg: number, x: number, y: number, z: number, kind: DamageKind = 'bullet'): void {
     const material = materialOf(p.extra);
     if (this.world.damagePlaced(p, dmg, kind)) {
+      this.onPlacedHit?.(material, kind, x, y, z);
       const resource = STRUCTURE_MATERIALS[material].resource;
       for (const [it, n] of PLACED_DROPS[p.type] ?? []) {
         const drop = material === 'wood' ? it : resource;
