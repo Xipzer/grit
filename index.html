@@ -1124,7 +1124,7 @@
       /* The panel is a column: the body takes only the space left above
          the detail strip. The list used to extend underneath it
          (z-index), leaving its bottom rows unclickable. */
-      #menu-craft { display: flex; flex-direction: column; }
+      #menu-craft:not(.hidden) { display: flex; flex-direction: column; }
       #menu-craft .menu-body { flex: 1 1 auto; min-height: 0; }
       @media (max-width: 600px) {
         #menu-craft .recipe { grid-template-columns: 36px 1fr auto; row-gap: 4px; }
