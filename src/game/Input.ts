@@ -1,3 +1,5 @@
+import { codeFor } from './keybinds';
+
 /**
  * Player input: pointer-lock mouse look on desktop, plus a lock-free mode
  * for iOS/iPadOS Safari, which has no Pointer Lock API. In lock-free mode
@@ -6,6 +8,7 @@
  *
  * Touch controls (TouchControls) feed the same state: the virtual stick
  * merges with WASD, and action buttons press the same keys and edges.
+ * Movement keys come from the rebindable map in keybinds.ts.
  */
 export class Input {
   keys = new Set<string>();
@@ -180,13 +183,17 @@ export class Input {
 
   /** Forward axis -1..1: WASD plus the touch stick. */
   moveForward(): number {
-    const key = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const f = codeFor('forward');
+    const b = codeFor('back');
+    const key = (this.keys.has(f) ? 1 : 0) - (this.keys.has(b) ? 1 : 0);
     return Math.max(-1, Math.min(1, key + this.stickY));
   }
 
   /** Strafe axis -1..1: WASD plus the touch stick. */
   moveStrafe(): number {
-    const key = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const r = codeFor('right');
+    const l = codeFor('left');
+    const key = (this.keys.has(r) ? 1 : 0) - (this.keys.has(l) ? 1 : 0);
     return Math.max(-1, Math.min(1, key + this.stickX));
   }
 

@@ -9,6 +9,7 @@
  * clear of the safe-area insets. Targets are 44 px or larger.
  */
 import type { Input } from '../game/Input';
+import { codeFor, keyLabel } from '../game/keybinds';
 
 export interface TouchControlHooks {
   /** Tap a hotbar slot. */
@@ -63,6 +64,7 @@ export class TouchControls {
 
     // A tap on a hotbar slot selects it; in build mode the build bar picks
     // the piece with the same digit shortcut as the keyboard.
+    this.refreshKeyLabels();
     const hotbar = document.getElementById('hotbar')!;
     hotbar.addEventListener('pointerdown', (e) => {
       const slot = (e.target as HTMLElement).closest('.slot');
@@ -159,8 +161,18 @@ export class TouchControls {
     btn.classList.toggle('active', down);
     if (action === 'harvest') this.input.touchPrimary(down);
     else if (action === 'place') this.input.touchSecondary(down);
-    else if (action === 'jump') this.input.setVirtual('Space', down);
+    else if (action === 'jump') this.input.setVirtual(codeFor('jump'), down);
+    // Action buttons follow the rebindable map, so a rebound key keeps the
+    // touch button working; menu keys are fixed shortcuts.
+    else if (action === 'interact') { if (down) this.hooks.pressKey(codeFor('interact')); }
+    else if (action === 'build') { if (down) this.hooks.pressKey(codeFor('build')); }
     else if (down) this.hooks.pressKey(action);
+  }
+
+  /** Keep the action buttons' key hints in step with a rebind. */
+  refreshKeyLabels(): void {
+    const el = this.root.querySelector<HTMLElement>('button[data-touch="interact"]');
+    if (el) el.textContent = keyLabel(codeFor('interact'));
   }
 
   /** Drop every held touch (menu opened, page hidden). */

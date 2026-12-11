@@ -1,4 +1,5 @@
 import type { Biome } from '../world/terrain';
+import { defaultAudioSettings, type AudioSettings } from './audioSettings';
 
 /**
  * GRIT audio engine (Web Audio) over CC0 Mixkit samples
@@ -10,7 +11,8 @@ import type { Biome } from '../world/terrain';
  *    --autoplay-policy=no-user-gesture-required and call init() directly)
  *  - every SFX is decoded once into an AudioBuffer and played through a
  *    fresh BufferSource + gain node (cheap, no node pooling needed)
- *  - three buses: sfx, ambient, master
+ *  - three buses: sfx, music (ambient beds), master, each driven by the
+ *    device's saved volume settings
  *  - ambient beds (day birds / night crickets / wind / water / campfire)
  *    are looping sources whose gains are smoothed toward targets every
  *    frame, so day<->night and near-water crossfades are seamless
@@ -79,6 +81,9 @@ export class Audio {
   private master: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private ambBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  /** Volume targets, kept even before the context exists. */
+  private volumes: AudioSettings = defaultAudioSettings();
   private buffers: Record<string, AudioBuffer> = {};
   private shotBodyBuf: AudioBuffer | null = null;
   private hitNoiseBuf: AudioBuffer | null = null;
@@ -98,14 +103,19 @@ export class Audio {
     this.ctx = ctx;
 
     this.master = ctx.createGain();
-    this.master.gain.value = 0.8;
+    this.master.gain.value = this.volumes.master;
     this.master.connect(ctx.destination);
     this.sfxBus = ctx.createGain();
-    this.sfxBus.gain.value = 0.9;
+    this.sfxBus.gain.value = this.volumes.sfx;
     this.sfxBus.connect(this.master);
+    // Music bus: the looping beds (day birds, night crickets, wind, water,
+    // campfire, rain). One slider rides all of them.
+    this.musicBus = ctx.createGain();
+    this.musicBus.gain.value = this.volumes.music;
+    this.musicBus.connect(this.master);
     this.ambBus = ctx.createGain();
     this.ambBus.gain.value = 1.0;
-    this.ambBus.connect(this.master);
+    this.ambBus.connect(this.musicBus);
 
     await Promise.all(
       [...SFX_NAMES, ...LOOP_NAMES.filter((n) => n !== 'rain')].map(async (n) => {
@@ -493,6 +503,29 @@ export class Audio {
   /** True once the context exists (headless verification hook). */
   get context(): AudioContext | null {
     return this.ctx;
+  }
+
+  /**
+   * Apply the device's volume settings to the buses. Safe before the context
+   * exists (the values are kept and used by init), and live afterwards: a
+   * short smoothing keeps a slider drag free of zipper noise.
+   */
+  applyVolumes(s: AudioSettings): void {
+    this.volumes = { ...s };
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const set = (gain: GainNode | null, v: number): void => {
+      if (gain) gain.gain.setTargetAtTime(v, t, 0.03);
+    };
+    set(this.master, s.master);
+    set(this.sfxBus, s.sfx);
+    set(this.musicBus, s.music);
+  }
+
+  /** The volume targets last applied (headless verification hook). */
+  get volumeSettings(): AudioSettings {
+    return { ...this.volumes };
   }
 
   /** Number of decoded buffers (headless verification hook). */

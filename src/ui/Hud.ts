@@ -10,6 +10,7 @@ import {
   StructureMaterial, STRUCTURE_MATERIALS, STRUCTURE_MATERIAL_LIST, materialCost,
 } from '../world/structureMaterials';
 import { recipeById } from '../game/recipes';
+import { codeFor, keyLabel } from '../game/keybinds';
 
 /** Hit marker variant: body or headshot, each in a normal and a killing blow. */
 export type HitKind = 'body' | 'head' | 'kill' | 'head-kill';
@@ -187,7 +188,8 @@ export class Hud {
     hint.className = 'bhint';
     hint.id = 'buildbar-hint';
     hint.innerHTML = '<span><kbd>RMB</kbd> place</span><span><kbd>Wheel</kbd> piece</span>'
-      + '<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span><span><kbd>V</kbd> exit</span>';
+      + '<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span>'
+      + `<span><kbd data-key="build">${keyLabel(codeFor('build'))}</kbd> exit</span>`;
     this.buildBar.appendChild(hint);
 
     for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
@@ -507,6 +509,12 @@ export class Hud {
     STRUCTURE_MATERIAL_LIST.forEach((m, i) => {
       this.buildMats[i].classList.toggle('sel', on && m === material);
     });
+  }
+
+  /** Keep the build-bar key hints in step with a rebind. */
+  refreshKeyHints(): void {
+    const el = document.querySelector<HTMLElement>('#buildbar-hint kbd[data-key="build"]');
+    if (el) el.textContent = keyLabel(codeFor('build'));
   }
 
   update(
