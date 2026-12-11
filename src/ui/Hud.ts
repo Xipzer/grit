@@ -40,6 +40,7 @@ export class Hud {
   private stats: HTMLElement;
   private toasts: HTMLElement;
   private target: HTMLElement;
+  private targetKey = '';
   /** First-hour tips, objective tracker and empty-state hint. */
   readonly onboarding = new Onboarding();
   private raftHelm = document.getElementById('raft-helm')!;
@@ -751,6 +752,18 @@ export class Hud {
         + `<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span><span>${glyphHtml('build')} exit</span>`;
   }
 
+  /** Second line of the crosshair readout: what a storage box holds. */
+  private previewHtml(pv: NonNullable<TargetInfo['preview']>): string {
+    const items = pv.items.map(([id, n]) =>
+      `<span class="tp-item" title="${escapeHtml(item(id).name)}">${iconHtml(id)}<b>${n}</b></span>`).join('');
+    const more = pv.more > 0 ? `<span class="tp-more">+${pv.more} more</span>` : '';
+    const empty = pv.used === 0 ? '<span class="tp-empty">Empty</span>' : '';
+    const fill = `<span class="tp-fill">${pv.used}/${pv.size}</span>`;
+    const full = pv.full ? '<span class="tp-full">Full</span>' : '';
+    const stale = pv.stale ? '<span class="tp-stale">last seen</span>' : '';
+    return `<span class="tg-preview">${empty}${items}${more}${fill}${full}${stale}</span>`;
+  }
+
   update(
     dt: number,
     pos: { x: number; z: number },
@@ -836,14 +849,25 @@ export class Hud {
     if (target) {
       const hp = target.maxHp > 0 ? `  ${target.hp}/${target.maxHp}` : '';
       const hint = target.hint ? `   ${localizePrompt(target.hint)}` : '';
-      this.target.textContent = `${target.name}${hp}${hint}`;
+      const line = `${target.name}${hp}${hint}`;
+      const pv = target.preview;
+      // Rebuilt only when something changed: this runs every frame.
+      const key = pv ? `${line}|${pv.used}|${pv.stale ? 1 : 0}|${pv.more}|${pv.items.join(';')}` : line;
+      if (key !== this.targetKey) {
+        this.targetKey = key;
+        if (!pv) this.target.textContent = line;
+        else this.target.innerHTML = `<span class="tg-line">${escapeHtml(line)}</span>${this.previewHtml(pv)}`;
+      }
       this.target.style.display = 'block';
       this.target.dataset.kind = target.kind;
+      this.target.classList.toggle('box-full', !!pv?.full);
     } else {
       this.target.style.display = 'none';
       // Clear the text too: a hidden node must not keep the last target's
       // hint around for tests, screen readers or a later re-show.
       this.target.textContent = '';
+      this.targetKey = '';
+      this.target.classList.remove('box-full');
       delete this.target.dataset.kind;
     }
     // Crosshair state: colour + gap tell you what is under the reticle
@@ -880,4 +904,8 @@ function tempColor(temp: number): string {
     r = lerp(235, 255, u); g = lerp(235, 80, u); b = lerp(235, 64, u);
   }
   return `rgb(${r},${g},${b})`;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }

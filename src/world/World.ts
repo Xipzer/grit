@@ -101,6 +101,8 @@ export interface Placed {
     open?: boolean;
     /** Storage box: its 18 slots (solo; the server keeps counts). */
     box?: { slots: (string | null)[]; counts: number[] };
+    /** Storage box: the player's name for it (sanitised, may be absent). */
+    label?: string;
   };
 }
 

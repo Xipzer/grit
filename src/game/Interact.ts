@@ -1,4 +1,5 @@
 import { World, WorldObject, ObjType, Placed } from '../world/World';
+import { boxPreview, type BoxPreview } from './storageBox';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
@@ -82,6 +83,9 @@ export interface TargetInfo {
   kind: 'creature' | 'object' | 'station' | 'vehicle';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
+  /** Storage box contents summary, drawn as a second line. `stale`: the
+   *  last server answer, not live. */
+  preview?: BoxPreview & { stale?: boolean };
 }
 
 /** Mount actions Interact needs: Game owns the riding state. */
@@ -243,6 +247,13 @@ export class Interact {
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
     }
+    if (h.kind === 'placed' && h.placed?.type === 'storage_box') {
+      const p = h.placed;
+      return {
+        name: p.extra?.label || item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open',
+        preview: boxPreview(p.extra?.box ?? {}),
+      };
+    }
     if (h.kind === 'placed' && h.placed?.type === 'campfire') {
       const lit = (h.placed.extra?.lit ?? 0) > 0;
       return {
@@ -250,9 +261,6 @@ export class Interact {
         hp: 0, maxHp: 0, kind: 'station',
         hint: lit ? 'Press E to cook' : 'Press E to cook · right-click to relight',
       };
-    }
-    if (h.kind === 'placed' && h.placed?.type === 'storage_box') {
-      return { name: item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
     }
     if (h.kind === 'placed' && h.placed) {
       const p = h.placed;
@@ -1117,13 +1125,13 @@ export class Interact {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
       return;
     }
+    if (h?.kind === 'placed' && h.placed?.type === 'storage_box' && this.onStorage) {
+      this.onStorage(h.placed);
+      return;
+    }
     // Campfires open the cooking panel (recipes need a lit fire).
     if (h?.kind === 'placed' && h.placed?.type === 'campfire' && this.onCookFire) {
       this.onCookFire(h.placed.id);
-      return;
-    }
-    if (h?.kind === 'placed' && h.placed?.type === 'storage_box' && this.onStorage) {
-      this.onStorage(h.placed);
       return;
     }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.

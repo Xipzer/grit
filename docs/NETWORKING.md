@@ -324,7 +324,15 @@ holds the count, and capacity by packing both sides into slots (bag 24, box
 18); a partial fit moves what fits and reports it in `moved`. Box contents
 live in the placed structure's `extra.items`, persist with the world save, are
 returned to the requester in the receipt's `box` (never in snapshots), and
-spill as a loot bag when the box is shot apart.
+spill as a loot bag when the box is shot apart. `boxLabel {box, label}` names
+a box: only its owner may, the server cleans the text (no markup characters,
+spaces collapsed, 24 characters; empty clears it) and keeps it in
+`extra.label`, and every box receipt carries it as `box.label`. The crosshair
+preview asks with a quiet `boxView` at most every 1.5 s per box while the
+crosshair rests on one (`BoxPeeks`, src/game/storageBox.ts): its refusals do
+not toast, it never replaces `lastInventoryAction` (so reconnect recovery
+still replays the last real action), and an answer older than 4 s shows as
+"last seen".
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
 duplicate suppression, validated intents, reconnect recovery, drop (merge,

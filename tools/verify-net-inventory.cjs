@@ -180,7 +180,7 @@ async function until(fn) {
     const t0 = { wood: total('wood'), stone: total('stone') };
     const view = await intent(al, 'boxView', { box: box.id });
     assert.equal(view.ok, true, view.reason);
-    assert.deepEqual(view.box, { id: box.id, items: {} });
+    assert.deepEqual(view.box, { id: box.id, items: {}, label: '' });
     const put = await intent(al, 'boxPut', { box: box.id, item: 'wood', count: 30 });
     assert.equal(put.ok, true, put.reason);
     assert.deepEqual(put.moved, [['wood', 30]]);
@@ -241,6 +241,54 @@ async function until(fn) {
     const saved = game.sim.world.serialize().placed.find(p => p.id === box.id);
     assert.deepEqual(saved.extra.items, { stone: 1750 }, 'box contents are saved with the world');
     console.log('PASS: storage box put/take/deposit all/loot all are server-checked (counts, slots, reach, forged stacks), conserve totals and persist.');
+
+    // 10. Box names and quiet looks. Only the owner names a box; the label
+    // is cleaned on the server, rides every box receipt, persists, and an
+    // empty label clears it. A look (boxView, which the crosshair preview
+    // polls) never displaces the last real action reconnect replays.
+    al.p.ms.x -= 10;
+    const named = await intent(al, 'boxLabel', { box: box.id, label: '  Base <loot>   "stash"  ' });
+    assert.equal(named.ok, true, named.reason);
+    assert.equal(named.box.label, 'Base loot stash', 'label sanitised on the server');
+    assert.equal(box.extra.label, 'Base loot stash');
+    const long = await intent(al, 'boxLabel', { box: box.id, label: 'x'.repeat(40) });
+    assert.equal(long.box.label.length, 24, 'label capped at 24 characters');
+    for (const [payload, why] of [
+      [{ box: box.id, label: 42 }, 'Bad label'],
+      [{ box: box.id, label: 'y'.repeat(500) }, 'Bad label'],
+    ]) {
+      const r = await intent(al, 'boxLabel', payload);
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, why);
+    }
+    assert.equal(box.extra.label, 'x'.repeat(24), 'a refused rename changed the label');
+    const bobName = await intent(b, 'boxLabel', { box: box.id, label: 'mine now' });
+    assert.equal(bobName.ok, false);
+    assert.equal(bobName.reason, 'Only the owner can rename this box');
+    assert.equal(box.extra.label, 'x'.repeat(24));
+    const bobSees = await intent(b, 'boxView', { box: box.id });
+    assert.equal(bobSees.box.label, 'x'.repeat(24), 'every user of the box sees its label');
+    await intent(al, 'boxLabel', { box: box.id, label: 'Ore' });
+    assert.equal(game.sim.world.serialize().placed.find(p => p.id === box.id).extra.label, 'Ore', 'label saved with the world');
+    const lastReal = await intent(al, 'drop', { item: 'stone', count: 1 });
+    const look = await intent(al, 'boxView', { box: box.id });
+    assert.equal(look.ok, true);
+    assert.equal(al.p.lastInventoryAction.actionId, lastReal.actionId, 'a look does not replace the last real action');
+    const cleared = await intent(al, 'boxLabel', { box: box.id, label: '   ' });
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.box.label, '');
+    assert.equal('label' in box.extra, false, 'an empty label clears it');
+    // The client throttle for those looks: once per 1.5 s per box, and
+    // only the looks themselves are silenced.
+    const { BoxPeeks, sanitizeBoxLabel, boxPreview } = await import('../src/game/storageBox.ts');
+    const peeks = new BoxPeeks();
+    assert.deepEqual([peeks.due(1, 0), peeks.due(1, 1000), peeks.due(2, 1000), peeks.due(1, 1600)], [true, false, true, true]);
+    peeks.track(55);
+    assert.deepEqual([peeks.settle(55), peeks.settle(55), peeks.settle(56)], [true, false, false]);
+    assert.equal(sanitizeBoxLabel('a\u0007b\n\tc'), 'ab c');
+    const pv = boxPreview({ stone: 1800, wood: 10 });
+    assert.deepEqual([pv.used, pv.full, pv.items[0]], [18, true, ['stone', 1800]], 'preview counts packed slots');
+    console.log('PASS: box names are owner-only, sanitised, capped, persisted and seen by every user; looks keep reconnect recovery and are throttled.');
     console.log('PASS: two clients craft independently, mirrors follow own acks, forged/over-cost refused, bench gate enforced, duplicate suppressed, intents validated without item creation.');
   } finally {
     for (const net of clients) net.close();
