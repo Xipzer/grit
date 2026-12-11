@@ -796,6 +796,7 @@ export class Game {
     this.creatures = new CreatureManager(this.scene, this.world, this.seed);
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
+    this.interact.onDoor = () => this.character.playDoor();
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
       const res = this.creatures.damage(id, dmg, x, y, z);
       if (!res) return;
@@ -820,6 +821,7 @@ export class Game {
     this.creatures.onPlayerHit = (dmg, x, y, z) => {
       if (this.sandbox) return;
       const taken = this.survival.damage(dmg, this.inventory.equippedArmour);
+      this.character.playHurt(x < this.player.pos.x ? -1 : 1);
       this.hud.damageFlash();
       this.particles.burst(x, y, z, 'blood');
       this.hud.toast(`-${taken} HP`, { kind: 'damage' });
@@ -1013,6 +1015,7 @@ export class Game {
                 if (doorId !== null) {
                   const view = this.multiplayer.door();
                   const open = view.placedId === doorId && view.open;
+                  this.character.playDoor();
                   this.multiplayer.doorAction(open ? 'close' : 'open', { placedId: doorId });
                 } else net.sendAction('harvest', {});
               }
@@ -1081,7 +1084,7 @@ export class Game {
           onBagReceipt: (p) => this.onBagReceipt(p),
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           toast: (t, o) => this.hud.toast(t, o),
-          onLocalDamage: () => this.hud.damageFlash(),
+          onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
         },
       });
     }
@@ -1484,7 +1487,7 @@ export class Game {
       this.post.available && this.post.enabled ? 1 : 0;
     this.cartPose.bind(this.carts.pushing?.model, this.camera.position);
     if (this.character.held && !this.character.paddle.root.visible) {
-      this.character.held.visible = !this.carts.pushing && !this.character.switching;
+      this.character.held.visible = !this.carts.pushing && !this.character.switching && !this.character.inDoorAction;
     }
     // Post draws the world; unsupported contexts keep the direct path.
     if (!this.post.render(this.scene, this.camera)) this.renderer.render(this.scene, this.camera);
