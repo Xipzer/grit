@@ -54,20 +54,23 @@ export class Hud {
   private helmFuel?: number;
   private helmHold?: string;
   private helmKmh?: number;
-  setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number): void {
+  private helmLand?: string;
+  setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy'): void {
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
     if (landSpeed !== undefined) {
       const kmh = Math.round(landSpeed * 3.6);
-      if (this.helmKmh !== kmh) {
+      if (this.helmKmh !== kmh || this.helmLand !== landName) {
         this.helmKmh = kmh;
+        this.helmLand = landName;
         this.helmFuel = undefined;
         this.helmHold = undefined;
-        this.raftHelm.innerHTML = `<strong>Dune Buggy</strong><span>${kmh} km/h</span><span><kbd>W</kbd> Throttle</span><span><kbd>S</kbd> Brake · Reverse</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span>`;
+        this.raftHelm.innerHTML = `<strong>${landName}</strong><span>${kmh} km/h</span><span><kbd>W</kbd> Throttle</span><span><kbd>S</kbd> Brake · Reverse</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span>`;
       }
       return;
     }
     if (this.helmKmh !== undefined) {
       this.helmKmh = undefined;
+      this.helmLand = undefined;
       this.helmFuel = -1;
     }
     const seconds = fuel === undefined ? undefined : Math.ceil(fuel);

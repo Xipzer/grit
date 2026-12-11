@@ -17,7 +17,7 @@ import { hash2 } from '../world/noise.ts';
 import { findSpawn } from '../world/gen.ts';
 import { worldFor } from '../world/worldgen.ts';
 
-export type VehicleKind = 'raft' | 'skiff' | 'buggy';
+export type VehicleKind = 'raft' | 'skiff' | 'buggy' | 'motorcycle';
 /** Seconds at full throttle. Idle and unoccupied boats consume nothing. */
 export const SKIFF_TANK = 120;
 export const SKIFF_SERVICE_SPEED = 0.4;
@@ -90,6 +90,10 @@ export const RAFT_PIVOT = 0.35;
 export const RAFT_SHALLOW = 0.6;
 /** Water depth (m) under which the hull is aground and cannot advance. */
 export const RAFT_AGROUND = 0.15;
+/** Hull depth below the waterline (m). The waterline never sits so low that
+ *  this much hull would be inside the bed: over a shoal, bank or beach the
+ *  hull rides up clear of the ocean floor instead of clipping through it. */
+export const HULL_DRAFT = 0.36;
 
 // Land vehicle (buggy) tuning: grip and weight, a brake that becomes a
 // reverse, and a slope pull that slows climbs and speeds descents.
@@ -116,6 +120,54 @@ export const BUGGY_STEP = 0.55;
 export const BUGGY_FORD = 0.35;
 /** Seat height above the chassis base (feet in the footwell). */
 export const BUGGY_SEAT = 0.55;
+
+// Motorcycle tuning: lighter and quicker than the buggy. It spins up fast,
+// carries less momentum, turns harder at speed and is narrower, so it fits
+// between trees and fords a little less water.
+export const MOTORCYCLE_ACCEL = 12;
+export const MOTORCYCLE_BRAKE = 16;
+export const MOTORCYCLE_REVERSE = 0.5;
+export const MOTORCYCLE_TOP = 17;
+export const MOTORCYCLE_REVERSE_TOP = 4;
+export const MOTORCYCLE_DRAG = 0.24;
+export const MOTORCYCLE_ROLL = 0.9;
+export const MOTORCYCLE_LAT_DRAG = 5;
+export const MOTORCYCLE_TURN = 1.8;
+export const MOTORCYCLE_YAW_RESPONSE = 9;
+export const MOTORCYCLE_TURN_SPEED = 2.5;
+export const MOTORCYCLE_GRAVITY = 5;
+export const MOTORCYCLE_RADIUS = 0.55;
+export const MOTORCYCLE_STEP = 0.5;
+export const MOTORCYCLE_FORD = 0.3;
+export const MOTORCYCLE_SEAT = 0.62;
+
+/** Handling profile of a wheeled land vehicle (buggy, motorcycle). */
+export interface LandSpec {
+  accel: number; brake: number; reverse: number; top: number; reverseTop: number;
+  drag: number; roll: number; latDrag: number; turn: number; yawResponse: number;
+  turnSpeed: number; gravity: number; radius: number; step: number; ford: number;
+  seat: number;
+}
+
+export const BUGGY_SPEC: LandSpec = {
+  accel: BUGGY_ACCEL, brake: BUGGY_BRAKE, reverse: BUGGY_REVERSE, top: BUGGY_TOP, reverseTop: BUGGY_REVERSE_TOP,
+  drag: BUGGY_DRAG, roll: BUGGY_ROLL, latDrag: BUGGY_LAT_DRAG, turn: BUGGY_TURN, yawResponse: BUGGY_YAW_RESPONSE,
+  turnSpeed: BUGGY_TURN_SPEED, gravity: BUGGY_GRAVITY, radius: BUGGY_RADIUS, step: BUGGY_STEP, ford: BUGGY_FORD,
+  seat: BUGGY_SEAT,
+};
+
+export const MOTORCYCLE_SPEC: LandSpec = {
+  accel: MOTORCYCLE_ACCEL, brake: MOTORCYCLE_BRAKE, reverse: MOTORCYCLE_REVERSE, top: MOTORCYCLE_TOP,
+  reverseTop: MOTORCYCLE_REVERSE_TOP, drag: MOTORCYCLE_DRAG, roll: MOTORCYCLE_ROLL, latDrag: MOTORCYCLE_LAT_DRAG,
+  turn: MOTORCYCLE_TURN, yawResponse: MOTORCYCLE_YAW_RESPONSE, turnSpeed: MOTORCYCLE_TURN_SPEED,
+  gravity: MOTORCYCLE_GRAVITY, radius: MOTORCYCLE_RADIUS, step: MOTORCYCLE_STEP, ford: MOTORCYCLE_FORD,
+  seat: MOTORCYCLE_SEAT,
+};
+
+/** Handling profile for a land kind, or null for a water hull. */
+export function landSpec(kind: VehicleKind): LandSpec | null {
+  return kind === 'buggy' ? BUGGY_SPEC : kind === 'motorcycle' ? MOTORCYCLE_SPEC : null;
+}
 
 /** Gameplay distances shared by the local interaction and the server. */
 export const BOARD_RANGE = 4.5;
@@ -156,8 +208,9 @@ export function stepVehicle(
 ): void {
   const throttle = Math.max(-1, Math.min(1, input.throttle));
   const steer = Math.max(-1, Math.min(1, input.steer));
-  if (s.kind === 'buggy') {
-    stepLand(s, throttle, steer, world, dt);
+  const spec = landSpec(s.kind);
+  if (spec) {
+    stepLand(s, throttle, steer, world, dt, spec);
     return;
   }
 
@@ -166,7 +219,12 @@ export function stepVehicle(
   s.y += (water - s.y) * Math.min(1, dt * 6);
   s.vy = 0;
 
-  const depth = water - world.heightAt(s.x, s.z);
+  const floor = world.heightAt(s.x, s.z);
+  const depth = water - floor;
+  // Hull clearance: never let the hull bottom sit inside the bed. In the
+  // open ocean the floor is far below and this is a no-op; over a shoal,
+  // bank or beach the hull rides up instead of clipping the ocean floor.
+  if (s.y - floor < HULL_DRAFT) s.y = floor + HULL_DRAFT;
   // 0 in open water, 1 at the aground line: the bed drags the hull.
   const shoal = Math.max(0, Math.min(1, (RAFT_SHALLOW - depth) / (RAFT_SHALLOW - RAFT_AGROUND)));
 
@@ -248,7 +306,7 @@ export function stepVehicle(
  * slope pull. The chassis sits exactly on the ground at its centre (the
  * browser adapter tilts the body with the slope); a move is refused when it
  * would enter water deeper than a ford, climb a wall or hit a structure,
- * trunk or another hull, so the car can never sink, fly or clip through.
+ * trunk or another hull, so the vehicle can never sink, fly or clip through.
  */
 function stepLand(
   s: VehicleState,
@@ -256,6 +314,7 @@ function stepLand(
   steer: number,
   world: VehicleWorld,
   dt: number,
+  spec: LandSpec,
 ): void {
   const ground = world.heightAt(s.x, s.z);
   s.y = ground;
@@ -268,22 +327,22 @@ function stepLand(
   let lat = s.vx * -fz + s.vz * fx;
 
   // W accelerates; S brakes hard, then reverses once nearly stopped.
-  if (throttle > 0) fwd += throttle * BUGGY_ACCEL * dt;
-  else if (throttle < 0) fwd += throttle * (fwd > 0.3 ? BUGGY_BRAKE : BUGGY_ACCEL * BUGGY_REVERSE) * dt;
+  if (throttle > 0) fwd += throttle * spec.accel * dt;
+  else if (throttle < 0) fwd += throttle * (fwd > 0.3 ? spec.brake : spec.accel * spec.reverse) * dt;
 
   // The grade along the nose always pulls downhill.
   const grade = (world.heightAt(s.x + fx * 1.2, s.z + fz * 1.2) -
     world.heightAt(s.x - fx * 1.2, s.z - fz * 1.2)) / 2.4;
-  fwd -= grade * BUGGY_GRAVITY * dt;
+  fwd -= grade * spec.gravity * dt;
 
-  fwd *= Math.exp(-(throttle === 0 ? BUGGY_ROLL : BUGGY_DRAG) * dt);
-  fwd = Math.max(-BUGGY_REVERSE_TOP, Math.min(BUGGY_TOP, fwd));
-  lat *= Math.exp(-BUGGY_LAT_DRAG * dt);
+  fwd *= Math.exp(-(throttle === 0 ? spec.roll : spec.drag) * dt);
+  fwd = Math.max(-spec.reverseTop, Math.min(spec.top, fwd));
+  lat *= Math.exp(-spec.latDrag * dt);
 
-  // A car turns only while rolling; reversing swaps the sense.
+  // A wheeled vehicle turns only while rolling; reversing swaps the sense.
   const speed = Math.hypot(fwd, lat);
-  const target = -steer * BUGGY_TURN * Math.min(1, speed / BUGGY_TURN_SPEED) * (fwd < -0.3 ? -1 : 1);
-  s.yawRate += (target - s.yawRate) * (1 - Math.exp(-BUGGY_YAW_RESPONSE * dt));
+  const target = -steer * spec.turn * Math.min(1, speed / spec.turnSpeed) * (fwd < -0.3 ? -1 : 1);
+  s.yawRate += (target - s.yawRate) * (1 - Math.exp(-spec.yawResponse * dt));
   const nextHeading = s.heading + s.yawRate * dt;
 
   const nfx = -Math.sin(nextHeading);
@@ -294,9 +353,9 @@ function stepLand(
   const nx = s.x + s.vx * dt;
   const nz = s.z + s.vz * dt;
   const nGround = world.heightAt(nx, nz);
-  const blocked = nGround < waterAt(world, nx, nz) - BUGGY_FORD
-    || nGround - ground > BUGGY_STEP
-    || world.vehicleBlocked?.(nx, nz, BUGGY_RADIUS) === true;
+  const blocked = nGround < waterAt(world, nx, nz) - spec.ford
+    || nGround - ground > spec.step
+    || world.vehicleBlocked?.(nx, nz, spec.radius) === true;
   if (blocked) {
     s.vx = 0;
     s.vz = 0;
