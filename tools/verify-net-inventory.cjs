@@ -30,9 +30,9 @@ async function until(fn) {
   const clients = [];
 
   try {
-    async function join(name) {
+    async function join(name, store) {
       const events = [];
-      const net = new NetClient({ url: `ws://127.0.0.1:${server.address().port}`, name,
+      const net = new NetClient({ url: `ws://127.0.0.1:${server.address().port}`, name, resume: store,
         world: game.sim.world, identity: { seed: 123, generationVersion: 2 }, onEvent: e => events.push(e) });
       clients.push(net); net.connect();
       await until(() => net.playerId && net.lastSnapshot);
@@ -44,7 +44,9 @@ async function until(fn) {
       await until(find); return find().payload;
     };
 
-    const a = await join('Alice'), b = await join('Bob');
+    let resumeKey = '';
+    const resume = { get: () => resumeKey, set: k => { resumeKey = k; } };
+    const a = await join('Alice', resume), b = await join('Bob');
     a.p.inventory = { wood: 500, stone: 200, cloth: 20 }; a.p.inventoryRevision++;
     b.p.inventory = { wood: 400 }; b.p.inventoryRevision++;
 
@@ -118,6 +120,21 @@ async function until(fn) {
     const off = await receipt(a, a.net.inventoryIntent('equip', { item: 'hide_vest' }));
     assert.equal(off.equippedArmour, null);
     assert.deepEqual(a.p.inventory, counts, 'an inventory intent changed counts');
+
+    // 7. Reconnect restores the authoritative bag and the worn armour, and
+    // replays the last intent receipt without re-applying it.
+    const worn = await receipt(a, a.net.inventoryIntent('equip', { item: 'hide_vest' }));
+    assert.equal(worn.equippedArmour, 'hide_vest');
+    const bagBefore = { ...a.p.inventory };
+    const oldId = a.p.id;
+    a.net.close(); await until(() => !game.sim.players.has(oldId));
+    const back = await join('Alice', resume);
+    assert.equal(back.p.equippedArmour, 'hide_vest');
+    assert.deepEqual(back.p.inventory, bagBefore);
+    const recovered = back.events.find(e => e.type === 'action' && e.payload.recovered);
+    assert(recovered);
+    assert.equal(recovered.payload.action, 'inventory');
+    console.log('PASS: reconnect restores the bag and worn armour without replaying the intent.');
     console.log('PASS: two clients craft independently, mirrors follow own acks, forged/over-cost refused, bench gate enforced, duplicate suppressed, intents validated without item creation.');
   } finally {
     for (const net of clients) net.close();

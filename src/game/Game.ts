@@ -519,6 +519,7 @@ export class Game {
       door: () => this.multiplayer ? this.multiplayer.door() : null,
       nearDoor: () => this.multiplayer?.nearDoor(this.player.yaw) ?? null,
       onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
+      onInventoryIntent: (op, payload) => this.multiplayer?.net.inventoryIntent(op, payload),
       graphics: () => this.graphics,
       onGraphics: (patch) => this.applyGraphics(patch),
       keybinds: () => this.keybinds,
@@ -1212,6 +1213,7 @@ export class Game {
     const worn = p.equippedArmour;
     if (typeof worn === 'string') this.inventory.setWorn(worn as Armour);
     else if (worn === null) this.inventory.setWorn(null);
+    this.menus.inventoryAck(p);
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
   }
 
