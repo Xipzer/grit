@@ -18,6 +18,16 @@
 //     DOM cap vs log cap, Enter opens the line (text mode owns keys), Tab
 //     switches channel, send routing, kill feed expiry, online list with
 //     clan tags, per-session persistence
+//   - world map: toggle (M, pause menu, Escape layering), drawn markers,
+//     click-to-place / click-to-remove waypoints, per-device persistence
+//     across a reload, compass pips at bearing and pinned to the edge;
+//     island-chain framing, wheel/drag/pinch zoom and pan, zoom buttons
+//   - accessibility: UI scale (live, clamped, persisted, compass fit),
+//     colour-blind palettes measured under simulated deficiencies and
+//     wired to the real HUD, sound captions, reload restores everything
+//   - controller: a synthetic standard-mapping pad behind
+//     navigator.getGamepads() drives play, menus, rebinding, the map,
+//     pause/resume and the keyboard/controller prompt switch
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -737,6 +747,770 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: saved && saved.messages.length === g.chat.messages.length && saved.tab === 'local'
       && restored && last.text === 'persist me' && fresh.tab === 'local',
       savedCount: saved?.messages.length, tab: saved?.tab, restored, last: last?.text, freshTab: fresh.tab };
+  `);
+
+  // ---- world map and waypoints -----------------------------------------
+  const mapH = `
+    const press = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+    const canvas = document.querySelector('#map-canvas');
+    const M = g.worldMap;
+    const client = (wx, wz) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: r.left + M.worldToPxX(wx) / 640 * r.width, y: r.top + M.worldToPxZ(wz) / 640 * r.height };
+    };
+    const clickAt = (wx, wz) => {
+      const c = client(wx, wz);
+      canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: c.x, clientY: c.y }));
+    };
+    const px = (wx, wz) => {
+      const ctx = canvas.getContext('2d');
+      return [...ctx.getImageData(Math.round(M.worldToPxX(wx)), Math.round(M.worldToPxZ(wz)), 1, 1).data];
+    };
+    const ptr = (type, id, x, y, kind = 'mouse') => canvas.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: id, pointerType: kind, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      clientX: x, clientY: y, isPrimary: id === 1 }));
+    const metresPerCss = () => 2 * M.view.half / canvas.getBoundingClientRect().width;
+  `;
+
+  await run('map: M toggles the panel, Escape closes it back to play', `
+    ${mapH}
+    g.menus.close();
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    press('KeyM');
+    const opened = g.worldMap.active && !$('#map-panel').classList.contains('hidden');
+    g.input.locked = false;
+    let locks = 0;
+    const real = g.input.lock;
+    g.input.lock = () => { locks++; g.input.locked = true; return Promise.resolve(true); };
+    press('Escape');
+    const closed = !g.worldMap.active && $('#map-panel').classList.contains('hidden');
+    press('KeyM');
+    const reopened = g.worldMap.active;
+    press('KeyM');
+    const toggled = !g.worldMap.active;
+    g.input.lock = real;
+    return { ok: opened && closed && locks === 1 && reopened && toggled, opened, closed, locks, reopened, toggled };
+  `);
+
+  await run('map: the pause menu opens the map and closing returns to pause', `
+    ${mapH}
+    g.menus.close();
+    $('#overlay').classList.remove('hidden');
+    g.input.locked = false;
+    $('#map-btn').click();
+    const opened = g.worldMap.active && $('#overlay').classList.contains('hidden');
+    press('Escape');
+    const backToPause = !g.worldMap.active && !$('#overlay').classList.contains('hidden');
+    $('#overlay').classList.add('hidden');
+    g.input.locked = true;
+    return { ok: opened && backToPause, opened, backToPause };
+  `);
+
+  await run('map: draws the island, monuments, base and the player', `
+    ${mapH}
+    g.setWaypoints([]);
+    for (const p of [...g.world.placedList()]) g.world.removePlaced(p.id);
+    const bx = Math.floor(g.player.pos.x) + 600, bz = Math.floor(g.player.pos.z);
+    for (const [dx, dz] of [[0, 0], [2, 0], [0, 2]]) {
+      g.world.setPlaced({ id: g.world.placedKey(bx + dx, bz + dz), type: 'foundation', x: bx + dx, y: g.world.heightAt(bx + dx, bz + dz), z: bz + dz, rot: 0 });
+    }
+    g.toggleMap();
+    const sites = window.__monuments.sites(g.seed);
+    // A real ocean point inside the frame, from the land mask itself.
+    const def = window.__worldgen.worldFor(g.seed);
+    const f = M.frame;
+    let seaPt = null;
+    for (let t = 0.97; t > 0.5 && !seaPt; t -= 0.05) {
+      for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const x = f.cx + sx * f.half * t, z = f.cz + sz * f.half * t;
+        if (window.__worldgen.landMaskAt(x, z, def) === 0) { seaPt = [x, z]; break; }
+      }
+    }
+    const sea = px(seaPt[0], seaPt[1]);
+    const island = px(0, 0);
+    const base = px(bx + 0.7, bz + 0.7);
+    const site = sites[0];
+    const mon = site ? px(site.x, site.z + 0) : null;
+    const you = px(g.player.pos.x, g.player.pos.z);
+    g.toggleMap();
+    for (const p of [...g.world.placedList()]) g.world.removePlaced(p.id);
+    const amber = (c) => c && c[0] > 180 && c[1] > 110 && c[2] < 120;
+    return { ok: sea[2] > sea[0] && island[1] > sea[1] && amber(base) && you[0] > 200 && you[1] > 200 && you[2] > 200
+      && sites.length > 0, sea, island, base, you, mon, sites: sites.length };
+  `);
+
+  await run('waypoints: a click places one at the world spot, a click on it removes it', `
+    ${mapH}
+    g.setWaypoints([]);
+    g.toggleMap();
+    clickAt(1200, -800);
+    const placed = g.waypoints.length === 1;
+    const w = g.waypoints[0] || {};
+    const near = Math.abs(w.x - 1200) < 40 && Math.abs(w.z + 800) < 40;
+    const pin = px(w.x + 4 * 2 * M.view.half / 640, w.z - 13 * 2 * M.view.half / 640);
+    clickAt(2400, 2400);
+    const two = g.waypoints.length === 2 && g.waypoints[1].id === 2;
+    clickAt(w.x, w.z);
+    const removed = g.waypoints.length === 1 && g.waypoints[0].id === 2;
+    g.toggleMap();
+    return { ok: placed && near && two && removed && pin[0] > 200 && pin[1] > 150,
+      placed, w, near, two, removed, pin };
+  `);
+
+  await run('waypoints: every edit is saved to this device', `
+    g.setWaypoints([{ id: 3, x: 500, z: -250, label: 'Camp' }]);
+    const saved = JSON.parse(localStorage.getItem('grit-waypoints-v1') || '[]');
+    g.setWaypoints([]);
+    const cleared = JSON.parse(localStorage.getItem('grit-waypoints-v1') || 'null');
+    return { ok: saved.length === 1 && saved[0].x === 500 && saved[0].z === -250 && saved[0].label === 'Camp'
+      && Array.isArray(cleared) && cleared.length === 0, saved, cleared };
+  `);
+
+  await run('map framing: opens on the island chain, not the whole world', `
+    ${mapH}
+    g.toggleMap();
+    const f = M.frame;
+    const zoom1 = Math.abs(M.zoom - 1) < 1e-9 && M.view.half === f.half;
+    const def = window.__worldgen.worldFor(g.seed);
+    // Every land sample and every monument must sit inside the frame.
+    let land = 0, outside = 0;
+    for (let i = 0; i < 96; i++) for (let j = 0; j < 96; j++) {
+      const x = -9500 + (i + 0.5) * (19000 / 96), z = -9500 + (j + 0.5) * (19000 / 96);
+      if (window.__worldgen.landMaskAt(x, z, def) < 0.5) continue;
+      land++;
+      if (Math.abs(x - f.cx) > f.half || Math.abs(z - f.cz) > f.half) outside++;
+    }
+    const sites = window.__monuments.sites(g.seed);
+    const monIn = sites.every((s) => Math.abs(s.x - f.cx) <= f.half && Math.abs(s.z - f.cz) <= f.half);
+    const tighter = f.half < 9500 * 0.6;
+    g.toggleMap();
+    return { ok: zoom1 && land > 50 && outside === 0 && monIn && tighter, frame: f, land, outside, monIn, tighter };
+  `);
+
+  await run('map zoom: the wheel zooms about the pointer and clamps', `
+    ${mapH}
+    g.toggleMap(); M.fit();
+    const f = M.frame;
+    const W0 = [f.cx + f.half * 0.3, f.cz - f.half * 0.2];
+    const c0 = client(W0[0], W0[1]);
+    // Mouse events carry whole CSS pixels: anchor on the point they report.
+    const c = { x: Math.round(c0.x), y: Math.round(c0.y) };
+    const r = canvas.getBoundingClientRect();
+    const cpx = (c.x - r.left) * 640 / r.width, cpy = (c.y - r.top) * 640 / r.height;
+    const W = [M.pxToWorldX(cpx), M.pxToWorldZ(cpy)];
+    const wheel = (dy) => canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: dy, clientX: c.x, clientY: c.y }));
+    wheel(-100);
+    const z1 = M.zoom;
+    const drift = Math.hypot(M.pxToWorldX(cpx) - W[0], M.pxToWorldZ(cpy) - W[1]);
+    for (let i = 0; i < 30; i++) wheel(-100);
+    const zMax = M.zoom;
+    for (let i = 0; i < 40; i++) wheel(100);
+    const zMin = M.zoom;
+    const fitted = Math.abs(M.view.cx - f.cx) < 1e-6 && Math.abs(M.view.cz - f.cz) < 1e-6;
+    g.toggleMap();
+    return { ok: Math.abs(z1 - 1.25) < 1e-6 && drift < 1 && Math.abs(zMax - 8) < 1e-6 && Math.abs(zMin - 1) < 1e-6 && fitted,
+      z1, drift, zMax, zMin, fitted };
+  `);
+
+  await run('map pan: a drag moves the view, stays in the frame, never drops a pin', `
+    ${mapH}
+    g.setWaypoints([]);
+    g.toggleMap(); M.fit();
+    M.zoomAt(320, 320, 4);
+    const r = canvas.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const k = metresPerCss();
+    const before = { ...M.view };
+    ptr('pointerdown', 1, cx, cy);
+    for (let i = 1; i <= 10; i++) ptr('pointermove', 1, cx + i * 10, cy + i * 4);
+    ptr('pointerup', 1, cx + 100, cy + 40);
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx + 100, clientY: cy + 40 }));
+    const dx = before.cx - M.view.cx, dz = before.cz - M.view.cz;
+    const moved = Math.abs(dx - 100 * k) < k && Math.abs(dz - 40 * k) < k;
+    const noPin = g.waypoints.length === 0;
+    // A huge drag is clamped at the frame edge.
+    ptr('pointerdown', 1, cx, cy);
+    for (let i = 1; i <= 10; i++) ptr('pointermove', 1, cx + i * 600, cy);
+    ptr('pointerup', 1, cx + 6000, cy);
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx + 6000, clientY: cy }));
+    const f = M.frame;
+    const clamped = Math.abs((M.view.cx - M.view.half) - (f.cx - f.half)) < 1e-6;
+    const stillNoPin = g.waypoints.length === 0;
+    g.toggleMap();
+    return { ok: moved && noPin && clamped && stillNoPin, dx, dz, expect: [100 * k, 40 * k], noPin, clamped, stillNoPin };
+  `);
+
+  await run('map pinch: two fingers zoom about their midpoint', `
+    ${mapH}
+    g.setWaypoints([]);
+    g.toggleMap(); M.fit();
+    const r = canvas.getBoundingClientRect();
+    const cx = r.left + r.width * 0.45, cy = r.top + r.height * 0.55;
+    const mx = (cx - r.left) * 640 / r.width, my = (cy - r.top) * 640 / r.height;
+    const W = [M.pxToWorldX(mx), M.pxToWorldZ(my)];
+    ptr('pointerdown', 1, cx - 30, cy, 'touch');
+    ptr('pointerdown', 2, cx + 30, cy, 'touch');
+    for (let i = 1; i <= 6; i++) {
+      ptr('pointermove', 1, cx - 30 - i * 10, cy, 'touch');
+      ptr('pointermove', 2, cx + 30 + i * 10, cy, 'touch');
+    }
+    ptr('pointerup', 1, cx - 90, cy, 'touch');
+    ptr('pointerup', 2, cx + 90, cy, 'touch');
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx, clientY: cy }));
+    const zoom = M.zoom;
+    const drift = Math.hypot(M.pxToWorldX(mx) - W[0], M.pxToWorldZ(my) - W[1]);
+    const noPin = g.waypoints.length === 0;
+    g.toggleMap();
+    return { ok: Math.abs(zoom - 3) < 0.05 && drift < 0.5 && noPin, zoom, drift, noPin };
+  `);
+
+  await run('map zoom: placement stays exact when zoomed, buttons, Fit and sharp coast', `
+    ${mapH}
+    return (async () => {
+    g.setWaypoints([]);
+    g.toggleMap(); M.fit();
+    $('#map-panel button[data-map-zoom="in"]').click();
+    const plus = Math.abs(M.zoom - 1.5) < 1e-6;
+    $('#map-panel button[data-map-zoom="out"]').click();
+    const minus = Math.abs(M.zoom - 1) < 1e-6;
+    const TG = [Math.round(M.frame.cx + 140), Math.round(M.frame.cz - 90)];
+    M.zoomAt(M.worldToPxX(TG[0]), M.worldToPxZ(TG[1]), 8);
+    clickAt(TG[0], TG[1]);
+    const w = g.waypoints[0] || {};
+    const exact = Math.abs(w.x - TG[0]) <= 2 && Math.abs(w.z - TG[1]) <= 2;
+    const label = $('#map-zoom-val').textContent;
+    // Settled at a real zoom, the coast is resampled for the exact view.
+    const coarse = !M.detailReady;
+    await new Promise((r) => setTimeout(r, 250));
+    const sharp = M.detailReady;
+    $('#map-panel button[data-map-zoom="fit"]').click();
+    const fit = Math.abs(M.zoom - 1) < 1e-6 && M.view.cx === M.frame.cx && M.view.cz === M.frame.cz;
+    // Waypoints still clamp to the world, not the frame.
+    g.setWaypoints([{ id: 1, x: 40000, z: -40000, label: 'Far' }]);
+    const clamped = g.waypoints[0].x === 9500 && g.waypoints[0].z === -9500;
+    g.setWaypoints([]);
+    g.toggleMap();
+    return { ok: plus && minus && exact && label === '8.0×' && coarse && sharp && fit && clamped,
+      plus, minus, w, TG, label, coarse, sharp, fit, clamped };
+    })();
+  `);
+
+  // ---- accessibility: UI scale, colour-blind palettes, captions -------
+  const a11yH = `
+    const cs = (el, prop, pseudo) => getComputedStyle(el, pseudo || null).getPropertyValue(prop).trim();
+    const v = (name) => cs(document.body, name);
+    // Colour-vision simulation: Machado et al. 2009 (severity 1) in linear
+    // RGB, then CIE76 delta-E in Lab. A palette is safe for a deficiency
+    // when every pair it must tell apart stays clearly apart after it.
+    const MACHADO = {
+      protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+      deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+      tritan: [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
+    };
+    const parse = (c) => {
+      c = c.trim();
+      if (c.startsWith('#')) {
+        const h = c.length === 4 ? c.slice(1).split('').map((x) => x + x).join('') : c.slice(1);
+        return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+      }
+      return c.match(/[\\d.]+/g).slice(0, 3).map(Number);
+    };
+    const lin = (u) => { u /= 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; };
+    const lab = (rgbLin) => {
+      const [r, g, b] = rgbLin.map((x) => Math.max(0, Math.min(1, x)));
+      const X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+      const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+      const f = (t) => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+      return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))];
+    };
+    const sim = (c, kind) => {
+      const l = parse(c).map(lin);
+      const m = MACHADO[kind];
+      return lab(kind ? m.map((row) => row[0] * l[0] + row[1] * l[1] + row[2] * l[2]) : l);
+    };
+    const dE = (a, b, kind) => { const p = sim(a, kind), q = sim(b, kind); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+    const minPair = (colors, kind) => {
+      let m = Infinity;
+      for (let i = 0; i < colors.length; i++) for (let j = i + 1; j < colors.length; j++) m = Math.min(m, dE(colors[i], colors[j], kind));
+      return Math.round(m * 10) / 10;
+    };
+    const rarity = () => ['--rar-common', '--rar-uncommon', '--rar-rare', '--rar-epic'].map(v);
+    const openAccess = () => {
+      g.menus.close();
+      g.menus.toggle('settings');
+      document.querySelector('#menu-settings button[data-set-tab="access"]').click();
+    };
+  `;
+
+  await run('a11y: UI scale applies live to the HUD and menus, clamps and persists', `
+    ${a11yH}
+    openAccess();
+    const slot = () => document.querySelector('#hotbar .slot').getBoundingClientRect().width;
+    const w1 = slot();
+    const panel = () => document.querySelector('#menu-settings .menu-body').getBoundingClientRect().width;
+    const p1 = panel();
+    const s = document.querySelector('#acc-scale');
+    s.value = '1.4';
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    const w14 = slot();
+    const p14 = panel();
+    const readout = document.querySelector('#acc-scale-val').textContent;
+    const zoom = cs(document.querySelector('#hud'), 'zoom');
+    const saved = JSON.parse(localStorage.getItem('grit-a11y-v1') || '{}').uiScale;
+    // The compass still centres a waypoint dead ahead at 1.4.
+    g.setWaypoints([{ id: 1, x: g.player.pos.x, z: g.player.pos.z - 200, label: 'Ahead' }]);
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: 0 });
+    const pip = document.querySelector('#compass-wp .c-wp').getBoundingClientRect();
+    const comp = document.querySelector('#compass').getBoundingClientRect();
+    const centred = Math.abs((pip.left + pip.width / 2) - (comp.left + comp.width / 2)) < 2;
+    // The compass keeps its on-screen width and clears the corner readout.
+    const statsR = document.querySelector('#stats').getBoundingClientRect();
+    const compassFits = comp.width <= 621 && statsR.right <= comp.left + comp.width * 0.13;
+    g.setWaypoints([]);
+    g.applyAccessibility({ uiScale: 5 });
+    const hi = g.accessibility.uiScale;
+    g.applyAccessibility({ uiScale: 0.1 });
+    const lo = g.accessibility.uiScale;
+    g.applyAccessibility({ uiScale: 1 });
+    g.menus.close();
+    return { ok: Math.abs(w14 / w1 - 1.4) < 0.02 && Math.abs(p14 / p1 - 1.4) < 0.03 && readout === '140%' && zoom === '1.4'
+      && saved === 1.4 && centred && compassFits && hi === 1.4 && lo === 0.8,
+      w1, w14, p1, p14, readout, zoom, saved, centred, compassFits, compassW: comp.width, statsRight: statsR.right, compassLeft: comp.left, hi, lo };
+  `);
+
+  await run('a11y: colour-blind palettes stay distinguishable under simulation', `
+    ${a11yH}
+    const measure = () => ({
+      normal: minPair(rarity(), null),
+      protan: minPair(rarity(), 'protan'), deutan: minPair(rarity(), 'deutan'), tritan: minPair(rarity(), 'tritan'),
+      // Hit markers: body vs headshot vs kill must separate; threat vs ok too.
+      hmDeutan: minPair([v('--hm-body'), v('--hm-head')], 'deutan'),
+      hmTritan: minPair([v('--hm-body'), v('--hm-head')], 'tritan'),
+      tvDeutan: minPair([v('--threat'), v('--ok')], 'deutan'),
+      tvProtan: minPair([v('--threat'), v('--ok')], 'protan'),
+      tvTritan: minPair([v('--threat'), v('--ok')], 'tritan'),
+    });
+    g.applyAccessibility({ palette: 'default' });
+    const def = measure();
+    g.applyAccessibility({ palette: 'redgreen' });
+    const rg = measure();
+    g.applyAccessibility({ palette: 'blueyellow' });
+    const by = measure();
+    g.applyAccessibility({ palette: 'default' });
+    // Safe palettes: every rarity pair >= 20 dE (clearly different) for the
+    // deficiencies they target, and better than the default palette.
+    const rgOk = rg.normal >= 20 && rg.protan >= 20 && rg.deutan >= 20 && rg.protan > def.protan && rg.deutan > def.deutan
+      && rg.hmDeutan >= 20 && rg.tvDeutan >= 20 && rg.tvProtan >= 20;
+    const byOk = by.normal >= 20 && by.tritan >= 20 && by.tritan > def.tritan && by.hmTritan >= 20 && by.tvTritan >= 20;
+    return { ok: rgOk && byOk, def, rg, by };
+  `);
+
+  await run('a11y: palettes reach the real HUD: pips, hit marker, damage numbers, threat', `
+    ${a11yH}
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('scrap', 3);
+    g.menus.close(); g.menus.toggle('inv');
+    const pip = () => cs(document.querySelector('#menu-inv .inv-slot[data-rarity="uncommon"]'), 'background-color', '::after');
+    const pipShape = () => cs(document.querySelector('#menu-inv .inv-slot[data-rarity="uncommon"]'), 'width', '::after');
+    g.hud.hitmarker('head');
+    const hm = () => cs(document.getElementById('hitmarker'), 'color');
+    g.hud.toast('ouch', { kind: 'damage' });
+    const toast = () => cs([...document.querySelectorAll('#toasts .toast.damage')].pop(), 'color');
+    const heart = () => cs(document.querySelector('#ci-hp .ci-heart svg'), 'fill');
+    const before = { pip: pip(), hm: hm(), toast: toast(), heart: heart(), w: pipShape() };
+    document.querySelector('#menu-inv').classList.add('hidden');
+    openAccess();
+    document.querySelector('#menu-settings button[data-a11y-palette="redgreen"]').click();
+    const attr = document.body.dataset.palette;
+    const on = document.querySelector('#menu-settings button[data-a11y-palette="redgreen"]').classList.contains('on');
+    g.menus.close(); g.menus.toggle('inv');
+    const after = { pip: pip(), hm: hm(), toast: toast(), heart: heart(), w: pipShape() };
+    g.hud.damageNumber(300, 300, 12, 'head');
+    const num = cs(g.hud.dmgActive[g.hud.dmgActive.length - 1], 'color');
+    const saved = JSON.parse(localStorage.getItem('grit-a11y-v1') || '{}').palette;
+    g.applyAccessibility({ palette: 'default' });
+    g.menus.close();
+    const rgb = (h) => 'rgb(' + parse(h).join(', ') + ')';
+    return { ok: attr === 'redgreen' && on && saved === 'redgreen'
+      && after.pip === rgb('#8ec5ff') && after.hm === rgb('#e69f00') && after.toast === rgb('#f4b183')
+      && after.heart === rgb('#d55e00') && num === rgb('#e69f00') && after.w === '7px'
+      && before.pip !== after.pip && before.hm !== after.hm,
+      before, after, num, attr, saved };
+  `);
+
+  await run('a11y captions: off by default, direction + distance, stacking, range', `
+    ${a11yH}
+    const caps = () => [...document.querySelectorAll('#captions .cap')];
+    g.hud.clearCaptions();
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    g.captionAt('shot', 'Gunshot', px + 30, pz - 30, 250);
+    const offByDefault = caps().length === 0 && g.accessibility.captions === false;
+    openAccess();
+    document.querySelector('#menu-settings button[data-a11y-captions]').click();
+    const enabled = g.accessibility.captions === true && JSON.parse(localStorage.getItem('grit-a11y-v1')).captions === true;
+    g.menus.close();
+    g.captionAt('shot', 'Gunshot', px + 30, pz - 30, 250);
+    hudUpdate({ pos: { x: px, z: pz }, yaw: 0 });
+    const c = caps()[0];
+    const text = c.querySelector('.cap-text').textContent;
+    const meta = c.querySelector('.cap-meta').textContent;
+    const relNorth = c.dataset.rel;
+    hudUpdate({ pos: { x: px, z: pz }, yaw: -Math.PI / 4 });
+    const relNE = caps()[0].dataset.rel;
+    g.captionAt('shot', 'Gunshot', px + 30, pz - 30, 250);
+    const stacked = caps().length === 1 && caps()[0].querySelector('.cap-text').textContent === 'Gunshot ×2';
+    g.captionAt('shot2', 'Gunshot', px + 400, pz, 250);
+    const outOfRange = caps().length === 1;
+    g.creatures.onAlert('Wolf', px - 20, pz);
+    const wolf = caps().some((e) => e.querySelector('.cap-text').textContent === 'Wolf alerted' && e.classList.contains('cap-threat'));
+    for (let i = 0; i < 6; i++) g.hud.caption('k' + i, 'Spam ' + i, { kind: 'info' });
+    const capped = caps().length === 4;
+    return { ok: offByDefault && enabled && text === 'Gunshot' && meta === 'NE · 42 m' && relNorth === '45' && relNE === '0'
+      && stacked && outOfRange && wolf && capped,
+      offByDefault, enabled, text, meta, relNorth, relNE, stacked, outOfRange, wolf, capped };
+  `);
+
+  await run('a11y captions: low health once per drop, expiry, turning off clears', `
+    ${a11yH}
+    const caps = () => [...document.querySelectorAll('#captions .cap')];
+    const low = () => caps().find((e) => e.dataset.key === 'lowhp');
+    g.hud.clearCaptions();
+    g.input.locked = true;
+    g.survival.stats.health = 20;
+    steps(2);
+    const first = !!low() && low().querySelector('.cap-text').textContent === 'Low health · heartbeat';
+    steps(20);
+    const once = low().querySelector('.cap-text').textContent === 'Low health · heartbeat';
+    g.survival.stats.health = 100;
+    steps(2);
+    g.survival.stats.health = 20;
+    steps(2);
+    const rearmed = low().querySelector('.cap-text').textContent === 'Low health · heartbeat ×2';
+    g.survival.stats.health = 100;
+    // Expire: advance the HUD clock past the 5 s life.
+    g.hud.update(6, { x: 0, z: 0 }, 0, 0.25, 123, stats(), null, 0, '', 0);
+    const expired = !low();
+    g.hud.caption('thunder', 'Thunder', { kind: 'info' });
+    const shown = caps().length === 1;
+    g.applyAccessibility({ captions: false });
+    const cleared = caps().length === 0;
+    g.hud.caption('thunder', 'Thunder', { kind: 'info' });
+    const silent = caps().length === 0;
+    return { ok: first && once && rearmed && expired && shown && cleared && silent,
+      first, once, rearmed, expired, shown, cleared, silent };
+  `);
+
+  await run('compass: a waypoint pip sits at its bearing and pins to the edge', `
+    g.input.locked = true;
+    g.setWaypoints([{ id: 1, x: g.player.pos.x + 100, z: g.player.pos.z, label: 'East' }]);
+    const pip = () => document.querySelector('#compass-wp .c-wp');
+    const half = document.querySelector('#compass').clientWidth / 2;
+    // Facing north: east is +90 deg -> 450 px right of centre, past the edge.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: 0 });
+    const edgeR = pip().classList.contains('edge') && pip().dataset.side === 'r';
+    // Facing east (yaw -PI/2): dead ahead, centred.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: -Math.PI / 2 });
+    const centre = Math.abs(parseFloat(pip().style.left) - half) < 1 && !pip().classList.contains('edge');
+    // Facing a little north of east (80 deg): 10 deg right -> 50 px right.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: -80 * Math.PI / 180 });
+    const right = Math.abs(parseFloat(pip().style.left) - (half + 50)) < 1;
+    // Facing west: behind -> pinned to an edge.
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: Math.PI / 2 });
+    const behind = pip().classList.contains('edge');
+    const title = pip().title;
+    g.setWaypoints([]);
+    const gone = document.querySelector('#compass-wp .c-wp') === null;
+    return { ok: edgeR && centre && right && behind && title.includes('100 m') && gone,
+      edgeR, centre, right, behind, title, gone };
+  `);
+
+  // ---- controller: synthetic Gamepad API pad ---------------------------
+  const padH = `
+    // A standard-mapping pad the game reads through navigator.getGamepads().
+    if (!window.__pad) {
+      window.__pad = {
+        id: 'Synthetic Pad (STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard', timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })),
+      };
+    }
+    const pad = window.__pad;
+    const plug = (on = true) => Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true, value: () => (on ? [pad] : []) });
+    const btn = (i, on = true) => { pad.buttons[i].pressed = on; pad.buttons[i].value = on ? 1 : 0; };
+    const tapBtn = (i) => { btn(i); steps(1); btn(i, false); steps(1); };
+    const axes = (lx = 0, ly = 0, rx = 0, ry = 0) => { pad.axes = [lx, ly, rx, ry]; };
+    const neutral = () => { axes(); pad.buttons.forEach((b) => { b.pressed = false; b.value = 0; }); };
+    const play = () => { g.menus.close(); if (g.worldMap.active) g.worldMap.close(); $('#overlay').classList.add('hidden'); g.input.locked = true; };
+    const keyLog = [];
+    const watchKeys = () => { const f = (e) => { if (!e.isTrusted) keyLog.push(e.code); }; window.addEventListener('keydown', f, true); return () => window.removeEventListener('keydown', f, true); };
+  `;
+
+  await run('controller: sticks move and look, with deadzone, sensitivity and invert', `
+    ${padH}
+    plug(); neutral(); play();
+    g.applyGamepad({ deadzone: 0.18, lookSensitivity: 1, invertY: false });
+    axes(0.1, 0.1, 0.1, -0.1);
+    const yaw0 = g.input.yaw;
+    steps(1);
+    const inDeadzone = g.input.padX === 0 && g.input.padY === 0 && Math.abs(g.input.yaw - yaw0) < 1e-9;
+    axes(0, -1); steps(1);
+    const forward = g.input.moveForward() === 1;
+    axes(1, 0); steps(1);
+    const strafe = g.input.moveStrafe() === 1;
+    axes(); steps(1);
+    const stopped = g.input.moveForward() === 0 && g.input.moveStrafe() === 0;
+    // Right stick full right for 0.5 s: 2.6 rad/s x 1.0 sensitivity.
+    let y = g.input.yaw;
+    axes(0, 0, 1, 0); steps(30);
+    const turn1 = +(y - g.input.yaw).toFixed(3);
+    g.applyGamepad({ lookSensitivity: 2 });
+    y = g.input.yaw; steps(30);
+    const turn2 = +(y - g.input.yaw).toFixed(3);
+    // Stick up looks up; invert flips it.
+    g.input.pitch = 0; axes(0, 0, 0, -1); steps(6);
+    const up = g.input.pitch > 0;
+    g.applyGamepad({ invertY: true });
+    g.input.pitch = 0; steps(6);
+    const inverted = g.input.pitch < 0;
+    g.applyGamepad({ lookSensitivity: 1, invertY: false });
+    g.input.pitch = 0;
+    neutral(); steps(1);
+    const device = document.body.dataset.input;
+    return { ok: inDeadzone && forward && strafe && stopped && Math.abs(turn1 - 1.3) < 0.06 && Math.abs(turn2 - 2 * turn1) < 0.06
+      && up && inverted && device === 'pad', inDeadzone, forward, strafe, stopped, turn1, turn2, up, inverted, device };
+  `);
+
+  await run('controller: triggers, bumpers and face buttons drive the same actions', `
+    ${padH}
+    plug(); neutral(); play();
+    const stop = watchKeys();
+    btn(7); steps(1);
+    const harvest = g.input.harvestHeld === true;
+    btn(7, false); steps(1);
+    const released = g.input.harvestHeld === false;
+    btn(6); steps(1);
+    const aim = g.input.aimHeld === true;
+    btn(6, false); steps(1);
+    g.inventory.setSelected(2);
+    tapBtn(5);
+    const next = g.inventory.selected === 3;
+    tapBtn(4); tapBtn(4);
+    const prev = g.inventory.selected === 1;
+    btn(0); steps(1);
+    const jumpHeld = g.input.keys.has('Space');
+    btn(0, false); steps(1);
+    const jumpUp = !g.input.keys.has('Space');
+    tapBtn(3);
+    const buildOn = g.interact.buildMode === true;
+    // D-pad right in build mode cycles the material.
+    const mat0 = g.interact.buildMaterial;
+    tapBtn(15);
+    const matCycled = g.interact.buildMaterial !== mat0;
+    tapBtn(3);
+    const buildOff = g.interact.buildMode === false;
+    const calls = [];
+    const realInteract = g.interact.interact;
+    g.interact.interact = () => calls.push('interact');
+    tapBtn(2);
+    g.interact.interact = realInteract;
+    tapBtn(1);
+    stop();
+    const prompts = document.body.dataset.input;
+    return { ok: harvest && released && aim && next && prev && jumpHeld && jumpUp && buildOn && matCycled && buildOff
+      && calls.length === 1 && keyLog.includes('KeyE') && keyLog.includes('KeyV') && keyLog.includes('KeyR') && prompts === 'pad',
+      harvest, released, aim, next, prev, jumpHeld, jumpUp, buildOn, matCycled, buildOff, calls, keyLog, prompts };
+  `);
+
+  await run('controller: View opens the inventory, D-pad moves a visible focus, B backs out', `
+    ${padH}
+    plug(); neutral(); play();
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 5); g.inventory.add('stone', 5);
+    tapBtn(8);
+    const opened = g.menus.open === 'inv';
+    const auto = document.querySelector('#menu-inv .pad-focus')?.dataset.slot === '0';
+    const f0 = document.querySelector('#menu-inv .pad-focus');
+    const r0 = f0 && f0.getBoundingClientRect();
+    tapBtn(15);
+    const f1 = document.querySelector('#menu-inv .pad-focus');
+    const r1 = f1 && f1.getBoundingClientRect();
+    const movedRight = !!f0 && !!f1 && f0 !== f1 && r1.left > r0.left && f1.dataset.slot === '1';
+    // The detail strip follows the focus, as it follows the mouse.
+    const detail = $('#menu-inv .item-detail').textContent.includes('Stone');
+    const one = document.querySelectorAll('.pad-focus').length === 1;
+    const legend = !$('#pad-legend').classList.contains('hidden') && $('#pad-legend').textContent.includes('Select');
+    // A on a slot selects it, as a click would.
+    tapBtn(0);
+    const selected = $('#menu-inv .inv-slot.sel') !== null;
+    tapBtn(1); // first B cancels the selection (Escape layering)
+    const stillOpen = g.menus.open === 'inv';
+    tapBtn(1);
+    const closed = g.menus.open === null && $('#overlay').classList.contains('hidden');
+    const noRing = document.querySelectorAll('.pad-focus').length === 0;
+    return { ok: opened && auto && movedRight && detail && one && legend && selected && stillOpen && closed && noRing,
+      opened, auto, movedRight, detail, one, legend, selected, stillOpen, closed, noRing };
+  `);
+
+  await run('controller: A presses tabs (focus survives the re-render), sliders step', `
+    ${padH}
+    plug(); neutral(); play();
+    g.menus.toggle('settings');
+    steps(1);
+    g.padNav.mark(document.querySelector('#menu-settings button[data-set-tab="audio"]'));
+    tapBtn(0);
+    const audioTab = !!document.querySelector('#aud-master');
+    const kept = document.querySelector('.pad-focus')?.dataset.setTab === 'audio';
+    const m0 = g.audioSettings.master;
+    g.padNav.mark(document.querySelector('#aud-master'));
+    tapBtn(14);
+    const stepped = Math.abs(g.audioSettings.master - (m0 - 0.05)) < 1e-6;
+    tapBtn(15);
+    const back = Math.abs(g.audioSettings.master - m0) < 1e-6;
+    g.menus.close();
+    return { ok: audioTab && kept && stepped && back, audioTab, kept, m0, stepped, back };
+  `);
+
+  await run('controller: Settings > Controller rebinds by button press, swaps and persists', `
+    ${padH}
+    plug(); neutral(); play();
+    g.applyGamepad({ bindings: undefined });
+    g.menus.toggle('settings');
+    document.querySelector('#menu-settings button[data-set-tab="controller"]').click();
+    const status = document.querySelector('#menu-settings .pad-status').textContent;
+    document.querySelector('#menu-settings button[data-pad-bind="jump"]').click();
+    const waiting = document.querySelector('#menu-settings button[data-pad-bind="jump"]').textContent.includes('Press');
+    steps(1);
+    const legend = $('#pad-legend').textContent.includes('Press the new button');
+    tapBtn(3);
+    const b = g.gamepadSettings.bindings;
+    const swapped = b.jump === 3 && b.build === 0;
+    const saved = JSON.parse(localStorage.getItem('grit-gamepad-v1') || '{}').bindings?.jump === 3;
+    const shown = document.querySelector('#menu-settings button[data-pad-bind="jump"]').textContent.trim() === 'Y';
+    const glyphJump = window.__glyphs.glyph('jump', 'pad') === 'Y';
+    // Esc cancels a waiting capture without binding anything.
+    document.querySelector('#menu-settings button[data-pad-bind="map"]').click();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }));
+    const cancelled = !g.menus.padCaptureActive && g.menus.open === 'settings' && g.gamepadSettings.bindings.map === 13;
+    // Sliders and the invert toggle.
+    const dz = document.querySelector('#pad-deadzone');
+    dz.value = '0.3'; dz.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#menu-settings button[data-pad-invert]').click();
+    const opts = g.gamepadSettings.deadzone === 0.3 && g.gamepadSettings.invertY === true;
+    document.querySelector('#menu-settings button[data-pad-reset]').click();
+    const reset = g.gamepadSettings.bindings.jump === 0 && g.gamepadSettings.bindings.build === 3;
+    g.applyGamepad({ deadzone: 0.18, invertY: false });
+    g.menus.close();
+    return { ok: status.includes('Synthetic Pad') && waiting && legend && swapped && saved && shown && glyphJump && cancelled && opts && reset,
+      status, waiting, legend, swapped, saved, shown, glyphJump, cancelled, opts, reset };
+  `);
+
+  await run('controller: prompts switch between keyboard and controller glyphs', `
+    ${padH}
+    const G = window.__glyphs;
+    play();
+    const read = () => {
+      hudUpdate({ target: { name: 'Door', hint: 'E · Open' } });
+      const t = $('#target').textContent;
+      hudUpdate({ target: { name: 'Oak', hint: 'Hold LMB: gather wood' } });
+      const t2 = $('#target').textContent;
+      return { t, t2, build: $('#buildbar-hint').textContent, tag: $('#build-tag .bt-key').textContent,
+        resume: document.querySelector('#overlay .resume-hint')?.textContent ?? '' };
+    };
+    G.setInputDevice('kbm');
+    const kbm = read();
+    G.setInputDevice('pad');
+    const padP = read();
+    const ok = kbm.t.includes('E · Open') && kbm.t2.includes('Hold LMB') && kbm.build.includes('5-7') && kbm.tag === 'RMB'
+      && padP.t.includes('X · Open') && padP.t2.includes('Hold RT') && padP.build.includes('LB') && padP.build.includes('material')
+      && padP.tag === 'LT' && (padP.resume === '' || padP.resume.includes('Press A'));
+    return { ok, kbm, pad: padP };
+  `);
+
+  // A real (trusted) key press hands the prompts back to the keyboard;
+  // the controller's own synthetic key replays never do.
+  await page.keyboard.press('ShiftLeft');
+  await run('controller: a real key press switches prompts back to the keyboard', `
+    const device = document.body.dataset.input;
+    hudUpdate({ target: { name: 'Door', hint: 'E · Open' } });
+    return { ok: device === 'kbm' && $('#target').textContent.includes('E · Open'), device };
+  `);
+
+  await run('controller: Menu pauses, A resumes without pointer lock, map pans, zooms and pins', `
+    ${padH}
+    plug(); neutral(); play();
+    g.setWaypoints([]);
+    tapBtn(9);
+    const paused = g.input.locked === false && !$('#overlay').classList.contains('hidden') && g.padMode() === 'pause';
+    const legend = $('#pad-legend').textContent.includes('Resume');
+    tapBtn(0);
+    const resumed = g.input.locked === true && g.input.controllerEngaged && $('#overlay').classList.contains('hidden');
+    tapBtn(13);
+    const mapOpen = g.worldMap.active && g.padMode() === 'map';
+    const reticle = g.worldMap.reticle === true;
+    btn(7); steps(30); btn(7, false); steps(1);
+    const zoomed = g.worldMap.zoom > 1.5;
+    const cx0 = g.worldMap.view.cx;
+    axes(1, 0); steps(10); axes(); steps(1);
+    const panned = g.worldMap.view.cx > cx0;
+    tapBtn(0);
+    const pinned = g.waypoints.length === 1
+      && Math.abs(g.waypoints[0].x - g.worldMap.view.cx) < 2 && Math.abs(g.waypoints[0].z - g.worldMap.view.cz) < 2;
+    tapBtn(0);
+    const unpinned = g.waypoints.length === 0;
+    tapBtn(1);
+    const mapClosed = !g.worldMap.active && g.input.locked === true;
+    // Unplugging mid-game pauses.
+    plug(false); steps(1);
+    const unplugPause = g.input.locked === false && g.pad.connected === null;
+    plug(true); steps(1);
+    tapBtn(0);
+    play(); neutral();
+    return { ok: paused && legend && resumed && mapOpen && reticle && zoomed && panned && pinned && unpinned && mapClosed && unplugPause,
+      paused, legend, resumed, mapOpen, reticle, zoomed, panned, pinned, unpinned, mapClosed, unplugPause };
+  `);
+
+  await run('controller: no pad connected leaves input untouched', `
+    ${padH}
+    plug(false); play();
+    steps(2);
+    const ok = g.pad.connected === null && g.input.padX === 0 && g.input.padY === 0;
+    window.__glyphs.setInputDevice('kbm');
+    return { ok, connected: g.pad.connected };
+  `);
+
+  // Reload last: a fresh page must restore this device's waypoints (junk
+  // entries dropped, duplicate ids made unique, coordinates clamped).
+  await page.evaluate(() => localStorage.setItem('grit-waypoints-v1', JSON.stringify([
+    { id: 1, x: 10, z: 20, label: 'Spring' },
+    { id: 1, x: 30, z: 40, label: '' },
+    { x: 'bad', z: 2 },
+    null,
+    { id: 4, x: 99999, z: 0 },
+  ])));
+  await page.evaluate(() => localStorage.setItem('grit-a11y-v1', JSON.stringify({ uiScale: 1.2, palette: 'blueyellow', captions: true })));
+  await page.reload({ waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+  await run('waypoints: a reload restores them, junk dropped and coordinates clamped', `
+    const w = g.waypoints;
+    const pips = document.querySelectorAll('#compass-wp .c-wp').length;
+    const ok = w.length === 3 && w[0].label === 'Spring' && w[0].x === 10
+      && w[1].id === 2 && w[1].label === 'WP 2' && w[2].x === 9500 && pips === 3;
+    localStorage.removeItem('grit-waypoints-v1');
+    return { ok, w, pips };
+  `);
+  await run('a11y: a reload restores scale, palette and captions before the first frame', `
+    const scale = getComputedStyle(document.documentElement).getPropertyValue('--ui-scale').trim();
+    const zoom = getComputedStyle(document.querySelector('#hud')).zoom;
+    const palette = document.body.dataset.palette;
+    const caps = g.hud.captionsEnabled === true;
+    const s = g.accessibility;
+    localStorage.removeItem('grit-a11y-v1');
+    g.applyAccessibility({ uiScale: 1, palette: 'default', captions: false });
+    return { ok: scale === '1.2' && zoom === '1.2' && palette === 'blueyellow' && caps
+      && s.uiScale === 1.2 && s.palette === 'blueyellow' && s.captions === true, scale, zoom, palette, caps, s };
   `);
 
   const failed = results.filter((r) => !r.ok);

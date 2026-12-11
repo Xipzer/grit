@@ -136,6 +136,8 @@ export class CreatureManager {
   onPlayerHit: (dmg: number, x: number, y: number, z: number) => void = () => {};
   /** A projectile hit a creature (for the blood burst). */
   onCreatureHit: (x: number, y: number, z: number) => void = () => {};
+  /** A hostile creature noticed the player (caption cue). */
+  onAlert: (name: string, x: number, z: number) => void = () => {};
 
   constructor(scene: THREE.Scene, world: World, seed: number) {
     this.scene = scene;
@@ -348,6 +350,11 @@ export class CreatureManager {
 
     for (const l of this.live.values()) {
       l.c.update(dt, this.player, night, this.noiseEv);
+      if (l.c.alerted) {
+        l.c.alerted = false;
+        const p = l.c.group.position;
+        this.onAlert(l.c.species.name, p.x, p.z);
+      }
       if (l.c.deadDone) this.despawn(l.c.id);
     }
 

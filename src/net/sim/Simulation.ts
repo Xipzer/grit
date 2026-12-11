@@ -553,6 +553,14 @@ export class Simulation {
     const ammo = def.ammo;
     if (ammo && !removeItem(p, ammo, 1)) return;
     p.fireCooldown = def.weapon?.fireInterval ?? 0.35;
+    // Everyone else hears the shot (presentation: captions, later audio).
+    // Positions are coarse on purpose; the receiver filters by distance.
+    this.events.push({
+      type: 'shot',
+      payload: { id: p.id, x: Math.round(p.ms.x), z: Math.round(p.ms.z), weapon },
+      to: 'others',
+      except: p.id,
+    });
     const origin: Vec3 = { x: p.ms.x, y: p.ms.y + 1.62, z: p.ms.z };
     const dir = viewDir(p.yaw, p.pitch);
     const range = def.weapon?.range ?? 100;

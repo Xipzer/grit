@@ -27,6 +27,8 @@ export interface MultiplayerHooks {
   onDeath?(name: string, byName: string): void;
   /** The online roster or its clan tags changed. */
   onRoster?(): void;
+  /** Another player fired at (x, z): for the gunshot caption. */
+  onShot?(x: number, z: number, weapon: string): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -272,6 +274,17 @@ export class Multiplayer {
   /** Send a chat line on a channel; the server echoes it back to everyone. */
   chat(text: string, channel: 'global' | 'local' = 'global'): void {
     this.net.sendAction('chat', { text, channel });
+  }
+
+  /** Online clan mates with their authoritative interpolated positions. */
+  mateMarkers(): { id: number; name: string; x: number; z: number }[] {
+    const out: { id: number; name: string; x: number; z: number }[] = [];
+    for (const m of this.clanView.members) {
+      if (m.id === this.net.playerId) continue;
+      const pose = this.net.sampleEntity(m.id);
+      if (pose) out.push({ id: m.id, name: m.name, x: pose.x, z: pose.z });
+    }
+    return out;
   }
 
   /** Send one clan/storage action; the private receipt updates the mirror. */
@@ -556,6 +569,11 @@ export class Multiplayer {
       }
       case 'death':
         this.hooks.onDeath?.(String(e.payload.name ?? 'Someone'), String(e.payload.byName ?? 'the wild'));
+        break;
+      case 'shot':
+        if (Number(e.payload.id) !== this.net.playerId) {
+          this.hooks.onShot?.(Number(e.payload.x), Number(e.payload.z), String(e.payload.weapon ?? ''));
+        }
         break;
       case 'looted':
         if (Number(e.payload.by) === this.net.playerId) this.hooks.toast('Looted a bag', { kind: 'good' });
