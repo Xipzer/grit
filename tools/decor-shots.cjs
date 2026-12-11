@@ -1,6 +1,7 @@
 // Matched decor captures: the decor instance of a model nearest the seed-123
 // spawn, framed at eye height, so before/after differ only by the model.
-// Usage: node tools/decor-shots.cjs <outDir> [model ...]   (default bush_1 bush_2)
+// Usage: node tools/decor-shots.cjs <outDir> [model[@biome] ...]   (default bush_1 bush_2)
+// With @biome the player first moves to the nearest cell of that biome.
 const fs = require('node:fs');
 const pp = require(process.env.PUPPETEER_PATH || './puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
@@ -19,9 +20,23 @@ const MODELS = process.argv.slice(3).length ? process.argv.slice(3) : ['bush_1',
     await page.evaluateOnNewDocument(() => { window.requestAnimationFrame = () => 1; });
     await page.goto(url);
     await page.waitForFunction('!!window.__game', { polling: 100, timeout: 90000 });
-    for (const model of MODELS) {
-      const info = await page.evaluate((model) => {
+    for (const spec of MODELS) {
+      const [model, biome] = spec.split('@');
+      const info = await page.evaluate(({ model, biome }) => {
         const g = window.__game;
+        if (biome) {
+          const B = window.__terrain;
+          search: for (let r = 16; r < 1400; r += 8) {
+            for (let a = 0; a < 48; a++) {
+              const t = (a / 48) * Math.PI * 2;
+              const x = Math.cos(t) * r, z = Math.sin(t) * r;
+              if (g.world.heightAt(x, z) > 13 && B.biomeAt(x, z, g.seed) === biome) {
+                g.player.spawn(x, g.world.heightAt(x, z) + 0.02, z);
+                break search;
+              }
+            }
+          }
+        }
         g.input.locked = true;
         g.creatures.setEnabled(false);
         for (const el of document.querySelectorAll('#hud,#overlay')) el.style.display = 'none';
@@ -51,7 +66,7 @@ const MODELS = process.argv.slice(3).length ? process.argv.slice(3) : ['bush_1',
         for (let i = 0; i < 30; i++) g.update(1 / 60);
         g.render();
         return { x: best.x.toFixed(1), z: best.z.toFixed(1) };
-      }, model);
+      }, { model, biome });
       if (!info) throw new Error(`no ${model} instance near spawn`);
       const canvas = await page.$('canvas');
       await canvas.screenshot({ path: `${OUT}/${model}.png` });
