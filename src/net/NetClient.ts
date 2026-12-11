@@ -152,8 +152,21 @@ export class NetClient {
       && Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8);
   }
 
-  /** Highest workbench level the server says is within reach (8 m). */
-  workbenchLevel(): number {
+  /** Nearest server placed structure within reach, for repair targeting. */
+  nearestPlaced(maxDistance = 6): { id: number; type: string; hp: number } | null {
+    const snap = this.lastSnapshot;
+    if (!snap) return null;
+    let best: { id: number; type: string; hp: number } | null = null;
+    let bestD = maxDistance;
+    for (const e of snap.entities) {
+      if (e.kind !== ENTITY_KIND.PLACED) continue;
+      const d = Math.hypot(e.x - snap.self.x, e.z - snap.self.z);
+      if (d <= bestD) { bestD = d; best = { id: e.id, type: placedTypeAt(e.aux), hp: e.hp }; }
+    }
+    return best;
+  }
+
+  /** Highest workbench level the server says is within reach (8 m). */  workbenchLevel(): number {
     const snap = this.lastSnapshot;
     if (!snap) return 0;
     let level = 0;
@@ -295,7 +308,7 @@ export class NetClient {
         if (e.type === 'action') {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
-            || e.payload.action === 'craft' || e.payload.action === 'inventory')
+            || e.payload.action === 'craft' || e.payload.action === 'inventory' || e.payload.action === 'repair')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }

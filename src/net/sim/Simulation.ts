@@ -27,6 +27,7 @@ import { LOOT_ONLY } from '../../game/containers.ts';
 import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
+import { decayPlaced, repairPlaced } from './raid.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -278,6 +279,18 @@ export class Simulation {
         if (target) this.damageFromCreature(target, dmg, name);
       },
     });
+    // Base decay: the same rate and material resistance as solo Upkeep,
+    // applied at 4 Hz to keep the placed-list sweep cheap.
+    if (this.tick % 5 === 0) {
+      for (const gone of decayPlaced(this.world, 5 / TICK_RATE)) {
+        this.placedGrid.delete(gone.id);
+        this.events.push({
+          type: 'structureHit',
+          payload: { id: gone.id, by: 0, destroyed: true, hp: 0, decay: true },
+          to: 'all',
+        });
+      }
+    }
     // The server clock: advance every tick, broadcast once a second so every
     // client renders the same phase without a per-frame event.
     this.timeOfDay = advanceTimeOfDay(this.timeOfDay, 1 / TICK_RATE);
@@ -470,6 +483,15 @@ export class Simulation {
         const result = inventoryIntent(p, cmd.payload ?? {});
         p.lastInventoryAction = {
           action: 'inventory', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
+      case 'repair': {
+        const result = repairPlaced(p, this.world, cmd.payload?.placedId);
+        p.lastInventoryAction = {
+          action: 'repair', actionId: cmd.actionId, ok: result.reason === null,
           ...result, inventory: { ...p.inventory },
         };
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
