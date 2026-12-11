@@ -9,6 +9,7 @@ import {
   KEYBINDS, KeybindAction, Keybinds, isModifierCode, keyLabel,
 } from '../game/keybinds';
 import type { AudioSettings } from '../game/audioSettings';
+import { PALETTES, UI_SCALE_MAX, UI_SCALE_MIN, type AccessibilitySettings, type PaletteId } from '../game/accessibility';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
@@ -34,7 +35,7 @@ export class Menus {
   private renderedShopPost: number | null = null;
   private renderedDoor: number | null = null;
   /** Settings tab shown in the P panel. */
-  private settingsTab: 'graphics' | 'audio' | 'keys' = 'graphics';
+  private settingsTab: 'graphics' | 'audio' | 'keys' | 'access' = 'graphics';
   /** Action waiting for its replacement key, if any. */
   private pendingRebind: KeybindAction | null = null;
   /** Pointer drag in the inventory grid (works for mouse and touch). */
@@ -80,6 +81,8 @@ export class Menus {
       resetKeybinds?: () => void;
       audio?: () => AudioSettings | null;
       onAudio?: (patch: Partial<AudioSettings>) => void;
+      accessibility?: () => AccessibilitySettings | null;
+      onAccessibility?: (patch: Partial<AccessibilitySettings>) => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
@@ -272,6 +275,18 @@ export class Menus {
         this.renderSettings();
         return;
       }
+      const paletteBtn = el.closest<HTMLButtonElement>('button[data-a11y-palette]');
+      if (paletteBtn) {
+        this.opts.onAccessibility?.({ palette: paletteBtn.dataset.a11yPalette as PaletteId });
+        this.renderSettings();
+        return;
+      }
+      const capBtn = el.closest<HTMLButtonElement>('button[data-a11y-captions]');
+      if (capBtn) {
+        this.opts.onAccessibility?.({ captions: capBtn.getAttribute('aria-pressed') !== 'true' });
+        this.renderSettings();
+        return;
+      }
       const btn = el.closest<HTMLButtonElement>('button[data-graphics]');
       if (!btn) return;
       if (btn.dataset.graphics === 'preset') {
@@ -301,6 +316,12 @@ export class Menus {
         this.opts.onAudio?.({ [key]: Number(el.value) / 100 });
         const out = this.settingsEl.querySelector(`#${el.id}-val`);
         if (out) out.textContent = `${el.value}%`;
+      } else if (el.id === 'acc-scale') {
+        // Applied live; no re-render, so the drag is never interrupted.
+        const scale = Number(el.value);
+        this.opts.onAccessibility?.({ uiScale: scale });
+        const out = this.settingsEl.querySelector('#acc-scale-val');
+        if (out) out.textContent = `${Math.round(scale * 100)}%`;
       }
     });
     // Rebind capture: while a key button waits, the next key press is
@@ -1074,6 +1095,33 @@ export class Menus {
           ${row('music', 'Music &amp; ambience', a.music)}
           <p class="clan-note">Saved on this device. Effects covers guns, harvest and UI; music rides the ambient beds (birds, crickets, wind, water, fire, rain).</p>
         </section>` : '';
+    } else if (this.settingsTab === 'access') {
+      const acc = this.opts.accessibility?.() ?? null;
+      if (acc) {
+        const pct = Math.round(acc.uiScale * 100);
+        const paletteBtn = (p: typeof PALETTES[number]): string =>
+          `<button data-a11y-palette="${p.id}" class="${acc.palette === p.id ? 'on' : ''}" title="${p.note}">`
+          + `<span class="pal-sw pal-${p.id}"><i class="sw-u"></i><i class="sw-r"></i><i class="sw-e"></i><i class="sw-t"></i></span>${p.label}</button>`;
+        const note = PALETTES.find((p) => p.id === acc.palette)?.note ?? '';
+        body = `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Interface size</h3><span class="clan-chip">LIVE</span></div>
+          <label class="set-row"><span>UI scale</span>
+            <input id="acc-scale" type="range" min="${UI_SCALE_MIN}" max="${UI_SCALE_MAX}" step="0.05" value="${acc.uiScale}" />
+            <b id="acc-scale-val">${pct}%</b></label>
+          <p class="clan-note">Scales the HUD, menus and touch controls together.</p>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Colour palette</h3><span class="clan-chip">${acc.palette === 'default' ? 'DEFAULT' : 'COLOUR-BLIND SAFE'}</span></div>
+          <div class="set-presets pal-row">${PALETTES.map(paletteBtn).join('')}</div>
+          <p class="clan-note">${note} Applies to rarity, hit markers, damage numbers and health / threat cues.</p>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Captions</h3></div>
+          <div class="set-toggles"><button class="set-toggle ${acc.captions ? 'on' : ''}" data-a11y-captions aria-pressed="${acc.captions}">Sound captions<b>${acc.captions ? 'ON' : 'OFF'}</b></button></div>
+          <p class="clan-note">On-screen captions with direction and distance for nearby gunshots, creatures noticing you, low health and thunder.</p>
+        </section>`;
+      }
     } else if (k) {
       const groups = new Map<string, typeof KEYBINDS>();
       for (const def of KEYBINDS) {
@@ -1104,7 +1152,7 @@ export class Menus {
       <h2>Settings</h2>
       <div class="menu-sub">Saved on this device &middot; P / Esc to close</div>
     </div><div class="clan settings-body">
-      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}</div>
+      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}${tabBtn('access', 'Access')}</div>
       ${body}
     </div>`;
   }

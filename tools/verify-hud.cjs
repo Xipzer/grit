@@ -22,6 +22,9 @@
 //     click-to-place / click-to-remove waypoints, per-device persistence
 //     across a reload, compass pips at bearing and pinned to the edge;
 //     island-chain framing, wheel/drag/pinch zoom and pan, zoom buttons
+//   - accessibility: UI scale (live, clamped, persisted, compass fit),
+//     colour-blind palettes measured under simulated deficiencies and
+//     wired to the real HUD, sound captions, reload restores everything
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -986,6 +989,212 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     })();
   `);
 
+  // ---- accessibility: UI scale, colour-blind palettes, captions -------
+  const a11yH = `
+    const cs = (el, prop, pseudo) => getComputedStyle(el, pseudo || null).getPropertyValue(prop).trim();
+    const v = (name) => cs(document.body, name);
+    // Colour-vision simulation: Machado et al. 2009 (severity 1) in linear
+    // RGB, then CIE76 delta-E in Lab. A palette is safe for a deficiency
+    // when every pair it must tell apart stays clearly apart after it.
+    const MACHADO = {
+      protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+      deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+      tritan: [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
+    };
+    const parse = (c) => {
+      c = c.trim();
+      if (c.startsWith('#')) {
+        const h = c.length === 4 ? c.slice(1).split('').map((x) => x + x).join('') : c.slice(1);
+        return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+      }
+      return c.match(/[\\d.]+/g).slice(0, 3).map(Number);
+    };
+    const lin = (u) => { u /= 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; };
+    const lab = (rgbLin) => {
+      const [r, g, b] = rgbLin.map((x) => Math.max(0, Math.min(1, x)));
+      const X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+      const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+      const f = (t) => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+      return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))];
+    };
+    const sim = (c, kind) => {
+      const l = parse(c).map(lin);
+      const m = MACHADO[kind];
+      return lab(kind ? m.map((row) => row[0] * l[0] + row[1] * l[1] + row[2] * l[2]) : l);
+    };
+    const dE = (a, b, kind) => { const p = sim(a, kind), q = sim(b, kind); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+    const minPair = (colors, kind) => {
+      let m = Infinity;
+      for (let i = 0; i < colors.length; i++) for (let j = i + 1; j < colors.length; j++) m = Math.min(m, dE(colors[i], colors[j], kind));
+      return Math.round(m * 10) / 10;
+    };
+    const rarity = () => ['--rar-common', '--rar-uncommon', '--rar-rare', '--rar-epic'].map(v);
+    const openAccess = () => {
+      g.menus.close();
+      g.menus.toggle('settings');
+      document.querySelector('#menu-settings button[data-set-tab="access"]').click();
+    };
+  `;
+
+  await run('a11y: UI scale applies live to the HUD and menus, clamps and persists', `
+    ${a11yH}
+    openAccess();
+    const slot = () => document.querySelector('#hotbar .slot').getBoundingClientRect().width;
+    const w1 = slot();
+    const panel = () => document.querySelector('#menu-settings .menu-body').getBoundingClientRect().width;
+    const p1 = panel();
+    const s = document.querySelector('#acc-scale');
+    s.value = '1.4';
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    const w14 = slot();
+    const p14 = panel();
+    const readout = document.querySelector('#acc-scale-val').textContent;
+    const zoom = cs(document.querySelector('#hud'), 'zoom');
+    const saved = JSON.parse(localStorage.getItem('grit-a11y-v1') || '{}').uiScale;
+    // The compass still centres a waypoint dead ahead at 1.4.
+    g.setWaypoints([{ id: 1, x: g.player.pos.x, z: g.player.pos.z - 200, label: 'Ahead' }]);
+    hudUpdate({ pos: { x: g.player.pos.x, z: g.player.pos.z }, yaw: 0 });
+    const pip = document.querySelector('#compass-wp .c-wp').getBoundingClientRect();
+    const comp = document.querySelector('#compass').getBoundingClientRect();
+    const centred = Math.abs((pip.left + pip.width / 2) - (comp.left + comp.width / 2)) < 2;
+    // The compass keeps its on-screen width and clears the corner readout.
+    const statsR = document.querySelector('#stats').getBoundingClientRect();
+    const compassFits = comp.width <= 621 && statsR.right <= comp.left + comp.width * 0.13;
+    g.setWaypoints([]);
+    g.applyAccessibility({ uiScale: 5 });
+    const hi = g.accessibility.uiScale;
+    g.applyAccessibility({ uiScale: 0.1 });
+    const lo = g.accessibility.uiScale;
+    g.applyAccessibility({ uiScale: 1 });
+    g.menus.close();
+    return { ok: Math.abs(w14 / w1 - 1.4) < 0.02 && Math.abs(p14 / p1 - 1.4) < 0.03 && readout === '140%' && zoom === '1.4'
+      && saved === 1.4 && centred && compassFits && hi === 1.4 && lo === 0.8,
+      w1, w14, p1, p14, readout, zoom, saved, centred, compassFits, compassW: comp.width, statsRight: statsR.right, compassLeft: comp.left, hi, lo };
+  `);
+
+  await run('a11y: colour-blind palettes stay distinguishable under simulation', `
+    ${a11yH}
+    const measure = () => ({
+      normal: minPair(rarity(), null),
+      protan: minPair(rarity(), 'protan'), deutan: minPair(rarity(), 'deutan'), tritan: minPair(rarity(), 'tritan'),
+      // Hit markers: body vs headshot vs kill must separate; threat vs ok too.
+      hmDeutan: minPair([v('--hm-body'), v('--hm-head')], 'deutan'),
+      hmTritan: minPair([v('--hm-body'), v('--hm-head')], 'tritan'),
+      tvDeutan: minPair([v('--threat'), v('--ok')], 'deutan'),
+      tvProtan: minPair([v('--threat'), v('--ok')], 'protan'),
+      tvTritan: minPair([v('--threat'), v('--ok')], 'tritan'),
+    });
+    g.applyAccessibility({ palette: 'default' });
+    const def = measure();
+    g.applyAccessibility({ palette: 'redgreen' });
+    const rg = measure();
+    g.applyAccessibility({ palette: 'blueyellow' });
+    const by = measure();
+    g.applyAccessibility({ palette: 'default' });
+    // Safe palettes: every rarity pair >= 20 dE (clearly different) for the
+    // deficiencies they target, and better than the default palette.
+    const rgOk = rg.normal >= 20 && rg.protan >= 20 && rg.deutan >= 20 && rg.protan > def.protan && rg.deutan > def.deutan
+      && rg.hmDeutan >= 20 && rg.tvDeutan >= 20 && rg.tvProtan >= 20;
+    const byOk = by.normal >= 20 && by.tritan >= 20 && by.tritan > def.tritan && by.hmTritan >= 20 && by.tvTritan >= 20;
+    return { ok: rgOk && byOk, def, rg, by };
+  `);
+
+  await run('a11y: palettes reach the real HUD: pips, hit marker, damage numbers, threat', `
+    ${a11yH}
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('scrap', 3);
+    g.menus.close(); g.menus.toggle('inv');
+    const pip = () => cs(document.querySelector('#menu-inv .inv-slot[data-rarity="uncommon"]'), 'background-color', '::after');
+    const pipShape = () => cs(document.querySelector('#menu-inv .inv-slot[data-rarity="uncommon"]'), 'width', '::after');
+    g.hud.hitmarker('head');
+    const hm = () => cs(document.getElementById('hitmarker'), 'color');
+    g.hud.toast('ouch', { kind: 'damage' });
+    const toast = () => cs([...document.querySelectorAll('#toasts .toast.damage')].pop(), 'color');
+    const heart = () => cs(document.querySelector('#ci-hp .ci-heart svg'), 'fill');
+    const before = { pip: pip(), hm: hm(), toast: toast(), heart: heart(), w: pipShape() };
+    document.querySelector('#menu-inv').classList.add('hidden');
+    openAccess();
+    document.querySelector('#menu-settings button[data-a11y-palette="redgreen"]').click();
+    const attr = document.body.dataset.palette;
+    const on = document.querySelector('#menu-settings button[data-a11y-palette="redgreen"]').classList.contains('on');
+    g.menus.close(); g.menus.toggle('inv');
+    const after = { pip: pip(), hm: hm(), toast: toast(), heart: heart(), w: pipShape() };
+    g.hud.damageNumber(300, 300, 12, 'head');
+    const num = cs(g.hud.dmgActive[g.hud.dmgActive.length - 1], 'color');
+    const saved = JSON.parse(localStorage.getItem('grit-a11y-v1') || '{}').palette;
+    g.applyAccessibility({ palette: 'default' });
+    g.menus.close();
+    const rgb = (h) => 'rgb(' + parse(h).join(', ') + ')';
+    return { ok: attr === 'redgreen' && on && saved === 'redgreen'
+      && after.pip === rgb('#8ec5ff') && after.hm === rgb('#e69f00') && after.toast === rgb('#f4b183')
+      && after.heart === rgb('#d55e00') && num === rgb('#e69f00') && after.w === '7px'
+      && before.pip !== after.pip && before.hm !== after.hm,
+      before, after, num, attr, saved };
+  `);
+
+  await run('a11y captions: off by default, direction + distance, stacking, range', `
+    ${a11yH}
+    const caps = () => [...document.querySelectorAll('#captions .cap')];
+    g.hud.clearCaptions();
+    const px = g.player.pos.x, pz = g.player.pos.z;
+    g.captionAt('shot', 'Gunshot', px + 30, pz - 30, 250);
+    const offByDefault = caps().length === 0 && g.accessibility.captions === false;
+    openAccess();
+    document.querySelector('#menu-settings button[data-a11y-captions]').click();
+    const enabled = g.accessibility.captions === true && JSON.parse(localStorage.getItem('grit-a11y-v1')).captions === true;
+    g.menus.close();
+    g.captionAt('shot', 'Gunshot', px + 30, pz - 30, 250);
+    hudUpdate({ pos: { x: px, z: pz }, yaw: 0 });
+    const c = caps()[0];
+    const text = c.querySelector('.cap-text').textContent;
+    const meta = c.querySelector('.cap-meta').textContent;
+    const relNorth = c.dataset.rel;
+    hudUpdate({ pos: { x: px, z: pz }, yaw: -Math.PI / 4 });
+    const relNE = caps()[0].dataset.rel;
+    g.captionAt('shot', 'Gunshot', px + 30, pz - 30, 250);
+    const stacked = caps().length === 1 && caps()[0].querySelector('.cap-text').textContent === 'Gunshot ×2';
+    g.captionAt('shot2', 'Gunshot', px + 400, pz, 250);
+    const outOfRange = caps().length === 1;
+    g.creatures.onAlert('Wolf', px - 20, pz);
+    const wolf = caps().some((e) => e.querySelector('.cap-text').textContent === 'Wolf alerted' && e.classList.contains('cap-threat'));
+    for (let i = 0; i < 6; i++) g.hud.caption('k' + i, 'Spam ' + i, { kind: 'info' });
+    const capped = caps().length === 4;
+    return { ok: offByDefault && enabled && text === 'Gunshot' && meta === 'NE · 42 m' && relNorth === '45' && relNE === '0'
+      && stacked && outOfRange && wolf && capped,
+      offByDefault, enabled, text, meta, relNorth, relNE, stacked, outOfRange, wolf, capped };
+  `);
+
+  await run('a11y captions: low health once per drop, expiry, turning off clears', `
+    ${a11yH}
+    const caps = () => [...document.querySelectorAll('#captions .cap')];
+    const low = () => caps().find((e) => e.dataset.key === 'lowhp');
+    g.hud.clearCaptions();
+    g.input.locked = true;
+    g.survival.stats.health = 20;
+    steps(2);
+    const first = !!low() && low().querySelector('.cap-text').textContent === 'Low health · heartbeat';
+    steps(20);
+    const once = low().querySelector('.cap-text').textContent === 'Low health · heartbeat';
+    g.survival.stats.health = 100;
+    steps(2);
+    g.survival.stats.health = 20;
+    steps(2);
+    const rearmed = low().querySelector('.cap-text').textContent === 'Low health · heartbeat ×2';
+    g.survival.stats.health = 100;
+    // Expire: advance the HUD clock past the 5 s life.
+    g.hud.update(6, { x: 0, z: 0 }, 0, 0.25, 123, stats(), null, 0, '', 0);
+    const expired = !low();
+    g.hud.caption('thunder', 'Thunder', { kind: 'info' });
+    const shown = caps().length === 1;
+    g.applyAccessibility({ captions: false });
+    const cleared = caps().length === 0;
+    g.hud.caption('thunder', 'Thunder', { kind: 'info' });
+    const silent = caps().length === 0;
+    return { ok: first && once && rearmed && expired && shown && cleared && silent,
+      first, once, rearmed, expired, shown, cleared, silent };
+  `);
+
   await run('compass: a waypoint pip sits at its bearing and pins to the edge', `
     g.input.locked = true;
     g.setWaypoints([{ id: 1, x: g.player.pos.x + 100, z: g.player.pos.z, label: 'East' }]);
@@ -1019,6 +1228,7 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     null,
     { id: 4, x: 99999, z: 0 },
   ])));
+  await page.evaluate(() => localStorage.setItem('grit-a11y-v1', JSON.stringify({ uiScale: 1.2, palette: 'blueyellow', captions: true })));
   await page.reload({ waitUntil: 'load', timeout: 60000 });
   await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
   await run('waypoints: a reload restores them, junk dropped and coordinates clamped', `
@@ -1028,6 +1238,17 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
       && w[1].id === 2 && w[1].label === 'WP 2' && w[2].x === 9500 && pips === 3;
     localStorage.removeItem('grit-waypoints-v1');
     return { ok, w, pips };
+  `);
+  await run('a11y: a reload restores scale, palette and captions before the first frame', `
+    const scale = getComputedStyle(document.documentElement).getPropertyValue('--ui-scale').trim();
+    const zoom = getComputedStyle(document.querySelector('#hud')).zoom;
+    const palette = document.body.dataset.palette;
+    const caps = g.hud.captionsEnabled === true;
+    const s = g.accessibility;
+    localStorage.removeItem('grit-a11y-v1');
+    g.applyAccessibility({ uiScale: 1, palette: 'default', captions: false });
+    return { ok: scale === '1.2' && zoom === '1.2' && palette === 'blueyellow' && caps
+      && s.uiScale === 1.2 && s.palette === 'blueyellow' && s.captions === true, scale, zoom, palette, caps, s };
   `);
 
   const failed = results.filter((r) => !r.ok);

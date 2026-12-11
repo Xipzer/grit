@@ -69,6 +69,9 @@ export class Creature {
   readonly hp0: number;
   hp: number;
   state: CreatureState = 'idle';
+  /** Set when a hostile creature first notices the player; the manager
+   *  consumes it (audio caption cue). */
+  alerted = false;
 
   private mixer: THREE.AnimationMixer | null = null;
   private actions: Record<string, THREE.AnimationAction> = {};
@@ -344,6 +347,10 @@ export class Creature {
 
   private setState(state: CreatureState): void {
     if (state === this.state) return;
+    // A hostile creature noticing the player: an alert edge for captions.
+    if (state === 'alert' && !this.species.passive && (this.state === 'idle' || this.state === 'wander')) {
+      this.alerted = true;
+    }
     this.state = state;
     this.t = 0;
     this.attackT = 0;

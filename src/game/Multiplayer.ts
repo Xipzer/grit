@@ -27,6 +27,8 @@ export interface MultiplayerHooks {
   onDeath?(name: string, byName: string): void;
   /** The online roster or its clan tags changed. */
   onRoster?(): void;
+  /** Another player fired at (x, z): for the gunshot caption. */
+  onShot?(x: number, z: number, weapon: string): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -546,6 +548,11 @@ export class Multiplayer {
       }
       case 'death':
         this.hooks.onDeath?.(String(e.payload.name ?? 'Someone'), String(e.payload.byName ?? 'the wild'));
+        break;
+      case 'shot':
+        if (Number(e.payload.id) !== this.net.playerId) {
+          this.hooks.onShot?.(Number(e.payload.x), Number(e.payload.z), String(e.payload.weapon ?? ''));
+        }
         break;
       case 'looted':
         if (Number(e.payload.by) === this.net.playerId) this.hooks.toast('Looted a bag', { kind: 'good' });

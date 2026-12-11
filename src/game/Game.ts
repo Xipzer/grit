@@ -60,6 +60,10 @@ import {
 import {
   AudioSettings, defaultAudioSettings, loadAudioSettings, normalizeAudioSettings, saveAudioSettings,
 } from './audioSettings';
+import {
+  AccessibilitySettings, applyAccessibilityToDocument, defaultAccessibilitySettings,
+  loadAccessibilitySettings, normalizeAccessibilitySettings, saveAccessibilitySettings,
+} from './accessibility';
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
@@ -248,6 +252,10 @@ export class Game {
   readonly keybinds: Keybinds;
   /** Volume options for this device. */
   audioSettings: AudioSettings;
+  /** Accessibility options for this device (scale, palette, captions). */
+  accessibility: AccessibilitySettings;
+  /** The low-health caption fired; re-arms once health recovers. */
+  private lowHpCaptioned = false;
   /** Craft jobs waiting to run, oldest first; the first one is in progress. */
   private craftQueue: CraftJob[] = [];
   /** Seconds spent on the first queued job. */
@@ -313,6 +321,10 @@ export class Game {
     this.keybinds = keybinds();
     this.audioSettings = loadAudioSettings() ?? defaultAudioSettings();
     this.audio.applyVolumes(this.audioSettings);
+    // Accessibility applies to the document before the HUD is built, so the
+    // first frame already has the right scale and palette.
+    this.accessibility = loadAccessibilitySettings() ?? defaultAccessibilitySettings();
+    applyAccessibilityToDocument(this.accessibility);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -530,6 +542,7 @@ export class Game {
     this.overlay = document.getElementById('overlay')!;
     this.input = new Input(canvas);
     this.hud = new Hud();
+    this.hud.captionsEnabled = this.accessibility.captions;
     this.menus = new Menus(this.inventory, {
       craftLevel: () => this.multiplayer
         ? this.multiplayer.net.workbenchLevel()
@@ -568,6 +581,8 @@ export class Game {
       },
       audio: () => this.audioSettings,
       onAudio: (patch) => this.applyAudio(patch),
+      accessibility: () => this.accessibility,
+      onAccessibility: (patch) => this.applyAccessibility(patch),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -884,6 +899,8 @@ export class Game {
     this.creatures.onCreatureHit = (x, y, z) => {
       this.particles.burst(x, y, z, 'blood');
     };
+    // Caption cue: a hostile creature noticed the player.
+    this.creatures.onAlert = (name, x, z) => this.captionAt(`alert:${name}`, `${name} alerted`, x, z, 80);
     this.creatures.onDrops = (items, x, y, z) => {
       for (const [it, n] of items) {
         const left = this.inventory.add(it, n);
@@ -1197,6 +1214,7 @@ export class Game {
           onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
           onDeath: (name, byName) => this.reportDeath(name, byName),
           onRoster: () => this.refreshPlayers(),
+          onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
         },
@@ -1832,7 +1850,10 @@ export class Game {
     this.assets.swayUniforms.uTime.value = this.time;
     this.assets.swayUniforms.uSway.value = this.weather.profile.wind;
     this.updateRain(dt);
-    if (this.weather.lightningEdge) this.audio.thunder();
+    if (this.weather.lightningEdge) {
+      this.audio.thunder();
+      this.hud.caption('thunder', 'Thunder', { kind: 'info' });
+    }
 
     const playing = this.input.locked && !this.menus.open;
     this.touch?.setMenuOpen(this.menus.open !== null);
@@ -2090,6 +2111,15 @@ export class Game {
     // Craft queue: runs whether or not the Q menu is open (that is the
     // point of queuing), solo only.
     if (!this.multiplayer) this.updateCraftQueue(dt);
+
+    // Low-health caption: once per drop below 25 HP, re-armed above 30.
+    {
+      const hp = this.survival.stats.health;
+      if (hp > 0 && hp < 25 && !this.lowHpCaptioned) {
+        this.lowHpCaptioned = true;
+        this.hud.caption('lowhp', 'Low health · heartbeat', { kind: 'threat', ttl: 5 });
+      } else if (hp >= 30) this.lowHpCaptioned = false;
+    }
 
     // Airdrops (roadmap 1.5): periodic supply drops + beacon pulse.
     this.airdrop.update(dt, this.player.pos.x, this.player.pos.z);
@@ -2492,6 +2522,22 @@ export class Game {
     this.audioSettings = normalizeAudioSettings({ ...this.audioSettings, ...patch });
     saveAudioSettings(this.audioSettings);
     this.audio.applyVolumes(this.audioSettings);
+  }
+
+  /** Apply an accessibility change live and persist it for this device. */
+  applyAccessibility(patch: Partial<AccessibilitySettings>): void {
+    this.accessibility = normalizeAccessibilitySettings({ ...this.accessibility, ...patch });
+    saveAccessibilitySettings(this.accessibility);
+    applyAccessibilityToDocument(this.accessibility);
+    this.hud.relayout();
+    this.hud.captionsEnabled = this.accessibility.captions;
+    if (!this.accessibility.captions) this.hud.clearCaptions();
+  }
+
+  /** Caption a sound that has a world position, if it is within earshot. */
+  captionAt(key: string, text: string, x: number, z: number, range: number, kind: 'threat' | 'info' = 'threat'): void {
+    if (Math.hypot(x - this.player.pos.x, z - this.player.pos.z) > range) return;
+    this.hud.caption(key, text, { x, z, kind });
   }
 
   /** Current chunk radius (adaptive); exposed for tooling and HUD. */
