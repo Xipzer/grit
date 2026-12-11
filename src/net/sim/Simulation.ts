@@ -19,6 +19,7 @@ import {
 import type { SimPlayer } from './SimPlayer.ts';
 import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
+import type { FleetSave, HullHit } from './RaftFleet.ts';
 import { SimCreatures } from './SimCreatures.ts';
 import { smelt } from './smelt.ts';
 import { openContainer } from './containers.ts';
@@ -28,6 +29,7 @@ import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
 import { STORAGE_OPS, BOX_REACH, storageIntent, parseDrop } from './storage.ts';
+import { decayPlaced, repairPlaced } from './raid.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -54,6 +56,8 @@ export interface SimulationSave {
   savedAt: number;
   /** Trade-post listings, escrow and held scrap (absent in older saves). */
   shops?: ShopSave[];
+  /** Every server-owned hull (absent in older saves: the seed rafts). */
+  vehicles?: FleetSave;
 }
 
 export interface SimulationOptions {
@@ -149,10 +153,22 @@ export class Simulation {
 
   constructor(seed: number, opts: SimulationOptions = {}) {
     this.world = new SimWorld(seed, opts.worldDef ?? null);
-    this.rafts = new RaftFleet(seed);
+    this.rafts = new RaftFleet(seed, this.placedAround);
     this.creatures = new SimCreatures(seed);
     this.opts = opts;
   }
+
+  private vehiclePlaced = new Set<number>();
+  /** Placed structures within a chunk of (x, z), for vehicle collision. */
+  private placedAround = (x: number, z: number): SimPlaced[] => {
+    this.placedGrid.queryInto(x, z, this.vehiclePlaced, 1);
+    const out: SimPlaced[] = [];
+    for (const id of this.vehiclePlaced) {
+      const s = this.world.placedById(id);
+      if (s) out.push(s);
+    }
+    return out;
+  };
 
   // ------------------------------------------------------------- lifecycle
 
@@ -264,7 +280,7 @@ export class Simulation {
       this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       // Idle timeout is enforced by the server transport layer.
     }
-    this.rafts.step(this.world, this.players, this.tick);
+    for (const hit of this.rafts.step(this.world, this.players, this.tick)) this.vehicleHit(hit, 0);
     for (const p of this.players.values()) {
       if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       recordHistory(p, this.tick);
@@ -279,6 +295,18 @@ export class Simulation {
         if (target) this.damageFromCreature(target, dmg, name);
       },
     });
+    // Base decay: the same rate and material resistance as solo Upkeep,
+    // applied at 4 Hz to keep the placed-list sweep cheap.
+    if (this.tick % 5 === 0) {
+      for (const gone of decayPlaced(this.world, 5 / TICK_RATE)) {
+        this.placedGrid.delete(gone.id);
+        this.events.push({
+          type: 'structureHit',
+          payload: { id: gone.id, by: 0, destroyed: true, hp: 0, decay: true },
+          to: 'all',
+        });
+      }
+    }
     // The server clock: advance every tick, broadcast once a second so every
     // client renders the same phase without a per-frame event.
     this.timeOfDay = advanceTimeOfDay(this.timeOfDay, 1 / TICK_RATE);
@@ -448,6 +476,21 @@ export class Simulation {
       }
       case 'boardRaft': ok(this.rafts.board(p, cmd.payload?.raftId)); break;
       case 'exitRaft': ok(this.rafts.exit(p, cmd.payload?.raftId, this.world)); break;
+      case 'vehicle': {
+        // Kit deploy and boat refuel touch the bag: a private receipt that
+        // carries the committed inventory, like craft.
+        const op = cmd.payload?.op;
+        const result = op === 'deploy' ? this.rafts.deploy(p, cmd.payload?.kit, cmd.payload?.yaw, this.world)
+          : op === 'fuel' ? this.rafts.refuel(p)
+          : op === 'repair' ? this.rafts.repair(p, cmd.payload?.hullId)
+          : { reason: 'Unknown vehicle action', message: 'Unknown vehicle action', hullId: 0 };
+        p.lastInventoryAction = {
+          action: 'vehicle', actionId: cmd.actionId, op: op === 'fuel' || op === 'repair' ? op : 'deploy',
+          ok: result.reason === null, ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
       case 'select': {
         const held = String(cmd.payload.weapon ?? '');
         if (ITEMS[held]) p.inventory[held] = p.inventory[held] ?? 0;
@@ -533,6 +576,15 @@ export class Simulation {
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
         break;
       }
+      case 'repair': {
+        const result = repairPlaced(p, this.world, cmd.payload?.placedId);
+        p.lastInventoryAction = {
+          action: 'repair', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
       case 'respawn':
         if (p.dead) this.respawn(p);
         ok();
@@ -610,7 +662,15 @@ export class Simulation {
     const beast = this.creatures.raycast(origin, dir, bestT, raySphere, this.nearCreatures, rangeChunks);
     if (beast && beast.t < bestT) { bestT = beast.t; creatureId = beast.id; victim = null; placedId = 0; }
 
-    if (victim) {
+    // Hulls (a sphere over each body); never the shooter's own seat.
+    let hullId = 0;
+    const hull = this.rafts.raycast(origin, dir, bestT, raySphere, p.raftId);
+    if (hull && hull.t < bestT) { bestT = hull.t; hullId = hull.id; victim = null; placedId = 0; creatureId = 0; }
+
+    if (hullId) {
+      const hit = this.rafts.damage(hullId, def.damage, 'weapon', this.players, this.world);
+      if (hit) this.vehicleHit(hit, p.id);
+    } else if (victim) {
       this.damagePlayer(victim, def.damage, p);
     } else if (creatureId) {
       const result = this.creatures.damage(creatureId, def.damage);
@@ -651,6 +711,11 @@ export class Simulation {
       });
       if (destroyed) this.placedGrid.delete(placedId);
     }
+  }
+
+  /** Broadcast a hull losing integrity (everyone sees the wreck). */
+  private vehicleHit(hit: HullHit, by: number): void {
+    this.events.push({ type: 'vehicleHit', payload: { ...hit, by }, to: 'all' });
   }
 
   private heldWeapon(p: SimPlayer): string {
@@ -1060,13 +1125,14 @@ export class Simulation {
     return 'unknown admin op';
   }
 
-  /** Durable server state: structures and harvested nodes. */
+  /** Durable server state: structures, harvested nodes and the fleet. */
   save(): SimulationSave {
     return {
       version: 1,
       world: this.world.serialize(),
       savedAt: Date.now(),
       shops: [...this.shops.values()].map(shopSave),
+      vehicles: this.rafts.save(),
     };
   }
 
@@ -1083,6 +1149,11 @@ export class Simulation {
     for (const s of save.shops ?? []) {
       if (this.world.placedById(s.postId)?.type === 'trade_post') this.shops.set(s.postId, shopFromSave(s));
     }
+    // Older saves have no fleet: the seed rafts stay. Seats are session
+    // state, so everyone aboard is on foot after a restore.
+    for (const p of this.players.values()) this.rafts.release(p);
+    this.rafts = new RaftFleet(this.seed, this.placedAround);
+    this.rafts.load(save.vehicles);
     return true;
   }
 
@@ -1092,7 +1163,7 @@ export class Simulation {
     selectGeneration(CURRENT_GENERATION);
     const def = this.opts.worldDefFor ? this.opts.worldDefFor(seed) : null;
     this.world.wipe(seed, def);
-    this.rafts = new RaftFleet(seed);
+    this.rafts = new RaftFleet(seed, this.placedAround);
     this.creatures.clear();
     this.clans.clear();
     this.clanStorage.clear();

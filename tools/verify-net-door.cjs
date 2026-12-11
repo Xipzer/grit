@@ -86,7 +86,20 @@ async function until(fn) {
     assert.equal(opened.open, true);
     assert(walkThrough(x, z) > z + 1, 'open door still blocked');
 
-    // 6. Destroy bypass: close it, shoot it down, and the way is clear.
+    // 6. Open state is durable: a server world save/load round trip keeps the
+    //    door open (and non-blocking) instead of silently re-closing it.
+    assert((await receipt(b, b.net.sendAction('door', { op: 'open', placedId: door.id, code: '2468' }))).open === true);
+    const saved = game.sim.world.serialize();
+    const openEntry = saved.placed.find((p) => p.id === door.id);
+    assert.equal(openEntry?.extra?.open, true, 'open state missing from the server save');
+    game.sim.world.load(saved);
+    assert.equal(doorway(x, z)?.extra?.open, true, 'open state lost on server reload');
+    assert(walkThrough(x, z) > z + 1, 'reloaded open door still blocked');
+    // Closing it again blocks the walk.
+    assert((await receipt(b, b.net.sendAction('door', { op: 'close', placedId: door.id }))).open === false);
+    assert(walkThrough(x, z) < z, 'closed door did not block again');
+
+    // 7. Destroy bypass: close it, shoot it down, and the way is clear.
     assert((await receipt(b, b.net.sendAction('door', { op: 'close', placedId: door.id }))).open === false);
     Object.assign(b.p.ms, { x: x + 0.5, y: game.sim.world.heightAt(x + 0.5, z - 3), z: z - 3 });
     Object.assign(a.p.ms, { x: x + 20, y: a.p.ms.y, z });
@@ -98,7 +111,7 @@ async function until(fn) {
     assert(walkThrough(x, z) > z + 1, 'destroyed door still blocked');
     // Raid-visible damage: the owner hears the structure hit.
     await until(() => a.events.some(e => e.type === 'structureHit' && e.payload.id === door.id && e.payload.destroyed));
-    console.log('PASS: owner lock, wrong-code refusal, right-code open and destroy bypass.');
+    console.log('PASS: owner lock, wrong-code refusal, right-code open, open-state reload, close and destroy bypass.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

@@ -34,6 +34,39 @@ Requirements: `node_modules` installed and the puppeteer Chrome used by the
 other GRIT harnesses
 (`~/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`).
 
+## GPU rendering
+
+Browser batteries must render on the GPU, never SwiftShader on the CPU
+(rule from Xipz, 11 Dec 2026). The Chrome at the path above is a wrapper
+(installed by the Printer agent) around `chrome.real` that routes headless
+WebGL to the RTX 4070 SUPER through WSL's Mesa d3d12 driver:
+
+```sh
+# what the wrapper adds on top of the caller's flags
+export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+exec chrome.real "$@" --use-gl=angle --use-angle=gl-egl \
+  --ignore-gpu-blocklist --enable-gpu
+```
+
+It adds the GPU flags last, so a battery's own `--enable-unsafe-swiftshader`
+is overridden when the GPU path works. Measured: 3 ms per frame on the GPU
+against 42-82 ms on SwiftShader, and one GPU process instead of ~6 cores.
+
+- `verify-gpu-render` runs first in `verify:all` and fails when the WebGL
+  `UNMASKED_RENDERER` contains SwiftShader or llvmpipe, so a removed or
+  bypassed wrapper cannot silently turn every later battery into a CPU run.
+- `CHROME_CPU=1` is the only override, and only for a diagnostic comparison
+  of one run against the CPU path. Never use it for a gate.
+- Do not remove or edit the wrapper. If a battery misbehaves on the GPU,
+  compare that run with `CHROME_CPU=1` and report it to the Printer thread.
+- Run browser loops one at a time where you can: parallel gates contend for
+  the single GPU process.
+- Never compare rendered frames by exact hash or pixel equality. Two
+  identical renders on a real GPU differ by up to 2/255 on a few hundred
+  pixels. Compare per pixel and count a change only beyond the 4-level noise
+  band; a path that must be identical (for example the unsupported-effects
+  fallback) must have zero beyond-band pixels. See `post-effects-test`.
+
 ## Coverage matrix
 
 ### Starter progression (single-player)
@@ -45,6 +78,7 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | System | Battery(s) | What is asserted |
 | --- | --- | --- |
 | Production build | `verify-build` | dist boots from the start menu and `?menu=0`, WebGL draw calls/triangles, scene + GLB set populated, HUD, no page errors or 404s, hashed bundle present |
+| Rendering backend | `verify-gpu-render` | the real game's WebGL `UNMASKED_RENDERER` is a hardware renderer (fails on SwiftShader/llvmpipe unless `CHROME_CPU=1`), so the GPU wrapper cannot regress silently |
 | World streaming | `verify-world` | the 49-chunk disc loads around the player, chunks unload after a long teleport, regeneration is deterministic |
 | World generation (finite island) | `worldgen-test` | deterministic WorldDef for a seed, island shape/land mask, biome assignment |
 | Vegetation batching | `batch-test` | compare source and batch instance multisets (model, matrix, tint, shadow route) at spawn's nearest seam, across it after a half turn, and after unload/reload. A specific felled tree must disappear and stay absent. |
@@ -63,12 +97,13 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | Swimmers | `verify-flyers` | fish, piranha and whale body centres stay above the river/lake bed |
 | Power grid | `verify-power` | wire links form grids, a fuelled generator powers consumers, batteries store charge |
 | Jungle biome | `verify-jungle` | deterministic jungle mask, biome appears, jungle flora/fauna |
-| Multiplayer | `verify-net`, `verify-multiplayer-browser` | protocol roundtrips, movement isomorphism, reconciliation, interest radius, combat/clans/building/wipe; two browser clients see each other and prediction follows the server |
+| Multiplayer | `verify-net`, `verify-multiplayer-browser` | protocol roundtrips, movement isomorphism, reconciliation, interest radius, combat/clans/building/wipe; two browser clients see each other, prediction follows the server, and both show the server-owned day/night clock |
 | Farming / livestock | `verify-farming` | crops, pens, milk/wool and the farm items |
-| Base upkeep / power | `verify-upkeep` | decay/repair, generator/battery wiring, powered structures |
+| Base upkeep / power | `verify-upkeep` | decay/repair, generator/battery wiring, powered structures, material-scaled decay (stone 0.8x, metal 0.6x of wood) |
 | Audio | `verify-audio` | all buffers decode, 9 loops start, day/night/wind/water/fire beds, harvest SFX energy, every one-shot API |
 | HUD | `verify-hud` | dev readout, compass tape math, HP/bars/temperature colour, hotbar, ammo/reload, target + harvest ring, pickup, toast cap, research indicator, scoped crosshair; UX sweep: build-tag reasons (no surface / shortfall / PLACE), warn toast on refusal, no phantom Door prompt in solo, Escape from a focused slider, shortcuts with a slider focused, inventory tap detail + swap hint, recipe tap detail, build-bar key hints, "Not hungry" / "Stand in water"; settings depth: keybind rebind (live movement, persisted, conflict swap, reset), audio sliders (live bus gains, persisted), inventory drag-and-drop and backpack sort; combat/menu depth: pooled damage numbers (cap, headshot/kill variants, world-to-screen projection), craft queue (order, live progress bar, drains with the menu closed, cancel/clear), search filters in the inventory and craft panels (Escape clears first); chat/social depth: Global/Local tabs with system lines in both, auto-scroll pinning until the reader scrolls up, 100-line DOM cap over the 200-line log, Enter opens the line (text mode owns keys), Tab switches channel, send routing, kill-feed expiry, online list with clan tags and self-first, per-session persistence; world map: M / pause-menu toggle with Escape returning to play or pause, island silhouette + monument + base + player drawn (pixel probes), click places a waypoint at the world spot and a click on a pin removes it, every edit saved per device, reload restores waypoints with junk dropped and coordinates clamped, compass pips at the waypoint bearing and pinned to the edge when outside the tape; map framing and zoom: frame fits every land sample and monument and is tighter than the world, wheel zoom anchored on the pointer and clamped 1-8x, drag pans by the exact distance, clamps to the frame and never drops a pin, two-finger pinch zooms about its midpoint, +/-/Fit buttons, placement exact at 8x, coast resampled for the settled view, waypoints still clamp to the world; accessibility: UI scale 0.8-1.4 applied live to HUD and menus (1.4x measured), clamped and persisted, compass keeps its 620 px footprint and clears the readout; red-green and blue-yellow palettes measured under Machado-2009 colour-vision simulation (every rarity pair, body/head hit marker and threat/ok at least 20 delta-E for the targeted deficiencies and normal vision, and better than the default), palettes reach the real pips, hit marker, damage numbers, threat toast and heart, rarity pips get shapes; captions off by default, direction arrow + compass point + distance, same-sound stacking, range cut-off, cap of 4, creature alert, low health once per drop and re-armed, expiry, turning off clears; a reload restores scale, palette and captions; controller (synthetic Gamepad API pad): radial deadzone, move stick, look rate x sensitivity (1.3 rad per 0.5 s, doubles at 2x) and invert-Y, triggers/bumpers/face buttons reach harvest, aim, hotbar, jump, interact, build, reload and the build-material cycle, View opens the inventory with focus on the first slot, D-pad moves one visible focus ring that drives the detail strip, A presses and B peels layers, focus survives a tab re-render, sliders step, Controller tab rebinds by button press (swap, persist, Esc cancels, reset), glyph prompts switch keyboard/controller in target hints, build legend, build tag and resume text, a real key press switches back, Menu pauses and A resumes without pointer lock, map pan/zoom/pin from the pad, unplugging pauses, no pad leaves input untouched; Rust-style inventory: drag merges (stack limit), right-drag carries half onto an empty slot, whole-stack drags swap, the split control splits a chosen amount into the first free backpack slot, shift-click quick-moves hotbar/backpack merging first, a storage box opens with E beside the bag (18 slots) with shift-click deposit, Deposit all keeping the hotbar, Loot all into the backpack, a full-box refusal and the box saved with the world, dragging out of the panel drops a stack (right-drag: half) into a ground bag that E picks up, that saves and rots after 5 min and that also catches a destroyed box, controller X/Y/RB/RT/LT equivalents with their legend, and online every layout or ownership move waits for the receipt and lands on the right slot (stubbed server) |
 | Mobile input | `verify-mobile-input` | iPad emulation without Pointer Lock, Magic Keyboard (WASD/Space/V/R/digits), trackpad wheel + drag look, touch stick/look, harvest, place (secondary click + touch button), inventory, craft, touch build bar (piece + material chips), iPhone layout with 44 px targets |
+| Keybinds / audio settings | `verify-keybinds` | Keys tab lists every action, clicking a key then pressing a replacement rebinds it live (new key moves, old does not), an already-bound key swaps owners, modifiers are refused, Esc cancels, Reset restores defaults, the map persists across reload; Audio sliders set the mixer targets, clamp to 0..1 and persist |
 | Graphics settings | `verify-graphics-settings` | Low/Medium/High presets apply live (pixel ratio, shadows, SSAO, bloom, view distance), each toggle and slider changes the renderer, the choice persists across reload, the automatic Low fallback fires only on a fresh device with sustained slow frames, and Low frame time is under 16 ms |
 | Menus / sandbox | `verify-menu-sandbox` | start menu layout, pause/resume flow, Q menu over the pause screen, sandbox kit/display/building cluster/frozen stats, survival regression |
 | Save / load | `verify-save-load` | full localStorage round-trip (bag, stats, time, placed, object HP, extra, research), cross-seed rejection, sandbox key isolation, corrupted-save recovery |
@@ -88,6 +123,8 @@ The matrix above lists what is asserted. This table is the domain-level audit be
 | Combat / weapons | `verify-weapons`, `damage-test`, `melee-contact-test`, `tool-sway-test`, `verify-tiers` | Melee contact is pinned per weapon type; projectile travel through walls/objects is not asserted. |
 | Creatures / fauna | `creature-test`, `verify-flyers`, `verify-creature-ai` | Spawns, protos, materials, damage, drops, the AI state machine and attack timing are covered. Pack behaviour and loot-table distribution are not. |
 | Vehicles | `vehicle-test`, `verify-land-vehicle`, `skiff-*`, `raft-*`, `handcart-test`, `cart-*` | Boarding, driving, collision, save/reload are covered per vehicle. Drowning/underwater state while swimming is not. |
+| Cooking | `verify-cooking` | campfire panel opens on E, recipes gated by ingredients and lit fire, all-or-nothing cook, fire-out refusal, meal effects, fish/porridge, the old meat shortcut |
+| Trapping | `verify-trapping` | snare craft and placement, catch of small ground animals with rolled drops, flyers and predators ignored, E collection and re-arm, save/restore, pickup |
 | Fishing | `verify-fishing` | rod hand-craft, cast only at open water, bite window, catch and both misses, line dropped on item switch |
 | Inventory / crafting | `verify-inventory-crafting`, `verify-research`, `verify-batch-smelt`, `starter-journey-test`, `replay-progression` | Stack, overflow, atomic pay, gates and research are covered; dropping, splitting, quick-move and storage boxes are covered by `verify-hud` (solo, controller, client receipt flow) and `verify-net-inventory` (server authority). Locked boxes (code locks on storage) do not exist yet. |
 | Water / swimming | `mechanics-test` (swim speed, Space rises), `shore-tool-test`, `deep-salvage-test`, `verify-flyers` (swimmers) | No battery asserts the underwater camera/fog/horizon state or breath/drowning (there is no breath meter yet). |
@@ -105,7 +142,13 @@ Gaps the audit surfaced, worth a lane:
 
 The audit also classified every tool in `tools/`: the only unregistered ones with a pass/fail contract were `clan-panel-test` and `shop-panel-test`, both now registered. Everything else unregistered is a probe, screenshot tool, load test (`net-load`), server helper or generator, listed under Diagnostics.
 
-The largest gaps closed so far: `verify-creature-ai` (behaviour states), `verify-armour` (protection contract), `verify-vertical-world` (multi-storey support and clearance), `verify-soak` (long-play memory).
+Re-audited at master `3b6733a`: every new tool since the last pass is a probe or screenshot tool, so nothing new needed registering. The newest systems are covered as follows - chat, craft queue, damage numbers and keybind/audio settings by `verify-hud` (extended here with HTML-escaping of chat text), keybinds/audio again end to end by `verify-keybinds`, the server-owned day/night clock by `verify-net`, `verify-net-creatures` and a shared-clock check in `verify-multiplayer-browser`, base decay by `verify-upkeep` (now including material resistance), and fishing by `verify-fishing` (already registered).
+
+Flake hunt at `3b6733a`: `verify-creature-ai`, `verify-vertical-world`, `verify-keybinds`, `verify-save-compat`, `verify-net*`, `verify-upkeep`, `verify-audio`, `creature-test`, `damage-test` and `verify-fishing` were each run 10 times; 0 red runs, 0 flaky. `shop-panel-test` was hardened for a detached-node race and then passed 10 consecutive runs.
+
+**Door open state does not reach clients through snapshots.** `placedFlags` carries only the material; a client that misses the open receipt (a late joiner, or one that reconnects) renders the door closed and predicts collision against it. The server is authoritative so it still lets the player through, but the mirror is wrong until a snapshot carries the open bit. Owner: multiplayer.
+
+The largest gaps closed so far: `verify-creature-ai` (behaviour states), `verify-armour` (protection contract), `verify-vertical-world` (multi-storey support and clearance), `verify-soak` (long-play memory), `verify-keybinds` (device settings).
 
 ### Diagnostics (not batteries)
 

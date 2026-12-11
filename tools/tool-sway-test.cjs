@@ -173,6 +173,42 @@ const arm = (id) => {
   `);
   results.push({ id: 'fireaxe', kind: 'hurt', ...hurt });
 
+  const hurtRifle = await run('hurt-rifle', `
+    arm('rifle');
+    steps(40);
+    const base = toolLocal();
+    g.character.playHurt();
+    let maxD = 0;
+    for (let i = 0; i < 35; i++) {
+      const p = toolLocal();
+      if (p) maxD = Math.max(maxD, Math.hypot(p.x - base.x, p.y - base.y, p.z - base.z));
+      steps(1);
+    }
+    steps(40);
+    const end = toolLocal();
+    return { ok: true, hurtDisp: +maxD.toFixed(4),
+      settled: +Math.hypot(end.x - base.x, end.y - base.y, end.z - base.z).toFixed(4) };
+  `);
+  results.push({ id: 'rifle', kind: 'hurt', ...hurtRifle });
+
+  const bowSnap = await run('snap-bow', `
+    arm('bow');
+    steps(40);
+    const base = toolLocal();
+    g.character.playBowRelease();
+    let maxD = 0;
+    for (let i = 0; i < 20; i++) {
+      const p = toolLocal();
+      if (p) maxD = Math.max(maxD, Math.hypot(p.x - base.x, p.y - base.y, p.z - base.z));
+      steps(1);
+    }
+    steps(30);
+    const end = toolLocal();
+    return { ok: true, hurtDisp: +maxD.toFixed(4),
+      settled: +Math.hypot(end.x - base.x, end.y - base.y, end.z - base.z).toFixed(4) };
+  `);
+  results.push({ id: 'bow', kind: 'hurt', ...bowSnap });
+
   const combo = await run('combo-spear', `
     arm('spear');
     steps(40);

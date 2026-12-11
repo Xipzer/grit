@@ -11,8 +11,10 @@
 import type { GenerationVersion } from '../world/generation.ts';
 import { STRUCTURE_MATERIAL_LIST, normalizeMaterial } from '../world/structureMaterials.ts';
 import type { StructureMaterial } from '../world/structureMaterials.ts';
+import { KIND_CODES } from '../game/vehicles.ts';
+import type { VehicleKind } from '../game/vehicles.ts';
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 7;
 export const TICK_RATE = 20;
 export const TICK_MS = 1000 / TICK_RATE;
 /** Interest radius in chunks (matches the client's RENDER_DIST). */
@@ -44,6 +46,8 @@ export const BUTTON = {
   RELOAD: 1 << 4,
   USE: 1 << 5,
   PLACE: 1 << 6,
+  /** Aircraft collective down (Ctrl / C / left trigger); JUMP is up. */
+  DESCEND: 1 << 7,
 } as const;
 
 export const ENTITY_FLAG = {
@@ -410,13 +414,18 @@ export interface Snapshot {
   rafts: RaftPose[];
 }
 
-/** A separate id space from players, structures and loot bags. */
+/** One server-owned hull of any kind (the name predates land vehicles).
+ *  A separate id space from players, structures and loot bags. `fuel` is
+ *  whole seconds left in a powered boat's tank (0 for the rest). */
 export interface RaftPose {
   id: number; driver: number; grounded: boolean;
   x: number; y: number; z: number; heading: number;
+  kind: VehicleKind; hp: number; fuel: number;
+  /** Aircraft passenger seat (player id, 0 when free). */
+  passenger: number;
 }
 
-const RAFT_BYTES = 18;
+const RAFT_BYTES = 23;
 function writeRaft(v: DataView, o: number, r: RaftPose): void {
   v.setUint8(o, r.id);
   v.setUint16(o + 1, r.driver, true);
@@ -425,6 +434,10 @@ function writeRaft(v: DataView, o: number, r: RaftPose): void {
   v.setInt32(o + 8, qpos(r.y), true);
   v.setInt32(o + 12, qpos(r.z), true);
   v.setUint16(o + 16, qangle(r.heading), true);
+  v.setUint8(o + 18, Math.max(0, KIND_CODES.indexOf(r.kind)));
+  v.setUint8(o + 19, Math.max(0, Math.min(255, Math.ceil(r.hp))));
+  v.setUint8(o + 20, Math.max(0, Math.min(255, Math.ceil(r.fuel))));
+  v.setUint16(o + 21, r.passenger, true);
 }
 
 export function encodeSnapshot(s: Snapshot): Uint8Array {
@@ -580,6 +593,7 @@ export function decodeSnapshot(r: ByteReader): Snapshot {
   for (let i = 0; i < count; i++) rafts.push({
     id: r.u8(), driver: r.u16(), grounded: !!r.u8(),
     x: dpos(r.i32()), y: dpos(r.i32()), z: dpos(r.i32()), heading: dangle(r.u16()),
+    kind: KIND_CODES[r.u8()] ?? 'raft', hp: r.u8(), fuel: r.u8(), passenger: r.u16(),
   });
   return { tick, ackedSeq, ackedAction, self, entities, rafts };
 }

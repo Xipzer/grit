@@ -25,6 +25,9 @@ export class Input {
   /** Controller left stick (after its deadzone), -1..1; merged the same way. */
   padX = 0;
   padY = 0;
+  /** Controller triggers 0..1, read by the aircraft collective (lift). */
+  padLT = 0;
+  padRT = 0;
 
   /** Left mouse held (harvest / primary action: fire, draw, swing). */
   harvestHeld = false;
@@ -248,6 +251,14 @@ export class Input {
     this.harvestHeld = false;
     this.aimHeld = false;
     this.onLockChange?.(false);
+  }
+
+  /** Aircraft collective -1..1: jump key or right trigger climbs; Ctrl, C
+   *  or the left trigger sinks. */
+  lift(): number {
+    const up = this.keys.has(codeFor('jump')) ? 1 : 0;
+    const down = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC') ? 1 : 0;
+    return Math.max(-1, Math.min(1, up - down + this.padRT - this.padLT));
   }
 
   /** Drop every held key (chat opened, focus lost). */

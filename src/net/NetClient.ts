@@ -29,6 +29,8 @@ export interface ClientInput {
   fire: boolean;
   aim: boolean;
   place: boolean;
+  /** Aircraft collective down. */
+  descend?: boolean;
 }
 
 export interface NetClientOptions {
@@ -74,6 +76,8 @@ export class NetClient {
   inventory: Record<string, number> = {};
   /** Confirmed by a snapshot, never set optimistically on E. */
   raftId = 0;
+  /** True while this player rides an aircraft's passenger seat. */
+  passengerSeat = false;
 
   private inputSeq = 0;
   private actionSeq = 0;
@@ -152,8 +156,21 @@ export class NetClient {
       && Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8);
   }
 
-  /** Highest workbench level the server says is within reach (8 m). */
-  workbenchLevel(): number {
+  /** Nearest server placed structure within reach, for repair targeting. */
+  nearestPlaced(maxDistance = 6): { id: number; type: string; hp: number } | null {
+    const snap = this.lastSnapshot;
+    if (!snap) return null;
+    let best: { id: number; type: string; hp: number } | null = null;
+    let bestD = maxDistance;
+    for (const e of snap.entities) {
+      if (e.kind !== ENTITY_KIND.PLACED) continue;
+      const d = Math.hypot(e.x - snap.self.x, e.z - snap.self.z);
+      if (d <= bestD) { bestD = d; best = { id: e.id, type: placedTypeAt(e.aux), hp: e.hp }; }
+    }
+    return best;
+  }
+
+  /** Highest workbench level the server says is within reach (8 m). */  workbenchLevel(): number {
     const snap = this.lastSnapshot;
     if (!snap) return 0;
     let level = 0;
@@ -179,6 +196,26 @@ export class NetClient {
   /** Stack rearrangement / equip intent (never changes counts). */
   inventoryIntent(op: string, payload: Record<string, unknown> = {}): number {
     return this.sendAction('inventory', { op, ...payload });
+  }
+
+  /** Deploy a vehicle kit facing `yaw` (the server checks the site). */
+  deployVehicle(kit: string, yaw: number): number {
+    return this.sendAction('vehicle', { op: 'deploy', kit, yaw });
+  }
+
+  /** Load one wood into the boarded boat's tank. */
+  refuelVehicle(): number {
+    return this.sendAction('vehicle', { op: 'fuel' });
+  }
+
+  /** Spend a repair kit on a hull (ridden or within reach). */
+  repairVehicle(hullId: number): number {
+    return this.sendAction('vehicle', { op: 'repair', hullId });
+  }
+
+  /** The hull this player drives, from the latest snapshot. */
+  boardedHull(): Snapshot['rafts'][number] | undefined {
+    return this.raftId ? this.lastSnapshot?.rafts.find((r) => r.id === this.raftId) : undefined;
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */
@@ -207,6 +244,7 @@ export class NetClient {
       if (i.fire) buttons |= BUTTON.FIRE;
       if (i.aim) buttons |= BUTTON.AIM;
       if (i.place) buttons |= BUTTON.PLACE;
+      if (i.descend) buttons |= BUTTON.DESCEND;
       const cmd: InputCmd = {
         seq: ++this.inputSeq,
         dtMs,
@@ -295,7 +333,8 @@ export class NetClient {
         if (e.type === 'action') {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
-            || e.payload.action === 'craft' || e.payload.action === 'inventory')
+            || e.payload.action === 'craft' || e.payload.action === 'inventory'
+            || e.payload.action === 'repair' || e.payload.action === 'vehicle')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }
@@ -320,9 +359,11 @@ export class NetClient {
     const p = this.predictor;
     if (!p) return;
     const s = snap.self;
-    const raftId = snap.rafts.find((r) => r.driver === this.playerId)?.id ?? 0;
+    const seat = snap.rafts.find((r) => r.driver === this.playerId || r.passenger === this.playerId);
+    const raftId = seat?.id ?? 0;
     if (raftId !== this.raftId) p.pending.length = 0; // no replay across a seat transition
     this.raftId = raftId;
+    this.passengerSeat = !!seat && seat.passenger === this.playerId;
     const auth: MoveState = {
       x: s.x, y: s.y, z: s.z,
       vx: 0, vy: s.vy, vz: 0,

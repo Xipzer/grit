@@ -98,6 +98,9 @@ export class PadController {
     const ax = (i: number): number => Number(pad.axes[i] ?? 0) || 0;
     const [lx, ly] = radialDeadzone(ax(0), ax(1), s.deadzone);
     const [rx, ry] = radialDeadzone(ax(2), ax(3), s.deadzone);
+    // Triggers feed the aircraft collective (lift) as well as menu actions.
+    this.input.padLT = pad.buttons[6]?.value ?? 0;
+    this.input.padRT = pad.buttons[7]?.value ?? 0;
     const down = (i: number): boolean => now[i] && !this.pressed[i];
     const anyDown = now.some((v, i) => v && !this.pressed[i]);
     if (anyDown || lx || ly || rx || ry) this.hooks.onActivity();
