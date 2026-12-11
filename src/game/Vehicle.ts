@@ -4,14 +4,15 @@ import { Assets } from '../world/assets';
 import { ITEMS } from './items';
 import type { Inventory } from './Inventory';
 import { skiffModel } from './skiffModel';
+import { motorboatModel } from './motorboatModel';
 import { buggyModel } from './buggyModel';
 import { motorcycleModel } from './motorcycleModel';
 import { WATER_LEVEL } from '../world/terrain';
 import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
-  VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites, SKIFF_TANK,
-  RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec,
+  VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
+  isPoweredBoat, boatTank, RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -45,6 +46,12 @@ const IDLE: VehicleInput = { throttle: 0, steer: 0 };
 export const hullRadius = (kind: VehicleKind): number => landSpec(kind)?.radius ?? RAFT_RADIUS;
 /** Buggy suspension travel (m) each way per wheel. */
 const WHEEL_TRAVEL = 0.3;
+/** Chassis suspension: how fast the body takes up a change of grade (1/s),
+ *  how firmly it is pulled back onto the wheel plane (1/s), and the largest
+ *  offset it may carry from it, so the wheels always stay on the ground. */
+const SUSPENSION_SMOOTH = 10;
+const SUSPENSION_PULL = 5;
+const SUSPENSION_SNAP = 0.08;
 
 /** Rendered-sea frame the hulls ride: the water plane's origin + clock. */
 export interface SeaFrame {
@@ -78,13 +85,13 @@ function validFleet(f: FleetSave): boolean {
   const ids = new Set<string>();
   let occupied = false;
   return f.hulls.every((h) => {
-    if (!h || typeof h.id !== 'string' || !/^(raft|skiff|buggy|motorcycle):(0|[1-9]\d*)$/.test(h.id) ||
+    if (!h || typeof h.id !== 'string' || !/^(raft|skiff|motorboat|buggy|motorcycle):(0|[1-9]\d*)$/.test(h.id) ||
         Number(h.id.split(':')[1]) >= f.nextId || ids.has(h.id)) return false;
     ids.add(h.id);
     const s = h.state;
     if (!s || s.kind !== h.id.split(':')[0] || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
         h.hp <= 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
-    if (s.kind === 'skiff' && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > SKIFF_TANK)) return false;
+    if (isPoweredBoat(s.kind) && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > boatTank(s.kind))) return false;
     if (h.cargo !== undefined) {
       if (!Array.isArray(h.cargo) || h.cargo.length > HOLD_SLOTS || (h.cargo.length && s.kind !== 'skiff')) return false;
       const held = new Set<string>();
@@ -110,7 +117,8 @@ export class Vehicle {
   cargo: CargoSlot[] = [];
   /** Display name (HUD target readout). */
   get name(): string {
-    return this.kind === 'skiff' ? 'Steam Skiff' : this.kind === 'buggy' ? 'Dune Buggy'
+    return this.kind === 'skiff' ? 'Steam Skiff' : this.kind === 'motorboat' ? 'Motorboat'
+      : this.kind === 'buggy' ? 'Dune Buggy'
       : this.kind === 'motorcycle' ? 'Motorcycle' : 'Raft';
   }
   /** Current rendered heave (m) above the logical waterline, swell and the
@@ -118,6 +126,9 @@ export class Vehicle {
   heave = WATER_SURFACE_OFFSET;
   /** Buggy: rendered body height (mean of the wheel contacts). */
   bodyY = 0;
+  /** Land vehicles: chassis spring velocity and last wheel-plane height. */
+  private bodyVy = 0;
+  private planeY: number | null = null;
   /** Water hulls: lean into the current turn (rad, 0 when straight). */
   bank = 0;
 
@@ -144,7 +155,8 @@ export class Vehicle {
     this.state = createVehicleState(kind, x, z, heading);
 
     const gm = assets.glb('raft');
-    const hull = kind === 'skiff' ? skiffModel(assets) : kind === 'buggy' ? buggyModel()
+    const hull = kind === 'skiff' ? skiffModel(assets) : kind === 'motorboat' ? motorboatModel(assets)
+      : kind === 'buggy' ? buggyModel()
       : kind === 'motorcycle' ? motorcycleModel() : new THREE.Mesh(gm.geo, gm.mat);
     // Water hulls float their deck above the waterline; a land vehicle's
     // wheels sit on the ground, so its model base is the reference.
@@ -176,7 +188,31 @@ export class Vehicle {
     // The renderer's first frame has dt=0: sync the visual without
     // reprojecting a just-restored velocity or changing the grounded flag.
     if (dt > 0) stepVehicle(this.state, input, this.world, dt);
-    this.sync(sea);
+    this.sync(sea, dt);
+  }
+
+  /** Spring the chassis onto the wheel plane. It follows the plane's own
+   *  vertical speed (no lag on a steady grade) while a sudden change of
+   *  grade (a bump or dip) is absorbed over a few frames. The offset is
+   *  capped so the wheels keep contact inside their travel; a jump (spawn,
+   *  restore, teleport) snaps. */
+  private suspension(target: number, dt: number): number {
+    const prev = this.planeY;
+    this.planeY = target;
+    if (dt <= 0 || prev === null || Math.abs(target - prev) > 0.5) {
+      this.bodyVy = 0;
+      return target;
+    }
+    const planeVy = (target - prev) / dt;
+    // Low-pass the plane's vertical speed (a steady grade passes with no
+    // lag; a kink in it is spread over a few frames), with a weak pull
+    // back onto the plane so the body never drifts.
+    this.bodyVy += (planeVy - this.bodyVy) * (1 - Math.exp(-SUSPENSION_SMOOTH * dt));
+    let y = this.bodyY + this.bodyVy * dt;
+    y += (target - y) * (1 - Math.exp(-SUSPENSION_PULL * dt));
+    if (Math.abs(y - target) <= SUSPENSION_SNAP) return y;
+    this.bodyVy = planeVy;
+    return target + Math.sign(y - target) * SUSPENSION_SNAP;
   }
 
   /** Live ref for the world's vehicle map (multiplayer-shaped). */
@@ -211,8 +247,9 @@ export class Vehicle {
   }
 
   /** Place the hull: boats ride the rendered swell; land vehicles follow the
-   *  terrain, pitching and rolling with the slope under their wheels. */
-  sync(sea: SeaFrame): void {
+   *  terrain, pitching and rolling with the slope under their wheels. `dt`
+   *  lets the suspension ease; 0 snaps (constructor, restore). */
+  sync(sea: SeaFrame, dt = 0): void {
     const s = this.state;
     if (landSpec(this.kind)) {
       this.heave = 0;
@@ -226,7 +263,7 @@ export class Vehicle {
         this.world.heightAt(s.x + fx * along + rx * across, s.z + fz * along + rz * across);
       if (this.kind === 'motorcycle') {
         const hf = at(0.86, 0), hb = at(-0.82, 0);
-        this.bodyY = (hf + hb) / 2;
+        this.bodyY = this.suspension((hf + hb) / 2, dt);
         this.group.position.set(s.x, this.bodyY, s.z);
         this.group.rotation.set(Math.atan2(hf - hb, 1.68), s.heading, Math.atan2(at(0, 0.3) - at(0, -0.3), 0.6));
         // Bank the body into the turn like a rider, proportional to how
@@ -237,7 +274,7 @@ export class Vehicle {
         }
       } else {
         const fl = at(1.25, -0.82), fr = at(1.25, 0.82), bl = at(-1.3, -0.82), br = at(-1.3, 0.82);
-        this.bodyY = (fl + fr + bl + br) / 4;
+        this.bodyY = this.suspension((fl + fr + bl + br) / 4, dt);
         this.group.position.set(s.x, this.bodyY, s.z);
         this.group.rotation.set(Math.atan2((fl + fr) / 2 - (bl + br) / 2, 2.55), s.heading,
           Math.atan2((fr + br) / 2 - (fl + bl) / 2, 1.64));
@@ -380,6 +417,11 @@ export class Vehicles {
     return this.spawnLand('motorcycle', x, z, heading);
   }
 
+  /** Float a motorboat on the sea surface (kit deploy and headless tooling). */
+  spawnMotorboat(x: number, z: number, heading = 0): Vehicle {
+    return this.addHull(`motorboat:${this.seq++}`, createVehicleState('motorboat', x, z, heading), RAFT_HP);
+  }
+
   private spawnLand(kind: VehicleKind, x: number, z: number, heading: number): Vehicle {
     const s = createVehicleState(kind, x, z, heading);
     s.y = this.world.heightAt(x, z);
@@ -472,9 +514,19 @@ export class Vehicles {
     return true;
   }
 
+  /** Right-click a motorboat kit: float it at the same checked shoreline
+   *  site as the skiff (the hull is no wider). */
+  launchMotorboat(feet: THREE.Vector3, yaw: number): boolean {
+    const site = this.skiffLaunchSite(feet, yaw);
+    if (typeof site === 'string') return false;
+    const { x, z } = site;
+    this.addHull(`motorboat:${this.seq++}`, createVehicleState('motorboat', x, z, yaw), RAFT_HP);
+    return true;
+  }
+
   private addHull(id: string, state: VehicleState, hp: number): Vehicle {
     const { x, z, heading } = state;
-    const vworld: VehicleWorld = state.kind === 'skiff' ? this.skiffWorld : landSpec(state.kind) ? {
+    const vworld: VehicleWorld = isPoweredBoat(state.kind) ? this.skiffWorld : landSpec(state.kind) ? {
       heightAt: (px, pz) => this.world.heightAt(px, pz),
       vehicleBlocked: (px, pz, r) => this.world.vehicleBlocked(px, pz, r, id),
       vehicleContact: (px, pz, r) => this.world.vehicleContact(px, pz, r, id),

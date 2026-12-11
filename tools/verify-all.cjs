@@ -94,6 +94,7 @@ const BATTERIES = [
   'skiff-journey-test',
   'deep-salvage-test',
   'skiff-coast-test',
+  'motorboat-test',
   'skiff-cargo-test',
   'handcart-test',
   'cart-pose-test',

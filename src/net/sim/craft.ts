@@ -31,7 +31,7 @@ export function craft(p: SimPlayer, world: SimWorld, recipeId: unknown, count: u
   if (!recipe) return fail('Unknown recipe');
   if (recipe.smelt) return fail('Smelt at a furnace', recipe.id);
   // Solo-only kits have no multiplayer behaviour.
-  if (recipe.id === 'handcart_kit' || recipe.id === 'skiff_kit') return fail('Available in solo worlds', recipe.id);
+  if (recipe.id === 'handcart_kit' || recipe.id === 'skiff_kit' || recipe.id === 'motorboat_kit') return fail('Available in solo worlds', recipe.id);
   if (!Number.isSafeInteger(count) || (count as number) < 1 || (count as number) > CRAFT_BATCH_LIMIT) {
     return fail(`Craft 1 to ${CRAFT_BATCH_LIMIT} at a time`, recipe.id);
   }

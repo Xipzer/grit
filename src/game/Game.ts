@@ -37,7 +37,7 @@ import { Vehicles } from './Vehicle';
 import { HOLD_SLOTS, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED, landSpec } from './vehicles';
+import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -1030,15 +1030,17 @@ export class Game {
           return;
         }
       }
-      if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded?.kind === 'skiff') {
-        const s = this.vehicles.boarded.state;
+      if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded && isPoweredBoat(this.vehicles.boarded.kind)) {
+        const boat = this.vehicles.boarded;
+        const s = boat.state;
+        const tank = boatTank(boat.kind);
         if (Math.hypot(s.vx, s.vz) > SKIFF_SERVICE_SPEED || this.input.keys.has('KeyW') || this.input.keys.has('KeyS')) {
           this.hud.toast('Release the throttle and stop to refuel');
-        } else if (s.fuel! >= SKIFF_TANK) this.hud.toast('Tank full');
+        } else if (s.fuel! >= tank) this.hud.toast('Tank full');
         else if (this.inventory.remove('wood', 1) === 1) {
-          s.fuel = Math.min(SKIFF_TANK, s.fuel! + FUEL_PER_WOOD);
+          s.fuel = Math.min(tank, s.fuel! + FUEL_PER_WOOD);
           this.hud.toast(`Loaded 1 Wood · ${Math.ceil(s.fuel)}s fuel`);
-        } else this.hud.toast('Need 1 Wood for the boiler');
+        } else this.hud.toast(`Need 1 Wood for the ${boat.kind === 'motorboat' ? 'engine' : 'boiler'}`);
       }
       // T stows the selected supply stack in the skiff's hold; Shift+T
       // takes the oldest hold stack back. Only the pilot touches the hold.
@@ -1350,7 +1352,7 @@ export class Game {
       }
       return true;
     }
-    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
+    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'motorboat_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
       return false;
     }
@@ -2020,11 +2022,13 @@ export class Game {
       const { hp, max } = this.vehicles.hullHp(driver);
       if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
     }
-    this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
-      driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined,
+    const boat = driver && isPoweredBoat(driver.kind) ? driver : null;
+    this.hud.setRaftHelm(helm, boat?.state.fuel,
+      boat?.kind === 'skiff' ? `Hold ${boat.cargo.length}/${HOLD_SLOTS}` : undefined,
       driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
       driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
-      hullCondition);
+      hullCondition,
+      boat?.kind === 'motorboat' ? 'Motorboat' : 'Steam Skiff');
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;

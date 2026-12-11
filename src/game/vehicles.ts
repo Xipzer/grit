@@ -17,10 +17,19 @@ import { hash2 } from '../world/noise.ts';
 import { findSpawn } from '../world/gen.ts';
 import { worldFor } from '../world/worldgen.ts';
 
-export type VehicleKind = 'raft' | 'skiff' | 'buggy' | 'motorcycle';
+export type VehicleKind = 'raft' | 'skiff' | 'motorboat' | 'buggy' | 'motorcycle';
 /** Seconds at full throttle. Idle and unoccupied boats consume nothing. */
 export const SKIFF_TANK = 120;
+/** The motorboat's smaller tank (fuel-seconds at its burn rate). */
+export const MOTORBOAT_TANK = 90;
+/** Fuel burned per second at full throttle, relative to the skiff's 1. */
+export const MOTORBOAT_BURN = 1.5;
 export const SKIFF_SERVICE_SPEED = 0.4;
+
+/** Water hulls with a fuel tank and an engine (skiff, motorboat). */
+export const isPoweredBoat = (kind: VehicleKind): boolean => kind === 'skiff' || kind === 'motorboat';
+/** Tank size in fuel-seconds for a powered hull. */
+export const boatTank = (kind: VehicleKind): number => kind === 'motorboat' ? MOTORBOAT_TANK : SKIFF_TANK;
 
 /** Serializable vehicle state (the multiplayer lane ships this). */
 export interface VehicleState {
@@ -113,7 +122,9 @@ export const BUGGY_LAT_DRAG = 6;
 export const BUGGY_TURN = 1.35;
 export const BUGGY_YAW_RESPONSE = 8;
 /** Speed (m/s) at which steering is at full lock. */
-export const BUGGY_TURN_SPEED = 3;
+export const BUGGY_TURN_SPEED = 1.8;
+/** Share of steering authority kept at a crawl: tight low-speed turns. */
+export const BUGGY_PIVOT = 0.15;
 /** Slope pull along the nose (m/s^2 per unit grade). */
 export const BUGGY_GRAVITY = 5;
 /** Collision footprint and tallest step it can climb. */
@@ -137,7 +148,9 @@ export const MOTORCYCLE_ROLL = 0.9;
 export const MOTORCYCLE_LAT_DRAG = 5;
 export const MOTORCYCLE_TURN = 1.8;
 export const MOTORCYCLE_YAW_RESPONSE = 9;
-export const MOTORCYCLE_TURN_SPEED = 2.5;
+export const MOTORCYCLE_TURN_SPEED = 1.2;
+/** The bike pivots harder than the buggy at walking pace. */
+export const MOTORCYCLE_PIVOT = 0.25;
 export const MOTORCYCLE_GRAVITY = 5;
 export const MOTORCYCLE_RADIUS = 0.55;
 export const MOTORCYCLE_STEP = 0.5;
@@ -148,23 +161,23 @@ export const MOTORCYCLE_SEAT = 0.62;
 export interface LandSpec {
   accel: number; brake: number; reverse: number; top: number; reverseTop: number;
   drag: number; roll: number; latDrag: number; turn: number; yawResponse: number;
-  turnSpeed: number; gravity: number; radius: number; step: number; ford: number;
-  seat: number;
+  turnSpeed: number; pivot: number; gravity: number; radius: number; step: number;
+  ford: number; seat: number;
 }
 
 export const BUGGY_SPEC: LandSpec = {
   accel: BUGGY_ACCEL, brake: BUGGY_BRAKE, reverse: BUGGY_REVERSE, top: BUGGY_TOP, reverseTop: BUGGY_REVERSE_TOP,
   drag: BUGGY_DRAG, roll: BUGGY_ROLL, latDrag: BUGGY_LAT_DRAG, turn: BUGGY_TURN, yawResponse: BUGGY_YAW_RESPONSE,
-  turnSpeed: BUGGY_TURN_SPEED, gravity: BUGGY_GRAVITY, radius: BUGGY_RADIUS, step: BUGGY_STEP, ford: BUGGY_FORD,
-  seat: BUGGY_SEAT,
+  turnSpeed: BUGGY_TURN_SPEED, pivot: BUGGY_PIVOT, gravity: BUGGY_GRAVITY, radius: BUGGY_RADIUS,
+  step: BUGGY_STEP, ford: BUGGY_FORD, seat: BUGGY_SEAT,
 };
 
 export const MOTORCYCLE_SPEC: LandSpec = {
   accel: MOTORCYCLE_ACCEL, brake: MOTORCYCLE_BRAKE, reverse: MOTORCYCLE_REVERSE, top: MOTORCYCLE_TOP,
   reverseTop: MOTORCYCLE_REVERSE_TOP, drag: MOTORCYCLE_DRAG, roll: MOTORCYCLE_ROLL, latDrag: MOTORCYCLE_LAT_DRAG,
   turn: MOTORCYCLE_TURN, yawResponse: MOTORCYCLE_YAW_RESPONSE, turnSpeed: MOTORCYCLE_TURN_SPEED,
-  gravity: MOTORCYCLE_GRAVITY, radius: MOTORCYCLE_RADIUS, step: MOTORCYCLE_STEP, ford: MOTORCYCLE_FORD,
-  seat: MOTORCYCLE_SEAT,
+  pivot: MOTORCYCLE_PIVOT, gravity: MOTORCYCLE_GRAVITY, radius: MOTORCYCLE_RADIUS, step: MOTORCYCLE_STEP,
+  ford: MOTORCYCLE_FORD, seat: MOTORCYCLE_SEAT,
 };
 
 /** Handling profile for a land kind, or null for a water hull. */
@@ -194,7 +207,7 @@ export function createVehicleState(
 ): VehicleState {
   return {
     kind, x, y: WATER_LEVEL, z, vx: 0, vy: 0, vz: 0,
-    ...(kind === 'skiff' ? { fuel: 0 } : {}),
+    ...(isPoweredBoat(kind) ? { fuel: 0 } : {}),
     heading, yawRate: 0, occupants: [], grounded: false,
   };
 }
@@ -239,9 +252,11 @@ export function stepVehicle(
 
   // Paddle thrust along the heading; reverse strokes are weaker.
   const thrust = throttle >= 0 ? throttle : throttle * RAFT_REVERSE;
-  if (s.kind === 'skiff') {
+  if (isPoweredBoat(s.kind)) {
     const fuel = s.fuel ?? 0;
-    const burn = Math.min(fuel, Math.abs(throttle) * dt);
+    // The motorboat's engine drinks faster than the skiff's boiler, and
+    // the extra burn is what makes it the quicker hull.
+    const burn = Math.min(fuel, Math.abs(throttle) * dt * (s.kind === 'motorboat' ? MOTORBOAT_BURN : 1));
     s.fuel = fuel - burn;
     // A partial last drop powers just its fraction of the tick.
     fwd += Math.sign(thrust) * burn * 5.8 * (throttle < 0 ? RAFT_REVERSE : 1);
@@ -259,12 +274,16 @@ export function stepVehicle(
   // actual rate eases toward it, so turns build and settle with weight.
   // Positive steer (D) turns right = decreasing yaw (player convention).
   const speed = Math.hypot(fwd, lat);
-  const pivot = s.kind === 'skiff' ? 0 : RAFT_PIVOT;
+  const pivot = isPoweredBoat(s.kind) ? 0 : RAFT_PIVOT;
   const authority = pivot + (1 - pivot) * Math.min(1, speed / RAFT_TURN_SPEED);
   // Paddling backward steers the stern, like a car in reverse.
   const dir = fwd < -0.2 ? -1 : 1;
-  const targetRate = -steer * RAFT_TURN * authority * dir;
-  s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-RAFT_YAW_RESPONSE * dt));
+  // The motorboat is the nimble hull: quicker steering and a snappier
+  // response than the heavy skiff.
+  const turn = s.kind === 'motorboat' ? RAFT_TURN * 1.3 : RAFT_TURN;
+  const response = s.kind === 'motorboat' ? RAFT_YAW_RESPONSE * 1.35 : RAFT_YAW_RESPONSE;
+  const targetRate = -steer * turn * authority * dir;
+  s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-response * dt));
   const nextHeading = s.heading + s.yawRate * dt;
 
   // Recompose in the new heading frame: momentum carries through the turn
@@ -278,7 +297,7 @@ export function stepVehicle(
   // is cancelled (the hull stops at the shore; reverse paddles it off).
   const nx = s.x + s.vx * dt;
   const nz = s.z + s.vz * dt;
-  if (s.kind === 'skiff' && (nx !== s.x || nz !== s.z || nextHeading !== s.heading) &&
+  if (isPoweredBoat(s.kind) && (nx !== s.x || nz !== s.z || nextHeading !== s.heading) &&
       world.blocksSkiff?.(s, nx, nz, nextHeading)) {
     s.vx = s.vz = s.yawRate = 0;
     return;
@@ -343,8 +362,11 @@ function stepLand(
   lat *= Math.exp(-spec.latDrag * dt);
 
   // A wheeled vehicle turns only while rolling; reversing swaps the sense.
+  // A pivot share keeps the steering tight at a crawl instead of fading to
+  // nothing with speed.
   const speed = Math.hypot(fwd, lat);
-  const target = -steer * spec.turn * Math.min(1, speed / spec.turnSpeed) * (fwd < -0.3 ? -1 : 1);
+  const authority = spec.pivot + (1 - spec.pivot) * Math.min(1, speed / spec.turnSpeed);
+  const target = -steer * spec.turn * authority * (fwd < -0.3 ? -1 : 1);
   s.yawRate += (target - s.yawRate) * (1 - Math.exp(-spec.yawResponse * dt));
   const nextHeading = s.heading + s.yawRate * dt;
 
