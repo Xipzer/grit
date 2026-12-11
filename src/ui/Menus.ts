@@ -5,12 +5,17 @@ import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
 import type { ClanView, ShopView, DoorView } from '../game/Multiplayer';
 import type { GraphicsSettings } from '../game/graphicsSettings';
+import {
+  KEYBINDS, KeybindAction, Keybinds, isModifierCode, keyLabel,
+} from '../game/keybinds';
+import type { AudioSettings } from '../game/audioSettings';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
  * the blueprint research tree on top), Tab = inventory (24 slots,
- * click-to-swap), C = clan (multiplayer roster + shared storage),
- * B = trade post (server-owned shop), O = door controls, P = settings.
+ * click-to-swap or drag, backpack sort), C = clan (multiplayer roster +
+ * shared storage), B = trade post (server-owned shop), O = door controls,
+ * P = settings (Graphics / Audio / Keys tabs, saved per device).
  */
 export class Menus {
   open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | null = null;
@@ -26,6 +31,14 @@ export class Menus {
   private renderedFurnaceReach = false;
   private renderedShopPost: number | null = null;
   private renderedDoor: number | null = null;
+  /** Settings tab shown in the P panel. */
+  private settingsTab: 'graphics' | 'audio' | 'keys' = 'graphics';
+  /** Action waiting for its replacement key, if any. */
+  private pendingRebind: KeybindAction | null = null;
+  /** Pointer drag in the inventory grid (works for mouse and touch). */
+  private drag: { from: number; x: number; y: number; active: boolean; ghost: HTMLElement | null } | null = null;
+  /** The click synthesized after a drag must not also swap or select. */
+  private suppressClick = false;
 
   constructor(
     private inventory: Inventory,
@@ -50,6 +63,11 @@ export class Menus {
       onDoorAction?: (op: string, payload?: Record<string, unknown>) => void;
       graphics?: () => GraphicsSettings | null;
       onGraphics?: (patch: Partial<GraphicsSettings>) => void;
+      keybinds?: () => Keybinds | null;
+      onKeybind?: (action: KeybindAction, code: string) => void;
+      resetKeybinds?: () => void;
+      audio?: () => AudioSettings | null;
+      onAudio?: (patch: Partial<AudioSettings>) => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
@@ -79,9 +97,21 @@ export class Menus {
       if (row) this.showCraftDetail(row.dataset.item!);
     });
     this.invEl.addEventListener('click', (e) => {
-      const el = (e.target as HTMLElement).closest('.inv-slot');
-      if (!el) return;
-      const i = parseInt((el as HTMLElement).dataset.slot ?? '', 10);
+      if (this.suppressClick) {
+        this.suppressClick = false;
+        return;
+      }
+      const el = e.target as HTMLElement;
+      const sortBtn = el.closest<HTMLButtonElement>('button[data-sort]');
+      if (sortBtn) {
+        this.inventory.sortBag();
+        this.invSel = -1;
+        this.renderInv();
+        return;
+      }
+      const slot = el.closest('.inv-slot');
+      if (!slot) return;
+      const i = parseInt((slot as HTMLElement).dataset.slot ?? '', 10);
       if (Number.isNaN(i)) return;
       if (this.invSel < 0) {
         this.invSel = i;
@@ -94,6 +124,23 @@ export class Menus {
         this.renderInv();
       }
     });
+    // Drag and drop: pointerdown remembers the slot, a move past a small
+    // threshold lifts a ghost, and the drop swaps with the slot under the
+    // pointer. Works for mouse and touch alike; a plain tap stays a click.
+    this.invEl.addEventListener('pointerdown', (e) => {
+      // Any fresh press clears a stale post-drag guard: the click a drag
+      // synthesizes always arrives before the next pointerdown.
+      this.suppressClick = false;
+      if (this.open !== 'inv' || e.button !== 0) return;
+      const slot = (e.target as HTMLElement).closest<HTMLElement>('.inv-slot');
+      if (!slot) return;
+      const i = parseInt(slot.dataset.slot ?? '', 10);
+      if (Number.isNaN(i)) return;
+      this.drag = { from: i, x: e.clientX, y: e.clientY, active: false, ghost: null };
+    });
+    window.addEventListener('pointermove', (e) => this.dragMove(e));
+    window.addEventListener('pointerup', (e) => this.dragEnd(e));
+    window.addEventListener('pointercancel', () => this.dragCancel());
     // Hovering a slot previews it in the detail strip below the grid.
     this.invEl.addEventListener('mouseover', (e) => {
       const el = (e.target as HTMLElement).closest('.inv-slot') as HTMLElement | null;
@@ -159,8 +206,29 @@ export class Menus {
     });
     // Settings: presets and effect toggles re-render; the sliders apply
     // live and update their own readout so a drag is never interrupted.
+    // A keybind button waits for the next key (captured on window, see
+    // below) instead of opening anything.
     this.settingsEl.addEventListener('click', (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-graphics]');
+      const el = e.target as HTMLElement;
+      const tabBtn = el.closest<HTMLButtonElement>('button[data-set-tab]');
+      if (tabBtn) {
+        this.settingsTab = tabBtn.dataset.setTab as Menus['settingsTab'];
+        this.pendingRebind = null;
+        this.renderSettings();
+        return;
+      }
+      const kbBtn = el.closest<HTMLButtonElement>('button[data-keybind],button[data-keybind-reset]');
+      if (kbBtn) {
+        if (kbBtn.dataset.keybind) {
+          this.pendingRebind = kbBtn.dataset.keybind as KeybindAction;
+        } else {
+          this.pendingRebind = null;
+          this.opts.resetKeybinds?.();
+        }
+        this.renderSettings();
+        return;
+      }
+      const btn = el.closest<HTMLButtonElement>('button[data-graphics]');
       if (!btn) return;
       if (btn.dataset.graphics === 'preset') {
         const preset = btn.dataset.value as 'low' | 'medium' | 'high';
@@ -184,8 +252,31 @@ export class Menus {
         this.opts.onGraphics?.({ renderDistance: dist });
         const out = this.settingsEl.querySelector('#gfx-dist-val');
         if (out) out.textContent = `${dist * 64} m`;
+      } else if (el.id === 'aud-master' || el.id === 'aud-sfx' || el.id === 'aud-music') {
+        const key = el.id.slice(4) as 'master' | 'sfx' | 'music';
+        this.opts.onAudio?.({ [key]: Number(el.value) / 100 });
+        const out = this.settingsEl.querySelector(`#${el.id}-val`);
+        if (out) out.textContent = `${el.value}%`;
       }
     });
+    // Rebind capture: while a key button waits, the next key press is
+    // swallowed (capture phase, before the game's shortcuts) and becomes
+    // the new binding. Esc cancels; a bare modifier keeps waiting.
+    window.addEventListener('keydown', (e) => {
+      if (!this.pendingRebind) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.code === 'Escape') {
+        this.pendingRebind = null;
+        this.renderSettings();
+        return;
+      }
+      if (isModifierCode(e.code)) return;
+      const action = this.pendingRebind;
+      this.pendingRebind = null;
+      this.opts.onKeybind?.(action, e.code);
+      this.renderSettings();
+    }, true);
   }
 
   /** Shared item detail markup (inventory + crafting strips). */
@@ -254,12 +345,70 @@ export class Menus {
     if (active && active !== document.body && active.closest?.('.menu')) active.blur();
     this.open = null;
     this.invSel = -1;
+    this.pendingRebind = null;
+    this.dragCancel();
     this.craftEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
     this.clanEl.classList.add('hidden');
     this.shopEl.classList.add('hidden');
     this.doorEl.classList.add('hidden');
     this.settingsEl.classList.add('hidden');
+  }
+
+  // ------------------------------------------------------------ inventory drag
+
+  private dragMove(e: PointerEvent): void {
+    const d = this.drag;
+    if (!d) return;
+    if (!d.active) {
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8) return;
+      d.active = true;
+      const src = this.invEl.querySelector<HTMLElement>(`.inv-slot[data-slot="${d.from}"]`);
+      src?.classList.add('drag-src');
+      const ghost = document.createElement('div');
+      ghost.className = 'inv-ghost';
+      ghost.innerHTML = src?.innerHTML ?? '';
+      document.body.appendChild(ghost);
+      d.ghost = ghost;
+    }
+    if (d.ghost) {
+      d.ghost.style.left = `${e.clientX}px`;
+      d.ghost.style.top = `${e.clientY}px`;
+    }
+    const over = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('.inv-slot') ?? null;
+    for (const el of this.invEl.querySelectorAll<HTMLElement>('.inv-slot.drag-over')) {
+      if (el !== over) el.classList.remove('drag-over');
+    }
+    over?.classList.add('drag-over');
+  }
+
+  private dragEnd(e: PointerEvent): void {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    const ghost = d.ghost;
+    ghost?.remove();
+    this.invEl.querySelectorAll('.inv-slot.drag-src,.inv-slot.drag-over').forEach((el) => {
+      el.classList.remove('drag-src', 'drag-over');
+    });
+    if (!d.active) return;
+    this.suppressClick = true;
+    const slot = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('.inv-slot') ?? null;
+    if (!slot) return;
+    const to = parseInt(slot.dataset.slot ?? '', 10);
+    if (Number.isNaN(to) || to === d.from) return;
+    this.inventory.swap(d.from, to);
+    this.invSel = -1;
+    this.renderInv();
+  }
+
+  private dragCancel(): void {
+    const d = this.drag;
+    this.drag = null;
+    d?.ghost?.remove();
+    this.invEl?.querySelectorAll('.inv-slot.drag-src,.inv-slot.drag-over').forEach((el) => {
+      el.classList.remove('drag-src', 'drag-over');
+    });
   }
 
   private elFor(which: NonNullable<Menus['open']>): HTMLElement | null {
@@ -454,12 +603,13 @@ export class Menus {
     const used = inv.slots.filter(Boolean).length;
     const hint = this.invSel >= 0
       ? `Slot ${this.invSel + 1} selected -- click another to swap -- Esc to cancel`
-      : 'Click two slots to swap -- Tab / Esc to close';
+      : 'Drag to move -- click two slots to swap -- Tab / Esc to close';
     let html = `<div class="menu-head">
       <h2>Inventory</h2>
       <div class="menu-sub">${hint}</div>
     </div>
-    <div class="inv-meta"><span><b>${used}</b> / ${inv.size} slots used</span><span>Hotbar <b>1-6</b></span><span>Backpack <b>7+</b></span></div>
+    <div class="inv-meta"><span><b>${used}</b> / ${inv.size} slots used</span><span>Hotbar <b>1-6</b></span><span>Backpack <b>7+</b></span>
+      <button class="inv-sort" data-sort="bag" title="Tidy the backpack: rarest first, stacks merged. The hotbar keeps its order.">Sort bag</button></div>
     <div class="inv-grid">`;
     for (let i = 0; i < inv.size; i++) {
       const id = inv.slots[i];
@@ -699,35 +849,84 @@ export class Menus {
 
   private renderSettings(): void {
     const s = this.opts.graphics?.();
-    if (!s) return;
-    const pct = Math.round(s.resolutionScale * 100);
-    const presetBtn = (id: 'low' | 'medium' | 'high', label: string): string =>
-      `<button data-graphics="preset" data-value="${id}" class="${s.preset === id ? 'on' : ''}">${label}</button>`;
-    const toggle = (key: 'shadows' | 'ssao' | 'bloom', label: string, on: boolean): string =>
-      `<button class="set-toggle ${on ? 'on' : ''}" data-graphics="toggle" data-key="${key}" aria-pressed="${on}">${label}<b>${on ? 'ON' : 'OFF'}</b></button>`;
+    const a = this.opts.audio?.() ?? null;
+    const k = this.opts.keybinds?.() ?? null;
+    const tabBtn = (id: Menus['settingsTab'], label: string): string =>
+      `<button data-set-tab="${id}" class="${this.settingsTab === id ? 'on' : ''}">${label}</button>`;
+
+    let body = '';
+    if (this.settingsTab === 'graphics') {
+      if (!s) return;
+      const pct = Math.round(s.resolutionScale * 100);
+      const presetBtn = (id: 'low' | 'medium' | 'high', label: string): string =>
+        `<button data-graphics="preset" data-value="${id}" class="${s.preset === id ? 'on' : ''}">${label}</button>`;
+      const toggle = (key: 'shadows' | 'ssao' | 'bloom', label: string, on: boolean): string =>
+        `<button class="set-toggle ${on ? 'on' : ''}" data-graphics="toggle" data-key="${key}" aria-pressed="${on}">${label}<b>${on ? 'ON' : 'OFF'}</b></button>`;
+      body = `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Quality preset</h3><span class="clan-chip">${s.preset.toUpperCase()}</span></div>
+          <div class="set-presets">${presetBtn('low', 'Low')}${presetBtn('medium', 'Medium')}${presetBtn('high', 'High')}</div>
+          <p class="clan-note">Low drops resolution, shadows, SSAO, bloom and view distance; High is the full look. A preset can be tuned below.</p>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Display</h3><span class="clan-chip">LIVE</span></div>
+          <label class="set-row"><span>Resolution scale</span>
+            <input id="gfx-scale" type="range" min="0.5" max="1" step="0.05" value="${s.resolutionScale}" />
+            <b id="gfx-scale-val">${pct}%</b></label>
+          <label class="set-row"><span>Render distance cap</span>
+            <input id="gfx-dist" type="range" min="2" max="4" step="1" value="${s.renderDistance}" />
+            <b id="gfx-dist-val">${s.renderDistance * 64} m</b></label>
+          <p class="clan-note">The view distance still shrinks on its own when frames run long; this is its ceiling.</p>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Effects</h3></div>
+          <div class="set-toggles">${toggle('shadows', 'Shadows', s.shadows)}${toggle('ssao', 'SSAO', s.ssao)}${toggle('bloom', 'Bloom', s.bloom)}</div>
+        </section>`;
+    } else if (this.settingsTab === 'audio') {
+      const row = (id: 'master' | 'sfx' | 'music', label: string, v: number): string =>
+        `<label class="set-row"><span>${label}</span>
+          <input id="aud-${id}" type="range" min="0" max="100" step="5" value="${Math.round(v * 100)}" />
+          <b id="aud-${id}-val">${Math.round(v * 100)}%</b></label>`;
+      body = a ? `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Mix</h3><span class="clan-chip">LIVE</span></div>
+          ${row('master', 'Master', a.master)}
+          ${row('sfx', 'Effects', a.sfx)}
+          ${row('music', 'Music &amp; ambience', a.music)}
+          <p class="clan-note">Saved on this device. Effects covers guns, harvest and UI; music rides the ambient beds (birds, crickets, wind, water, fire, rain).</p>
+        </section>` : '';
+    } else if (k) {
+      const groups = new Map<string, typeof KEYBINDS>();
+      for (const def of KEYBINDS) {
+        const list = groups.get(def.group) ?? [];
+        list.push(def);
+        groups.set(def.group, list);
+      }
+      let rows = '';
+      for (const [group, defs] of groups) {
+        rows += `<div class="kb-group"><div class="kb-group-name">${group}</div>` + defs.map((def) => {
+          const waiting = this.pendingRebind === def.id;
+          return `<div class="kb-row"><span>${def.label}</span>
+            <button class="kb-key${waiting ? ' waiting' : ''}" data-keybind="${def.id}">${waiting ? 'Press a key…' : keyLabel(k[def.id])}</button></div>`;
+        }).join('') + '</div>';
+      }
+      body = `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Keybinds</h3><span class="clan-chip">THIS DEVICE</span></div>
+          <div class="kb-groups">${rows}</div>
+          <div class="kb-foot">
+            <button data-keybind-reset>Reset defaults</button>
+            <span>Click a key, then press its replacement. Esc cancels; a key already in use swaps.</span>
+          </div>
+        </section>`;
+    }
+
     this.settingsEl.querySelector('.menu-body')!.innerHTML = `<div class="menu-head">
       <h2>Settings</h2>
-      <div class="menu-sub">Graphics &middot; saved on this device &middot; P / Esc to close</div>
+      <div class="menu-sub">Saved on this device &middot; P / Esc to close</div>
     </div><div class="clan settings-body">
-      <section class="clan-card">
-        <div class="clan-card-head"><h3>Quality preset</h3><span class="clan-chip">${s.preset.toUpperCase()}</span></div>
-        <div class="set-presets">${presetBtn('low', 'Low')}${presetBtn('medium', 'Medium')}${presetBtn('high', 'High')}</div>
-        <p class="clan-note">Low drops resolution, shadows, SSAO, bloom and view distance; High is the full look. A preset can be tuned below.</p>
-      </section>
-      <section class="clan-card">
-        <div class="clan-card-head"><h3>Display</h3><span class="clan-chip">LIVE</span></div>
-        <label class="set-row"><span>Resolution scale</span>
-          <input id="gfx-scale" type="range" min="0.5" max="1" step="0.05" value="${s.resolutionScale}" />
-          <b id="gfx-scale-val">${pct}%</b></label>
-        <label class="set-row"><span>Render distance cap</span>
-          <input id="gfx-dist" type="range" min="2" max="4" step="1" value="${s.renderDistance}" />
-          <b id="gfx-dist-val">${s.renderDistance * 64} m</b></label>
-        <p class="clan-note">The view distance still shrinks on its own when frames run long; this is its ceiling.</p>
-      </section>
-      <section class="clan-card">
-        <div class="clan-card-head"><h3>Effects</h3></div>
-        <div class="set-toggles">${toggle('shadows', 'Shadows', s.shadows)}${toggle('ssao', 'SSAO', s.ssao)}${toggle('bloom', 'Bloom', s.bloom)}</div>
-      </section>
+      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}</div>
+      ${body}
     </div>`;
   }
 }

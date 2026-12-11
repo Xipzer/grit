@@ -46,6 +46,12 @@ import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
   matchGraphicsPreset, normalizeGraphicsSettings, saveGraphicsSettings,
 } from './graphicsSettings';
+import {
+  KeybindAction, Keybinds, codeFor, isAction, keybinds, setKeybind, resetKeybinds,
+} from './keybinds';
+import {
+  AudioSettings, defaultAudioSettings, loadAudioSettings, normalizeAudioSettings, saveAudioSettings,
+} from './audioSettings';
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
@@ -221,6 +227,10 @@ export class Game {
   private autoQualityLocked = false;
   /** Graphics options (resolution, effects, view distance) for this device. */
   graphics: GraphicsSettings;
+  /** Rebindable keys for this device (the live map Input reads). */
+  readonly keybinds: Keybinds;
+  /** Volume options for this device. */
+  audioSettings: AudioSettings;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -263,6 +273,13 @@ export class Game {
     this.autoQualityLocked = !!savedGraphics;
     this.renderDistCap = this.graphics.renderDistance;
     this.renderDist = Math.min(RENDER_DIST_MAX, this.renderDistCap);
+
+    // Keys and volumes are per device too. The keybind map is live (Input
+    // reads it every frame); Audio keeps the volumes until its context
+    // exists, then init uses them for the bus gains.
+    this.keybinds = keybinds();
+    this.audioSettings = loadAudioSettings() ?? defaultAudioSettings();
+    this.audio.applyVolumes(this.audioSettings);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -504,6 +521,15 @@ export class Game {
       onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
       graphics: () => this.graphics,
       onGraphics: (patch) => this.applyGraphics(patch),
+      keybinds: () => this.keybinds,
+      onKeybind: (action, code) => this.applyKeybind(action, code),
+      resetKeybinds: () => {
+        resetKeybinds();
+        this.touch?.refreshKeyLabels();
+        this.hud.refreshKeyHints();
+      },
+      audio: () => this.audioSettings,
+      onAudio: (patch) => this.applyAudio(patch),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -801,7 +827,7 @@ export class Game {
     // Browsers block audio before a user gesture: start the engine on the
     // first click (the "click to resume" overlay) or pointer-lock acquire.
     const startAudio = (): void => {
-      if (!this.audio.ready) void this.audio.init();
+      if (!this.audio.ready) void this.audio.init().then(() => this.audio.applyVolumes(this.audioSettings));
     };
     window.addEventListener('pointerdown', startAudio);
     this.input.onLockChange = (locked) => {
@@ -962,7 +988,7 @@ export class Game {
       // V toggles build mode: a build bar and ghost instead of holding a
       // building item. Digits 1-4 pick the piece, the wheel steps it, and
       // right-click places it from materials on the spot.
-      if (e.code === 'KeyV' && !e.repeat && !this.carts.pushing) {
+      if (isAction(e.code, 'build') && !e.repeat && !this.carts.pushing) {
         const on = !this.interact.buildMode;
         this.interact.setBuildMode(on);
         this.hud.renderBuild(on, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
@@ -970,7 +996,7 @@ export class Game {
           ? `Build mode · ${this.interact.buildLabel()} · 1-4 piece · 5-7 material · RMB / Place`
           : 'Build mode off');
       }
-      if (e.code === 'KeyE') {
+      if (isAction(e.code, 'interact')) {
         if (this.carts.pushing) return;
         if (e.repeat && this.inventory.selectedId() === 'hide_vest') return;
         if (this.multiplayer) {
@@ -1012,7 +1038,7 @@ export class Game {
         }
       }
       const m = /^Digit([1-6])$/.exec(e.code);
-      if (m) this.selectHotbar(parseInt(m[1], 10) - 1);
+      if (m && !isAction(e.code, 'interact') && !isAction(e.code, 'build')) this.selectHotbar(parseInt(m[1], 10) - 1);
     });
 
     // Menu backdrops close the menu. Listen for a real pointerdown, not the
@@ -1583,7 +1609,7 @@ export class Game {
           strafe: s,
           yaw: this.input.yaw,
           pitch: this.input.pitch,
-          jump: this.input.keys.has('Space'),
+          jump: this.input.keys.has(codeFor('jump')),
           sprint: sprinting && !this.player.noSprint,
           fire: this.input.harvestHeld,
           aim: this.input.aimHeld,
@@ -2127,6 +2153,20 @@ export class Game {
     this.post.set('ao', this.graphics.ssao);
     this.post.set('bloom', this.graphics.bloom);
     if (this.menus?.open === 'settings') this.menus.refresh();
+  }
+
+  /** Rebind a key: the shared map updates live, and the choice persists. */
+  applyKeybind(action: KeybindAction, code: string): void {
+    setKeybind(action, code);
+    this.touch?.refreshKeyLabels();
+    this.hud.refreshKeyHints();
+  }
+
+  /** Apply a volume change live and persist it for this device. */
+  applyAudio(patch: Partial<AudioSettings>): void {
+    this.audioSettings = normalizeAudioSettings({ ...this.audioSettings, ...patch });
+    saveAudioSettings(this.audioSettings);
+    this.audio.applyVolumes(this.audioSettings);
   }
 
   /** Current chunk radius (adaptive); exposed for tooling and HUD. */

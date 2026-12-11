@@ -1,4 +1,4 @@
-import { ITEMS } from './items';
+import { ITEMS, rarityOf } from './items';
 
 export type Armour = 'hide_vest' | null;
 export interface InventorySave {
@@ -138,6 +138,45 @@ export class Inventory {
     this.counts[a] = this.counts[b];
     this.slots[b] = s;
     this.counts[b] = c;
+    this.emit();
+  }
+
+  /**
+   * Tidy the backpack (slots after the hotbar): merge duplicate stacks and
+   * order them rarest first, then by name. The hotbar is the player's own
+   * quick-row and keeps its order; the equipped stack is untouched.
+   */
+  sortBag(): void {
+    const start = this.hotbar;
+    const totals = new Map<string, number>();
+    for (let i = start; i < this.size; i++) {
+      const id = this.slots[i];
+      if (id) totals.set(id, (totals.get(id) ?? 0) + this.counts[i]);
+    }
+    const rank: Record<string, number> = { common: 0, uncommon: 1, rare: 2, epic: 3 };
+    const order = [...totals.keys()].sort((a, b) => {
+      const r = (rank[rarityOf(b)] ?? 0) - (rank[rarityOf(a)] ?? 0);
+      if (r !== 0) return r;
+      const na = ITEMS[a]?.name ?? a;
+      const nb = ITEMS[b]?.name ?? b;
+      return na.localeCompare(nb) || a.localeCompare(b);
+    });
+    let i = start;
+    for (const id of order) {
+      let left = totals.get(id)!;
+      const max = ITEMS[id]?.max ?? 1;
+      while (left > 0 && i < this.size) {
+        const take = Math.min(max, left);
+        this.slots[i] = id;
+        this.counts[i] = take;
+        left -= take;
+        i++;
+      }
+    }
+    for (; i < this.size; i++) {
+      this.slots[i] = null;
+      this.counts[i] = 0;
+    }
     this.emit();
   }
 

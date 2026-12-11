@@ -657,8 +657,26 @@
         clip-path: var(--cut-sm);
         display: flex; align-items: center; justify-content: center; cursor: pointer;
         transition: transform 0.1s, background 0.1s, box-shadow 0.1s;
+        touch-action: none;
       }
       .inv-slot:hover { transform: translateY(-1px); background: rgba(255, 255, 255, 0.08); }
+      .inv-slot.drag-src { opacity: 0.35; }
+      .inv-slot.drag-over { box-shadow: inset 0 0 0 2px var(--amber), 0 0 14px rgba(232, 163, 61, 0.3); }
+      .inv-ghost {
+        position: fixed; z-index: 100; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+        display: flex; align-items: center; justify-content: center; pointer-events: none;
+        background: rgba(14, 17, 22, 0.85); box-shadow: inset 0 0 0 1px var(--amber);
+        clip-path: var(--cut-sm);
+      }
+      .inv-ghost .icon img { width: 38px; height: 38px; object-fit: contain; }
+      .inv-ghost .count { position: absolute; bottom: 1px; right: 3px; font-size: 10px; font-weight: 700; color: #fff; text-shadow: 0 1px 2px #000; }
+      .inv-sort {
+        margin-left: auto; padding: 3px 10px; cursor: pointer;
+        background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14);
+        color: rgba(255, 255, 255, 0.75); font: 700 9px/1.4 var(--font);
+        letter-spacing: 0.16em; text-transform: uppercase;
+      }
+      .inv-sort:hover { color: var(--amber); border-color: var(--amber); }
       .inv-slot.hot { box-shadow: inset 0 -2px 0 rgba(232, 163, 61, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
       .inv-slot.sel { box-shadow: inset 0 0 0 2px var(--amber), 0 0 14px rgba(232, 163, 61, 0.25); }
       .inv-slot.cur { box-shadow: inset 0 0 0 2px var(--blue), 0 0 14px rgba(74, 144, 217, 0.2); }
@@ -1341,6 +1359,30 @@
       }
       .set-row b { text-align: right; color: var(--amber); font-variant-numeric: tabular-nums; }
       .set-row input[type="range"] { width: 100%; accent-color: var(--amber); }
+      .set-tabs { display: flex; gap: 6px; margin-bottom: 2px; }
+      .set-tabs button { flex: 1; }
+      .set-tabs button.on { box-shadow: inset 0 0 0 1px #fff, 0 0 12px rgba(232, 163, 61, 0.35); }
+      /* Keybind rows: one key button per action, grouped by intent. */
+      .kb-groups { display: flex; flex-direction: column; gap: 10px; }
+      .kb-group-name {
+        font-size: 9px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase;
+        color: var(--amber); margin-bottom: 4px;
+      }
+      .kb-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 5px 0; font-size: 11px; font-weight: 600; letter-spacing: 0.1em;
+        text-transform: uppercase; color: rgba(255, 255, 255, 0.75);
+      }
+      .kb-key {
+        min-width: 96px; padding: 5px 12px; cursor: pointer; text-align: center;
+        background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #fff; font: 700 11px/1.4 var(--font); letter-spacing: 0.12em;
+      }
+      .kb-key:hover { border-color: var(--amber); color: var(--amber); }
+      .kb-key.waiting { border-color: var(--amber); color: var(--amber); animation: kb-blink 1s steps(2) infinite; }
+      @keyframes kb-blink { 50% { opacity: 0.45; } }
+      .kb-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+      .kb-foot span { font-size: 9px; color: var(--muted); letter-spacing: 0.06em; }
       .set-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
       .set-toggle b { margin-left: 7px; font-size: 9px; }
       .settings-body .set-toggle { background: rgba(255, 255, 255, 0.08) !important; color: rgba(255, 255, 255, 0.6) !important; }
@@ -1431,9 +1473,9 @@
       <div id="touch-stick"><div id="touch-knob"></div></div>
       <button id="touch-settings" data-touch="KeyP">Set</button>
       <div id="touch-actions">
-        <button data-touch="KeyE">E</button>
+        <button data-touch="interact">E</button>
         <button data-touch="jump">Jump</button>
-        <button data-touch="KeyV">Build</button>
+        <button data-touch="build">Build</button>
         <button data-touch="place">Place</button>
         <button data-touch="Tab">Inv</button>
         <button data-touch="KeyQ">Craft</button>

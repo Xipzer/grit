@@ -9,6 +9,8 @@
 //   - ammo readout: gun name, magazine, reserve, reload indicator
 //   - target readout, harvest ring, pickup label, toast stack cap
 //   - research indicator and the scoped crosshair fade
+//   - settings depth: keybind rebind (live + persisted + swap + reset),
+//     audio sliders (live bus gains + persisted), inventory drag and sort
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -42,7 +44,7 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
 (async () => {
   const browser = await puppeteer.launch({
     executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
-    args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
+    args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'],
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 720 });
@@ -388,6 +390,109 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const hp = $('#ci-hp-val').textContent;
     const text = $('#stats').textContent;
     return { ok: hp === '77' && text.includes('seed 123'), hp, text };
+  `);
+
+  // ---- settings depth: keybinds, audio and inventory tools -----------
+  await run('keybinds: rebinding a move key applies live, persists and swaps conflicts', `
+    const press = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+    const kbBtn = (action) => document.querySelector('#menu-settings button[data-keybind="' + action + '"]');
+    g.menus.close();
+    g.menus.toggle('settings');
+    document.querySelector('#menu-settings button[data-set-tab="keys"]').click();
+    const tabShown = kbBtn('forward') !== null;
+    kbBtn('forward').click();
+    const waiting = kbBtn('forward') ? kbBtn('forward').textContent : '';
+    press('KeyI');
+    const rebound = g.keybinds.forward === 'KeyI';
+    const saved = JSON.parse(localStorage.getItem('grit-keybinds-v1') || '{}').forward;
+    g.input.stickY = 0;
+    g.input.keys.clear(); g.input.keys.add('KeyI');
+    const movesNew = g.input.moveForward() === 1;
+    g.input.keys.clear(); g.input.keys.add('KeyW');
+    const oldDead = g.input.moveForward() === 0;
+    // A key already in use swaps with its owner instead of double-binding.
+    kbBtn('interact').click();
+    press('KeyI');
+    const swapped = g.keybinds.interact === 'KeyI' && g.keybinds.forward === 'KeyE';
+    document.querySelector('#menu-settings button[data-keybind-reset]').click();
+    const reset = g.keybinds.forward === 'KeyW' && g.keybinds.interact === 'KeyE'
+      && JSON.parse(localStorage.getItem('grit-keybinds-v1') || '{}').forward === 'KeyW';
+    g.input.keys.clear();
+    g.menus.close();
+    return { ok: tabShown && waiting.includes('Press') && rebound && saved === 'KeyI' && movesNew && oldDead && swapped && reset,
+      tabShown, waiting, rebound, saved, movesNew, oldDead, swapped, reset };
+  `);
+
+  await run('audio: sliders drive the live buses and persist', `
+    return (async () => {
+      await g.audio.init();
+      const set = (id, v) => {
+        const el = document.getElementById(id);
+        el.value = String(v);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return document.getElementById(id + '-val').textContent;
+      };
+      g.menus.close();
+      g.menus.toggle('settings');
+      document.querySelector('#menu-settings button[data-set-tab="audio"]').click();
+      const masterOut = set('aud-master', 40);
+      const musicOut = set('aud-music', 30);
+      const saved = JSON.parse(localStorage.getItem('grit-audio-v1') || '{}');
+      await new Promise((r) => setTimeout(r, 300));
+      const masterGain = g.audio.master.gain.value;
+      const musicGain = g.audio.musicBus.gain.value;
+      // Back to the defaults so the page ends where it started.
+      set('aud-master', 80);
+      set('aud-music', 100);
+      await new Promise((r) => setTimeout(r, 300));
+      const restored = Math.abs(g.audio.master.gain.value - 0.8) < 0.02
+        && Math.abs(g.audio.musicBus.gain.value - 1) < 0.02;
+      g.menus.close();
+      return { ok: masterOut === '40%' && musicOut === '30%' && saved.master === 0.4 && saved.music === 0.3
+        && Math.abs(masterGain - 0.4) < 0.02 && Math.abs(musicGain - 0.3) < 0.02 && restored,
+        masterOut, musicOut, saved, masterGain, musicGain, restored };
+    })();
+  `);
+
+  await run('inventory: dragging a stack onto another slot moves it', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 5);
+    g.menus.close();
+    g.menus.toggle('inv');
+    const slots = [...document.querySelectorAll('#menu-inv .inv-slot')];
+    const opts = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 10, clientY: 10 };
+    slots[0].dispatchEvent(new PointerEvent('pointerdown', opts));
+    window.dispatchEvent(new PointerEvent('pointermove', { ...opts, clientX: 60, clientY: 60 }));
+    const ghost = document.querySelector('.inv-ghost') !== null;
+    slots[7].dispatchEvent(new PointerEvent('pointermove', { ...opts, clientX: 70, clientY: 70 }));
+    const over = slots[7].classList.contains('drag-over');
+    slots[7].dispatchEvent(new PointerEvent('pointerup', { ...opts, buttons: 0, clientX: 70, clientY: 70 }));
+    const moved = g.inventory.slots[7] === 'wood' && g.inventory.counts[7] === 5 && g.inventory.slots[0] === null;
+    const ghostGone = document.querySelector('.inv-ghost') === null;
+    // The click a browser synthesizes after a drag must not also select.
+    document.querySelector('#menu-inv .inv-slot').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const noStraySelect = document.querySelector('#menu-inv .inv-slot.sel') === null;
+    g.menus.close();
+    return { ok: ghost && over && moved && ghostGone && noStraySelect, ghost, over, moved, ghostGone, noStraySelect };
+  `);
+
+  await run('inventory: sort merges stacks, rarest first, hotbar untouched', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.slots[0] = 'rock'; g.inventory.counts[0] = 1; // hotbar keeps its order
+    g.inventory.slots[6] = 'wood'; g.inventory.counts[6] = 5;
+    g.inventory.slots[7] = 'sniper'; g.inventory.counts[7] = 1;
+    g.inventory.slots[8] = 'wood'; g.inventory.counts[8] = 3;
+    g.inventory.slots[9] = 'scrap'; g.inventory.counts[9] = 2;
+    g.inventory.slots[10] = 'pistol'; g.inventory.counts[10] = 1;
+    g.menus.close();
+    g.menus.toggle('inv');
+    document.querySelector('#menu-inv button[data-sort="bag"]').click();
+    const bag = g.inventory.slots.slice(6, 12);
+    const wood = g.inventory.slots[9] === 'wood' ? g.inventory.counts[9] : -1;
+    g.menus.close();
+    return { ok: g.inventory.slots[0] === 'rock' && bag[0] === 'sniper' && bag[1] === 'pistol'
+      && bag[2] === 'scrap' && bag[3] === 'wood' && wood === 8 && bag[4] === null,
+      hotbar0: g.inventory.slots[0], bag, wood };
   `);
 
   const failed = results.filter((r) => !r.ok);
