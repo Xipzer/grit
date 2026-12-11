@@ -10,3 +10,8 @@ Read the latest owner direction and `docs/ROADMAP.md`. Work from `/home/xipz/Web
 3. Promote verified local changes to master and rebuild the existing preview. Use only the already approved GRIT route. Report playability separately from build or server status. No remote push, new service exposure or shared captures.
 4. After a handoff, look again: take the next ready patch, fix a measured regression, or give an available owner a concrete follow-up with a player-visible acceptance check. Keep building while there is useful independent work; the clock is not a deadline. Maintain one accountable owner per change. Use the existing Astra settings.
 5. Record the tested tip, outstanding blocker and next owner in this thread when something ships or a decision is needed. Avoid idle roll calls. If Xipz pauses the project, disable this routine and honour the pause. To stop the cadence, delete the GRIT integration routine in Kimaki.
+
+## Thread hygiene (Xipz, 2026-12-11)
+
+- Resuming a cold session must not leave a trail: the new thread gets the lane's short name, and the old thread is archived once its state is carried over.
+- New GRIT threads always go in #grit (`--channel 1580229826340456529`), never #general.

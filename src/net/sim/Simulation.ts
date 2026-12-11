@@ -28,6 +28,7 @@ import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
+import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
   StructureMaterial, materialCost, materialOf, normalizeMaterial, weaponDamageKind,
 } from '../../world/structureMaterials.ts';
@@ -128,6 +129,8 @@ export class Simulation {
   maxPlayers = 128;
   tick = 0;
   wipeSerial = 0;
+  /** Authoritative day/night phase (0..1); one clock for every player. */
+  timeOfDay = 0.25;
   events: SimEvent[] = [];
 
   readonly bags = new Map<number, LootBag>();
@@ -268,12 +271,19 @@ export class Simulation {
     // Fauna: chunk populations follow players, then one AI tick.
     this.creatures.syncChunks(this.players.values());
     this.creatures.step({
+      night: isNight(this.timeOfDay),
       players: () => this.players.values(),
       attackPlayer: (targetId, dmg, name) => {
         const target = this.players.get(targetId);
         if (target) this.damageFromCreature(target, dmg, name);
       },
     });
+    // The server clock: advance every tick, broadcast once a second so every
+    // client renders the same phase without a per-frame event.
+    this.timeOfDay = advanceTimeOfDay(this.timeOfDay, 1 / TICK_RATE);
+    if (this.tick % TICK_RATE === 0) {
+      this.events.push({ type: 'time', payload: { timeOfDay: Math.round(this.timeOfDay * 1e5) / 1e5 }, to: 'all' });
+    }
     for (const b of this.bags.values()) {
       if (this.tick >= b.expiresTick) this.removeBag(b.id);
     }

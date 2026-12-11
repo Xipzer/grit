@@ -269,6 +269,17 @@ client runs no local fauna AI and its local bag never gains creature drops.
 `tools/verify-net-creatures.cjs` covers shared visibility, one applied shot,
 death seen by both clients, one bag and one loot payout.
 
+**Day/night clock.** `Simulation.timeOfDay` (0..1 over a 600 s cycle,
+`src/world/dayCycle.ts`) is the one clock for every player. The server
+advances it every tick and broadcasts a `time` event once a second; a
+dedicated client renders the sky from that phase instead of its own tab clock
+(the local clock keeps running only when no server value is known). Fauna
+sight uses the same phase, so nocturnal species hunt at night and diurnal
+ones sleep. The clock is session state, not saved: a restart begins at
+morning (0.25). `verify-net` checks the tick math and the one-per-second
+broadcast; `verify-net-creatures` checks both clients follow it and that a
+nocturnal creature ignores prey by day and chases at night.
+
 **Structure materials.** `ACTION place {type, x, z, material?}` accepts
 `wood` (default), `stone` or `metal`. A carried crafted wood item is spent
 first; otherwise the server pays the piece's cost in the chosen material

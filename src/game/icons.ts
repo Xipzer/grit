@@ -225,6 +225,23 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       box(g, 0.25, 0.018, 0.24, M.cloth, 0, -0.13, 0.12);
       break;
     }
+    case 'fishing_rod': {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.022, 1.0, 6), M.wood);
+      rod.rotation.z = -0.62;
+      rod.position.set(-0.02, 0.08, 0);
+      g.add(rod);
+      const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.04, 10), M.metal);
+      reel.rotation.x = Math.PI / 2;
+      reel.position.set(0.0, -0.16, 0.03);
+      g.add(reel);
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.42, 4), M.cloth);
+      line.position.set(0.28, -0.1, 0);
+      g.add(line);
+      const bobber = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), M.iron);
+      bobber.position.set(0.28, -0.31, 0);
+      g.add(bobber);
+      break;
+    }
     case 'medical_kit': {
       const red = new THREE.MeshStandardMaterial({ color: 0xc23a30, roughness: 0.6 });
       box(g, 0.42, 0.3, 0.22, M.cloth);

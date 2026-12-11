@@ -223,8 +223,8 @@ rebuilds (`instanceVisible` in `batching.ts`). The test keeps a 10 degree
 angular margin and the batch rebuilds on a quantised view token (1 m,
 ~6 degrees), so an instance is only dropped when it is provably outside the
 view for the whole life of the rebuild: culling cannot change a pixel. The
-solid layers (trees, props) are deliberately not instance-culled: they cast
-shadows, and a culled caster would drop its shadow from the view.
+solid layers (trees, props) cast shadows, so they are only dropped when they
+are outside the shadow camera as well (see below).
 
 Measured with the interleaved `detailCullOff` switch in
 `tools/frame-breakdown.cjs` (1440x810, DPR 1, RTX 4070 SUPER via ANGLE
@@ -251,6 +251,52 @@ while turning at ~100 deg/s: update p50 0.3 → 0.6 ms, p95 0.6 → 1.1 ms
 (standing still: unchanged, 0.3 ms). `batch-test` (which now checks parity
 against the same cull rule), `post-effects-test`, `verify-world` (10/10) and
 `verify-jungle` (10/10) pass.
+
+### Distance cut and solid layers
+
+Two extensions, same rule and same margin:
+
+- **Distance cut.** The detail fade (`addLodFade` in `assets.ts`) discards
+  every fragment past `uLodFadeEnd` (128 m). An instance whose nearest
+  fragment is past that distance draws nothing, so it is dropped too. Only
+  geometry carrying `detailMask` fades (models shared with solid props do
+  not), so the rule is applied only to those. At spawn the 96-128 m band was
+  the majority of the decoration layer: 4.77M of ~11M detail triangles
+  (probe by distance band, before the cut).
+- **Solid layers.** Trees and props draw in the view but cast into the sun's
+  shadow camera. An instance outside BOTH frustums is neither drawn nor
+  reflected in any shadow, so it is dropped; inside either it stays. This is
+  the same conservative test with a second frustum (`InstanceCull.also`),
+  updated each frame from `sun.shadow.camera`.
+
+Final interleaved run (1440x810, DPR 1, RTX 4070 SUPER, 5 rounds x 30
+frames, host under heavy load so keep to the ranges):
+
+| Pose | Full frame p50 | Triangles, culls off → on | Paired saving, detail cull | Paired saving, solid cull |
+|---|---:|---:|---:|---:|
+| spawn | 7.4 ms | ~18.2M → 7.78M (−57%) | **2.0 ms** [−3.8, −1.3] | 0.8 ms [−1.8, 1.7] |
+| forest | 8.6 ms | 13.8M → 7.99M (−42%) | within noise [−1.9, 1.4] | within noise [−0.3, 1.8] |
+| coast | 5.9 ms | 10.1M → 4.22M (−58%) | within noise [−1.9, 0.1] | within noise [−1.8, 1.3] |
+
+The triangle cuts are exact and deterministic (instance counts and geometry
+counts, not timing). Only the spawn detail-cull saving is outside the host's
+noise floor in every round; the rest are real work removed but under 1 ms
+of frame time on this loaded host. Parity: cull on vs off differs by
+1.236 / 0.080 / 0.119% of pixels while two same-setting captures differ by
+1.235 / 0.076 / 0.118% (spawn / forest / coast) - identical within noise.
+
+### Rejected trades
+
+Measured, not assumed, before touching any setting:
+
+- **Shadow map 2048 → 1024**: no frame-time gain outside noise
+  (7.7 vs 8.5 ms spawn, 8.7 vs 8.9 forest, 7.0 vs 6.9 coast), but 11.3% of
+  spawn pixels change (max 162) - soft shadow edges widen visibly. Rejected.
+- **Shadow-only batch culling**: only 20 of 70 instances (37.7k of 132k
+  triangles) fall outside the shadow camera; not worth the code.
+- **Post stack**: AO, bloom and shafts are each under ~1 ms and their
+  buffers are already capped at the DPR-1 size (see above). The reflection
+  pass is ~0.5-1.4 ms and only runs when water is visible.
 
 ## Instrumentation
 

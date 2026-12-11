@@ -105,6 +105,41 @@ function buildItemMeshRaw(id: string): THREE.Object3D | null {
       g.add(tip);
       return g;
     }
+    case 'fishing_rod': {
+      const g = new THREE.Group();
+      // Tapered rod angled up and forward out of the grip.
+      const rod = new THREE.Group();
+      const lower = cyl(0.012, 0.8, WOOD);
+      lower.rotation.x = Math.PI / 2;
+      lower.position.z = -0.4;
+      const upper = cyl(0.006, 0.55, WOOD_DARK);
+      upper.rotation.x = Math.PI / 2;
+      upper.position.z = -1.05;
+      rod.add(lower, upper);
+      rod.rotation.x = 0.24; // tip rises
+      rod.position.y = 0.08;
+      g.add(rod);
+      // Reel and crank.
+      const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.025, 10), METAL);
+      reel.rotation.z = Math.PI / 2;
+      reel.position.set(0.01, 0.04, -0.32);
+      g.add(reel);
+      // Line and bobber hanging from the tip.
+      const tip = new THREE.Vector3(0, 0.08 + Math.sin(0.24) * 1.32, -Math.cos(0.24) * 1.32);
+      const hook = new THREE.Vector3(0.02, -0.3, -1.15);
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([tip, hook]),
+        new THREE.LineBasicMaterial({ color: 0xcfc8b8 }),
+      );
+      g.add(line);
+      const bobber = new THREE.Mesh(
+        new THREE.SphereGeometry(0.022, 8, 6),
+        new THREE.MeshStandardMaterial({ color: 0xd8402a, roughness: 0.6 }),
+      );
+      bobber.position.copy(hook);
+      g.add(bobber);
+      return g;
+    }
     case 'bow': {
       // Vertical bow: limb tips up/down (±y), string vertical, arrow along -z.
       // The arc is a semicircle in the YZ plane; the belly (grip) sits on the
