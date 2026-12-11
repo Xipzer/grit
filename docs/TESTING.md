@@ -61,6 +61,11 @@ against 42-82 ms on SwiftShader, and one GPU process instead of ~6 cores.
   compare that run with `CHROME_CPU=1` and report it to the Printer thread.
 - Run browser loops one at a time where you can: parallel gates contend for
   the single GPU process.
+- Never compare rendered frames by exact hash or pixel equality. Two
+  identical renders on a real GPU differ by up to 2/255 on a few hundred
+  pixels. Compare per pixel and count a change only beyond the 4-level noise
+  band; a path that must be identical (for example the unsupported-effects
+  fallback) must have zero beyond-band pixels. See `post-effects-test`.
 
 ## Coverage matrix
 
