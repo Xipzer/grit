@@ -1059,6 +1059,54 @@ const findFlat = () => {
     return { ok: restoredOk && fadedOk, before, faded, after };
   `);
 
+  await run('shotgun: pump cycle plays and returns before the next shell', `
+    arm('shotgun', ['ammo_12', 20]);
+    steps(30);
+    const pump = g.character.parts.pump;
+    const rest = pump ? pump.position.z : 0;
+    mdown(0); steps(1); mup(0);
+    const fired = g.weapon.mag === 1;
+    const playing = !!g.character.cycle;
+    let mid = 0;
+    for (let i = 0; i < 60 && g.character.cycle; i++) {
+      steps(1);
+      if (pump) mid = Math.max(mid, Math.abs(pump.position.z - rest));
+    }
+    return { ok: fired && playing && !g.character.cycle && mid > 0.01 && Math.abs(pump.position.z - rest) < 1e-3,
+      fired, playing, mid: +mid.toFixed(3), settled: +Math.abs(pump.position.z - rest).toFixed(4) };
+  `);
+
+  await run('melee: three-step combo chains on queued input and resets', `
+    arm('spear');
+    steps(30);
+    const chain = [];
+    const orig = g.weapon.onSwing;
+    g.weapon.onSwing = () => chain.push(g.weapon.combo);
+    const click = () => { mdown(0); steps(1); mup(0); };
+    click(); steps(20);
+    click(); steps(20); steps(10);
+    click(); steps(60);
+    g.weapon.onSwing = orig;
+    return { ok: chain.length === 3 && chain[0] === 0 && chain[1] === 1 && chain[2] === 2 &&
+      g.weapon.combo === 0 && g.weapon.swingT === 0,
+      chain, combo: g.weapon.combo, swingT: g.weapon.swingT };
+  `);
+
+  await run('sprint-to-fire: a semi-auto tap during sprint-out is buffered, not lost', `
+    arm('pistol', ['ammo_9', 20]);
+    const flat = findFlat();
+    if (flat) teleport(flat.x, flat.z);
+    steps(30);
+    g.input.keys.add('KeyW'); g.input.keys.add('ShiftLeft');
+    steps(20);
+    const mag0 = g.weapon.mag;
+    mdown(0); steps(1); mup(0);
+    g.input.keys.clear(); // stop sprinting: the buffered tap must still fire
+    let frames = 0;
+    while (g.weapon.mag === mag0 && frames < 60) { steps(1); frames++; }
+    return { ok: g.weapon.mag === mag0 - 1 && frames >= 5 && frames <= 40, frames };
+  `);
+
   // ------------------------------------------------------------------ report
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');
