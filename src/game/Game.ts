@@ -1862,6 +1862,8 @@ export class Game {
         // Network rafts have no local hull: they paddle too.
         raftThrottle: ridingRaft && (this.vehicles.boarded?.kind ?? 'raft') === 'raft' ? raftThrottle : undefined,
         swimming: this.player.inWater && !ridingRaft,
+        climbReach: !this.player.onGround && !this.player.inWater && !ridingRaft
+          ? Math.min(1, Math.max(0, this.player.vel.y / 4)) : 0,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
       });

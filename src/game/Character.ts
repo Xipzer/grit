@@ -205,6 +205,8 @@ export class Character {
   /** Damage flinch (viewmodel only; it never moves the aim). */
   private hurtT = 0;
   private hurtSide = 1;
+  /** Airborne ledge reach, eased in/out. */
+  private climbK = 0;
   /** Reach-and-push door action (0..1 progress, 1 = finished). */
   private doorT = 1;
   private time = 0;
@@ -644,11 +646,12 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; raftThrottle?: number; usingItem?: boolean; aspect?: number },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; climbReach?: number; raftThrottle?: number; usingItem?: boolean; aspect?: number },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
     this.hurtT = Math.max(0, this.hurtT - dt);
+    this.climbK += ((vm?.climbReach ?? 0) - this.climbK) * Math.min(1, dt * 10);
     if (this.holsterT >= 1) this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
     const ads = w?.ads ?? 0;
     const adsE = ads * ads * (3 - 2 * ads);
@@ -669,7 +672,8 @@ export class Character {
       this.swayY = Math.max(-0.34, Math.min(0.34, this.swayY + this.swayVY * h));
     }
     const spd = vm?.speed ?? (moving ? 4 : 0);
-    const sprintWant = !!vm?.sprinting && moving && adsE < 0.05 && !(w && (w.reloading || w.swinging || w.drawing));
+    // Reloading keeps its timeline but may still lower into the sprint carry.
+    const sprintWant = !!vm?.sprinting && moving && adsE < 0.05 && !(w && (w.swinging || w.drawing));
     const sprintRate = 1 / Math.max(0.08, this.gun?.sprintOut ?? 0.18);
     this.sprintT += ((sprintWant ? 1 : 0) - this.sprintT) * Math.min(1, dt * sprintRate * 2.2);
     this.bobPhase += ((spd * dt) / 2.9) * Math.PI * 2;
@@ -778,16 +782,24 @@ export class Character {
     swayRot.z += 0.19 * swim + 0.045 * sweep;
     if (this.hurtT > 0) {
       const hk = Math.sin((1 - this.hurtT / HURT_DUR) * Math.PI);
-      swayPos.x += hk * 0.035 * this.hurtSide;
-      swayPos.y -= hk * 0.045;
-      swayRot.x -= hk * 0.22;
-      swayRot.z += hk * 0.18 * this.hurtSide;
+      // Each class answers a hit differently: guns jump and dip, bows roll,
+      // heavy tools get knocked back, loose items flop.
+      const cls = this.kind;
+      const hx = cls === 'tool' ? 0.06 : cls === 'bow' ? 0.055 : cls === 'gun' ? 0.025 : 0.035;
+      const hy = cls === 'tool' ? 0.07 : cls === 'gun' ? 0.055 : cls === 'bow' ? 0.03 : 0.025;
+      const hrx = cls === 'gun' ? 0.3 : cls === 'tool' ? 0.18 : cls === 'bow' ? 0.16 : 0.12;
+      const hrz = cls === 'bow' ? 0.28 : cls === 'tool' ? 0.26 : cls === 'gun' ? 0.12 : 0.22;
+      swayPos.x += hk * hx * this.hurtSide;
+      swayPos.y -= hk * hy;
+      swayRot.x -= hk * hrx;
+      swayRot.z += hk * hrz * this.hurtSide;
     }
 
     if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
     else if (this.kind === 'bow') this.updateBow(w, swayPos, swayRot);
     else this.updateTool(dt, harvesting, w, swayPos, swayRot);
 
+    this.applyClimbReach(w, harvesting);
     this.updateScope(dt, w);
   }
 
@@ -894,7 +906,7 @@ export class Character {
     this.aimPos.copy(pos);
     this.aimQuat.copy(quat);
     // Sprint: gun canted down-in across the chest.
-    const sp = this.sprintT;
+    const sp = this.sprintT * (reloading ? 0.55 : 1);
     if (sp > 0.001) {
       // Low-ready sprint carry: muzzle dipped and canted in toward centre,
       // gun pulled in and down a little (premultiplied: camera-space axes).
@@ -1351,6 +1363,20 @@ export class Character {
       body.setFingers('l', 'relaxed', 1);
       body.lower('l', this.camToWorld);
     }
+  }
+
+  /** Airborne left-hand reach toward a ledge. Runs after the item pose so
+   *  the right hand and the selected item keep their state. */
+  private applyClimbReach(w: Weapon | null, harvesting: boolean): void {
+    if (this.climbK < 0.03 || !this.body) return;
+    if (harvesting || (w && (w.reloading || w.swinging || w.drawing))) return;
+    const k = this.climbK;
+    this.body.setFingers('l', 'flat', k);
+    this.body.solve('l',
+      new THREE.Vector3(-0.17, 0.02 + 0.12 * k, -0.42 - 0.18 * k).applyMatrix4(this.camToWorld),
+      new THREE.Vector3(1, 0, 0).transformDirection(this.camToWorld),
+      new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
+      new THREE.Vector3(-0.6, -0.4, 0.3).applyMatrix4(this.camToWorld));
   }
 
   // ---------------------------------------------------------------- scope

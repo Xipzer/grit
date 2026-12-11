@@ -1107,6 +1107,55 @@ const findFlat = () => {
     return { ok: g.weapon.mag === mag0 - 1 && frames >= 5 && frames <= 40, frames };
   `);
 
+  await run('reload: keeps the timeline while sprinting, then seats the mag', `
+    arm('rifle', ['ammo_556', 90]);
+    const flat = findFlat();
+    if (flat) teleport(flat.x, flat.z);
+    steps(30);
+    g.weapon.mag = 5;
+    g.weapon.startReload();
+    g.input.keys.add('KeyW'); g.input.keys.add('ShiftLeft');
+    let maxSprint = 0;
+    for (let i = 0; i < 180 && g.weapon.reloading; i++) { steps(1); maxSprint = Math.max(maxSprint, g.character.sprintT); }
+    g.input.keys.clear();
+    steps(20);
+    return { ok: !g.weapon.reloading && g.weapon.mag > 5 && maxSprint > 0.25,
+      mag: g.weapon.mag, maxSprint: +maxSprint.toFixed(2) };
+  `);
+
+  await run('climb: airborne left hand reaches, then returns on landing', `
+    arm('pistol', ['ammo_9', 10]);
+    const flat = findFlat();
+    if (flat) teleport(flat.x, flat.z);
+    steps(30);
+    const ch = g.character;
+    const l0 = ch.group.worldToLocal(ch.body.gripWorld('l', new T.Vector3()));
+    g.input.keys.add('Space'); steps(2); g.input.keys.delete('Space'); steps(4);
+    const rising = !g.player.onGround && g.player.vel.y > 1;
+    const l1 = ch.group.worldToLocal(ch.body.gripWorld('l', new T.Vector3()));
+    for (let i = 0; i < 90; i++) steps(1);
+    const l2 = ch.group.worldToLocal(ch.body.gripWorld('l', new T.Vector3()));
+    return { ok: rising && l1.z < l0.z - 0.04 && l2.distanceTo(l0) < 0.02,
+      rising, reach: +(l1.z - l0.z).toFixed(3), settled: +l2.distanceTo(l0).toFixed(3) };
+  `);
+
+  await run('hit reaction: distinct per weapon class, every class settles', `
+    const out = {};
+    for (const [id, ammo] of [['pistol', 'ammo_9'], ['bow', 'arrow'], ['spear', null], ['rock', null]]) {
+      arm(id, ammo ? [ammo, 5] : undefined);
+      steps(40);
+      const ch = g.character;
+      const rest = ch.held.position.clone();
+      ch.playHurt();
+      steps(5);
+      const peak = ch.held.position.distanceTo(rest);
+      steps(45);
+      out[ch.kind] = { peak: +peak.toFixed(3), settled: +ch.held.position.distanceTo(rest).toFixed(3) };
+    }
+    return { ok: out.tool.peak > out.gun.peak * 1.15 && out.gun.peak > out.item.peak * 1.1 &&
+      Object.values(out).every((v) => v.settled < 0.006), out };
+  `);
+
   // ------------------------------------------------------------------ report
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');
