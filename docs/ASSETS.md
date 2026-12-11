@@ -90,20 +90,28 @@ the material pass. Before/after captures are in `docs/captures/creatures/`.
 
 ## Structures and foliage upgrades (`public/assets/models/`)
 
-Built in headless Blender by `tools/build-prop-upgrades.py` from CC0
-Poly Haven sources staged by `tools/fetch-art-sources.py`, or authored
-directly by `tools/author-bush.py`. Both scripts write the final GLBs, so
-every shipped file is reproducible. Before/after captures are in
+Built by `tools/build-prop-upgrades.py` (headless Blender) and
+`tools/author-bush.py` (Python, numpy, Pillow) from CC0 sources staged by
+`tools/fetch-art-sources.py`. The scripts write the final GLBs, so every
+shipped file is reproducible. Before/after captures are in
 `docs/captures/props/`.
+
+The catalog merges each GLB into one geometry drawn with its first
+material, so these props use one material each: the tent, fence and
+workbench share a 512 px atlas (canvas, planks, rope, metal) composed in
+Blender, and the bushes share `bush-atlas.png` (leaf spray, berries, bark).
 
 | File | Source asset | Author | Licence | Source URL |
 |---|---|---|---|---|
 | `campfire-pit.glb` | Stone Fire Pit (decimated to 1.6k tris, 512 px diffuse) | Poly Haven | CC0 1.0 | https://polyhaven.com/a/stone_fire_pit |
-| `workbench.glb` | Bench authored from primitives; wood from `assets/textures/planks_diffuse.jpg` (Poly Haven `oak_wood_planks`) | Poly Haven texture | CC0 1.0 | https://polyhaven.com/a/oak_wood_planks |
-| `bushberries_1.glb`, `bushberries_2.glb` | Berry bush authored by `tools/author-bush.py`: leaf sprays mapped to the original `live-tree-atlas.png` (`tools/author-trees.py`) plus berry clusters | original art | n/a | n/a |
+| `tent.glb` | Ridge tent authored in Blender (sagging fly, flaps, poles, guy ropes, pegs; 281 tris); canvas from `Fabric030`, wood from `Planks012` | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Fabric030, https://ambientcg.com/view?id=Planks012 |
+| `fence.glb` | Palisade section authored in Blender (posts, rails, uneven boards; 132 tris); wood from `Planks012` | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Planks012 |
+| `workbench.glb` | Bench authored in Blender (top, shelf, vice, hammer; 156 tris) on the same atlas | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Planks012 |
+| `bush_1.glb`, `bush_2.glb`, `bushberries_1.glb`, `bushberries_2.glb`, `bush-atlas.png` | Leaf-spray bushes authored by `tools/author-bush.py`; leaves from the `Leaf001` cut-out (colour + opacity), graded and arranged into a spray | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Leaf001 |
 
-The old Kenney campfire and workbench GLBs are removed; `src/world/assets.ts`
-no longer overrides their paths or scale.
+The old Kenney campfire, workbench, tent and fence GLBs are removed;
+`src/world/assets.ts` no longer overrides their paths or scale, and the
+bush scale (0.75) is baked into the new bush GLBs.
 
 ## Vehicles (`public/assets/models/`)
 
