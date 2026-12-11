@@ -600,7 +600,11 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.receiveChat(1, 'Ana', 'hello there', 'global');
     g.receiveChat(2, 'Bo', 'psst nearby', 'local');
     g.reportDeath('Cy', 'Bo');
+    g.receiveChat(3, '<b>Mallory</b>', '<img src=x onerror=alert(1)>', 'global');
     const lines = () => [...document.querySelectorAll('#chat-feed .chat-line')];
+    const injected = lines().find((l) => l.textContent.includes('Mallory'));
+    const escaped = !!injected && !injected.querySelector('img') && !injected.querySelector('b') &&
+      injected.textContent.includes('<img src=x onerror=alert(1)>');
     const inGlobal = lines().map((l) => l.textContent);
     const ana = inGlobal.some((t) => t.includes('Ana') && t.includes('hello there'));
     const boHidden = !inGlobal.some((t) => t.includes('psst nearby'));
@@ -612,8 +616,8 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const deathLocal = inLocal.some((t) => t.includes('Cy was killed by Bo'));
     const tabOn = document.querySelector('#chat-tabs button[data-chat-tab="local"]').classList.contains('on');
     document.querySelector('#chat-tabs button[data-chat-tab="global"]').click();
-    return { ok: ana && boHidden && death && bo && anaHidden && deathLocal && tabOn,
-      ana, boHidden, death, bo, anaHidden, deathLocal, tabOn };
+    return { ok: ana && boHidden && death && bo && anaHidden && deathLocal && tabOn && escaped,
+      ana, boHidden, death, bo, anaHidden, deathLocal, tabOn, escaped };
   `);
 
   await run('chat: auto-scroll pins to the newest line until the reader scrolls up', `
