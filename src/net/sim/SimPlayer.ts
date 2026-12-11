@@ -35,6 +35,12 @@ export interface SimPlayer {
   /** Server tick at which a dead player respawns. */
   respawnTick: number;
   inputQueue: InputCmd[];
+  /** Simulated-time credit (ms): one tick per tick, spent by applied inputs. */
+  inputCreditMs: number;
+  /** Steps whose displacement had to be clamped (cheat/desync signal). */
+  anomalies: number;
+  /** Seconds until the next harvest swing lands (held tool's swing time). */
+  harvestCooldown: number;
   ackedSeq: number;
   ackedAction: number;
   lastInputTick: number;
@@ -88,7 +94,7 @@ export function createSimPlayer(
     pitch: 0,
     health: 100,
     stamina: 100,
-    inventory: { pistol: 1, ammo_9: 40, wood: 100, stone: 100 },
+    inventory: { rock: 1 },
     inventoryRevision: 0,
     lastSmelt: null,
     lastContainer: null,
@@ -100,6 +106,9 @@ export function createSimPlayer(
     dead: false,
     respawnTick: 0,
     inputQueue: [],
+    inputCreditMs: 0, // the first tick grants one tick of credit
+    anomalies: 0,
+    harvestCooldown: 0,
     ackedSeq: 0,
     ackedAction: 0,
     lastInputTick: 0,

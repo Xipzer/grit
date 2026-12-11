@@ -201,10 +201,12 @@ by the shop until collection. Every op needs the actor within 6 m of the post.
 The receipt is private to the actor (`op, postId, listings, pendingScrap,
 moved, price, inventory`); nothing about a listing is broadcast. A full bag
 refuses the whole purchase (no charge, listing kept), a stale action id never
-pays twice, and a sold listing cannot be bought again. Listings, escrow and
-held scrap are part of `Simulation.save`; a raided post drops them in a loot
-bag. `tools/verify-net-shop.cjs` covers place, list, browse, buy, held payment,
-full bag and duplicate purchase.
+pays twice, and a sold listing cannot be bought again. A dead player cannot
+trade, and a listing whose count exceeds the item's stack limit (it could
+never be delivered) is refused at list time. Listings, escrow and held scrap
+are part of `Simulation.save`; a raided post drops them in a loot bag.
+`tools/verify-net-shop.cjs` covers place, list, browse, buy, held payment,
+full bag, duplicate purchase, validation and resume replay.
 
 **Door locks.** `ACTION door {op, placedId, code?}` is owner-gated door state
 within 6 m. `lock` sets a 4-12 digit code (owner only, closes the door),
@@ -431,12 +433,21 @@ an endless test world when the module is absent.
 
 - The server owns positions, health, inventory, structures and clans;
   clients only send intent.
-- Inputs are dt-clamped (1–100 ms, 100 ms simulated per tick) so a client
-  cannot speed-hack by lying about frame time.
+- Inputs are dt-clamped (1–100 ms) and spend simulated-time credit: each
+  tick grants one tick of credit (capped at 100 ms), and a frame applies
+  whole only when its dt fits. A client lying about frame time cannot run
+  the world faster than real time, while a backlog drains at real time
+  instead of being dropped.
+- Every applied step is checked against the fastest speed for its dt plus
+  2.5 m of collision slack (`guardMovement`): a step that would outrun that
+  is pulled back and counted in `SimPlayer.anomalies`.
+- Harvest intents are limited by the held tool's swing time; a spam of
+  harvest actions lands one swing.
 - 400 messages/s per connection, 1 MiB max frame. Socket liveness uses
   WebSocket control pings every 10 s with a 30 s pong deadline. Idle,
   menu and background clients do not need movement input to keep their slot.
-- HELLO names are truncated to 32 chars. Admin actions require the HELLO
+- A new player starts with the solo starter kit (a rock). HELLO names are
+  truncated to 32 chars. Admin actions require the HELLO
   token to match `GRIT_ADMIN_TOKEN`.
 - Friendly fire inside a clan is rejected server-side.
 

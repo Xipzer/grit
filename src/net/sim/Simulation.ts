@@ -5,8 +5,7 @@
  * produces per-client interest-filtered snapshots. Runs headless in Node
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
-import {
-  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
+import { TICK_RATE, TICK_MS, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
 } from '../protocol.ts';
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
@@ -28,6 +27,7 @@ import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
 import { decayPlaced, repairPlaced } from './raid.ts';
+import { guardMovement } from './anticheat.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -65,8 +65,8 @@ export interface SimulationOptions {
   worldDefFor?: (seed: number) => SimWorldDef | null;
 }
 
-/** Max simulated input time the server accepts per player per tick (ms). */
-const INPUT_BUDGET_MS = 100;
+/** Credit cap: a quiet player banks at most this much (ms), one long tick. */
+const MAX_INPUT_CREDIT_MS = 100;
 const MAX_INPUT_QUEUE = 32;
 const RESPAWN_SECONDS = 3;
 /** Chunk pregeneration: ring (chunks) around each player, ms per tick. */
@@ -240,7 +240,13 @@ export class Simulation {
         if (this.tick >= p.respawnTick) this.respawn(p);
         else continue;
       }
-      let budget = INPUT_BUDGET_MS;
+      // Swing time elapses with server time, not with client input.
+      p.harvestCooldown = Math.max(0, p.harvestCooldown - 1 / TICK_RATE);
+      // Simulated-time credit: a client can only ever spend time that really
+      // passed. An honest client sends one input per tick carrying one tick
+      // of dt, so its credit never exceeds one tick and 100 ms frames still
+      // apply whole; a liar sending 100 ms per tick cannot run 2x the world.
+      p.inputCreditMs = Math.min(p.inputCreditMs + TICK_MS, MAX_INPUT_CREDIT_MS);
       if (p.raftId) {
         // Latest input wins. More frames cannot advance hull time.
         const cmd = p.inputQueue.at(-1);
@@ -253,11 +259,18 @@ export class Simulation {
         }
         continue;
       }
-      while (p.inputQueue.length > 0 && budget > 0) {
-        const cmd = p.inputQueue.shift()!;
-        if (cmd.raftId) { p.ackedSeq = cmd.seq; continue; } // stale paddle after exit
-        budget -= cmd.dtMs;
+      while (p.inputQueue.length > 0 && p.inputCreditMs > 0) {
+        const cmd = p.inputQueue[0];
+        if (cmd.raftId) { p.inputQueue.shift(); p.ackedSeq = cmd.seq; continue; } // stale paddle after exit
+        // A frame is applied whole or not at all: with the credit capped at
+        // one long tick, any frame waits at most one tick for its time.
+        if (cmd.dtMs > p.inputCreditMs) break;
+        p.inputQueue.shift();
+        p.inputCreditMs -= cmd.dtMs;
+        const fromX = p.ms.x, fromZ = p.ms.z;
         applyInputStep(p, cmd, this.world);
+        // The position guard: one step cannot outrun the speed cap.
+        guardMovement(p, fromX, fromZ, cmd.dtMs / 1000);
         if (cmd.buttons & BUTTON.FIRE) this.tryShoot(p);
         if (cmd.buttons & BUTTON.PLACE) this.tryPlaceFromInput(p);
       }
@@ -426,10 +439,11 @@ export class Simulation {
         break;
       }
       case 'loot':
-        ok(this.lootNearestBag(p) ? undefined : 'no bag in reach');
+        ok(p.dead ? 'dead' : (this.lootNearestBag(p) ? undefined : 'no bag in reach'));
         break;
       case 'harvest': {
         // E on a loot bag loots it; otherwise harvest the nearest resource.
+        if (p.dead) { ok('dead'); break; }
         const reason = this.lootNearestBag(p) ? undefined : this.harvest(p);
         ok(reason);
         break;
@@ -515,7 +529,10 @@ export class Simulation {
   // ---------------------------------------------------------------- combat
 
   private tryShoot(p: SimPlayer): void {
-    if (p.dead || p.fireCooldown > 0) return;
+    if (p.dead) return;
+    // Clamp a forged render tick to a real past tick the shooter could know.
+    if (p.renderTick < 0 || p.renderTick > this.tick) p.renderTick = this.tick;
+    if (p.fireCooldown > 0) return;
     // Best owned firearm, else pistol, else melee.
     const weapon = this.heldWeapon(p);
     const def = ITEMS[weapon];
@@ -753,6 +770,10 @@ export class Simulation {
   // ------------------------------------------------------------- harvesting
 
   private harvest(p: SimPlayer): string | undefined {
+    if (p.dead) return 'dead';
+    // One swing per swing time of the held tool, like the browser's timed
+    // swing: a client cannot mine faster by spamming the intent.
+    if (p.harvestCooldown > 0) return 'swing in progress';
     const objs = this.world.objectsNear(p.ms.x, p.ms.z, 3);
     let best: (typeof objs)[number] | null = null;
     let bestD = Infinity;
@@ -765,7 +786,9 @@ export class Simulation {
     }
     if (!best) return 'nothing in reach';
     const tool = this.heldWeapon(p);
-    const dmg = ITEMS[tool]?.damage ?? 3;
+    const def = ITEMS[tool];
+    const dmg = def?.damage ?? 3;
+    p.harvestCooldown = def?.weapon?.swingTime ?? 0.6;
     best.hp -= dmg;
     if (best.hp <= 0) {
       this.world.depleteResource(best.id);

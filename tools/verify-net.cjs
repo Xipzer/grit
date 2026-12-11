@@ -5,7 +5,8 @@
 //
 // Covers: protocol roundtrips, movement isomorphism between the server
 // step and client prediction, reconciliation replay, interest radius,
-// entity interpolation, and the simulation's combat/clans/building/wipe.
+// entity interpolation, the simulation's combat/clans/building/wipe, and
+// the anti-cheat sanity bounds (time credit, position guard, harvest rate).
 
 const path = require('node:path');
 require('../server/resolve-ts.cjs');
@@ -297,6 +298,91 @@ function near(a, b, eps = 1e-6) {
     // Wipe.
     sim.wipe(777);
     check('wipe reseeds and clears', sim.world.seed === 777 && sim.world.placedCount() === 0 && sim.clans.size === 0 && p1.dead === false);
+
+    // Anti-cheat sanity checks: time credit, position guard, harvest rate.
+    {
+      const TICK_MS = P.TICK_MS;
+      const cheat = new Simulation(12345, { spawnSpread: 0 });
+      const q = cheat.addPlayer('cheater');
+      const start = { x: q.ms.x, z: q.ms.z };
+      // One input per tick carrying the maximum dt: uncapped that is 100 ms
+      // of world every 50 ms tick, i.e. double speed.
+      for (let i = 0; i < 40; i++) {
+        cheat.queueInput(q.id, { seq: i + 1, dtMs: 100, forward: 1, strafe: 0, yaw: 0, pitch: 0, buttons: P.BUTTON.SPRINT });
+        cheat.step();
+      }
+      const cheated = Math.hypot(q.ms.x - start.x, q.ms.z - start.z);
+      const honest = new Simulation(12345, { spawnSpread: 0 });
+      const h = honest.addPlayer('honest');
+      for (let i = 0; i < 40; i++) {
+        honest.queueInput(h.id, { seq: i + 1, dtMs: TICK_MS, forward: 1, strafe: 0, yaw: 0, pitch: 0, buttons: P.BUTTON.SPRINT });
+        honest.step();
+      }
+      const walked = Math.hypot(h.ms.x - start.x, h.ms.z - start.z);
+      check('dt inflation is capped to real time', walked > 1 && cheated < walked * 1.2,
+        `${cheated.toFixed(2)} m cheated vs ${walked.toFixed(2)} m honest (uncapped would be ~2x)`);
+      // A queued frame is never dropped or truncated: a 10-frame burst drains
+      // at the real-time rate (100 ms of world per two ticks), in order, and
+      // ends exactly where the same frames paced one per two ticks end.
+      const burstRun = (pace) => {
+        const s = new Simulation(12345, { spawnSpread: 0 });
+        const r = s.addPlayer('burster');
+        const r0 = { x: r.ms.x, z: r.ms.z };
+        for (let i = 0; i < 10; i++) {
+          s.queueInput(r.id, { seq: i + 1, dtMs: 100, forward: 1, strafe: 0, yaw: 0, pitch: 0, buttons: 0 });
+          if (pace) { s.step(); s.step(); }
+        }
+        for (let i = 0; i < 50; i++) s.step();
+        return { r, walked: Math.hypot(r.ms.x - r0.x, r.ms.z - r0.z) };
+      };
+      const burst = burstRun(false);
+      const paced = burstRun(true);
+      check('a burst of 100 ms inputs drains at the real-time rate, not dropped',
+        burst.r.ackedSeq === 10 && burst.r.inputQueue.length === 0
+          && near(burst.walked, paced.walked, 1e-9) && burst.walked > 2,
+        `acked ${burst.r.ackedSeq}, queued ${burst.r.inputQueue.length}, ${burst.walked.toFixed(2)} m vs paced ${paced.walked.toFixed(2)} m`);
+
+      // Position guard: a step that would outrun the speed cap is pulled back.
+      const { guardMovement } = await import(path.join(ROOT, 'src/net/sim/anticheat.ts'));
+      const from = { x: q.ms.x, z: q.ms.z };
+      q.ms.x = from.x + 50; // what a teleport hack would try to claim
+      const g = guardMovement(q, from.x, from.z, 0.05);
+      check('position guard clamps a teleport step', g.clamped && q.anomalies === 1
+        && Math.hypot(q.ms.x - from.x, q.ms.z - from.z) <= g.allowed + 1e-9,
+        `${g.moved.toFixed(1)} m moved, allowed ${g.allowed.toFixed(2)} m`);
+      const a0 = q.anomalies;
+      q.ms.x = from.x + 0.2;
+      check('a normal step is not flagged', !guardMovement(q, from.x, from.z, 0.05).clamped && q.anomalies === a0);
+
+      // Harvest rate: one swing per swing time, not one per intent. Pick two
+      // generated trees from nearby chunks directly.
+      const miner = cheat.addPlayer('miner');
+      const cx = Math.floor(miner.ms.x / 64), cz = Math.floor(miner.ms.z / 64);
+      const trees = [];
+      for (let dx = -1; dx <= 1 && trees.length < 2; dx++) {
+        for (let dz = -1; dz <= 1 && trees.length < 2; dz++) {
+          for (const o of cheat.world.chunkObjects(cx + dx, cz + dz)) {
+            if (o.type.startsWith('tree') && !cheat.world.isDepleted(o.id)) trees.push(o);
+            if (trees.length >= 2) break;
+          }
+        }
+      }
+      if (trees.length === 2) {
+        const landed = (actionId, target) => {
+          Object.assign(miner.ms, { x: target.x, z: target.z, y: target.y });
+          cheat.applyAction(miner.id, { actionId, type: 'harvest', payload: {} });
+          return cheat.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+        };
+        const first = landed(100, trees[0]);
+        const spam = landed(101, trees[1]);
+        check('harvest intents are rate limited to one swing',
+          first.ok === true && spam.ok === false && spam.reason === 'swing in progress', String(spam.reason));
+        while (miner.harvestCooldown > 0) cheat.step(); // one swing time passes
+        check('the next swing lands after the swing time', landed(200, trees[1]).ok === true);
+      } else {
+        check('harvest intents are rate limited to one swing', false, 'no sturdy object found');
+      }
+    }
   }
 
   console.log('lag compensation, loot bags, persistence');
