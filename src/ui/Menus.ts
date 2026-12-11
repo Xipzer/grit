@@ -22,6 +22,8 @@ export class Menus {
   private doorEl: HTMLElement;
   private settingsEl: HTMLElement;
   private invSel = -1;
+  /** Two-slot swap sent to the server, applied when its receipt returns. */
+  private pendingSwap: [number, number] | null = null;
   private inspectedRecipe: string | null = null;
   private renderedFurnaceReach = false;
   private renderedShopPost: number | null = null;
@@ -48,6 +50,9 @@ export class Menus {
       door?: () => DoorView | null;
       nearDoor?: () => number | null;
       onDoorAction?: (op: string, payload?: Record<string, unknown>) => void;
+      /** Dedicated session: inventory intents go to the server, and the
+       *  panel renders the authoritative counts. */
+      onInventoryIntent?: (op: string, payload?: Record<string, unknown>) => void;
       graphics?: () => GraphicsSettings | null;
       onGraphics?: (patch: Partial<GraphicsSettings>) => void;
     },
@@ -79,6 +84,11 @@ export class Menus {
       if (row) this.showCraftDetail(row.dataset.item!);
     });
     this.invEl.addEventListener('click', (e) => {
+      const equip = (e.target as HTMLElement).closest<HTMLElement>('[data-equip]');
+      if (equip) {
+        this.equip(equip.dataset.equip!);
+        return;
+      }
       const el = (e.target as HTMLElement).closest('.inv-slot');
       if (!el) return;
       const i = parseInt((el as HTMLElement).dataset.slot ?? '', 10);
@@ -88,6 +98,15 @@ export class Menus {
         this.renderInv();
         // Touch has no hover: selecting a slot is the only way to inspect it.
         this.showInvDetail(i);
+      } else if (i === this.invSel) {
+        this.invSel = -1;
+        this.renderInv();
+      } else if (this.opts.onInventoryIntent) {
+        // Online: the server validates the reference before the view moves.
+        this.pendingSwap = [this.invSel, i];
+        this.opts.onInventoryIntent('move', { from: this.invSel, to: i });
+        this.invSel = -1;
+        this.renderInv();
       } else {
         this.inventory.swap(this.invSel, i);
         this.invSel = -1;
@@ -449,8 +468,33 @@ export class Menus {
 
   // ------------------------------------------------------------ inventory
 
+  /** Counts the server owns, laid out in the local slot frame for display. */
+  private mirrorInv(): Inventory {
+    const counts = this.opts.smeltCounts?.();
+    if (!counts) return this.inventory;
+    const inv = new Inventory(this.inventory.size);
+    for (const [id, n] of Object.entries(counts)) inv.add(id, n);
+    inv.setSelected(this.inventory.selected);
+    if (this.inventory.equippedArmour) inv.setWorn(this.inventory.equippedArmour);
+    return inv;
+  }
+
+  /** The server answered an inventory intent: apply a validated swap. */
+  inventoryAck(p: Record<string, unknown>): void {
+    const pending = this.pendingSwap;
+    this.pendingSwap = null;
+    if (pending && p.op === 'move' && p.ok) this.inventory.swap(pending[0], pending[1]);
+    if (this.open === 'inv') this.renderInv();
+  }
+
+  private equip(id: string): void {
+    if (this.opts.onInventoryIntent) this.opts.onInventoryIntent('equip', { item: id });
+    else if (id === 'hide_vest') this.inventory.toggleVest();
+    this.renderInv();
+  }
+
   private renderInv(): void {
-    const inv = this.inventory;
+    const inv = this.mirrorInv();
     const used = inv.slots.filter(Boolean).length;
     const hint = this.invSel >= 0
       ? `Slot ${this.invSel + 1} selected -- click another to swap -- Esc to cancel`
@@ -481,11 +525,14 @@ export class Menus {
   }
 
   private invDetailDefault(): string {
-    const inv = this.inventory;
+    const inv = this.mirrorInv();
     let i = this.invSel >= 0 ? this.invSel : inv.selectedId() ? inv.selected : inv.slots.findIndex(Boolean);
     if (i < 0) return '<span class="id-empty">Backpack empty -- gather or craft something to carry</span>';
     const id = inv.slots[i]!;
-    return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`);
+    const equip = id === 'hide_vest'
+      ? ` <button data-equip="hide_vest">${inv.equippedArmour ? 'Remove' : 'Wear'}</button>`
+      : '';
+    return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`) + equip;
   }
 
   // ------------------------------------------------------------ clan

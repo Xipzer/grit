@@ -242,7 +242,15 @@ create, consume or transfer an item. Consumable use (eating, bandages) is a
 later authority slice and stays local for now.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
-duplicate suppression and validated intents.
+duplicate suppression, validated intents and reconnect recovery.
+
+The browser's inventory and crafting panels follow the same split: in a
+dedicated session they render the authoritative counts, a two-click swap
+sends `move` and only applies after the receipt, the armour button sends
+`equip`, and a craft button sends `craft`. The local bag is reconciled from
+each receipt (`Inventory.applyCounts`); it is never mirrored eagerly from a
+snapshot, because replacing it mid-frame would change the held item and start
+a holster the player did not ask for.
 
 **Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
 dedicated server. Chunk populations come from the browser's own deterministic
