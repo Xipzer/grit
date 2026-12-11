@@ -5,6 +5,7 @@ import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
 import { hash2, valueNoise2 } from './noise';
+import { vehicleObstacleRadius } from '../game/vehicles';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import {
   DamageKind, StructureMaterial,
@@ -1114,9 +1115,8 @@ export class World {
     }
     for (const o of this.objectsNear(x, z, radius + 4)) {
       if (o.id === ignoreId || o.hp <= 0) continue;
-      const r = o.type === 'tree_oak' || o.type === 'tree_pine'
-        ? 0.45 * o.scale
-        : o.radius * o.scale;
+      const r = vehicleObstacleRadius(o);
+      if (r === null) continue;
       const dx = x - o.x, dz = z - o.z;
       const d = Math.hypot(dx, dz);
       const depth = r + radius - d;

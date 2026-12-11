@@ -100,7 +100,7 @@ quantised at 1/64 m (`int32`), angles as `u16` over 0..2π, unit axes as
 | `0x83` | S→C | EVENT | `u32 eventId, str type, str json payload` |
 | `0x84` | S→C | PONG | `u32 t, u32 serverTimeMs` |
 
-Protocol version **5**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
+Protocol version **6**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
 3×i16 pos (offset from the viewer's own position, 1/64 m), u8 yaw (256 bins),
 u8 hp, u8 aux`. Offsets fit because interest management bounds every
 entity to ~362 m (i16 covers ±512 m). `kind`: 0 player, 1 placed,
@@ -121,27 +121,63 @@ For **creature** entities (kind 3) `aux` is the species index
 and apex species exceed 255. Creature ids live in 20000..39999, between
 placed structures (1000+) and loot bags (40000+).
 
-### Rafts
+### Vehicles (rafts, buggies, motorcycles, motorboats)
 
-Each snapshot carries the complete visible raft list within the normal chunk
-interest radius. Each 18-byte record is `u8 raftId, u16 driver, u8 grounded,
-3×i32 absolute position (1/64 m), u16 heading`. Hull IDs start at 1 in
-`raftSites(seed)` order; driver 0 means empty. The world clock advances each
-shared `VehicleState` once per tick using `stepVehicle`, even when coasting.
+Each snapshot carries the complete visible hull list within the normal chunk
+interest radius. Each 21-byte record is `u8 hullId, u16 driver, u8 grounded,
+3×i32 absolute position (1/64 m), u16 heading, u8 kind, u8 hp, u8 fuel`.
+`kind` indexes `KIND_CODES` (0 raft, 1 skiff, 2 motorboat, 3 buggy,
+4 motorcycle); `fuel` is whole seconds in a powered boat's tank. v6 added the
+last three bytes (v5 records were 18 bytes, rafts only). Hull IDs 1-4 are the
+`raftSites(seed)` rafts; kit-deployed hulls take the next IDs up to 255;
+driver 0 means empty. The world clock advances each shared `VehicleState`
+once per tick using `stepVehicle`, even when coasting. Land hulls collide
+with placed structures, other hulls and the seeded trees, stumps, rocks and
+boulders on the server (`vehicleObstacleRadius`, shared with the client:
+trunks only, bushes and hemp are driven through), with the same face-normal
+contact and wall slide as solo.
 
-E sends a reliable `boardRaft` or `exitRaft` action with `{raftId}`. The server
-checks the live player's horizontal/vertical reach and grants a single seat
-in arrival order. Only the confirmed driver's matching INPUT axes steer it;
-four ticks without paddle input return it to neutral. The client suspends
-walking prediction aboard. Exit places the player to starboard. Death,
-disconnect, timeout and wipe release seats before an ID can be reused.
-Hulls are session state. The network renderer never inserts them in the solo
-fleet, and the wire protocol never reads or writes a local vehicle save.
+**Damage and wrecks.** `stepVehicle` returns the impact speed lost to an
+obstacle or shore; above 5 m/s the hull loses 3 per m/s of excess
+(`collisionDamage`). Server shots test each hull as a sphere (never the
+shooter's own seat) in the same nearest-hit pass as players, structures and
+creatures. Every loss is broadcast as `vehicleHit {id, kind, dmg, hp, wrecked,
+cause: collision|weapon, ejected, by}`. At 0 the hull is a wreck: its rider
+is thrown out, it cannot be boarded and takes no more damage, `hp` 0 on the
+wire draws it burnt and listing, and it stays in the world and the save.
+`vehicle {op: 'repair', hullId}` with a Repair Kit, from the seat or within
+boarding reach, restores 20 up to 40 (a wreck comes back at 20).
+
+A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
+(`buggy_kit`, `motorcycle_kit`, `motorboat_kit`): the server applies the solo
+park/launch site rules (`landParkSite`, `waterLaunchSite`), clears structures
+and other hulls, spawns the hull and spends the kit. `vehicle {op: 'fuel'}`
+at a stopped powered boat's helm loads one wood (60 s). Both answer with a
+private receipt (`action: vehicle, ok, reason, message, hullId, inventory`)
+that the client mirrors like a craft receipt. Skiffs and handcarts stay
+solo-only.
+
+E sends a reliable `boardRaft` or `exitRaft` action with `{raftId}` for any
+kind. The server checks the live player's horizontal/vertical reach and grants
+a single seat in arrival order. Only the confirmed driver's matching INPUT
+axes steer it; four ticks without input return it to neutral. The client
+suspends walking prediction aboard. Exit places the player to starboard (a
+land vehicle prefers the dry side). Death, disconnect, timeout and wipe
+release seats before an ID can be reused. The network renderer never inserts
+hulls in the solo fleet, and the wire protocol never reads or writes a local
+vehicle save.
+
+The server save carries the fleet (`vehicles: {nextId, hulls: [{id, hp,
+state}]}`, at rest, no seats, wrecks at hp 0 included). A save without it
+keeps the seed rafts; a hull with an impossible kind, hp or fuel is dropped
+on load; a wipe resets to the seed rafts.
 
 The fixture spawns clients beside a real seeded hull on loopback:
 
 ```sh
 node tools/verify-raft-multiplayer.cjs        # after build: two Chrome tabs, same-tick agreement
+node tools/verify-vehicle-multiplayer.cjs     # after build: kit-deployed buggy, one seat, shared pose
+node tools/verify-net-vehicles.cjs            # headless: deploy, seats, driving, refuel, wire, save
 node tools/net-load.cjs --raft --bots 128 --duration 15
 ```
 

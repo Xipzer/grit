@@ -41,7 +41,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', buggy: 'Dune Buggy', motorcycle: 'Motorcycle',
+  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', motorboat: 'Motorboat', buggy: 'Dune Buggy', motorcycle: 'Motorcycle',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -208,7 +208,7 @@ export class Interact {
       const o = h.obj;
       if (o.hp <= 0) return null;
       // A ray hit alone does not make a distant hull boardable.
-      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'buggy' || o.type === 'motorcycle') {
+      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'motorboat' || o.type === 'buggy' || o.type === 'motorcycle') {
         return null;
       }
       const woodSource = o.type === 'tree_oak' || o.type === 'tree_pine' || o.type === 'stump';
@@ -589,6 +589,13 @@ export class Interact {
       } else this.toast('Face clear water from shore or the surface to launch');
       return;
     }
+    if (this.inventory.selectedId() === 'motorboat_kit' && this.vehicles) {
+      if (this.vehicles.launchMotorboat(this.player.pos, this.input.yaw)) {
+        this.inventory.remove('motorboat_kit', 1);
+        this.toast('Motorboat launched. Board and press G to fuel with wood.');
+      } else this.toast('Face clear water from shore or the surface to launch');
+      return;
+    }
     const h = this.hit;
     if (!h) {
       // Right-click also aims down sights: only a placeable item expects
@@ -952,6 +959,12 @@ export class Interact {
       const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
       this.ghost.visible = false;
       this.onBuildPreview?.('Steam skiff', typeof site !== 'string', typeof site === 'string' ? site : 'Launch');
+      return;
+    }
+    if (this.input.locked && sel === 'motorboat_kit' && this.vehicles) {
+      const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
+      this.ghost.visible = false;
+      this.onBuildPreview?.('Motorboat', typeof site !== 'string', typeof site === 'string' ? site : 'Launch');
       return;
     }
     const def = sel ? ITEMS[sel] : null;
