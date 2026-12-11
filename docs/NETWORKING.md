@@ -230,7 +230,11 @@ only when nothing remains. The private receipt carries
 to the client's research unlock instead of the bag, as in solo. The browser
 uses the same `planContainerLoot` locally, so one ledger serves both paths,
 and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
-the archive manifest and the in-water salvage gate.
+the archive manifest and the in-water salvage gate. A projectile or melee hit
+on a container (raid damage) runs the same transaction with `openedWithE`
+false, so the shooter gets the private receipt and the server still owns the
+roll; the shot ray tests world objects within 32 m and only the nearest hit
+takes the damage.
 
 **Loot bag pickups.** `E` (harvest with a bag in reach) or `ACTION loot` takes
 every stack from the nearest bag within 2.5 m. The contents ride in a private
@@ -515,6 +519,10 @@ an endless test world when the module is absent.
   step); the rest wait in the queue, so a frame flood cannot amplify CPU.
 - Harvest intents are limited by the held tool's swing time; a spam of
   harvest actions lands one swing.
+- Build placement is bounded: the dead cannot build, one player owns at most
+  512 structures, and a token bucket allows a burst of 8 then 20 per second
+  (`Too fast`). The per-owner count is kept with the placed map, so destroying
+  a structure frees its slot.
 - 400 messages/s per connection, 1 MiB max frame. Socket liveness uses
   WebSocket control pings every 10 s with a 30 s pong deadline. Idle,
   menu and background clients do not need movement input to keep their slot.

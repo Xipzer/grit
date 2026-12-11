@@ -366,6 +366,35 @@ function near(a, b, eps = 1e-6) {
       q.ms.x = from.x + 0.2;
       check('a normal step is not flagged', !guardMovement(q, from.x, from.z, 0.05).clamped && q.anomalies === a0);
 
+      // Build placement bounds: a burst, then the token bucket; the
+      // per-player cap refuses even with materials; the dead cannot build.
+      const bs = new Simulation(12345, { spawnSpread: 0 });
+      const builder = bs.addPlayer('builder');
+      builder.inventory = { wood: 5000 }; builder.inventoryRevision++;
+      const bx = Math.floor(builder.ms.x), bz = Math.floor(builder.ms.z);
+      const placeAt = (who, id, cx, cz) => {
+        bs.applyAction(who.id, { actionId: id, type: 'place', payload: { type: 'wall', x: cx, z: cz } });
+        return bs.events.filter((e) => e.type === 'action' && e.payload.actionId === id).at(-1)?.payload;
+      };
+      const cells = [];
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) cells.push([bx + dx, bz + dz]);
+      let placedOk = 0;
+      for (let i = 0; i < 9; i++) if (placeAt(builder, 500 + i, cells[i][0], cells[i][1]).ok) placedOk++;
+      check('a placement burst is rate limited', placedOk === 8, `${placedOk} placed`);
+      bs.step(); // one token refills per tick
+      check('placement refills with server time', placeAt(builder, 600, bx + 2, bz - 1).ok);
+      const second = bs.addPlayer('capped');
+      second.inventory = { wood: 1000 }; second.inventoryRevision++;
+      for (let i = 0; i < 512; i++) bs.world.addPlaced('wall', 300 + i, 300, second.id);
+      const overCap = placeAt(second, 700, Math.floor(second.ms.x) + 1, Math.floor(second.ms.z));
+      check('the per-player placement cap refuses', overCap.ok === false && overCap.reason === 'Too many structures');
+      const firstWall = [...bs.world.allPlaced()].find((s) => s.ownerId === second.id);
+      bs.world.damagePlaced(firstWall.id, 999);
+      check('destroying a structure frees a slot', bs.world.placedByOwner(second.id) === 511);
+      second.dead = true;
+      const deadBuild = placeAt(second, 701, Math.floor(second.ms.x) + 1, Math.floor(second.ms.z));
+      check('the dead cannot build', deadBuild.ok === false && deadBuild.reason === 'Cannot build while dead');
+
       // Harvest rate: one swing per swing time, not one per intent. Pick two
       // generated trees from nearby chunks directly.
       const miner = cheat.addPlayer('miner');

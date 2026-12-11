@@ -103,7 +103,7 @@ async function until(fn, ms = 5000) {
     }
     console.log('PASS: shot damage, paid repair, private receipt, refused repair and server decay.');
 
-    // 5. Door raid loop: the lock is server-owned and throttle wrong codes.
+    // 5. Door raid loop: the lock is server-owned and throttles wrong codes.
     a.p.inventory = { door: 2 }; a.p.inventoryRevision++;
     const dx = x + 3, dz = z;
     assert((await receipt(a, a.net.sendAction('place', { type: 'door', x: dx, z: dz }))).ok);
@@ -134,6 +134,53 @@ async function until(fn, ms = 5000) {
     await until(() => P.doorStateFromFlags(seen(a, door.id)?.flags ?? 0).open);
     assert(!JSON.stringify([...a.events, ...b.events]).includes('4321'), 'the code leaked to a client');
     console.log('PASS: locked door throttles wrong codes and its open state reaches both clients.');
+
+    // 6. Raid damage to a locked door: close it, shoot it down, both clients
+    // lose it and the peer hears the structure hit.
+    assert((await receipt(a, a.net.sendAction('door', { op: 'close', placedId: door.id }))).open === false);
+    a.p.inventory.pistol = 1; a.p.inventory.ammo_9 = 40; a.p.inventoryRevision++;
+    Object.assign(a.p.ms, { x: dx + 0.5, y: game.sim.world.heightAt(dx + 0.5, dz - 3), z: dz - 3 });
+    const eye = a.p.ms.y + 1.62;
+    a.p.yaw = Math.PI; // the door is 3 m south (-z) of the shooter... forward is +z
+    a.p.pitch = Math.atan2((door.y + 0.9) - eye, 3);
+    for (let i = 0; i < 5 && game.sim.world.placedById(door.id); i++) {
+      a.p.fireCooldown = 0;
+      assert((await receipt(a, a.net.sendAction('shoot'))).ok);
+      await delay(60);
+    }
+    await until(() => seen(a, door.id) === undefined && seen(b, door.id) === undefined);
+    assert.equal(game.sim.world.placedById(door.id), undefined);
+    assert(b.events.some(e => e.type === 'structureHit' && e.payload.id === door.id && e.payload.destroyed === true));
+    console.log('PASS: a raider can shoot a locked door down; both clients see it gone.');
+
+    // 7. Raid damage to a box: a shot smashes a loot container open through
+    // the server transaction. The receipt is private to the shooter.
+    let box = null;
+    const cx = Math.floor(a.p.ms.x / 64), cz = Math.floor(a.p.ms.z / 64);
+    for (let i = -2; i <= 2 && !box; i++) {
+      for (let j = -2; j <= 2 && !box; j++) {
+        box = game.sim.world.chunkObjects(cx + i, cz + j).find(o => o.type === 'barrel' || o.type === 'crate') ?? null;
+      }
+    }
+    assert(box, 'no loot container found near the raid test');
+    Object.assign(a.p.ms, { x: box.x + 1.5, y: box.y, z: box.z });
+    const boxEye = a.p.ms.y + 1.62;
+    const t = { x: box.x, y: box.y + 1, z: box.z };
+    a.p.yaw = Math.atan2(-(t.x - a.p.ms.x), -(t.z - a.p.ms.z));
+    a.p.pitch = Math.atan2(t.y - boxEye, Math.hypot(t.x - a.p.ms.x, t.z - a.p.ms.z));
+    a.p.fireCooldown = 0;
+    assert((await receipt(a, a.net.sendAction('shoot'))).ok);
+    await until(() => a.p.lastContainer && a.p.lastContainer.containerId === box.id);
+    assert.equal(a.p.lastContainer.ok, true);
+    assert(Array.isArray(a.p.lastContainer.loot) && a.p.lastContainer.loot.length > 0);
+    const inv = a.p.lastContainer.inventory;
+    const gained = a.p.lastContainer.produced.every(([it, n]) => (inv[it] ?? 0) >= n)
+      && JSON.stringify(inv) === JSON.stringify(a.p.inventory);
+    assert(gained, `receipt items not in the bag: ${JSON.stringify({
+      produced: a.p.lastContainer.produced, receipt: inv, bag: a.p.inventory })}`);
+    assert(!b.events.some(e => e.type === 'action' && e.payload.action === 'openContainer'),
+      'peer saw the private container receipt');
+    console.log('PASS: a shot smashes a box open with a private server receipt.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

@@ -39,6 +39,7 @@ import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
 import { SPECIES_INDEX } from '../../game/creatures.ts';
 import { recipeById } from '../../game/recipes.ts';
+import type { MoveObj } from '../../game/movement.ts';
 
 export interface SimEvent {
   /** Prevent delivery of private transactions to a reused numeric player ID. */
@@ -77,6 +78,11 @@ const MAX_INPUT_CREDIT_MS = 100;
  */
 const MAX_STEPS_PER_TICK = 4;
 const MAX_INPUT_QUEUE = 32;
+/** Structures one player may own: bounds entity growth, save size and griefing. */
+const MAX_PLACED_PER_PLAYER = 512;
+/** Build-placement rate: burst, then per second. */
+const PLACE_BURST = 8;
+const PLACE_PER_SEC = 20;
 const RESPAWN_SECONDS = 3;
 /** Chunk pregeneration: ring (chunks) around each player, ms per tick. */
 const PREGEN_RING = 2;
@@ -490,7 +496,7 @@ export class Simulation {
         break;
       }
       case 'shoot':
-        this.tryShoot(p);
+        this.tryShoot(p, cmd.actionId);
         ok();
         break;
       case 'place': {
@@ -592,7 +598,7 @@ export class Simulation {
 
   // ---------------------------------------------------------------- combat
 
-  private tryShoot(p: SimPlayer): void {
+  private tryShoot(p: SimPlayer, actionId = 0): void {
     if (p.dead) return;
     // Clamp a forged render tick to a real past tick the shooter could know.
     if (p.renderTick < 0 || p.renderTick > this.tick) p.renderTick = this.tick;
@@ -663,6 +669,16 @@ export class Simulation {
     const hull = this.rafts.raycast(origin, dir, bestT, raySphere, p.raftId);
     if (hull && hull.t < bestT) { bestT = hull.t; hullId = hull.id; victim = null; placedId = 0; creatureId = 0; }
 
+    // World objects (boxes and nodes): a nearer object wins the ray. The
+    // query is capped so one shot cannot generate chunks across the view.
+    let objHit: MoveObj | null = null;
+    for (const o of this.world.objectsNear(origin.x, origin.z, Math.min(bestT, 32))) {
+      // Trunks are thin; the prop radius of a tree is its canopy.
+      const r = o.type.startsWith('tree') ? 0.35 : Math.max(0.3, o.radius * o.scale);
+      const t = raySphere(origin, dir, { x: o.x, y: o.y + 1, z: o.z }, r, bestT);
+      if (t >= 0 && t < bestT) { bestT = t; objHit = o; victim = null; placedId = 0; creatureId = 0; hullId = 0; }
+    }
+
     if (hullId) {
       const hit = this.rafts.damage(hullId, def.damage, 'weapon', this.players, this.world);
       if (hit) this.vehicleHit(hit, p.id);
@@ -702,6 +718,8 @@ export class Simulation {
         except: p.id,
       });
       if (destroyed) this.placedGrid.delete(placedId);
+    } else if (objHit) {
+      this.damageObject(p, objHit, def.damage, actionId);
     }
   }
 
@@ -764,8 +782,11 @@ export class Simulation {
   // ------------------------------------------------------------- building
 
   private place(p: SimPlayer, type: string, x: number, z: number, material: StructureMaterial = 'wood'): string | undefined {
+    if (p.dead) return 'Cannot build while dead';
     if (!Number.isFinite(x) || !Number.isFinite(z)) return 'bad position';
     if (!PLACED_TYPE_LIST.includes(type)) return 'unknown structure';
+    // Bounds on build placement: a per-player cap and a token bucket.
+    if (this.world.placedByOwner(p.id) >= MAX_PLACED_PER_PLAYER) return 'Too many structures';
     const mat = normalizeMaterial(material);
     // Use a crafted wood item if carried, else pay the piece's cost in the
     // chosen material on the spot (Rust's building plan): the server is the
@@ -790,6 +811,8 @@ export class Simulation {
       const s = this.world.placedById(id);
       if (s && s.x === cx && s.z === cz) return 'cell occupied';
     }
+    // The rate limit is charged only to a placement that can happen.
+    if (!this.takePlaceToken(p)) return 'Too fast';
     if (cost) for (const [item, n] of Object.entries(cost)) removeItem(p, item, n);
     else removeItem(p, type, 1);
     const s = this.world.addPlaced(type, cx, cz, p.id, undefined, mat);
@@ -807,6 +830,7 @@ export class Simulation {
     const fail = (reason: string): ShopResult => ({ op: 'place', reason, postId: null,
       listings: [], pendingScrap: 0, moved: [] });
     if (p.dead) return fail('Cannot trade while dead');
+    if (this.world.placedByOwner(p.id) >= MAX_PLACED_PER_PLAYER) return fail('Too many structures');
     if (!Number.isFinite(x) || !Number.isFinite(z)) return fail('bad position');
     const cx = Math.floor(x);
     const cz = Math.floor(z);
@@ -843,6 +867,16 @@ export class Simulation {
     this.dropBagAt(post.x + 0.5, post.y, post.z + 0.5, items, shop.ownerId);
   }
 
+  /** Build-placement rate limit: a burst, then one per 50 ms of server time. */
+  private takePlaceToken(p: SimPlayer): boolean {
+    const refill = Math.max(0, this.tick - p.placeRefillTick) * (PLACE_PER_SEC / TICK_RATE);
+    p.placeTokens = Math.min(PLACE_BURST, p.placeTokens + refill);
+    p.placeRefillTick = this.tick;
+    if (p.placeTokens < 1) return false;
+    p.placeTokens -= 1;
+    return true;
+  }
+
   private tryPlaceFromInput(p: SimPlayer): void {
     const type = ['wall', 'foundation', 'door'].find((t) => (p.inventory[t] ?? 0) > 0);
     if (!type) return;
@@ -872,26 +906,49 @@ export class Simulation {
     if (!best) return 'nothing in reach';
     const tool = this.heldWeapon(p);
     const def = ITEMS[tool];
-    const dmg = def?.damage ?? 3;
     p.harvestCooldown = def?.weapon?.swingTime ?? 0.6;
-    best.hp -= dmg;
-    if (best.hp <= 0) {
-      this.world.depleteResource(best.id);
-      const drop = best.type.startsWith('tree') ? 'wood'
-        : best.type === 'stone' || best.type === 'boulder' ? 'stone'
-          : best.type === 'metal' ? 'metal_ore'
-            : best.type === 'sulfur' ? 'sulfur_ore'
-              : best.type === 'hemp' ? 'cloth'
-                : best.type === 'bush' ? 'food'
-                  : 'scrap';
-      addItem(p, drop, 10);
-      this.events.push({
-        type: 'harvested',
-        payload: { id: best.id, type: best.type, drop, x: best.x, y: best.y, z: best.z },
-        to: 'all',
-      });
-    }
+    this.damageObject(p, best, def?.damage ?? 3);
     return undefined;
+  }
+
+  /** The item a depleted world object pays, same table for swings and shots. */
+  private resourceDrop(type: string): string {
+    return type.startsWith('tree') ? 'wood'
+      : type === 'stone' || type === 'boulder' ? 'stone'
+        : type === 'metal' ? 'metal_ore'
+          : type === 'sulfur' ? 'sulfur_ore'
+            : type === 'hemp' ? 'cloth'
+              : type === 'bush' ? 'food'
+                : 'scrap';
+  }
+
+  /**
+   * Damage one world object (a melee swing or a projectile). Loot containers
+   * go through the server container transaction instead of dropping a made-up
+   * resource, exactly like solo's `damageObject`.
+   */
+  private damageObject(p: SimPlayer, o: MoveObj, dmg: number, actionId = 0): void {
+    if (o.id === this.world.diveSite?.id) return; // salvage by diving, not from deck
+    if (o.hp <= 0 || dmg <= 0) return;
+    if (LOOT_ONLY.has(o.type)) {
+      const result = openContainer(p, this.world, o.id, false);
+      p.lastContainer = {
+        action: 'openContainer', actionId, ok: result.reason === null,
+        ...result, inventory: { ...p.inventory },
+      };
+      this.events.push({ type: 'action', to: p.id, recipient: p, payload: p.lastContainer });
+      return;
+    }
+    o.hp -= dmg;
+    if (o.hp > 0) return;
+    this.world.depleteResource(o.id);
+    const drop = this.resourceDrop(o.type);
+    addItem(p, drop, 10);
+    this.events.push({
+      type: 'harvested',
+      payload: { id: o.id, type: o.type, drop, x: o.x, y: o.y, z: o.z },
+      to: 'all',
+    });
   }
 
   // ----------------------------------------------------------------- doors

@@ -43,6 +43,9 @@ export interface SimPlayer {
   anomalies: number;
   /** Seconds until the next harvest swing lands (held tool's swing time). */
   harvestCooldown: number;
+  /** Build-placement token bucket (burst + refill) against action floods. */
+  placeTokens: number;
+  placeRefillTick: number;
   ackedSeq: number;
   ackedAction: number;
   lastInputTick: number;
@@ -112,6 +115,8 @@ export function createSimPlayer(
     inputCreditMs: 0, // the first tick grants one tick of credit
     anomalies: 0,
     harvestCooldown: 0,
+    placeTokens: 8,
+    placeRefillTick: 0,
     ackedSeq: 0,
     ackedAction: 0,
     lastInputTick: 0,

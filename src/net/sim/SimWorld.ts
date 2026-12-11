@@ -83,6 +83,8 @@ export class SimWorld implements MoveWorld {
   containerRemainders: Record<string, [string, number][]> = {};
   private diveCache: { seed: number; generation: GenerationVersion; site: DiveSite | null } | null = null;
   private placed = new Map<number, SimPlaced>();
+  /** Structures per owner, kept in step with the placed map. */
+  private ownerCounts = new Map<number, number>();
   private nextPlacedId = 1000;
   private placedArray: SimPlaced[] = [];
   private placedDirty = true;
@@ -291,8 +293,25 @@ export class SimWorld implements MoveWorld {
       extra: mat === 'wood' ? undefined : { material: mat },
     };
     this.placed.set(id, p);
+    this.countOwner(ownerId, 1);
     this.placedDirty = true;
     return p;
+  }
+
+  /** Structures owned by one player (bounds how much one client can build). */
+  placedByOwner(ownerId: number): number {
+    return this.ownerCounts.get(ownerId) ?? 0;
+  }
+
+  private countOwner(ownerId: number, delta: number): void {
+    const n = (this.ownerCounts.get(ownerId) ?? 0) + delta;
+    if (n > 0) this.ownerCounts.set(ownerId, n);
+    else this.ownerCounts.delete(ownerId);
+  }
+
+  private rebuildOwnerCounts(): void {
+    this.ownerCounts.clear();
+    for (const p of this.placed.values()) this.countOwner(p.ownerId, 1);
   }
 
   /** Apply damage; returns true when the structure was destroyed. The
@@ -303,6 +322,7 @@ export class SimWorld implements MoveWorld {
     p.hp -= resistedDamage(dmg, materialOf(p.extra), kind);
     if (p.hp <= 0) {
       this.placed.delete(id);
+      this.countOwner(p.ownerId, -1);
       this.placedDirty = true;
       return true;
     }
@@ -333,6 +353,7 @@ export class SimWorld implements MoveWorld {
       if (typeof p.id !== 'number' || typeof p.type !== 'string') continue;
       this.placed.set(p.id, { ...p });
     }
+    this.rebuildOwnerCounts();
     this.depleted = new Set(save.depleted ?? []);
     this.containerRemainders = {};
     for (const [id, stacks] of Object.entries(save.containerRemainders ?? {})) {
@@ -360,6 +381,7 @@ export class SimWorld implements MoveWorld {
     this.containerRemainders = {};
     this.diveCache = null;
     this.placed.clear();
+    this.ownerCounts.clear();
     this.placedArray = [];
     this.placedDirty = true;
     this.nextPlacedId = 1000;
