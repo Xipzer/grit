@@ -60,6 +60,32 @@ per-grip finger curls, and keyframed timelines in `src/game/fp/reload.ts`
 | Riclmbr 100 animated low-poly guns (CC0) | paid ($5.19): needs Xipz's OK to buy; would add authored mechanical clips |
 | Quaternius Toon Shooter kit (CC0) | cartoon proportions |
 
+## Creatures (`public/assets/models/creatures/`)
+
+Converted from Quaternius FBX packs (CC0) by `tools/convert-creatures.sh`
+(headless Blender, `tools/convert-creatures.py`). The packs are staged in
+`tools/staging/creatures/` (git-ignored); the script keeps each rig, skin
+weights and animation clips.
+
+The upgraded species below also get a material pass: the material and
+vertex colours are baked to a 512 px UV atlas, multiplied with a CC0 fur
+grain and a height-ramped coat shade (per-species settings in
+`tools/creature-materials.json`), and exported as one textured material.
+The fur texture is fetched by `tools/fetch-creature-textures.py`.
+
+| File | Source asset | Author | Licence | Source URL |
+|---|---|---|---|---|
+| `wolf.glb` | Animated Animals Vol. 2, `Wolf` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `cow.glb`, `pig.glb`, `sheep.glb`, `horse.glb` | Farm Animals, same names | Quaternius | CC0 1.0 | https://quaternius.com/packs/farmanimal.html (also https://opengameart.org/content/lowpoly-animated-farm-animal-pack) |
+| `redfox.glb` | Low Poly Animals, `Red Fox` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+
+Fur grain: Poly Haven `Faux Fur Geometric` diffuse (1K), photography by
+colormass, processing by Rico Cilliers, CC0 1.0,
+https://polyhaven.com/a/faux_fur_geometric.
+
+The other creatures share the same Quaternius sources and pipeline without
+the material pass. Before/after captures are in `docs/captures/creatures/`.
+
 ## Vehicles (`public/assets/models/`)
 
 Naval Update. Loaded through the GLB catalog (`src/world/assets.ts`), which

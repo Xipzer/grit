@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Convert all staged creature FBX packs to GLB (with animations) via headless Blender.
-# Usage: tools/convert-creatures.sh
+# Usage: tools/convert-creatures.sh [name ...]
+#   No names: every staged FBX, no material pass.
+#   Names: only those species (e.g. wolf cow), with the per-species material
+#   config from tools/creature-materials.json applied.
 # Output: tools/staging/creatures-glb/<name>.glb + report at tools/staging/creatures-glb/report.json
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,17 +13,33 @@ STAGING=tools/staging
 OUT=$STAGING/creatures-glb
 mkdir -p "$OUT"
 
-node - "$STAGING" "$OUT" <<'EOF'
+node - "$STAGING" "$OUT" "$@" <<'EOF'
 const fs = require('fs'), path = require('path');
-const [staging, out] = process.argv.slice(2);
+const [staging, out, ...names] = process.argv.slice(2);
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+const want = new Set(names.map(norm));
+const config = JSON.parse(fs.readFileSync('tools/creature-materials.json', 'utf8'));
 const manifest = [];
 const root = path.join(staging, 'creatures');
-for (const dir of fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory())) {
-  // FBX folders are nested: <pack>/<maybe-subdir>/FBX
-  for (const f of findFbx(path.join(root, dir.name))) {
+for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
+  // FBX folders are nested: <pack>/<maybe-subdir>/FBX; flat files sit at the root.
+  const files = dir.isDirectory() ? findFbx(path.join(root, dir.name)) : dir.name.endsWith('.fbx') ? [path.join(root, dir.name)] : [];
+  for (const f of files) {
     const name = norm(path.basename(f, '.fbx'));
-    manifest.push({ src: f, dst: path.join(out, name + '.glb') });
+    if (want.size && !want.has(name)) continue;
+    const entry = { src: f, dst: path.join(out, name + '.glb') };
+    if (want.size) {
+      const species = config.species?.[name] ?? {};
+      entry.material = {
+        texture: config.texture,
+        detail: species.detail ?? config.detail,
+        tint: species.tint,
+        shade: species.shade,
+        tile: species.tile ?? config.tile,
+        resolution: config.resolution,
+      };
+    }
+    manifest.push(entry);
   }
 }
 function findFbx(dir) {
