@@ -23,6 +23,14 @@ export interface InstanceCull {
    *  is rebuilt when the view token changes, so a small turn between rebuilds
    *  must not expose an instance that was culled for the previous view. */
   tanMargin: number;
+  /** Drop instances whose nearest point is past this distance. Only used for
+   *  geometry whose material fades to nothing at the same distance, so the
+   *  cut is exact rather than visible. */
+  maxDist?: number;
+  /** Second frustum: an instance inside either one is kept. Solid layers pass
+   *  the sun's shadow camera here, since an instance outside the view can
+   *  still cast a shadow into it (and vice versa). */
+  also?: THREE.Frustum;
 }
 
 const cullM = new THREE.Matrix4();
@@ -41,11 +49,20 @@ export function instanceVisible(m: THREE.InstancedMesh, i: number, cull: Instanc
   const scale = Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
   if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
   const radius = (m.geometry.boundingSphere?.radius ?? 0) * scale;
-  const margin = radius + cullP.distanceTo(cull.eye) * cull.tanMargin;
-  for (const p of cull.frustum.planes) {
-    const n = p.normal;
-    if (n.x * cullP.x + n.y * cullP.y + n.z * cullP.z + p.constant < -margin) return false;
-  }
+  const dist = cullP.distanceTo(cull.eye);
+  // The detail fade discards every fragment past its end, but only geometry
+  // carrying detailMask fades (models shared with solid props do not).
+  if (cull.maxDist !== undefined && dist - radius >= cull.maxDist
+    && m.geometry.getAttribute('detailMask')) return false;
+  const margin = radius + dist * cull.tanMargin;
+  const outside = (f: THREE.Frustum): boolean => {
+    for (const p of f.planes) {
+      const n = p.normal;
+      if (n.x * cullP.x + n.y * cullP.y + n.z * cullP.z + p.constant < -margin) return true;
+    }
+    return false;
+  };
+  if (outside(cull.frustum) && (!cull.also || outside(cull.also))) return false;
   return true;
 }
 

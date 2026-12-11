@@ -70,8 +70,10 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
               const pass = detail || farSolid ? 'world' : on ? 'both' : 'shadow';
               // Far vegetation is drawn with its LOD index, not the source's.
               const geo = !detail && farSolid ? (w.farGeometryFor(m) ?? m.geometry) : m.geometry;
-              count(m, pass, 1, pass !== 'shadow' && m.receiveShadow, geo,
-                detail ? (i) => w.instanceCulled(m, i) : null);
+              const skip = detail ? (i) => w.instanceCulled(m, i, 'detail')
+                : farSolid ? null
+                : on ? (i) => w.instanceCulled(m, i, 'near') : (i) => w.instanceCulled(m, i, 'shadow');
+              count(m, pass, 1, pass !== 'shadow' && m.receiveShadow, geo, skip);
             }
           }
         }

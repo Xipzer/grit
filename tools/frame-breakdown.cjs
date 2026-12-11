@@ -103,6 +103,7 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
           if (o.visible && pick(o)) { hiddenNow.push(o); o.visible = false; } }); };
         const unhide = () => { for (const o of hiddenNow) o.visible = true; hiddenNow = []; };
         const terrainMeshes = new Set([...g.world.chunks.values()].map((c) => c.mesh).filter(Boolean));
+        const shellMeshes = new Set([...g.world.chunks.values()].flatMap((c) => c.shells));
         const kindIs = (kinds) => (o) => o.isInstancedMesh && kinds.includes(o.userData.kind);
         const configs = {
           full: [() => {}, () => {}],
@@ -116,11 +117,18 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
           postOff: [() => { g.post.setEnabled(false); }, () => { g.post.setEnabled(true); }],
           reflectionOff: [() => { g.waterReflection = false; }, () => { g.waterReflection = true; }],
           terrainOff: [() => hide((o) => terrainMeshes.has(o)), unhide],
+          shellsOff: [() => hide((o) => shellMeshes.has(o)), unhide],
+          skyOff: [() => hide((o) => o === g.sky), unhide],
+          waterOff: [() => hide((o) => o === g.water), unhide],
           treesPropsOff: [() => hide(kindIs(['tree', 'prop'])), unhide],
           grassDecorOff: [() => hide(kindIs(['grass', 'decor'])), unhide],
           detailCullOff: [
             () => { g.world.detailCullEnabled = false; g.update(1 / 60); },
             () => { g.world.detailCullEnabled = true; g.update(1 / 60); },
+          ],
+          solidCullOff: [
+            () => { g.world.solidCullEnabled = false; g.update(1 / 60); },
+            () => { g.world.solidCullEnabled = true; g.update(1 / 60); },
           ],
           scale075: [() => scale(0.75), () => scale(dpr0)],
           scale050: [() => scale(0.5), () => scale(dpr0)],

@@ -241,6 +241,8 @@ export class Game {
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private frustum = new THREE.Frustum();
+  private shadowFrustum = new THREE.Frustum();
+  private shadowViewProj = new THREE.Matrix4();
   private viewProj = new THREE.Matrix4();
   private overlay: HTMLElement;
   /** On-screen touch controls on iOS/iPadOS; null on pointer devices. */
@@ -2274,8 +2276,15 @@ export class Game {
     const eye = this.camera.position;
     const token = `${Math.round(eye.x)},${Math.round(eye.y)},${Math.round(eye.z)},`
       + `${Math.round(this.input.yaw * 10)},${Math.round(this.input.pitch * 10)}`;
+    // Sun shadow camera, so solid instances outside both it and the view can
+    // be dropped. Its matrix is a frame stale at worst (the shadow pass
+    // refreshes it during render); the cull margin covers that.
+    const sc = this.sun.shadow.camera;
+    sc.updateMatrixWorld();
+    this.shadowFrustum.setFromProjectionMatrix(
+      this.shadowViewProj.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse));
     this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum,
-      this.player.pos.x, this.player.pos.z, { eye, token });
+      this.player.pos.x, this.player.pos.z, { eye, token, shadowFrustum: this.shadowFrustum });
   }
 
   // ------------------------------------------------------------ save
