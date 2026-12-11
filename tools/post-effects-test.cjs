@@ -22,19 +22,24 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
       g.input.yaw = 0.6; g.input.pitch = -0.08;
       for (let i = 0; i < 900; i++) g.update(1 / 60);
       const px = new Uint8Array(W * H * 4);
+      // Whole frames, compared per pixel: a real GPU is not bit-exact between
+      // two identical renders, so every check is measured against that noise.
       const hash = () => {
         gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        let h = 2166136261;
-        // Per pixel: a sparse stride can miss a small sun glow.
-        for (let i = 0; i < px.length; i += 4) {
-          h = Math.imul(h ^ px[i], 16777619);
-          h = Math.imul(h ^ px[i + 1], 16777619);
-          h = Math.imul(h ^ px[i + 2], 16777619);
+        return px.slice();
+      };
+      const diff = (a, b) => {
+        // strong: pixels beyond the GPU noise band (a few levels).
+        let pixels = 0, strong = 0, max = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+          if (d) { pixels++; if (d > 4) strong++; if (d > max) max = d; }
         }
-        return h >>> 0;
+        return { pixels, strong, max };
       };
       const reset = () => { post.setEnabled(true); post.setAll(false); post.set('hdr', true); post.set('msaa', true); };
       post.setEnabled(false); g.render(); const direct = hash();
+      g.render(); const noise = diff(direct, hash());
       reset(); g.render(); const hdr = hash();
       const effects = {};
       for (const e of ['aces', 'bloom', 'grade', 'ao']) {
@@ -51,7 +56,7 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
         const cover = e === 'bloom' ? g.scene.getObjectByName('chunk-batches') : null;
         if (cover) cover.visible = false;
         g.render(); const before = hash();
-        post.set(e, true); g.render(); effects[e] = [before, hash()];
+        post.set(e, true); g.render(); effects[e] = diff(before, hash());
         if (cover) cover.visible = true;
       }
       const storageBefore = localStorage.getItem('grit-save-v1');
@@ -61,11 +66,19 @@ const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
       post.available = true; post.setEnabled(false); g.render(); const directNow = hash();
       post.setEnabled(true);
       const storageAfter = localStorage.getItem('grit-save-v1');
-      return { hdr, direct, directNow, effects, fallback, storageSame: storageBefore === storageAfter, saveKey: g.saveKey };
+      return { noise, hdr: diff(hdr, direct), fallback: diff(fallback, directNow), effects,
+        storageSame: storageBefore === storageAfter, saveKey: g.saveKey };
     });
-    assert.notEqual(result.hdr, result.direct, 'HDR path did not change the frame');
-    for (const [e, [before, after]] of Object.entries(result.effects)) assert.notEqual(after, before, `${e} toggle had no effect`);
-    assert.equal(result.fallback, result.directNow, 'unsupported fallback is not the direct path');
+    // Noise floor: two identical renders. SwiftShader is exact (0); a GPU
+    // differs by a couple of levels on a few hundred pixels.
+    // A real change moves pixels beyond that band; noise never does.
+    assert.ok(result.noise.max <= 4, `renderer noise too large: ${JSON.stringify(result.noise)}`);
+    assert.ok(result.hdr.strong > 100, `HDR path did not change the frame: ${JSON.stringify(result.hdr)}`);
+    for (const [e, d] of Object.entries(result.effects)) {
+      assert.ok(d.strong > 100, `${e} toggle had no effect beyond renderer noise: ${JSON.stringify(d)}`);
+    }
+    assert.ok(result.fallback.strong === 0 && result.fallback.pixels <= Math.max(4 * result.noise.pixels, 200),
+      `unsupported fallback is not the direct path: ${JSON.stringify(result.fallback)}`);
     assert.ok(result.storageSame, 'post toggles changed the save');
     assert.equal(result.saveKey, 'grit-save-v1');
     assert.deepEqual(errors, []);

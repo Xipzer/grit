@@ -277,6 +277,23 @@ function near(a, b, eps = 1e-6) {
       `melee ${meleeLost}, bullet ${bulletLost}`);
 
 
+    // Server-owned decay: same rate and material resistance as solo Upkeep.
+    {
+      const { decayPerSecond } = await import(path.join(ROOT, 'src/game/upkeep.ts'));
+      const d = new Simulation(12345);
+      const w1 = d.world.addPlaced('wall', 0, 0, 0);
+      const w2 = d.world.addPlaced('wall', 3, 0, 0, undefined, 'stone');
+      const hp1 = w1.hp, hp2 = w2.hp;
+      for (let i = 0; i < 5; i++) d.step();
+      const loss = decayPerSecond(2) * 0.25;
+      check('decay scales with base size', near(hp1 - w1.hp, loss, 1e-9), `${hp1 - w1.hp} vs ${loss}`);
+      check('stone resists decay', near(hp2 - w2.hp, loss * 0.8, 1e-9), `${hp2 - w2.hp}`);
+      w1.hp = 0.0001;
+      for (let i = 0; i < 5; i++) d.step();
+      check('decayed structure removed and announced', d.world.placedById(w1.id) === undefined
+        && d.events.some((e) => e.type === 'structureHit' && e.payload.id === w1.id && e.payload.decay === true));
+    }
+
     // Wipe.
     sim.wipe(777);
     check('wipe reseeds and clears', sim.world.seed === 777 && sim.world.placedCount() === 0 && sim.clans.size === 0 && p1.dead === false);

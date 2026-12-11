@@ -726,6 +726,8 @@ export class Multiplayer {
       this.hooks.toast(`Crafted ${made || 'nothing'}`, { kind: 'good' });
     } else if (p.op === 'equip') {
       this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
+    } else if (p.action === 'repair') {
+      this.hooks.toast(`Repaired: ${Math.round(Number(p.hp))}/${Math.round(Number(p.maxHp))}`, { kind: 'good' });
     }
   }
 

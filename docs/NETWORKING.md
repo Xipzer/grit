@@ -252,6 +252,20 @@ each receipt (`Inventory.applyCounts`); it is never mirrored eagerly from a
 snapshot, because replacing it mid-frame would change the held item and start
 a holster the player did not ask for.
 
+**Raiding upkeep.** The server decays placed structures at 4 Hz with the
+browser's own rate (`decayPerSecond`, scaled by base size) and material
+resistance for the `decay` kind. A piece at zero hp is removed and announced
+as `structureHit {id, by: 0, destroyed: true, decay: true}`. Fuelled
+generators do not slow decay yet because fuel is not server-owned.
+`ACTION repair {placedId}` within 8 m charges the shared `repairCost` for the
+structure's material from the caller's bag, all-or-nothing, and restores
+`repairAmount`. Its private receipt is
+`{action: repair, ok, reason, placedId, hp, maxHp, cost, inventory}` and it is
+replayed on reconnect. In a dedicated session right-click targets the nearest
+snapshot structure when no building item is held and sends the intent; solo
+keeps its crosshair path. `tools/verify-net-raid.cjs` covers shot damage,
+paid repair, the private receipt, a refused repair and server decay.
+
 **Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
 dedicated server. Chunk populations come from the browser's own deterministic
 `spawnForChunk` table, spawned for the two-chunk ring around each player and
