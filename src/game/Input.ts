@@ -41,6 +41,9 @@ export class Input {
   /** Called on pointer-lock changes; the Game decides what to show. */
   onLockChange: ((locked: boolean) => void) | null = null;
 
+  /** A text field owns the keyboard (chat): keys are not collected. */
+  textMode = false;
+
   /** Physical keys held, kept apart from virtual touch keys so releasing
    *  one never cancels the other. */
   private physical = new Set<string>();
@@ -104,6 +107,7 @@ export class Input {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (this.textMode) return;
       if (!this.locked && !this.lockFree) return;
       this.physical.add(e.code);
       this.keys.add(e.code);
@@ -195,6 +199,12 @@ export class Input {
     const l = codeFor('left');
     const key = (this.keys.has(r) ? 1 : 0) - (this.keys.has(l) ? 1 : 0);
     return Math.max(-1, Math.min(1, key + this.stickX));
+  }
+
+  /** Drop every held key (chat opened, focus lost). */
+  clearKeys(): void {
+    this.keys.clear();
+    this.physical.clear();
   }
 
   /** Press/release a key from a touch button without dropping a physical

@@ -11,6 +11,13 @@
 //   - research indicator and the scoped crosshair fade
 //   - settings depth: keybind rebind (live + persisted + swap + reset),
 //     audio sliders (live bus gains + persisted), inventory drag and sort
+//   - combat/menu depth: pooled damage numbers (headshot/kill variants,
+//     world-to-screen projection), craft queue (order, live bar, background
+//     drain, cancel/clear), search filters in the inventory and craft panels
+//   - chat/social depth: channel tabs and system lines, auto-scroll pinning,
+//     DOM cap vs log cap, Enter opens the line (text mode owns keys), Tab
+//     switches channel, send routing, kill feed expiry, online list with
+//     clan tags, per-session persistence
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -493,6 +500,239 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: g.inventory.slots[0] === 'rock' && bag[0] === 'sniper' && bag[1] === 'pistol'
       && bag[2] === 'scrap' && bag[3] === 'wood' && wood === 8 && bag[4] === null,
       hotbar0: g.inventory.slots[0], bag, wood };
+  `);
+
+  // ---- combat and menu depth: damage numbers, queue, search ----------
+  await run('damage numbers: pooled and capped, headshot and kill variants', `
+    g.input.locked = true;
+    g.input.yaw = 0; g.input.pitch = 0;
+    steps(1);
+    for (let i = 0; i < 40; i++) g.hud.damageNumber(100 + i, 100, 10, i % 3 === 0 ? 'head' : 'body');
+    const nodes = document.querySelectorAll('.dmg-num').length;
+    const active = g.hud.dmgActive.length;
+    const pooled = nodes <= 32 && active <= 32;
+    g.hud.damageNumber(200, 200, 25, 'head');
+    const head = g.hud.dmgActive[g.hud.dmgActive.length - 1];
+    const headOk = head.classList.contains('head') && head.textContent === '-25';
+    g.hud.damageNumber(210, 210, 99, 'head-kill');
+    const kill = g.hud.dmgActive[g.hud.dmgActive.length - 1];
+    const killOk = kill.classList.contains('kill') && kill.classList.contains('head');
+    // The combat path projects a world hit point onto the screen.
+    g.camera.updateMatrixWorld(true);
+    g.camera.matrixWorldInverse.copy(g.camera.matrixWorld).invert();
+    g.showDamageNumber(g.player.pos.x, g.player.pos.y + 1, g.player.pos.z - 5, 7, 'body');
+    const projected = [...document.querySelectorAll('.dmg-num')].some((el) => el.textContent === '-7');
+    return { ok: pooled && headOk && killOk && projected, nodes, active, headOk, killOk, projected };
+  `);
+
+  await run('craft queue: jobs run in order with a live progress bar', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 300);
+    g.menus.close(); g.menus.toggle('craft');
+    const qbtn = () => document.querySelector('#menu-craft button[data-queue="campfire"]');
+    const hasBtn = !!qbtn();
+    qbtn().click(); qbtn().click();
+    const queued = g.craftQueue.length === 2;
+    const strip = !!document.querySelector('.craft-queue .cq-active');
+    steps(30);
+    const mid = parseInt(document.querySelector('.cq-active .cq-fill').style.width, 10);
+    steps(24);
+    const one = g.inventory.count('campfire') === 1;
+    const left = g.craftQueue.length === 1;
+    // The queue drains while the menu is closed.
+    g.menus.close();
+    steps(50);
+    const two = g.inventory.count('campfire') === 2 && g.craftQueue.length === 0;
+    return { ok: hasBtn && queued && strip && mid > 40 && mid < 80 && one && left && two,
+      hasBtn, queued, strip, mid, one, left, two };
+  `);
+
+  await run('craft queue: cancel a waiting job, clear the rest', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 300);
+    g.menus.close(); g.menus.toggle('craft');
+    const add = () => document.querySelector('#menu-craft button[data-queue="campfire"]').click();
+    add(); add(); add();
+    const three = g.craftQueue.length === 3;
+    document.querySelector('button[data-queue-cancel="2"]').click();
+    const afterCancel = g.craftQueue.length === 2;
+    document.querySelector('button[data-queue-clear]').click();
+    const afterClear = g.craftQueue.length === 0 && !document.querySelector('.craft-queue');
+    const wood = g.inventory.count('wood');
+    g.menus.close();
+    return { ok: three && afterCancel && afterClear && wood === 300, three, afterCancel, afterClear, wood };
+  `);
+
+  await run('search: filters inventory and recipes, Escape clears first', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 3); g.inventory.add('stone', 2); g.inventory.add('pistol', 1);
+    g.menus.close(); g.menus.toggle('inv');
+    const input = document.querySelector('#inv-search');
+    input.value = 'wood';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const slots = [...document.querySelectorAll('#menu-inv .inv-slot')];
+    const woodIdx = g.inventory.slots.indexOf('wood');
+    const dimmed = slots.filter((s) => s.classList.contains('filtered')).length;
+    const woodShown = !slots[woodIdx].classList.contains('filtered');
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
+    const cleared = input.value === '' && document.querySelectorAll('#menu-inv .inv-slot.filtered').length === 0;
+    const stillOpen = g.menus.open === 'inv';
+    g.menus.close(); g.menus.toggle('craft');
+    const csearch = document.querySelector('#craft-search');
+    csearch.value = 'campfire';
+    csearch.dispatchEvent(new Event('input', { bubbles: true }));
+    const visible = [...document.querySelectorAll('#menu-craft .recipe[data-search]')].filter((r) => !r.classList.contains('filtered'));
+    const only = visible.length > 0 && visible.every((r) => r.dataset.search.includes('campfire'));
+    const campfireShown = visible.some((r) => r.dataset.item === 'campfire');
+    csearch.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
+    const craftCleared = csearch.value === '' && document.querySelectorAll('#menu-craft .recipe.filtered').length === 0;
+    g.menus.close();
+    return { ok: dimmed === 23 && woodShown && cleared && stillOpen && only && campfireShown && craftCleared,
+      dimmed, woodShown, cleared, stillOpen, only, campfireShown, craftCleared };
+  `);
+
+  // ---- chat and social depth -----------------------------------------
+  await run('chat: channels render their own tab, system entries in every tab', `
+    g.menus.close();
+    g.input.locked = true;
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    g.receiveChat(1, 'Ana', 'hello there', 'global');
+    g.receiveChat(2, 'Bo', 'psst nearby', 'local');
+    g.reportDeath('Cy', 'Bo');
+    const lines = () => [...document.querySelectorAll('#chat-feed .chat-line')];
+    const inGlobal = lines().map((l) => l.textContent);
+    const ana = inGlobal.some((t) => t.includes('Ana') && t.includes('hello there'));
+    const boHidden = !inGlobal.some((t) => t.includes('psst nearby'));
+    const death = inGlobal.some((t) => t.includes('Cy was killed by Bo'));
+    document.querySelector('#chat-tabs button[data-chat-tab="local"]').click();
+    const inLocal = lines().map((l) => l.textContent);
+    const bo = inLocal.some((t) => t.includes('Bo') && t.includes('psst nearby'));
+    const anaHidden = !inLocal.some((t) => t.includes('hello there'));
+    const deathLocal = inLocal.some((t) => t.includes('Cy was killed by Bo'));
+    const tabOn = document.querySelector('#chat-tabs button[data-chat-tab="local"]').classList.contains('on');
+    document.querySelector('#chat-tabs button[data-chat-tab="global"]').click();
+    return { ok: ana && boHidden && death && bo && anaHidden && deathLocal && tabOn,
+      ana, boHidden, death, bo, anaHidden, deathLocal, tabOn };
+  `);
+
+  await run('chat: auto-scroll pins to the newest line until the reader scrolls up', `
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    for (let i = 0; i < 60; i++) g.receiveChat(1, 'Ana', 'line ' + i, 'global');
+    const feed = document.querySelector('#chat-feed');
+    const overflows = feed.scrollHeight > feed.clientHeight + 40;
+    const pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    feed.scrollTop = 0;
+    g.receiveChat(1, 'Ana', 'while reading', 'global');
+    const stayed = feed.scrollTop === 0;
+    feed.scrollTop = feed.scrollHeight;
+    g.receiveChat(1, 'Ana', 'back at the bottom', 'global');
+    const rePinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    const last = [...feed.querySelectorAll('.chat-line')].pop().textContent;
+    return { ok: overflows && pinned && stayed && rePinned && last.includes('back at the bottom'),
+      overflows, pinned, stayed, rePinned, last };
+  `);
+
+  await run('chat: the feed keeps the last 100 lines while the log keeps 200', `
+    g.chat.clear();
+    for (let i = 0; i < 130; i++) g.receiveChat(1, 'Ana', 'flood ' + i, 'global');
+    const dom = document.querySelectorAll('#chat-feed .chat-line').length;
+    const log = g.chat.messages.length;
+    const last = [...document.querySelectorAll('#chat-feed .chat-line')].pop().textContent;
+    const first = document.querySelector('#chat-feed .chat-line').textContent;
+    return { ok: dom === 100 && log === 130 && last.includes('flood 129') && first.includes('flood 30'),
+      dom, log, last, first };
+  `);
+
+  await run('chat: the input opens on Enter, owns the keys, Tab switches channel', `
+    const press = (code, opts = {}) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...opts }));
+    g.menus.close();
+    g.input.locked = true;
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    press('Enter');
+    const input = document.querySelector('#chat-input');
+    const opened = !input.classList.contains('hidden') && document.activeElement === input;
+    const textMode = g.input.textMode;
+    g.input.keys.clear();
+    press('KeyW');
+    const noMove = !g.input.keys.has('KeyW');
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true }));
+    const local = g.chat.tab === 'local';
+    input.value = 'hello world';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }));
+    const closed = input.classList.contains('hidden') && !g.input.textMode;
+    const note = [...document.querySelectorAll('#chat-feed .chat-line')].pop().textContent;
+    const soloNote = note.includes('Chat is for online worlds');
+    return { ok: opened && textMode && noMove && local && closed && soloNote,
+      opened, textMode, noMove, local, closed, note };
+  `);
+
+  await run('chat: a sent line goes to the network on the active channel', `
+    const input = document.querySelector('#chat-input');
+    const sent = [];
+    const real = g.multiplayer;
+    g.multiplayer = { chat: (t, c) => sent.push([t, c]) };
+    g.chatPanel.open();
+    g.chatPanel.setTab('local');
+    input.value = 'over here';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }));
+    g.chatPanel.open();
+    g.chatPanel.setTab('global');
+    input.value = 'everyone';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }));
+    g.multiplayer = real;
+    return { ok: sent.length === 2 && sent[0][0] === 'over here' && sent[0][1] === 'local'
+      && sent[1][0] === 'everyone' && sent[1][1] === 'global', sent };
+  `);
+
+  await run('chat: kill feed renders and expires', `
+    return new Promise((resolve) => {
+      document.querySelector('#killfeed').innerHTML = '';
+      g.chatPanel.killTtl = 40;
+      g.reportDeath('Ana', 'Bo');
+      const el = document.querySelector('#killfeed .kf-entry');
+      const shown = !!el && el.querySelector('.kf-killer').textContent === 'Bo'
+        && el.querySelector('.kf-victim').textContent === 'Ana';
+      setTimeout(() => {
+        g.chatPanel.killTtl = 8000;
+        const gone = document.querySelector('#killfeed .kf-entry') === null;
+        resolve({ ok: shown && gone, shown, gone });
+      }, 700);
+    });
+  `);
+
+  await run('chat: the online list shows clan tags, self first, and hides when empty', `
+    g.chatPanel.setPlayers([
+      { id: 7, name: 'Bo', clan: null },
+      { id: 3, name: 'Ana', clan: 'RAID', self: true },
+    ]);
+    const panel = document.querySelector('#playerlist');
+    const rows = [...panel.querySelectorAll('.pl-row')];
+    const shown = !panel.classList.contains('hidden') && rows.length === 2;
+    const tag = rows[0].querySelector('.pl-clan')?.textContent;
+    const noTag = rows[1].querySelector('.pl-clan') === null;
+    const self = rows[0].classList.contains('pl-self');
+    const count = document.querySelector('#playerlist-count').textContent;
+    g.chatPanel.setPlayers([]);
+    const hidden = panel.classList.contains('hidden');
+    return { ok: shown && tag === '[RAID]' && noTag && self && count === '2' && hidden,
+      shown, tag, noTag, self, count, hidden };
+  `);
+
+  await run('chat: the log persists for the browser session and restores', `
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    g.receiveChat(1, 'Ana', 'persist me', 'global');
+    g.chatPanel.setTab('local');
+    const saved = JSON.parse(sessionStorage.getItem('grit-chat-v1') || 'null');
+    const fresh = new g.chat.constructor();
+    const restored = fresh.loadSaved();
+    const last = fresh.messages[fresh.messages.length - 1];
+    return { ok: saved && saved.messages.length === g.chat.messages.length && saved.tab === 'local'
+      && restored && last.text === 'persist me' && fresh.tab === 'local',
+      savedCount: saved?.messages.length, tab: saved?.tab, restored, last: last?.text, freshTab: fresh.tab };
   `);
 
   const failed = results.filter((r) => !r.ok);

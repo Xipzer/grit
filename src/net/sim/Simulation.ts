@@ -413,7 +413,10 @@ export class Simulation {
       }
       case 'chat': {
         const text = String(cmd.payload.text ?? '').slice(0, 240);
-        if (text) this.events.push({ type: 'chat', payload: { from: p.id, name: p.name, text }, to: 'all' });
+        // The channel rides along so receivers can split Global from Local;
+        // any other value is treated as global.
+        const channel = cmd.payload.channel === 'local' ? 'local' : 'global';
+        if (text) this.events.push({ type: 'chat', payload: { from: p.id, name: p.name, text, channel }, to: 'all' });
         ok();
         break;
       }
