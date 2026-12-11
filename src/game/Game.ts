@@ -139,6 +139,9 @@ export class Game {
   private vmCamera: THREE.PerspectiveCamera;
   /** Recoil punch already applied to the aim (pitch, yaw). */
   private lastPunch = new THREE.Vector3();
+  /** Take-off feet height and airborne flag (vault detection, presentation only). */
+  private lastFeetY = 0;
+  private airborne = false;
   /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
   private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
@@ -784,7 +787,7 @@ export class Game {
       this.audio.reload();
       this.character.playReload(duration);
     };
-    this.weapon.onBowRelease = () => this.audio.bowRelease();
+    this.weapon.onBowRelease = () => { this.audio.bowRelease(); this.character.playBowRelease(); };
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
     this.weapon.onSwing = () => this.audio.swingWhoosh();
     this.projectiles.onImpact = (hit, shot) => {
@@ -1870,6 +1873,14 @@ export class Game {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
         else this.interact.drink();
       }
+      const threat = this.creatures.threat(this.player.pos.x, this.player.pos.z, this.input.yaw);
+      // Landing well above the take-off height (a jump onto a ledge, crate
+      // or slab) reads as a vault: both hands plant and push.
+      if (this.player.onGround) {
+        if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault();
+        this.airborne = false;
+        this.lastFeetY = this.player.pos.y;
+      } else if (!this.player.inWater) this.airborne = true;
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
@@ -1878,6 +1889,7 @@ export class Game {
         swimming: this.player.inWater && !ridingRaft,
         climbReach: !this.player.onGround && !this.player.inWater && !ridingRaft
           ? Math.min(1, Math.max(0, this.player.vel.y / 4)) : 0,
+        threat: threat.k, threatSide: threat.side,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
       });

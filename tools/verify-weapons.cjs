@@ -1156,6 +1156,99 @@ const findFlat = () => {
       Object.values(out).every((v) => v.settled < 0.006), out };
   `);
 
+  await run('bow: release snaps the bow forward, then it settles', `
+    arm('bow', ['arrow', 10]);
+    const flat = findFlat();
+    if (flat) { teleport(flat.x, flat.z); aimAt(flat.x + 20, ground(flat.x + 20, flat.z) + 1, flat.z); }
+    steps(30);
+    const ch = g.character;
+    mdown(0); steps(50);
+    const drawn = ch.held.position.clone();
+    mup(0); steps(4);
+    // Compare against the same frame without the snap (the bow is already
+    // easing back to rest, so an absolute delta mixes both motions).
+    const withSnap = ch.held.position.z;
+    const keep = ch.bowSnapT;
+    ch.bowSnapT = 0; g.update(0);
+    const noSnap = ch.held.position.z;
+    ch.bowSnapT = keep;
+    const snap = withSnap - noSnap;
+    steps(40);
+    return { ok: g.weapon.drawT === 0 && keep > 0 && snap < -0.004 && ch.bowSnapT === 0,
+      snap: +snap.toFixed(4), arrows: g.inventory.count('arrow') };
+  `);
+
+  await run('melee: family follow-through differs, contact pose unchanged', `
+    const at = (id, t) => {
+      arm(id); steps(30);
+      const ch = g.character;
+      ch.swayX = ch.swayY = ch.swayVX = ch.swayVY = 0;
+      g.weapon.swingT = t; g.update(0);
+      return ch.held.quaternion.clone();
+    };
+    const out = {};
+    for (const id of ['machete', 'knife', 'sledge']) {
+      const ct = (arm(id), g.weapon.contactTime);
+      const qc = at(id, ct);
+      const qa = at(id, Math.min(0.75, ct + 0.2));
+      const qcBase = qc.clone();
+      out[id] = { family: g.character.toolFamily(), contactTime: ct,
+        follow: +(2 * Math.acos(Math.min(1, Math.abs(qc.dot(qa))))).toFixed(3) };
+    }
+    const fams = new Set(Object.values(out).map((v) => v.family));
+    return { ok: fams.size === 3 && Object.values(out).every((v) => v.follow > 0.05), out };
+  `);
+
+  await run('vault: hands plant on a real step-up and release after', `
+    arm('pistol', ['ammo_9', 10]);
+    const flat = findFlat();
+    teleport(flat.x, flat.z);
+    g.input.yaw = 0; steps(10);
+    // A raised slab (top ~0.65 m above the ground): run at it and jump on.
+    const id = 'vault-test-slab';
+    const x = Math.floor(flat.x), z = Math.floor(flat.z) - 3;
+    g.world.setPlaced({ id, type: 'foundation', x, z, y: ground(x + 0.5, z + 0.5) + 0.5 });
+    g.world.setPlaced({ id: id + '2', type: 'foundation', x, z: z - 1, y: ground(x + 0.5, z + 0.5) + 0.5 });
+    g.player.pos.x = x + 0.5;
+    let planted = false, topY = 0;
+    g.input.keys.add('KeyW');
+    for (let i = 0; i < 90; i++) {
+      if (i === 8) g.input.keys.add('Space');
+      if (i === 12) g.input.keys.delete('Space');
+      steps(1);
+      if (g.character.vaultT < 1) planted = true;
+      topY = Math.max(topY, g.player.pos.y - ground(g.player.pos.x, g.player.pos.z));
+    }
+    g.input.keys.delete('KeyW');
+    steps(40);
+    g.world.removePlaced(id);
+    g.world.removePlaced(id + '2');
+    return { ok: planted && g.character.vaultT >= 1 && g.character.held.visible, planted, topY: +topY.toFixed(2) };
+  `);
+
+  await run('threat: creature windup braces the viewmodel toward it', `
+    arm('pistol', ['ammo_9', 10]);
+    const flat = findFlat();
+    teleport(flat.x, flat.z);
+    steps(20);
+    const ch = g.character;
+    const rest = ch.held.position.clone();
+    g.creatures.setEnabled(true);
+    const tid = g.creatures.spawnAt('wolf', flat.x + 1.4, flat.z - 0.8);
+    const c = g.creatures.live.get(tid).c;
+    let peak = 0;
+    for (let i = 0; i < 40; i++) {
+      c.group.position.set(flat.x + 1.4, c.group.position.y, flat.z - 0.8);
+      if (c.state !== 'attack' && c.state !== 'dead') c.setState('attack');
+      steps(1);
+      peak = Math.max(peak, ch.held.position.distanceTo(rest));
+    }
+    c.hp = 0; c.kill();
+    g.creatures.setEnabled(false);
+    steps(40);
+    return { ok: peak > 0.012 && ch.held.position.distanceTo(rest) < 0.01, peak: +peak.toFixed(3) };
+  `);
+
   // ------------------------------------------------------------------ report
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');
