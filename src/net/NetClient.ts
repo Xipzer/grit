@@ -29,6 +29,8 @@ export interface ClientInput {
   fire: boolean;
   aim: boolean;
   place: boolean;
+  /** Aircraft collective down. */
+  descend?: boolean;
 }
 
 export interface NetClientOptions {
@@ -74,6 +76,8 @@ export class NetClient {
   inventory: Record<string, number> = {};
   /** Confirmed by a snapshot, never set optimistically on E. */
   raftId = 0;
+  /** True while this player rides an aircraft's passenger seat. */
+  passengerSeat = false;
 
   private inputSeq = 0;
   private actionSeq = 0;
@@ -240,6 +244,7 @@ export class NetClient {
       if (i.fire) buttons |= BUTTON.FIRE;
       if (i.aim) buttons |= BUTTON.AIM;
       if (i.place) buttons |= BUTTON.PLACE;
+      if (i.descend) buttons |= BUTTON.DESCEND;
       const cmd: InputCmd = {
         seq: ++this.inputSeq,
         dtMs,
@@ -354,9 +359,11 @@ export class NetClient {
     const p = this.predictor;
     if (!p) return;
     const s = snap.self;
-    const raftId = snap.rafts.find((r) => r.driver === this.playerId)?.id ?? 0;
+    const seat = snap.rafts.find((r) => r.driver === this.playerId || r.passenger === this.playerId);
+    const raftId = seat?.id ?? 0;
     if (raftId !== this.raftId) p.pending.length = 0; // no replay across a seat transition
     this.raftId = raftId;
+    this.passengerSeat = !!seat && seat.passenger === this.playerId;
     const auth: MoveState = {
       x: s.x, y: s.y, z: s.z,
       vx: 0, vy: s.vy, vz: 0,

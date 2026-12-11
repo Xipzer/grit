@@ -17,7 +17,7 @@ import { hash2 } from '../world/noise.ts';
 import { findSpawn } from '../world/gen.ts';
 import { worldFor } from '../world/worldgen.ts';
 
-export type VehicleKind = 'raft' | 'skiff' | 'motorboat' | 'buggy' | 'motorcycle';
+export type VehicleKind = 'raft' | 'skiff' | 'motorboat' | 'buggy' | 'motorcycle' | 'minicopter';
 /** Seconds at full throttle. Idle and unoccupied boats consume nothing. */
 export const SKIFF_TANK = 120;
 /** The motorboat's smaller tank (fuel-seconds at its burn rate). */
@@ -30,8 +30,13 @@ export const BOAT_FUEL_PER_WOOD = 60;
 
 /** Water hulls with a fuel tank and an engine (skiff, motorboat). */
 export const isPoweredBoat = (kind: VehicleKind): boolean => kind === 'skiff' || kind === 'motorboat';
-/** Tank size in fuel-seconds for a powered hull. */
-export const boatTank = (kind: VehicleKind): number => kind === 'motorboat' ? MOTORBOAT_TANK : SKIFF_TANK;
+/** Aircraft: fly free of the ground and the sea. */
+export const isAircraft = (kind: VehicleKind): boolean => kind === 'minicopter';
+/** Every hull with a fuel tank (refuelled with wood through G). */
+export const usesFuel = (kind: VehicleKind): boolean => isPoweredBoat(kind) || isAircraft(kind);
+/** Tank size in fuel-seconds for a fuelled hull. */
+export const boatTank = (kind: VehicleKind): number =>
+  kind === 'motorboat' ? MOTORBOAT_TANK : kind === 'minicopter' ? HELI_TANK : SKIFF_TANK;
 
 /** Serializable vehicle state (the multiplayer lane ships this). */
 export interface VehicleState {
@@ -53,14 +58,27 @@ export interface VehicleState {
   occupants: string[];
   /** True while the hull is touching the bed (shallows / beach). */
   grounded: boolean;
+  /** Aircraft attitude (rad): nose-down pitch and right-down roll. */
+  pitch?: number;
+  roll?: number;
+  /** Aircraft main rotor speed, 0..1 of flight RPM: the engine spools it;
+   *  with an empty tank the descent keeps it windmilling (autorotation). */
+  rpm?: number;
+  /** Aircraft passenger seat (a player id, '' or absent when free). The
+   *  pilot is occupants[0]; a passenger never flies it. */
+  passenger?: string;
 }
 
 /** One tick of paddle intent. */
 export interface VehicleInput {
-  /** -1..1: paddle forward/back (W/S). */
+  /** -1..1: paddle forward/back (W/S); an aircraft's pitch. */
   throttle: number;
-  /** -1..1: turn right/left (D/A). */
+  /** -1..1: turn right/left (D/A); an aircraft's roll. */
   steer: number;
+  /** Aircraft: -1..1 collective (Space climbs, Ctrl descends). */
+  lift?: number;
+  /** Aircraft: the heading the pilot is looking along; the nose follows. */
+  aimYaw?: number;
 }
 
 /** The world surface a vehicle sits on. */
@@ -159,6 +177,58 @@ export const MOTORCYCLE_STEP = 0.5;
 export const MOTORCYCLE_FORD = 0.3;
 export const MOTORCYCLE_SEAT = 0.62;
 
+// Minicopter tuning, judged against Rust's minicopter: a light two-seat-ish
+// gyro that hovers hands-off, tilts to translate (~19 m/s flat out), climbs
+// and sinks at 5 m/s on the collective, and turns its nose toward where the
+// pilot looks. Without a pilot or fuel it has no lift and falls.
+/** Seconds of flight in a full tank (it burns while piloted, even idle). */
+export const HELI_TANK = 150;
+export const HELI_BURN = 1;
+/** Largest pitch/roll tilt (rad) and how fast the attitude follows (1/s). */
+export const HELI_TILT = 0.38;
+export const HELI_TILT_RATE = 3;
+/** Horizontal acceleration per unit sin(tilt) (m/s^2) and air drag (1/s). */
+export const HELI_THRUST = 26;
+export const HELI_DRAG = 0.45;
+/** Climb and sink speed at full collective, and how fast it is reached.
+ *  The sink is kept under COLLISION_SAFE_SPEED: a full-down landing is
+ *  free, a fall is not. */
+export const HELI_CLIMB = 5;
+export const HELI_SINK = 4;
+export const HELI_VERT_RESPONSE = 2.2;
+/** Nose-follows-view: gain on the heading error, the yaw-rate limit and
+ *  how fast the rate follows (near critically damped: no overshoot). */
+export const HELI_YAW_GAIN = 2.5;
+export const HELI_YAW_RATE = 1.6;
+export const HELI_YAW_RESPONSE = 8;
+export const HELI_GRAVITY = 9.8;
+export const HELI_TERMINAL = 30;
+/** Highest it flies, above sea level. */
+export const HELI_CEILING = 220;
+export const HELI_RADIUS = 1.3;
+/** Pilot feet above the skids. */
+export const HELI_SEAT = 0.55;
+/** Main rotor radius (m): the disc the landing pad must keep clear. */
+export const HELI_ROTOR = 2.4;
+/** Height above the surface where structures and trunks still matter. */
+const HELI_LOW = 3;
+/** Engine spool rate (rpm/s) and the rotor's run-down without a pilot. */
+export const HELI_SPOOL = 1.2;
+/** Autorotation: the steady sink (m/s) of a piloted, unpowered rotor, how
+ *  fast the descent winds the rotor back up, and how fast a flare (the
+ *  collective held up) spends it. A good flare lands under the damage
+ *  threshold; no flare costs a little hull; no rotor speed is a fall. */
+export const HELI_AUTO_SINK = 6;
+export const HELI_AUTO_WINDUP = 0.5;
+export const HELI_FLARE_COST = 0.6;
+/** Seat offsets across the bench (m, right = +): pilot left, passenger right. */
+export const HELI_PILOT_X = -0.22;
+export const HELI_PASSENGER_X = 0.22;
+/** Landing pad: everything inside the rotor disc plus this margin must be
+ *  clear, and the ground under the disc this flat (m of relief). */
+export const HELI_PAD_MARGIN = 0.6;
+export const HELI_PAD_RELIEF = 0.9;
+
 /** Handling profile of a wheeled land vehicle (buggy, motorcycle). */
 export interface LandSpec {
   accel: number; brake: number; reverse: number; top: number; reverseTop: number;
@@ -202,7 +272,8 @@ export function raftExit(s: VehicleState) {
 }
 
 /** Collision footprint per hull kind (land radius, else the raft's). */
-export const hullRadius = (kind: VehicleKind): number => landSpec(kind)?.radius ?? RAFT_RADIUS;
+export const hullRadius = (kind: VehicleKind): number =>
+  isAircraft(kind) ? HELI_RADIUS : landSpec(kind)?.radius ?? RAFT_RADIUS;
 
 /** Impacts below this speed (m/s) are bumps; above it the hull takes
  *  COLLISION_DAMAGE per m/s of the excess (a head-on wall at a buggy's
@@ -218,7 +289,7 @@ export const REPAIR_HULL = 20;
 /** Trunk radius of a tree, by its scale: the canopy is drivable under. */
 const TRUNK = 0.45;
 const SOLID_PROPS = new Set(['stump', 'stone', 'metal', 'sulfur', 'boulder', 'milcrate', 'airdrop',
-  'raft', 'skiff', 'motorboat', 'buggy', 'motorcycle']);
+  'raft', 'skiff', 'motorboat', 'buggy', 'motorcycle', 'minicopter']);
 /** Footprint a world object presents to a land vehicle, or null when the
  *  vehicle drives through it (bushes, hemp, small loot). The client and the
  *  server share this rule, so both stop at the same trunk. */
@@ -229,16 +300,17 @@ export function vehicleObstacleRadius(o: { type: string; radius: number; scale: 
 
 /** Feet height of a seated occupant, before any cosmetic swell or spring. */
 export function seatHeight(s: VehicleState): number {
+  if (isAircraft(s.kind)) return s.y + HELI_SEAT;
   const spec = landSpec(s.kind);
   return spec ? s.y + spec.seat : s.y + RAFT_SEAT;
 }
 
 /** Wire ids for hull kinds (multiplayer snapshot byte). */
-export const KIND_CODES: readonly VehicleKind[] = ['raft', 'skiff', 'motorboat', 'buggy', 'motorcycle'];
+export const KIND_CODES: readonly VehicleKind[] = ['raft', 'skiff', 'motorboat', 'buggy', 'motorcycle', 'minicopter'];
 
 /** Kits that deploy a server-owned hull in multiplayer, and their kind. */
 export const NET_VEHICLE_KITS: Readonly<Record<string, VehicleKind>> = {
-  buggy_kit: 'buggy', motorcycle_kit: 'motorcycle', motorboat_kit: 'motorboat',
+  buggy_kit: 'buggy', motorcycle_kit: 'motorcycle', motorboat_kit: 'motorboat', minicopter_kit: 'minicopter',
 };
 
 interface SiteWorld {
@@ -250,8 +322,9 @@ interface SiteWorld {
 /** Where a land kit parks: `ahead` m in front of the feet on dry, gentle
  *  ground, or the reason it cannot. Obstacles are the caller's check. */
 export function landParkSite(kind: VehicleKind, feet: { x: number; z: number }, yaw: number, w: SiteWorld): string | { x: number; z: number } {
-  const ahead = kind === 'motorcycle' ? 3 : 3.5;
-  const maxRelief = kind === 'motorcycle' ? 1.8 : 1.6;
+  const ahead = kind === 'motorcycle' ? 3 : kind === 'minicopter' ? 4.5 : 3.5;
+  // The minicopter needs a flatter pad for its skids.
+  const maxRelief = kind === 'motorcycle' ? 1.8 : kind === 'minicopter' ? 1.0 : 1.6;
   const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
   const x = feet.x + fx * ahead, z = feet.z + fz * ahead;
   if (!w.inBounds(x, z)) return 'Too close to the edge of the world';
@@ -264,6 +337,39 @@ export function landParkSite(kind: VehicleKind, feet: { x: number; z: number }, 
   }
   if (hi - lo > maxRelief || lo < WATER_LEVEL + 0.2) return 'Find clear, level, dry ground';
   return { x, z };
+}
+
+/**
+ * Landing pad rule for a minicopter set down at (x, z): the whole rotor disc
+ * (MINICOPTER rotor radius + HELI_PAD_MARGIN) must be dry, flat to within
+ * HELI_PAD_RELIEF, and free of anything the blades would strike. `strike`
+ * answers whether a point is obstructed (a trunk or canopy, a structure,
+ * another hull). Returns the reason it cannot land there, or null.
+ */
+export function heliPadProblem(x: number, z: number, w: SiteWorld,
+  strike: (x: number, z: number, radius: number) => boolean): string | null {
+  if (!w.inBounds(x, z)) return 'Too close to the edge of the world';
+  const disc = HELI_ROTOR + HELI_PAD_MARGIN;
+  let lo = Infinity, hi = -Infinity;
+  for (let ring = 0; ring <= 2; ring++) {
+    const r = disc * ring / 2, n = ring ? 8 * ring : 1;
+    for (let k = 0; k < n; k++) {
+      const a = k / n * Math.PI * 2;
+      const h = w.heightAt(x + Math.cos(a) * r, z + Math.sin(a) * r);
+      lo = Math.min(lo, h);
+      hi = Math.max(hi, h);
+    }
+  }
+  if (lo < WATER_LEVEL + 0.2) return 'The pad must be dry';
+  if (hi - lo > HELI_PAD_RELIEF) return 'Find flatter ground for the skids';
+  if (strike(x, z, disc)) return 'Clear the rotor disc (trees, structures, vehicles)';
+  return null;
+}
+
+/** Pilot or passenger seat feet position (rotated with the heading). */
+export function heliSeat(s: VehicleState, passenger: boolean): { x: number; y: number; z: number } {
+  const across = passenger ? HELI_PASSENGER_X : HELI_PILOT_X;
+  return { x: s.x + Math.cos(s.heading) * across, y: s.y + HELI_SEAT, z: s.z - Math.sin(s.heading) * across };
 }
 
 /** Where a boat kit launches: 4 m ahead with water under the keel and both
@@ -288,8 +394,9 @@ export function createVehicleState(
 ): VehicleState {
   return {
     kind, x, y: WATER_LEVEL, z, vx: 0, vy: 0, vz: 0,
-    ...(isPoweredBoat(kind) ? { fuel: 0 } : {}),
+    ...(usesFuel(kind) ? { fuel: 0 } : {}),
     heading, yawRate: 0, occupants: [], grounded: false,
+    ...(isAircraft(kind) ? { pitch: 0, roll: 0, rpm: 0, grounded: true } : {}),
   };
 }
 
@@ -309,6 +416,7 @@ export function stepVehicle(
   const steer = Math.max(-1, Math.min(1, input.steer));
   const spec = landSpec(s.kind);
   if (spec) return stepLand(s, throttle, steer, world, dt, spec);
+  if (isAircraft(s.kind)) return stepHeli(s, throttle, steer, input, world, dt);
 
   // Buoyancy: the waterline relaxes onto the sea surface at (x, z).
   const water = waterAt(world, s.x, s.z);
@@ -499,6 +607,122 @@ function stepLand(
   }
   s.heading = nextHeading;
   s.y = world.heightAt(s.x, s.z);
+
+  const b = world.bounds;
+  if (b) {
+    if (s.x < b.minX) { s.x = b.minX; s.vx = 0; }
+    else if (s.x > b.maxX) { s.x = b.maxX; s.vx = 0; }
+    if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
+    else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
+  }
+  return impact;
+}
+
+/**
+ * Minicopter step. Powered (a pilot aboard and fuel in the tank) it holds
+ * altitude hands-off, climbs or sinks on the collective, tilts up to
+ * HELI_TILT to translate and turns its nose toward the pilot's view.
+ * Unpowered it has no lift and falls. The surface is the terrain or the sea,
+ * whichever is higher; low over it, structures and trunks stop it. Returns
+ * the impact speed of a touchdown or collision (a gentle landing is under
+ * the damage threshold, a fall is not).
+ */
+function stepHeli(
+  s: VehicleState,
+  pitchIn: number,
+  rollIn: number,
+  input: VehicleInput,
+  world: VehicleWorld,
+  dt: number,
+): number {
+  const floorAt = (x: number, z: number): number => Math.max(world.heightAt(x, z), waterAt(world, x, z));
+  const piloted = s.occupants.length > 0;
+  const powered = piloted && (s.fuel ?? 0) > 0;
+  if (powered) s.fuel = Math.max(0, (s.fuel ?? 0) - HELI_BURN * dt);
+  const airborne = !s.grounded;
+  // Autorotation: piloted, airborne, tank dry, rotor still turning.
+  let rpm = s.rpm ?? (powered ? 1 : 0);
+  const autorotating = piloted && !powered && airborne && rpm > 0.05;
+  const lift = powered ? Math.max(-1, Math.min(1, input.lift ?? 0))
+    : autorotating ? Math.max(0, Math.min(1, input.lift ?? 0)) : 0;
+  if (powered) rpm = Math.min(1, rpm + HELI_SPOOL * dt);
+  else if (autorotating) {
+    // The airflow of the descent winds the rotor; a flare spends it.
+    rpm += (Math.min(1, -s.vy / HELI_AUTO_SINK) - rpm) * HELI_AUTO_WINDUP * dt - lift * HELI_FLARE_COST * dt;
+    rpm = Math.max(0, Math.min(1, rpm));
+  } else rpm = Math.max(0, rpm - HELI_SPOOL * 0.5 * dt);
+  s.rpm = rpm;
+  // The cyclic needs a turning rotor (full authority at flight RPM).
+  const control = (powered || autorotating) ? Math.min(1, rpm / 0.6) : 0;
+
+  // Attitude: the skids keep it level on the ground.
+  const k = 1 - Math.exp(-HELI_TILT_RATE * dt);
+  const tp = control && airborne ? pitchIn * HELI_TILT * control : 0;
+  const tr = control && airborne ? rollIn * HELI_TILT * control : 0;
+  s.pitch = (s.pitch ?? 0) + (tp - (s.pitch ?? 0)) * k;
+  s.roll = (s.roll ?? 0) + (tr - (s.roll ?? 0)) * k;
+
+  // Yaw: the nose turns toward the pilot's view, rate-limited.
+  let targetRate = 0;
+  if (control && (airborne || lift > 0) && input.aimYaw !== undefined) {
+    const err = Math.atan2(Math.sin(input.aimYaw - s.heading), Math.cos(input.aimYaw - s.heading));
+    targetRate = Math.max(-HELI_YAW_RATE, Math.min(HELI_YAW_RATE, err * HELI_YAW_GAIN));
+  }
+  s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-HELI_YAW_RESPONSE * dt));
+  s.heading += s.yawRate * dt;
+
+  // Horizontal: tilt thrust in the body frame, then air (or skid) drag.
+  const fx = -Math.sin(s.heading), fz = -Math.cos(s.heading);
+  const rx = -fz, rz = fx;
+  const fwdAcc = Math.sin(s.pitch) * HELI_THRUST, rightAcc = Math.sin(s.roll) * HELI_THRUST;
+  s.vx += (fx * fwdAcc + rx * rightAcc) * dt;
+  s.vz += (fz * fwdAcc + rz * rightAcc) * dt;
+  const drag = Math.exp(-(airborne ? HELI_DRAG : 6) * dt);
+  s.vx *= drag;
+  s.vz *= drag;
+
+  // Vertical: the collective sets the climb rate; no lift means a fall.
+  if (powered) {
+    // A spooling rotor lifts in proportion to its speed.
+    const target = lift * (lift > 0 ? HELI_CLIMB : HELI_SINK) * rpm - (1 - rpm) * HELI_AUTO_SINK;
+    s.vy += (target - s.vy) * (1 - Math.exp(-HELI_VERT_RESPONSE * dt));
+    if (!airborne && rpm < 1 && s.vy > 0) s.vy = 0; // no lift-off before flight RPM
+  } else if (autorotating) {
+    // Steady autorotative sink; the flare (collective up) cushions it while
+    // the rotor has speed to spend. As rpm falls, gravity takes over.
+    const target = -HELI_AUTO_SINK * (1 - 0.92 * lift * Math.min(1, rpm / 0.5));
+    s.vy += (target - s.vy) * (1 - Math.exp(-HELI_VERT_RESPONSE * 1.4 * rpm * dt));
+    s.vy -= HELI_GRAVITY * Math.max(0, 0.35 - rpm) * dt;
+    s.vy = Math.max(-HELI_TERMINAL, s.vy);
+  } else s.vy = Math.max(-HELI_TERMINAL, s.vy - HELI_GRAVITY * dt);
+  if (!airborne && s.vy < 0) s.vy = 0;
+
+  let impact = 0;
+  let nx = s.x + s.vx * dt, nz = s.z + s.vz * dt;
+  let ny = s.y + s.vy * dt;
+  // Low over the surface, structures and trunks stop it like a land hull.
+  if (ny - floorAt(nx, nz) < HELI_LOW && world.vehicleBlocked?.(nx, nz, HELI_RADIUS)) {
+    impact = Math.hypot(s.vx, s.vz);
+    s.vx = s.vz = 0;
+    nx = s.x;
+    nz = s.z;
+  }
+  // On the skids without climb input it stays on the surface as it slides
+  // (a slope or a settling landing never lifts it off by a hair).
+  if (!airborne && s.vy <= 0) ny = Math.min(ny, floorAt(nx, nz));
+  ny = Math.min(ny, WATER_LEVEL + HELI_CEILING);
+  if (ny >= HELI_CEILING + WATER_LEVEL && s.vy > 0) s.vy = 0;
+  const floor = floorAt(nx, nz);
+  if (ny <= floor) {
+    // Touchdown (or a hillside): the speed into the surface is the impact.
+    if (airborne) impact = Math.max(impact, Math.hypot(Math.max(0, -s.vy), 0.5 * Math.hypot(s.vx, s.vz)));
+    ny = floor;
+    s.vy = 0;
+    s.grounded = true;
+  } else s.grounded = false;
+  s.x = nx;
+  s.z = nz;
+  s.y = ny;
 
   const b = world.bounds;
   if (b) {

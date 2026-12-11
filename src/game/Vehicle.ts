@@ -7,12 +7,13 @@ import { skiffModel } from './skiffModel';
 import { motorboatModel } from './motorboatModel';
 import { buggyModel } from './buggyModel';
 import { motorcycleModel } from './motorcycleModel';
+import { minicopterModel } from './minicopterModel';
 import { WATER_LEVEL } from '../world/terrain';
 import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
-  isPoweredBoat, boatTank, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
+  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, collisionDamage, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -86,13 +87,13 @@ function validFleet(f: FleetSave): boolean {
   const ids = new Set<string>();
   let occupied = false;
   return f.hulls.every((h) => {
-    if (!h || typeof h.id !== 'string' || !/^(raft|skiff|motorboat|buggy|motorcycle):(0|[1-9]\d*)$/.test(h.id) ||
+    if (!h || typeof h.id !== 'string' || !/^(raft|skiff|motorboat|buggy|motorcycle|minicopter):(0|[1-9]\d*)$/.test(h.id) ||
         Number(h.id.split(':')[1]) >= f.nextId || ids.has(h.id)) return false;
     ids.add(h.id);
     const s = h.state;
     if (!s || s.kind !== h.id.split(':')[0] || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
         h.hp <= 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
-    if (isPoweredBoat(s.kind) && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > boatTank(s.kind))) return false;
+    if (usesFuel(s.kind) && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > boatTank(s.kind))) return false;
     if (h.cargo !== undefined) {
       if (!Array.isArray(h.cargo) || h.cargo.length > HOLD_SLOTS || (h.cargo.length && s.kind !== 'skiff')) return false;
       const held = new Set<string>();
@@ -119,7 +120,7 @@ export class Vehicle {
   /** Display name (HUD target readout). */
   get name(): string {
     return this.kind === 'skiff' ? 'Steam Skiff' : this.kind === 'motorboat' ? 'Motorboat'
-      : this.kind === 'buggy' ? 'Dune Buggy'
+      : this.kind === 'buggy' ? 'Dune Buggy' : this.kind === 'minicopter' ? 'Minicopter'
       : this.kind === 'motorcycle' ? 'Motorcycle' : 'Raft';
   }
   /** Current rendered heave (m) above the logical waterline, swell and the
@@ -134,6 +135,8 @@ export class Vehicle {
   bank = 0;
   /** Network hulls: server hull integrity from the last snapshot. */
   netHp = 0;
+  /** Aircraft: the local occupant sits in the passenger seat. */
+  seatPassenger = false;
   /** Network hulls: server tick of the last applied pose. */
   netTick = 0;
   /** True while the hull is a wreck (zero integrity): drawn burnt and listing. */
@@ -168,6 +171,17 @@ export class Vehicle {
   private wheels: THREE.Object3D[] = [];
   /** Motorcycle body group, banked into turns. */
   private lean: THREE.Object3D | null = null;
+  /** Minicopter rotors, spun while the engine runs. */
+  private rotorMain: THREE.Object3D | null = null;
+  private rotorTail: THREE.Object3D | null = null;
+  private rotorHead: THREE.Object3D | null = null;
+  private rotorDisc: THREE.Mesh | null = null;
+  private rotorBlades: THREE.Object3D[] = [];
+  /** Rendered rotor speed (0..1), eased toward the sim's rpm. */
+  rotorVis = 0;
+  /** Rotor spin angle (rad) and the sea clock it was last advanced at. */
+  private rotorAngle = 0;
+  private rotorClock: number | null = null;
   /** Water hull footprint (half extents) and lowest point, in group space. */
   private hullHalfX = 1.2;
   private hullHalfZ = 2.4;
@@ -188,11 +202,12 @@ export class Vehicle {
 
     const gm = assets.glb('raft');
     const hull = kind === 'skiff' ? skiffModel(assets) : kind === 'motorboat' ? motorboatModel(assets)
-      : kind === 'buggy' ? buggyModel()
+      : kind === 'buggy' ? buggyModel() : kind === 'minicopter' ? minicopterModel()
       : kind === 'motorcycle' ? motorcycleModel() : new THREE.Mesh(gm.geo, gm.mat);
     // Water hulls float their deck above the waterline; a land vehicle's
-    // wheels sit on the ground, so its model base is the reference.
-    if (!landSpec(kind)) hull.position.y = -RAFT_DRAFT;
+    // wheels and an aircraft's skids sit on the ground, so its model base
+    // is the reference.
+    if (!landSpec(kind) && !isAircraft(kind)) hull.position.y = -RAFT_DRAFT;
     hull.castShadow = true;
     hull.receiveShadow = true;
     this.group = new THREE.Group();
@@ -204,6 +219,11 @@ export class Vehicle {
         this.wheels.push(o);
       }
       if (o.name === 'lean') this.lean = o;
+      if (o.name === 'rotor-main') this.rotorMain = o;
+      if (o.name === 'rotor-tail') this.rotorTail = o;
+      if (o.name === 'rotor-head') this.rotorHead = o;
+      if (o.name === 'rotor-disc' && o instanceof THREE.Mesh) this.rotorDisc = o;
+      if (o.name === 'rotor-blade') this.rotorBlades.push(o);
     });
     // Hull footprint in group space, for the seabed clearance of water hulls.
     const hb = new THREE.Box3().setFromObject(hull);
@@ -216,11 +236,48 @@ export class Vehicle {
 
   /** One sim step + render sync. `input` is the occupant's paddle intent
    *  (idle when unoccupied: a moored raft stays put and coasts to rest). */
-  update(dt: number, input: VehicleInput, sea: SeaFrame): void {
+  update(dt: number, input: VehicleInput, sea: SeaFrame): number {
     // The renderer's first frame has dt=0: sync the visual without
     // reprojecting a just-restored velocity or changing the grounded flag.
-    if (dt > 0) stepVehicle(this.state, input, this.world, dt);
+    const impact = dt > 0 ? stepVehicle(this.state, input, this.world, dt) : 0;
     this.sync(sea, dt);
+    return impact;
+  }
+
+  /** Rotor presentation: spin at the rotor's speed (it spools up, runs
+   *  down, and windmills in autorotation), cone the blades up with lift,
+   *  blur them into a disc at speed, and tilt the disc ahead of the body
+   *  the way the cyclic leans it. Advances on the sea clock, so network
+   *  hulls (synced with dt 0) spin too. */
+  private syncRotor(sea: SeaFrame): void {
+    const s = this.state;
+    const dt = this.rotorClock === null ? 0 : Math.max(0, Math.min(0.1, sea.t - this.rotorClock));
+    this.rotorClock = sea.t;
+    const target = this.wrecked ? 0 : s.rpm ?? 0;
+    this.rotorVis += (target - this.rotorVis) * (1 - Math.exp(-3 * dt));
+    if (dt === 0 && this.rotorVis === 0) this.rotorVis = target;
+    this.rotorAngle = (this.rotorAngle + this.rotorVis * 38 * dt) % (Math.PI * 2);
+    if (this.rotorMain) this.rotorMain.rotation.y = this.rotorAngle;
+    if (this.rotorTail) this.rotorTail.rotation.x = (this.rotorAngle * 1.6) % (Math.PI * 2);
+    for (const b of this.rotorBlades) b.rotation.x = (b.userData.side as number) * -0.06 * this.rotorVis;
+    if (this.rotorDisc) {
+      const blur = Math.max(0, (this.rotorVis - 0.55) / 0.45);
+      this.rotorDisc.visible = blur > 0.01;
+      (this.rotorDisc.material as THREE.MeshBasicMaterial).opacity = 0.32 * blur;
+    }
+    // The disc leads the body into the manoeuvre (relative to the airframe).
+    if (this.rotorHead) this.rotorHead.rotation.set(-(s.pitch ?? 0) * 0.45 * this.rotorVis, 0, -(s.roll ?? 0) * 0.45 * this.rotorVis);
+  }
+
+  /** Network aircraft: the wire carries no attitude, so tilt it from its
+   *  velocity in the body frame (steady flight is a steady tilt). */
+  tiltFromVelocity(): void {
+    const s = this.state;
+    const fx = -Math.sin(s.heading), fz = -Math.cos(s.heading);
+    const top = HELI_THRUST * Math.sin(HELI_TILT) / HELI_DRAG;
+    const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+    s.pitch = clamp((s.vx * fx + s.vz * fz) / top) * HELI_TILT;
+    s.roll = clamp((s.vx * -fz + s.vz * fx) / top) * HELI_TILT;
   }
 
   /** Spring the chassis onto the wheel plane. It follows the plane's own
@@ -257,6 +314,11 @@ export class Vehicle {
    *  on a land vehicle, seated on the chassis on the ground. */
   seatPosition(out: THREE.Vector3): THREE.Vector3 {
     const s = this.state;
+    if (isAircraft(this.kind)) {
+      // The pilot's side of the bench (the passenger sits to the right).
+      const seat = heliSeat(s, this.seatPassenger);
+      return out.set(seat.x, seat.y, seat.z);
+    }
     const spec = landSpec(this.kind);
     if (spec) out.set(s.x, this.bodyY + spec.seat, s.z);
     else out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
@@ -267,6 +329,11 @@ export class Vehicle {
    *  the ground beside a land vehicle (preferring the dry side). */
   exitPosition(out: THREE.Vector3): THREE.Vector3 {
     const s = this.state;
+    if (isAircraft(this.kind)) {
+      // Step off the side; in the air that is a jump (the player falls).
+      const x = s.x + Math.cos(s.heading) * 1.8, z = s.z - Math.sin(s.heading) * 1.8;
+      return out.set(x, Math.max(this.world.heightAt(x, z), s.y), z);
+    }
     const spec = landSpec(this.kind);
     if (!spec) return out.copy(raftExit(s));
     const rx = Math.cos(s.heading);
@@ -283,6 +350,15 @@ export class Vehicle {
    *  lets the suspension ease; 0 snaps (constructor, restore). */
   sync(sea: SeaFrame, dt = 0): void {
     const s = this.state;
+    if (isAircraft(this.kind)) {
+      this.heave = 0;
+      this.bodyY = s.y;
+      this.group.position.set(s.x, s.y, s.z);
+      // YXZ: yaw, then nose-down pitch, then right-down roll.
+      this.group.rotation.set(-(s.pitch ?? 0), s.heading, -(s.roll ?? 0));
+      this.syncRotor(sea);
+      return;
+    }
     if (landSpec(this.kind)) {
       this.heave = 0;
       // Suspension: the body rides the plane through the wheel contact
@@ -466,14 +542,52 @@ export class Vehicles {
     return this.parkLand('buggy', feet, yaw, 3.5, 1.6);
   }
 
+  /** Right-click a minicopter kit: set it down 4.5 m ahead on a flat, dry
+   *  and clear pad. */
+  launchMinicopter(feet: THREE.Vector3, yaw: number): boolean {
+    const site = this.minicopterSite(feet, yaw);
+    if (typeof site === 'string') return false;
+    this.spawnLand('minicopter', site.x, site.z, yaw);
+    return true;
+  }
+
+  /** Landing pad 4.5 m ahead (the shared heliPadProblem rule), or why not. */
+  minicopterSite(feet: THREE.Vector3, yaw: number): string | { x: number; z: number } {
+    if (this.boarded) return 'Step off your vehicle';
+    const x = feet.x - Math.sin(yaw) * 4.5, z = feet.z - Math.cos(yaw) * 4.5;
+    const problem = heliPadProblem(x, z, {
+      heightAt: (px, pz) => this.world.heightAt(px, pz),
+      inBounds: (px, pz) => Math.max(Math.abs(px), Math.abs(pz)) <= WORLD_EXTENT - 10,
+    }, (px, pz, r) => this.bladeStrike(px, pz, r));
+    return problem ?? { x, z };
+  }
+
+  /** Anything a rotor disc of radius `r` at (x, z) would hit: tree canopies
+   *  (not just trunks), solid props, structures and other hulls. */
+  private bladeStrike(x: number, z: number, r: number): boolean {
+    for (const o of this.world.objectsNear(x, z, r + 4)) {
+      if (o.hp <= 0) continue;
+      const tree = o.type === 'tree_oak' || o.type === 'tree_pine';
+      const or = tree ? o.radius * o.scale : vehicleObstacleRadius(o);
+      if (or !== null && Math.hypot(o.x - x, o.z - z) < r + or) return true;
+    }
+    const ground = this.world.heightAt(x, z);
+    for (const p of this.world.placedList()) {
+      if (p.y > ground + 4) continue;
+      const cx = Math.max(p.x, Math.min(x, p.x + 1)), cz = Math.max(p.z, Math.min(z, p.z + 1));
+      if (Math.hypot(x - cx, z - cz) < r) return true;
+    }
+    return false;
+  }
+
   /** Right-click a motorcycle kit: park it 3 m ahead on dry, clear ground. */
   launchMotorcycle(feet: THREE.Vector3, yaw: number): boolean {
     return this.parkLand('motorcycle', feet, yaw, 3, 1.8);
   }
 
   private parkLand(kind: VehicleKind, feet: THREE.Vector3, yaw: number, ahead: number, maxRelief: number): boolean {
-    const spec = landSpec(kind);
-    if (!spec || this.boarded) return false;
+    const radius = isAircraft(kind) ? hullRadius(kind) : landSpec(kind)?.radius;
+    if (radius === undefined || this.boarded) return false;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     const x = feet.x + fx * ahead, z = feet.z + fz * ahead;
     if (Math.max(Math.abs(x), Math.abs(z)) > WORLD_EXTENT - 10) return false;
@@ -485,8 +599,8 @@ export class Vehicles {
       hi = Math.max(hi, h);
     }
     if (hi - lo > maxRelief || lo < WATER_LEVEL + 0.2) return false;
-    if (this.world.vehicleBlocked(x, z, spec.radius + 0.5)) return false;
-    if (this.list.some(v => Math.hypot(x - v.state.x, z - v.state.z) < 3)) return false;
+    if (this.world.vehicleBlocked(x, z, radius + 0.5)) return false;
+    if (this.list.some(v => Math.hypot(x - v.state.x, z - v.state.z) < (isAircraft(kind) ? 4 : 3))) return false;
     this.spawnLand(kind, x, z, yaw);
     return true;
   }
@@ -558,7 +672,7 @@ export class Vehicles {
 
   private addHull(id: string, state: VehicleState, hp: number): Vehicle {
     const { x, z, heading } = state;
-    const vworld: VehicleWorld = isPoweredBoat(state.kind) ? this.skiffWorld : landSpec(state.kind) ? {
+    const vworld: VehicleWorld = isPoweredBoat(state.kind) ? this.skiffWorld : landSpec(state.kind) || isAircraft(state.kind) ? {
       heightAt: (px, pz) => this.world.heightAt(px, pz),
       vehicleBlocked: (px, pz, r) => this.world.vehicleBlocked(px, pz, r, id),
       vehicleContact: (px, pz, r) => this.world.vehicleContact(px, pz, r, id),
@@ -592,10 +706,14 @@ export class Vehicles {
         this.onDestroyed?.(v, wasAboard);
         continue;
       }
-      v.update(dt, v === this.boarded ? input : IDLE, this.sea);
+      const impact = v.update(dt, v === this.boarded ? input : IDLE, this.sea);
+      // A hard landing or a crash costs the minicopter hull (the same
+      // collisionDamage the server applies to every kind); the destroyed
+      // check above removes it on the next frame.
+      if (isAircraft(v.kind)) o.hp = Math.max(0, o.hp - collisionDamage(impact));
       // Keep the WorldObject (collision + raycast) on the live state.
       o.x = v.state.x;
-      o.y = landSpec(v.kind) ? v.state.y : v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
+      o.y = landSpec(v.kind) || isAircraft(v.kind) ? v.state.y : v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
       o.z = v.state.z;
       o.rot = v.state.heading;
       this.world.vehicles.set(v.id, v.ref());

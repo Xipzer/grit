@@ -1,12 +1,12 @@
 import {
   createVehicleState, raftExit, raftSites, stepVehicle, withinBoardReach, landSpec, hullRadius, seatHeight,
-  isPoweredBoat, boatTank, landParkSite, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
+  isAircraft, usesFuel, boatTank, landParkSite, heliPadProblem, heliSeat, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
   collisionDamage, vehicleObstacleRadius, REPAIR_HULL,
 } from '../../game/vehicles.ts';
-import type { VehicleState, VehicleWorld, VehicleKind } from '../../game/vehicles.ts';
+import type { VehicleState, VehicleWorld, VehicleKind, VehicleInput } from '../../game/vehicles.ts';
 import { WATER_LEVEL } from '../../world/terrain.ts';
 import { chunkOf } from '../Interest.ts';
-import { INTEREST_CHUNKS, TICK_RATE } from '../protocol.ts';
+import { INTEREST_CHUNKS, TICK_RATE, BUTTON } from '../protocol.ts';
 import type { InputCmd, RaftPose } from '../protocol.ts';
 import type { SimPlayer } from './SimPlayer.ts';
 import type { SimWorld, SimPlaced } from './SimWorld.ts';
@@ -21,7 +21,7 @@ interface Hull {
   id: number;
   state: VehicleState;
   hp: number;
-  intent: { throttle: number; steer: number };
+  intent: VehicleInput;
   inputTick: number;
 }
 
@@ -50,6 +50,8 @@ export interface HullHit {
   cause: 'collision' | 'weapon';
   /** Rider thrown out when the hull was wrecked (0 when empty). */
   ejected: number;
+  /** Aircraft passenger thrown out with it (0 when none). */
+  ejectedPassenger: number;
 }
 
 /** Result of a fleet action that touches the bag (deploy, refuel, repair). */
@@ -104,9 +106,15 @@ export class RaftFleet {
       heightAt: (x: number, z: number) => world.heightAt(x, z),
       inBounds: (x: number, z: number) => !b || (x > b.minX + margin && x < b.maxX - margin && z > b.minZ + margin && z < b.maxZ - margin),
     };
-    const land = !!landSpec(kind);
+    // Aircraft set down on a land pad like a wheeled vehicle.
+    const land = !!landSpec(kind) || isAircraft(kind);
     const site = land ? landParkSite(kind, p.ms, yaw, sw) : waterLaunchSite(p.ms, yaw, sw);
     if (typeof site === 'string') return fail(site);
+    if (isAircraft(kind)) {
+      // The landing pad rule: flat, dry and nothing inside the rotor disc.
+      const problem = heliPadProblem(site.x, site.z, sw, (x, z, r) => this.bladeStrike(world, x, z, r));
+      if (problem) return fail(problem);
+    }
     const r = hullRadius(kind) + 0.5;
     if (this.structureNear(site.x, site.z, land ? r : 2.6, land ? world.heightAt(site.x, site.z) : WATER_LEVEL)) {
       return fail('Move clear of structures');
@@ -124,7 +132,8 @@ export class RaftFleet {
     const hull = this.add(state, HULL_HP);
     if (!hull) return fail('The server fleet is full');
     removeItem(p, kit as string, 1);
-    const name = kind === 'motorboat' ? 'Motorboat launched' : kind === 'buggy' ? 'Dune buggy parked' : 'Motorcycle parked';
+    const name = kind === 'motorboat' ? 'Motorboat launched' : kind === 'buggy' ? 'Dune buggy parked'
+      : kind === 'minicopter' ? 'Minicopter set down' : 'Motorcycle parked';
     return { reason: null, message: `${name}. Press E to board.`, hullId: hull.id };
   }
 
@@ -134,7 +143,8 @@ export class RaftFleet {
     const fail = (reason: string): FleetResult => ({ reason, message: reason, hullId: hull?.id ?? 0 });
     if (!hull || hull.state.occupants[0] !== String(p.id)) return fail('Not at a helm');
     const s = hull.state;
-    if (!isPoweredBoat(s.kind)) return fail('This vehicle takes no fuel');
+    if (!usesFuel(s.kind)) return fail('This vehicle takes no fuel');
+    if (isAircraft(s.kind) && !s.grounded) return fail('Land to refuel');
     if (Math.hypot(s.vx, s.vz) > SKIFF_SERVICE_SPEED || hull.intent.throttle !== 0) return fail('Release the throttle and stop to refuel');
     const tank = boatTank(s.kind);
     if ((s.fuel ?? 0) >= tank) return fail('Tank full');
@@ -166,17 +176,25 @@ export class RaftFleet {
     if (!hull || hull.hp <= 0 || !(dmg > 0)) return null;
     hull.hp = Math.max(0, hull.hp - dmg);
     let ejected = 0;
+    let ejectedPassenger = 0;
     if (hull.hp <= 0) {
       const rider = players.get(Number(hull.state.occupants[0]));
       if (rider && rider.raftId === hull.id) {
         this.exit(rider, hull.id, world);
         ejected = rider.id;
       }
+      const passenger = players.get(Number(hull.state.passenger || 0));
+      if (passenger && passenger.raftId === hull.id) {
+        this.exit(passenger, hull.id, world);
+        ejectedPassenger = passenger.id;
+      }
       hull.state.occupants.length = 0;
+      if (hull.state.passenger) hull.state.passenger = '';
       hull.intent.throttle = hull.intent.steer = 0;
+      hull.intent.lift = 0;
       hull.inputTick = -Infinity;
     }
-    return { id, kind: hull.state.kind, dmg, hp: hull.hp, wrecked: hull.hp <= 0, cause, ejected };
+    return { id, kind: hull.state.kind, dmg, hp: hull.hp, wrecked: hull.hp <= 0, cause, ejected, ejectedPassenger };
   }
 
   /** Nearest hull a shot ray hits before `maxT`, skipping the shooter's own. */
@@ -188,8 +206,8 @@ export class RaftFleet {
     for (const hull of this.hulls.values()) {
       if (hull.id === skipId) continue;
       const s = hull.state;
-      const land = !!landSpec(s.kind);
-      const t = raySphere(origin, dir, { x: s.x, y: s.y + (land ? 0.6 : 0.2), z: s.z }, hullRadius(s.kind), best?.t ?? maxT);
+      const up = isAircraft(s.kind) ? 0.9 : landSpec(s.kind) ? 0.6 : 0.2;
+      const t = raySphere(origin, dir, { x: s.x, y: s.y + up, z: s.z }, hullRadius(s.kind), best?.t ?? maxT);
       if (t >= 0 && t < (best?.t ?? maxT)) best = { id: hull.id, t };
     }
     return best;
@@ -200,7 +218,14 @@ export class RaftFleet {
     if (!hull || p.dead || p.raftId) return 'Cannot board';
     if (!withinBoardReach(hull.state, p.ms)) return 'Vehicle out of reach';
     if (hull.hp <= 0) return 'Wrecked: repair it first';
-    if (hull.state.occupants.length) return 'Seat occupied';
+    if (hull.state.occupants.length) {
+      // An aircraft's second seat takes a passenger (who never flies it).
+      if (!isAircraft(hull.state.kind) || hull.state.passenger) return 'Seat occupied';
+      hull.state.passenger = String(p.id);
+      p.raftId = hull.id;
+      this.seat(p, hull.state, true);
+      return;
+    }
     hull.state.occupants.push(String(p.id));
     p.raftId = hull.id;
     this.seat(p, hull.state);
@@ -212,7 +237,13 @@ export class RaftFleet {
     const s = hull.state;
     const spec = landSpec(s.kind);
     let point: { x: number; y: number; z: number };
-    if (spec) {
+    if (isAircraft(s.kind)) {
+      // Off your own side at the aircraft's height (pilot left, passenger
+      // right); in the air that is a jump.
+      const side = s.passenger === String(p.id) ? 1 : -1;
+      const x = s.x + Math.cos(s.heading) * 1.8 * side, z = s.z - Math.sin(s.heading) * 1.8 * side;
+      point = { x, y: Math.max(world.heightAt(x, z), s.y), z };
+    } else if (spec) {
       // Beside the vehicle, preferring the dry side (the solo rule).
       const rx = Math.cos(s.heading), rz = -Math.sin(s.heading), off = spec.radius + 0.8;
       let x = s.x + rx * off, z = s.z + rz * off;
@@ -232,10 +263,12 @@ export class RaftFleet {
 
   release(p: SimPlayer): void {
     const hull = this.hulls.get(p.raftId);
-    if (hull && hull.state.occupants[0] === String(p.id)) {
+    if (hull && hull.state.passenger === String(p.id)) hull.state.passenger = '';
+    else if (hull && hull.state.occupants[0] === String(p.id)) {
       hull.state.occupants.length = 0;
       hull.inputTick = -Infinity;
       hull.intent.throttle = hull.intent.steer = 0;
+      hull.intent.lift = 0;
     }
     p.raftId = 0;
   }
@@ -245,6 +278,9 @@ export class RaftFleet {
     if (!hull || cmd.raftId !== p.raftId || hull.state.occupants[0] !== String(p.id)) return;
     hull.intent.throttle = cmd.forward;
     hull.intent.steer = cmd.strafe;
+    // Aircraft: jump climbs, descend sinks, and the nose follows the view.
+    hull.intent.lift = (cmd.buttons & BUTTON.JUMP ? 1 : 0) - (cmd.buttons & BUTTON.DESCEND ? 1 : 0);
+    hull.intent.aimYaw = cmd.yaw;
     hull.inputTick = tick;
   }
 
@@ -253,12 +289,17 @@ export class RaftFleet {
   step(world: SimWorld, players: Map<number, SimPlayer>, tick: number): HullHit[] {
     const hits: HullHit[] = [];
     for (const hull of this.hulls.values()) {
-      if (tick - hull.inputTick > 3 || hull.hp <= 0) hull.intent.throttle = hull.intent.steer = 0;
+      if (tick - hull.inputTick > 3 || hull.hp <= 0) {
+        hull.intent.throttle = hull.intent.steer = 0;
+        hull.intent.lift = 0;
+      }
       const impact = stepVehicle(hull.state, hull.intent, this.worldFor(hull, world), 1 / TICK_RATE);
       const hit = this.damage(hull.id, collisionDamage(impact), 'collision', players, world);
       if (hit) hits.push(hit);
       const driver = players.get(Number(hull.state.occupants[0]));
       if (driver) this.seat(driver, hull.state);
+      const passenger = hull.state.passenger ? players.get(Number(hull.state.passenger)) : undefined;
+      if (passenger) this.seat(passenger, hull.state, true);
     }
     return hits;
   }
@@ -266,7 +307,7 @@ export class RaftFleet {
   /** The surface a hull drives on. Water hulls see the bed and bounds;
    *  land hulls also collide with placed structures and other hulls. */
   private worldFor(hull: Hull, world: SimWorld): VehicleWorld {
-    if (!landSpec(hull.state.kind)) return world;
+    if (!landSpec(hull.state.kind) && !isAircraft(hull.state.kind)) return world;
     const contact = (x: number, z: number, r: number) => this.contact(hull, world, x, z, r);
     return {
       heightAt: (x, z) => world.heightAt(x, z),
@@ -315,6 +356,22 @@ export class RaftFleet {
     return best;
   }
 
+  /** Anything a rotor disc of radius `r` at (x, z) would hit: tree
+   *  canopies, solid props, structures near the ground and other hulls
+   *  (the client's Vehicles.bladeStrike, on the server's world). */
+  private bladeStrike(world: SimWorld, x: number, z: number, r: number): boolean {
+    for (const o of world.objectsNear(x, z, r + 4)) {
+      const tree = o.type === 'tree_oak' || o.type === 'tree_pine';
+      const or = tree ? o.radius * o.scale : vehicleObstacleRadius(o);
+      if (or !== null && Math.hypot(o.x - x, o.z - z) < r + or) return true;
+    }
+    if (this.structureNear(x, z, r, world.heightAt(x, z))) return true;
+    for (const h of this.hulls.values()) {
+      if (Math.hypot(h.state.x - x, h.state.z - z) < r + hullRadius(h.state.kind)) return true;
+    }
+    return false;
+  }
+
   private structureNear(x: number, z: number, radius: number, y: number): boolean {
     for (const p of this.nearPlaced(x, z)) {
       if (p.y > y + 2.2 || p.y + 3 < y - 0.6) continue;
@@ -324,8 +381,9 @@ export class RaftFleet {
     return false;
   }
 
-  private seat(p: SimPlayer, s: VehicleState): void {
-    Object.assign(p.ms, { x: s.x, y: seatHeight(s), z: s.z, vx: s.vx, vy: s.vy, vz: s.vz,
+  private seat(p: SimPlayer, s: VehicleState, passenger = false): void {
+    const at = isAircraft(s.kind) ? heliSeat(s, passenger) : { x: s.x, y: seatHeight(s), z: s.z };
+    Object.assign(p.ms, { x: at.x, y: at.y, z: at.z, vx: s.vx, vy: s.vy, vz: s.vz,
       onGround: false, inWater: false, flying: false, sprinting: false });
   }
 
@@ -336,7 +394,7 @@ export class RaftFleet {
       const dx = chunkOf(s.x) - chunkOf(x), dz = chunkOf(s.z) - chunkOf(z);
       if (dx * dx + dz * dz > INTEREST_CHUNKS ** 2) continue;
       poses.push({ id, x: s.x, y: s.y, z: s.z, heading: s.heading, grounded: s.grounded,
-        driver: Number(s.occupants[0] ?? 0), kind: s.kind, hp, fuel: s.fuel ?? 0 });
+        driver: Number(s.occupants[0] ?? 0), passenger: Number(s.passenger || 0), kind: s.kind, hp, fuel: s.fuel ?? 0 });
     }
     return poses;
   }
@@ -347,7 +405,7 @@ export class RaftFleet {
     return {
       nextId: this.nextId,
       hulls: [...this.hulls.values()].map(({ id, hp, state }) => {
-        const { occupants: _seats, ...rest } = state;
+        const { occupants: _seats, passenger: _passenger, ...rest } = state;
         return { id, hp, state: { ...rest, vx: 0, vy: 0, vz: 0, yawRate: 0 } };
       }),
     };
@@ -366,13 +424,13 @@ export class RaftFleet {
   }
 }
 
-const KINDS = new Set<VehicleKind>(['raft', 'motorboat', 'buggy', 'motorcycle']);
+const KINDS = new Set<VehicleKind>(['raft', 'motorboat', 'buggy', 'motorcycle', 'minicopter']);
 
 function validHull(h: HullSave): boolean {
   const s = h?.state;
   if (!s || !Number.isSafeInteger(h.id) || h.id < 1 || h.id > MAX_HULL_ID || !KINDS.has(s.kind)) return false;
   // hp 0 is a wreck: it persists until repaired.
   if (![h.hp, s.x, s.y, s.z, s.heading].every(Number.isFinite) || h.hp < 0 || h.hp > HULL_HP) return false;
-  if (isPoweredBoat(s.kind) && !(typeof s.fuel === 'number' && s.fuel >= 0 && s.fuel <= boatTank(s.kind))) return false;
+  if (usesFuel(s.kind) && !(typeof s.fuel === 'number' && s.fuel >= 0 && s.fuel <= boatTank(s.kind))) return false;
   return true;
 }

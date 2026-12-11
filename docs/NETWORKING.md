@@ -100,7 +100,7 @@ quantised at 1/64 m (`int32`), angles as `u16` over 0..2π, unit axes as
 | `0x83` | S→C | EVENT | `u32 eventId, str type, str json payload` |
 | `0x84` | S→C | PONG | `u32 t, u32 serverTimeMs` |
 
-Protocol version **6**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
+Protocol version **7**. Entity record (12 bytes): `u16 id, u8 kind|flags<<2,
 3×i16 pos (offset from the viewer's own position, 1/64 m), u8 yaw (256 bins),
 u8 hp, u8 aux`. Offsets fit because interest management bounds every
 entity to ~362 m (i16 covers ±512 m). `kind`: 0 player, 1 placed,
@@ -108,7 +108,7 @@ entity to ~362 m (i16 covers ±512 m). `kind`: 0 player, 1 placed,
 for structures. v1 used 20-byte absolute records; v2→v3 added `renderTick`.
 
 Buttons: jump `1`, sprint `2`, fire `4`, aim `8`, reload `16`, use `32`,
-place `64`. Entity flags: on-ground `1`, in-water `2`, flying `4`, dead `8`,
+place `64`, descend `128` (aircraft collective down; jump is up). Entity flags: on-ground `1`, in-water `2`, flying `4`, dead `8`,
 sprinting `16`, firing `32`. For **placed** entities the flag byte is a
 separate namespace: bits 0-1 are the structure material (0 wood, 1 stone,
 2 metal, see `placedFlags`/`materialFromFlags`). Movement flags are
@@ -124,11 +124,13 @@ placed structures (1000+) and loot bags (40000+).
 ### Vehicles (rafts, buggies, motorcycles, motorboats)
 
 Each snapshot carries the complete visible hull list within the normal chunk
-interest radius. Each 21-byte record is `u8 hullId, u16 driver, u8 grounded,
-3×i32 absolute position (1/64 m), u16 heading, u8 kind, u8 hp, u8 fuel`.
+interest radius. Each 23-byte record is `u8 hullId, u16 driver, u8 grounded,
+3×i32 absolute position (1/64 m), u16 heading, u8 kind, u8 hp, u8 fuel,
+u16 passenger`.
 `kind` indexes `KIND_CODES` (0 raft, 1 skiff, 2 motorboat, 3 buggy,
-4 motorcycle); `fuel` is whole seconds in a powered boat's tank. v6 added the
-last three bytes (v5 records were 18 bytes, rafts only). Hull IDs 1-4 are the
+4 motorcycle, 5 minicopter); `fuel` is whole seconds in a powered boat's tank. v6 added
+kind, hp and fuel (v5 records were 18 bytes, rafts only); v7 added the
+aircraft passenger seat (0 when free). Hull IDs 1-4 are the
 `raftSites(seed)` rafts; kit-deployed hulls take the next IDs up to 255;
 driver 0 means empty. The world clock advances each shared `VehicleState`
 once per tick using `stepVehicle`, even when coasting. Land hulls collide
@@ -148,8 +150,27 @@ wire draws it burnt and listing, and it stays in the world and the save.
 `vehicle {op: 'repair', hullId}` with a Repair Kit, from the seat or within
 boarding reach, restores 20 up to 40 (a wreck comes back at 20).
 
+**Aircraft.** The minicopter flies on the driver's ordinary INPUT: `forward`
+pitches, `strafe` rolls, jump/descend set the collective, and the INPUT
+`yaw` (the pilot's view) is the heading the nose turns toward, so no new
+field is needed. Powered (a pilot and fuel) it holds altitude hands-off;
+without either it falls. Its `y` on the wire is its altitude; clients tilt
+the model from the pose velocity (attitude is not sent). A touchdown or a
+hillside returns an impact speed to the same `collisionDamage`, so a
+full-sink landing (4 m/s) is free and a fall wrecks it. G refuels only on
+the ground. The rotor speed (`VehicleState.rpm`) spools up before lift-off;
+with a pilot and an empty tank in the air it autorotates: the descent keeps
+the rotor windmilling, the sink holds near 6 m/s (a light scuff on landing)
+and jump flares it, spending rotor speed, to land clean. With no pilot it
+falls. A second player's E takes the passenger seat (`passenger` on the
+record); the passenger's INPUT never flies it, and a wreck throws both out.
+Kit deploys apply the landing pad rule (`heliPadProblem`): the whole rotor
+disc dry, within 0.9 m of relief and clear of tree canopies, structures and
+other hulls. The client estimates rotor speed for rendering (pilot and fuel:
+running; pilot, dry, airborne: windmilling).
+
 A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
-(`buggy_kit`, `motorcycle_kit`, `motorboat_kit`): the server applies the solo
+(`buggy_kit`, `motorcycle_kit`, `motorboat_kit`, `minicopter_kit`): the server applies the solo
 park/launch site rules (`landParkSite`, `waterLaunchSite`), clears structures
 and other hulls, spawns the hull and spends the kit. `vehicle {op: 'fuel'}`
 at a stopped powered boat's helm loads one wood (60 s). Both answer with a

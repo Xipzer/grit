@@ -382,7 +382,15 @@ export class Multiplayer {
       hull.netTick = snap.tick;
       Object.assign(hull.state, { x: r.x, y: r.y, z: r.z, heading: r.heading,
         grounded: r.grounded, occupants: r.driver ? [String(r.driver)] : [] });
+      if (hull.kind === 'minicopter') {
+        hull.state.passenger = r.passenger ? String(r.passenger) : '';
+        hull.seatPassenger = r.passenger === this.net.playerId;
+        // The wire has no rotor speed: an engine with a pilot and fuel runs
+        // at flight RPM, a piloted dry rotor in the air windmills.
+        hull.state.rpm = r.driver && r.fuel > 0 ? 1 : r.driver && !r.grounded && r.hp > 0 ? 0.9 : 0;
+      }
       if ('fuel' in hull.state) hull.state.fuel = r.fuel;
+      if (hull.kind === 'minicopter') hull.tiltFromVelocity();
       hull.netHp = r.hp;
       hull.setWrecked(r.hp <= 0);
     }
@@ -761,6 +769,8 @@ export class Multiplayer {
   private boardHint(): string {
     const kind = (this.net.boardedHull() ?? this.net.nearestRaft())?.kind ?? 'raft';
     if (kind === 'raft') return 'Boarded raft: W/S paddle, A/D steer, E to exit';
+    if (kind === 'minicopter') return this.net.passengerSeat ? 'Passenger seat: the pilot flies. E to exit'
+      : 'Minicopter: Space/Ctrl climb and sink, W/S pitch, A/D roll, look to yaw, G loads wood on the ground, E to exit';
     if (kind === 'motorboat') return 'Aboard the motorboat: W/S drive, A/D steer, G loads wood, E to exit';
     return `Riding the ${kind === 'buggy' ? 'dune buggy' : 'motorcycle'}: W throttle, S brake, A/D steer, E to exit`;
   }

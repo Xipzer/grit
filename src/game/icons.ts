@@ -133,6 +133,7 @@ import { skiffModel } from './skiffModel';
 import { motorboatModel } from './motorboatModel';
 import { buggyModel } from './buggyModel';
 import { motorcycleModel } from './motorcycleModel';
+import { minicopterModel } from './minicopterModel';
 import { handcartModel } from './handcartModel';
 
 export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null {
@@ -140,6 +141,7 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
   if (id === 'motorboat_kit') return motorboatModel(assets);
   if (id === 'buggy_kit') return buggyModel();
   if (id === 'motorcycle_kit') return motorcycleModel();
+  if (id === 'minicopter_kit') return minicopterModel();
   if (id === 'handcart_kit') return handcartModel();
   switch (id) {
     case 'stone_hatchet': case 'metal_hatchet':
