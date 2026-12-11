@@ -19,6 +19,7 @@ import { Interact } from './Interact';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
+import { breedOf } from './horses';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
@@ -966,7 +967,9 @@ export class Game {
     this.interact.mounts = {
       mounted: () => this.mountedId,
       isTamed: (id) => this.creatures.isTamed(id),
-      feed: (id) => (this.multiplayer ? null : this.creatures.feedHorse(id)),
+      state: (id) => this.creatures.horseState(id),
+      feedWild: (id) => (this.multiplayer ? null : this.creatures.feedHorse(id)),
+      feedTamed: (id) => (this.multiplayer ? null : this.creatures.feedTamed(id)),
       toggle: (id) => this.toggleMount(id),
     };
     this.interact.onDoor = () => this.character.playDoor();
@@ -2104,7 +2107,8 @@ export class Game {
         this.player.pitch = this.input.pitch;
       } else {
         if (this.carts.pushing) this.carts.walk(dt,this.player,this.input,this.survival.stats.stamina);
-        else this.player.update(dt, this.input, this.survival.stats.stamina, false, this.mountedId ? MOUNT_SPEED : 1);
+        else this.player.update(dt, this.input, this.survival.stats.stamina, false,
+          this.mountedId ? MOUNT_SPEED * breedOf(this.creatures.breedOf(this.mountedId)).speed : 1);
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
@@ -2993,6 +2997,23 @@ export class Game {
       return true;
     }
     if (!this.creatures.isTamed(id)) return false;
+    const st = this.creatures.horseState(id);
+    if (!st) return false;
+    // Upkeep: a starving horse will not carry a rider.
+    if (st.fed <= 0) {
+      this.hud.toast('The horse is too weak · feed it wheat', { kind: 'warn' });
+      return false;
+    }
+    // A saddle is fitted once, from the bag, and stays on the horse.
+    if (!st.saddle) {
+      if (!this.inventory.has('saddle', 1)) {
+        this.hud.toast('Craft a saddle to ride', { kind: 'warn' });
+        return false;
+      }
+      this.inventory.remove('saddle', 1);
+      this.creatures.setSaddle(id);
+      this.hud.toast('Saddled the horse');
+    }
     this.mountedId = id;
     this.creatures.riding = id;
     this.hud.toast('Mounted · Shift to gallop');
