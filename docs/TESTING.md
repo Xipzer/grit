@@ -34,6 +34,34 @@ Requirements: `node_modules` installed and the puppeteer Chrome used by the
 other GRIT harnesses
 (`~/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`).
 
+## GPU rendering
+
+Browser batteries must render on the GPU, never SwiftShader on the CPU
+(rule from Xipz, 11 Dec 2026). The Chrome at the path above is a wrapper
+(installed by the Printer agent) around `chrome.real` that routes headless
+WebGL to the RTX 4070 SUPER through WSL's Mesa d3d12 driver:
+
+```sh
+# what the wrapper adds on top of the caller's flags
+export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+exec chrome.real "$@" --use-gl=angle --use-angle=gl-egl \
+  --ignore-gpu-blocklist --enable-gpu
+```
+
+It adds the GPU flags last, so a battery's own `--enable-unsafe-swiftshader`
+is overridden when the GPU path works. Measured: 3 ms per frame on the GPU
+against 42-82 ms on SwiftShader, and one GPU process instead of ~6 cores.
+
+- `verify-gpu-render` runs first in `verify:all` and fails when the WebGL
+  `UNMASKED_RENDERER` contains SwiftShader or llvmpipe, so a removed or
+  bypassed wrapper cannot silently turn every later battery into a CPU run.
+- `CHROME_CPU=1` is the only override, and only for a diagnostic comparison
+  of one run against the CPU path. Never use it for a gate.
+- Do not remove or edit the wrapper. If a battery misbehaves on the GPU,
+  compare that run with `CHROME_CPU=1` and report it to the Printer thread.
+- Run browser loops one at a time where you can: parallel gates contend for
+  the single GPU process.
+
 ## Coverage matrix
 
 ### Starter progression (single-player)
@@ -45,6 +73,7 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | System | Battery(s) | What is asserted |
 | --- | --- | --- |
 | Production build | `verify-build` | dist boots from the start menu and `?menu=0`, WebGL draw calls/triangles, scene + GLB set populated, HUD, no page errors or 404s, hashed bundle present |
+| Rendering backend | `verify-gpu-render` | the real game's WebGL `UNMASKED_RENDERER` is a hardware renderer (fails on SwiftShader/llvmpipe unless `CHROME_CPU=1`), so the GPU wrapper cannot regress silently |
 | World streaming | `verify-world` | the 49-chunk disc loads around the player, chunks unload after a long teleport, regeneration is deterministic |
 | World generation (finite island) | `worldgen-test` | deterministic WorldDef for a seed, island shape/land mask, biome assignment |
 | Vegetation batching | `batch-test` | compare source and batch instance multisets (model, matrix, tint, shadow route) at spawn's nearest seam, across it after a half turn, and after unload/reload. A specific felled tree must disappear and stay absent. |

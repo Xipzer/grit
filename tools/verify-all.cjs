@@ -20,6 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 // Ordered cheapest/most fundamental first, so an early failure is informative.
 const BATTERIES = [
+  'verify-gpu-render',
   'verify-build',
   'verify-world',
   'meadow-interaction-test',
