@@ -1519,12 +1519,30 @@
       #map-btn:hover { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
       /* World map panel. */
       .map-body { width: min(720px, 94vw); }
-      .map-wrap { padding: 12px 18px 6px; display: flex; justify-content: center; }
+      .map-body .menu-head h2 { white-space: nowrap; }
+      .map-wrap { position: relative; padding: 12px 18px 6px; display: flex; justify-content: center; }
       #map-canvas {
-        width: min(640px, 86vw, 72vh); aspect-ratio: 1; cursor: crosshair;
+        width: min(640px, 86vw, calc(100vh - 230px)); aspect-ratio: 1; cursor: crosshair; touch-action: none;
         box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 24px rgba(0, 0, 0, 0.5);
         clip-path: var(--cut-sm);
       }
+      #map-canvas.panning { cursor: grabbing; }
+      .map-zoom {
+        position: absolute; right: 28px; top: 22px;
+        display: flex; flex-direction: column; align-items: stretch; gap: 3px;
+      }
+      .map-zoom button {
+        min-width: 34px; padding: 4px 0; cursor: pointer; border: 0;
+        background: rgba(10, 12, 16, 0.82); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+        color: #fff; font: 700 13px/1.2 var(--font); letter-spacing: 0.08em;
+      }
+      .map-zoom button[data-map-zoom="fit"] { font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; }
+      .map-zoom button:hover { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
+      #map-zoom-val {
+        text-align: center; font: 700 9px/1.6 var(--font); letter-spacing: 0.1em; color: var(--amber);
+        background: rgba(10, 12, 16, 0.7);
+      }
+      @media (pointer: coarse) { .map-zoom button { min-width: 44px; min-height: 44px; } }
       .map-legend {
         display: flex; flex-wrap: wrap; gap: 16px; padding: 4px 18px 14px;
         font-size: 9px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted);
@@ -1653,9 +1671,17 @@
       <div class="menu-body map-body">
         <div class="menu-head">
           <h2>World map</h2>
-          <div class="menu-sub">Click to place a waypoint &middot; click a pin to remove &middot; M / Esc to close</div>
+          <div class="menu-sub">Click: pin &middot; wheel / pinch: zoom &middot; drag: pan &middot; M / Esc</div>
         </div>
-        <div class="map-wrap"><canvas id="map-canvas"></canvas></div>
+        <div class="map-wrap">
+          <canvas id="map-canvas"></canvas>
+          <div class="map-zoom">
+            <button type="button" data-map-zoom="in" title="Zoom in">+</button>
+            <span id="map-zoom-val">1.0×</span>
+            <button type="button" data-map-zoom="out" title="Zoom out">&minus;</button>
+            <button type="button" data-map-zoom="fit" title="Show the whole island chain">Fit</button>
+          </div>
+        </div>
         <div class="map-legend">
           <span class="lg-you">You</span><span class="lg-base">Base</span><span class="lg-mate">Clan</span>
           <span class="lg-mon">Monument</span><span class="lg-wp">Waypoint</span>

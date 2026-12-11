@@ -20,7 +20,8 @@
 //     clan tags, per-session persistence
 //   - world map: toggle (M, pause menu, Escape layering), drawn markers,
 //     click-to-place / click-to-remove waypoints, per-device persistence
-//     across a reload, compass pips at bearing and pinned to the edge
+//     across a reload, compass pips at bearing and pinned to the edge;
+//     island-chain framing, wheel/drag/pinch zoom and pan, zoom buttons
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -742,17 +743,23 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
   const mapH = `
     const press = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
     const canvas = document.querySelector('#map-canvas');
-    const clickAt = (wx, wz) => {
+    const M = g.worldMap;
+    const client = (wx, wz) => {
       const r = canvas.getBoundingClientRect();
-      const toPx = (v) => (v / (2 * 9500) + 0.5);
-      canvas.dispatchEvent(new MouseEvent('click', { bubbles: true,
-        clientX: r.left + toPx(wx) * r.width, clientY: r.top + toPx(wz) * r.height }));
+      return { x: r.left + M.worldToPxX(wx) / 640 * r.width, y: r.top + M.worldToPxZ(wz) / 640 * r.height };
+    };
+    const clickAt = (wx, wz) => {
+      const c = client(wx, wz);
+      canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: c.x, clientY: c.y }));
     };
     const px = (wx, wz) => {
       const ctx = canvas.getContext('2d');
-      const p = (v) => Math.round((v / (2 * 9500) + 0.5) * 640);
-      return [...ctx.getImageData(p(wx), p(wz), 1, 1).data];
+      return [...ctx.getImageData(Math.round(M.worldToPxX(wx)), Math.round(M.worldToPxZ(wz)), 1, 1).data];
     };
+    const ptr = (type, id, x, y, kind = 'mouse') => canvas.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: id, pointerType: kind, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      clientX: x, clientY: y, isPrimary: id === 1 }));
+    const metresPerCss = () => 2 * M.view.half / canvas.getBoundingClientRect().width;
   `;
 
   await run('map: M toggles the panel, Escape closes it back to play', `
@@ -800,7 +807,17 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     }
     g.toggleMap();
     const sites = window.__monuments.sites(g.seed);
-    const sea = px(9300, 9300);
+    // A real ocean point inside the frame, from the land mask itself.
+    const def = window.__worldgen.worldFor(g.seed);
+    const f = M.frame;
+    let seaPt = null;
+    for (let t = 0.97; t > 0.5 && !seaPt; t -= 0.05) {
+      for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const x = f.cx + sx * f.half * t, z = f.cz + sz * f.half * t;
+        if (window.__worldgen.landMaskAt(x, z, def) === 0) { seaPt = [x, z]; break; }
+      }
+    }
+    const sea = px(seaPt[0], seaPt[1]);
     const island = px(0, 0);
     const base = px(bx + 0.7, bz + 0.7);
     const site = sites[0];
@@ -821,7 +838,7 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const placed = g.waypoints.length === 1;
     const w = g.waypoints[0] || {};
     const near = Math.abs(w.x - 1200) < 40 && Math.abs(w.z + 800) < 40;
-    const pin = px(w.x + 4 * 2 * 9500 / 640, w.z - 13 * 2 * 9500 / 640);
+    const pin = px(w.x + 4 * 2 * M.view.half / 640, w.z - 13 * 2 * M.view.half / 640);
     clickAt(2400, 2400);
     const two = g.waypoints.length === 2 && g.waypoints[1].id === 2;
     clickAt(w.x, w.z);
@@ -838,6 +855,135 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const cleared = JSON.parse(localStorage.getItem('grit-waypoints-v1') || 'null');
     return { ok: saved.length === 1 && saved[0].x === 500 && saved[0].z === -250 && saved[0].label === 'Camp'
       && Array.isArray(cleared) && cleared.length === 0, saved, cleared };
+  `);
+
+  await run('map framing: opens on the island chain, not the whole world', `
+    ${mapH}
+    g.toggleMap();
+    const f = M.frame;
+    const zoom1 = Math.abs(M.zoom - 1) < 1e-9 && M.view.half === f.half;
+    const def = window.__worldgen.worldFor(g.seed);
+    // Every land sample and every monument must sit inside the frame.
+    let land = 0, outside = 0;
+    for (let i = 0; i < 96; i++) for (let j = 0; j < 96; j++) {
+      const x = -9500 + (i + 0.5) * (19000 / 96), z = -9500 + (j + 0.5) * (19000 / 96);
+      if (window.__worldgen.landMaskAt(x, z, def) < 0.5) continue;
+      land++;
+      if (Math.abs(x - f.cx) > f.half || Math.abs(z - f.cz) > f.half) outside++;
+    }
+    const sites = window.__monuments.sites(g.seed);
+    const monIn = sites.every((s) => Math.abs(s.x - f.cx) <= f.half && Math.abs(s.z - f.cz) <= f.half);
+    const tighter = f.half < 9500 * 0.6;
+    g.toggleMap();
+    return { ok: zoom1 && land > 50 && outside === 0 && monIn && tighter, frame: f, land, outside, monIn, tighter };
+  `);
+
+  await run('map zoom: the wheel zooms about the pointer and clamps', `
+    ${mapH}
+    g.toggleMap(); M.fit();
+    const f = M.frame;
+    const W0 = [f.cx + f.half * 0.3, f.cz - f.half * 0.2];
+    const c0 = client(W0[0], W0[1]);
+    // Mouse events carry whole CSS pixels: anchor on the point they report.
+    const c = { x: Math.round(c0.x), y: Math.round(c0.y) };
+    const r = canvas.getBoundingClientRect();
+    const cpx = (c.x - r.left) * 640 / r.width, cpy = (c.y - r.top) * 640 / r.height;
+    const W = [M.pxToWorldX(cpx), M.pxToWorldZ(cpy)];
+    const wheel = (dy) => canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: dy, clientX: c.x, clientY: c.y }));
+    wheel(-100);
+    const z1 = M.zoom;
+    const drift = Math.hypot(M.pxToWorldX(cpx) - W[0], M.pxToWorldZ(cpy) - W[1]);
+    for (let i = 0; i < 30; i++) wheel(-100);
+    const zMax = M.zoom;
+    for (let i = 0; i < 40; i++) wheel(100);
+    const zMin = M.zoom;
+    const fitted = Math.abs(M.view.cx - f.cx) < 1e-6 && Math.abs(M.view.cz - f.cz) < 1e-6;
+    g.toggleMap();
+    return { ok: Math.abs(z1 - 1.25) < 1e-6 && drift < 1 && Math.abs(zMax - 8) < 1e-6 && Math.abs(zMin - 1) < 1e-6 && fitted,
+      z1, drift, zMax, zMin, fitted };
+  `);
+
+  await run('map pan: a drag moves the view, stays in the frame, never drops a pin', `
+    ${mapH}
+    g.setWaypoints([]);
+    g.toggleMap(); M.fit();
+    M.zoomAt(320, 320, 4);
+    const r = canvas.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const k = metresPerCss();
+    const before = { ...M.view };
+    ptr('pointerdown', 1, cx, cy);
+    for (let i = 1; i <= 10; i++) ptr('pointermove', 1, cx + i * 10, cy + i * 4);
+    ptr('pointerup', 1, cx + 100, cy + 40);
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx + 100, clientY: cy + 40 }));
+    const dx = before.cx - M.view.cx, dz = before.cz - M.view.cz;
+    const moved = Math.abs(dx - 100 * k) < k && Math.abs(dz - 40 * k) < k;
+    const noPin = g.waypoints.length === 0;
+    // A huge drag is clamped at the frame edge.
+    ptr('pointerdown', 1, cx, cy);
+    for (let i = 1; i <= 10; i++) ptr('pointermove', 1, cx + i * 600, cy);
+    ptr('pointerup', 1, cx + 6000, cy);
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx + 6000, clientY: cy }));
+    const f = M.frame;
+    const clamped = Math.abs((M.view.cx - M.view.half) - (f.cx - f.half)) < 1e-6;
+    const stillNoPin = g.waypoints.length === 0;
+    g.toggleMap();
+    return { ok: moved && noPin && clamped && stillNoPin, dx, dz, expect: [100 * k, 40 * k], noPin, clamped, stillNoPin };
+  `);
+
+  await run('map pinch: two fingers zoom about their midpoint', `
+    ${mapH}
+    g.setWaypoints([]);
+    g.toggleMap(); M.fit();
+    const r = canvas.getBoundingClientRect();
+    const cx = r.left + r.width * 0.45, cy = r.top + r.height * 0.55;
+    const mx = (cx - r.left) * 640 / r.width, my = (cy - r.top) * 640 / r.height;
+    const W = [M.pxToWorldX(mx), M.pxToWorldZ(my)];
+    ptr('pointerdown', 1, cx - 30, cy, 'touch');
+    ptr('pointerdown', 2, cx + 30, cy, 'touch');
+    for (let i = 1; i <= 6; i++) {
+      ptr('pointermove', 1, cx - 30 - i * 10, cy, 'touch');
+      ptr('pointermove', 2, cx + 30 + i * 10, cy, 'touch');
+    }
+    ptr('pointerup', 1, cx - 90, cy, 'touch');
+    ptr('pointerup', 2, cx + 90, cy, 'touch');
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx, clientY: cy }));
+    const zoom = M.zoom;
+    const drift = Math.hypot(M.pxToWorldX(mx) - W[0], M.pxToWorldZ(my) - W[1]);
+    const noPin = g.waypoints.length === 0;
+    g.toggleMap();
+    return { ok: Math.abs(zoom - 3) < 0.05 && drift < 0.5 && noPin, zoom, drift, noPin };
+  `);
+
+  await run('map zoom: placement stays exact when zoomed, buttons, Fit and sharp coast', `
+    ${mapH}
+    return (async () => {
+    g.setWaypoints([]);
+    g.toggleMap(); M.fit();
+    $('#map-panel button[data-map-zoom="in"]').click();
+    const plus = Math.abs(M.zoom - 1.5) < 1e-6;
+    $('#map-panel button[data-map-zoom="out"]').click();
+    const minus = Math.abs(M.zoom - 1) < 1e-6;
+    const TG = [Math.round(M.frame.cx + 140), Math.round(M.frame.cz - 90)];
+    M.zoomAt(M.worldToPxX(TG[0]), M.worldToPxZ(TG[1]), 8);
+    clickAt(TG[0], TG[1]);
+    const w = g.waypoints[0] || {};
+    const exact = Math.abs(w.x - TG[0]) <= 2 && Math.abs(w.z - TG[1]) <= 2;
+    const label = $('#map-zoom-val').textContent;
+    // Settled at a real zoom, the coast is resampled for the exact view.
+    const coarse = !M.detailReady;
+    await new Promise((r) => setTimeout(r, 250));
+    const sharp = M.detailReady;
+    $('#map-panel button[data-map-zoom="fit"]').click();
+    const fit = Math.abs(M.zoom - 1) < 1e-6 && M.view.cx === M.frame.cx && M.view.cz === M.frame.cz;
+    // Waypoints still clamp to the world, not the frame.
+    g.setWaypoints([{ id: 1, x: 40000, z: -40000, label: 'Far' }]);
+    const clamped = g.waypoints[0].x === 9500 && g.waypoints[0].z === -9500;
+    g.setWaypoints([]);
+    g.toggleMap();
+    return { ok: plus && minus && exact && label === '8.0×' && coarse && sharp && fit && clamped,
+      plus, minus, w, TG, label, coarse, sharp, fit, clamped };
+    })();
   `);
 
   await run('compass: a waypoint pip sits at its bearing and pins to the edge', `
