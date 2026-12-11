@@ -342,6 +342,18 @@ function near(a, b, eps = 1e-6) {
           && near(burst.walked, paced.walked, 1e-9) && burst.walked > 2,
         `acked ${burst.r.ackedSeq}, queued ${burst.r.inputQueue.length}, ${burst.walked.toFixed(2)} m vs paced ${paced.walked.toFixed(2)} m`);
 
+      // Frame flood: a 1 ms frame costs a full movement step, so at most four
+      // apply per tick; the rest drain later instead of amplifying CPU work.
+      const flood = new Simulation(12345, { spawnSpread: 0 });
+      const f = flood.addPlayer('flooder');
+      for (let i = 0; i < 32; i++) flood.queueInput(f.id, { seq: i + 1, dtMs: 1, forward: 1, strafe: 0, yaw: 0, pitch: 0, buttons: 0 });
+      flood.step();
+      check('at most 4 input frames apply per tick', f.ackedSeq === 4 && f.inputQueue.length === 28,
+        `acked ${f.ackedSeq}, queued ${f.inputQueue.length}`);
+      flood.step(); flood.step();
+      check('the queued frames drain at the same bound', f.ackedSeq === 12 && f.inputQueue.length === 20,
+        `acked ${f.ackedSeq}, queued ${f.inputQueue.length}`);
+
       // Position guard: a step that would outrun the speed cap is pulled back.
       const { guardMovement } = await import(path.join(ROOT, 'src/net/sim/anticheat.ts'));
       const from = { x: q.ms.x, z: q.ms.z };
@@ -429,8 +441,19 @@ function near(a, b, eps = 1e-6) {
     check('bag is in the snapshot', snapA.entities.some((e) => e.id === bag.id && e.kind === P.ENTITY_KIND.RESOURCE));
     const ammoBefore = a.inventory.ammo_9 ?? 0;
     a.ms.x = bag.x + 1; a.ms.z = bag.z; a.ms.y = bag.y;
+    const bagItems = { ...bag.items };
     sim.applyAction(a.id, { actionId: 5, type: 'harvest', payload: {} });
     check('E loots the bag', sim.bags.size === 0 && (a.inventory.ammo_9 ?? 0) === ammoBefore + 30 && a.inventory.wood >= 5);
+    // The pickup is a private receipt with the contents and the new bag;
+    // peers only learn which bag went.
+    const lootReceipt = a.lastLoot;
+    check('loot receipt carries the items and inventory', lootReceipt
+      && lootReceipt.action === 'loot' && lootReceipt.ok === true && lootReceipt.bag === bag.id
+      && JSON.stringify(lootReceipt.items) === JSON.stringify(bagItems)
+      && lootReceipt.inventory.ammo_9 === a.inventory.ammo_9);
+    const broadcast = sim.events.find((e) => e.type === 'looted');
+    check('loot contents are not broadcast', broadcast
+      && broadcast.payload.bag === bag.id && broadcast.payload.items === undefined);
 
     // Persistence roundtrip.
     a.inventory.wall = 3;

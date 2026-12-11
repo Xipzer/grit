@@ -29,6 +29,8 @@ export interface SimPlayer {
   lastDoor: Record<string, unknown> | null;
   /** Last craft/inventory receipt, replayed once on a short reconnect. */
   lastInventoryAction: Record<string, unknown> | null;
+  /** Last bag-pickup receipt, replayed once on a short reconnect. */
+  lastLoot: Record<string, unknown> | null;
   /** Worn armour (server-owned; toggled by the equip intent). */
   equippedArmour: string | null;
   dead: boolean;
@@ -102,6 +104,7 @@ export function createSimPlayer(
     lastShop: null,
     lastDoor: null,
     lastInventoryAction: null,
+    lastLoot: null,
     equippedArmour: null,
     dead: false,
     respawnTick: 0,

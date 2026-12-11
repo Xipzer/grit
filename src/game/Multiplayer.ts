@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { NetClient } from '../net/NetClient';
-import { ENTITY_KIND, materialFromFlags, creatureHp, TICK_RATE } from '../net/protocol';
+import { ENTITY_KIND, materialFromFlags, doorStateFromFlags, creatureHp, TICK_RATE } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
 import { speciesAt } from './creatures';
@@ -520,7 +520,14 @@ export class Multiplayer {
       mesh.userData.material = material;
     }
     mesh.position.set(x, y + h / 2, z);
-    mesh.scale.set(1, h, 1);
+    // An open door is a thin slab at the hinge side: the server has stopped
+    // its collision, so remote clients should not see a closed door either.
+    if (type === 'door') {
+      const door = doorStateFromFlags(flags);
+      mesh.scale.set(door.open ? 0.12 : 1, h, 1);
+    } else {
+      mesh.scale.set(1, h, 1);
+    }
     // Damaged structures darken toward red.
     const mat = mesh.material as THREE.MeshStandardMaterial;
     const base = this.placedMaterial(type, material).color;

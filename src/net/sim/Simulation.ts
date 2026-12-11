@@ -70,6 +70,12 @@ export interface SimulationOptions {
 
 /** Credit cap: a quiet player banks at most this much (ms), one long tick. */
 const MAX_INPUT_CREDIT_MS = 100;
+/**
+ * Most input frames applied per player per tick. A 1 ms frame costs a full
+ * movement step, so without this a flood of tiny frames amplifies CPU work.
+ * Honest clients send one or two frames per tick; the rest wait in the queue.
+ */
+const MAX_STEPS_PER_TICK = 4;
 const MAX_INPUT_QUEUE = 32;
 const RESPAWN_SECONDS = 3;
 /** Chunk pregeneration: ring (chunks) around each player, ms per tick. */
@@ -104,6 +110,9 @@ export interface DoorResult {
 
 const DOOR_REACH = 6;
 const CODE_RE = /^\d{4,12}$/;
+/** Wrong codes before a short lockout: a 4-digit code is not brute-forceable. */
+const DOOR_ATTEMPTS = 3;
+const DOOR_LOCKOUT_TICKS = TICK_RATE * 5;
 
 /** Outcome of one clan/storage action, mirrored in the private receipt. */
 export interface ClanResult {
@@ -274,7 +283,8 @@ export class Simulation {
         }
         continue;
       }
-      while (p.inputQueue.length > 0 && p.inputCreditMs > 0) {
+      let steps = 0;
+      while (p.inputQueue.length > 0 && p.inputCreditMs > 0 && steps < MAX_STEPS_PER_TICK) {
         const cmd = p.inputQueue[0];
         if (cmd.raftId) { p.inputQueue.shift(); p.ackedSeq = cmd.seq; continue; } // stale paddle after exit
         // A frame is applied whole or not at all: with the credit capped at
@@ -282,6 +292,7 @@ export class Simulation {
         if (cmd.dtMs > p.inputCreditMs) break;
         p.inputQueue.shift();
         p.inputCreditMs -= cmd.dtMs;
+        steps++;
         const fromX = p.ms.x, fromZ = p.ms.z;
         applyInputStep(p, cmd, this.world);
         // The position guard: one step cannot outrun the speed cap.
@@ -361,7 +372,16 @@ export class Simulation {
     this.bagGrid.delete(id);
   }
 
-  /** Take everything from the nearest bag in reach. */
+  /** Snapshot flags for a structure: material, plus door open/locked state. */
+  private placedFlagsFor(s: SimPlaced): number {
+    const door = s.type === 'door' ? { open: !!s.extra?.open, locked: !!s.extra?.code } : undefined;
+    return placedFlags(materialOf(s.extra), door);
+  }
+
+  /**
+   * Take everything from the nearest bag in reach. The caller builds the
+   * private receipt; peers only hear which bag went and who took it.
+   */
   private lootNearestBag(p: SimPlayer): LootBag | null {
     let best: LootBag | null = null;
     let bestD = LOOT_REACH;
@@ -375,8 +395,18 @@ export class Simulation {
     if (!best) return null;
     for (const [item, n] of Object.entries(best.items)) addItem(p, item, n);
     this.removeBag(best.id);
-    this.events.push({ type: 'looted', payload: { bag: best.id, by: p.id, items: best.items }, to: 'all' });
+    // Contents stay private: the receipt carries them, the broadcast does not.
+    this.events.push({ type: 'looted', payload: { bag: best.id, by: p.id }, to: 'all' });
     return best;
+  }
+
+  /** Private receipt for one bag pickup (E or the loot action). */
+  private lootReceipt(p: SimPlayer, actionId: number, bag: LootBag | null, reason: string | null): void {
+    p.lastLoot = {
+      action: 'loot', actionId, ok: reason === null, reason,
+      bag: bag?.id ?? null, items: bag?.items ?? {}, inventory: { ...p.inventory },
+    };
+    this.events.push({ type: 'action', to: p.id, recipient: p, payload: p.lastLoot });
   }
 
   /**
@@ -468,14 +498,18 @@ export class Simulation {
         ok(reason);
         break;
       }
-      case 'loot':
-        ok(p.dead ? 'dead' : (this.lootNearestBag(p) ? undefined : 'no bag in reach'));
+      case 'loot': {
+        const bag = p.dead ? null : this.lootNearestBag(p);
+        const reason = p.dead ? 'dead' : bag ? null : 'no bag in reach';
+        this.lootReceipt(p, cmd.actionId, bag, reason);
         break;
+      }
       case 'harvest': {
         // E on a loot bag loots it; otherwise harvest the nearest resource.
         if (p.dead) { ok('dead'); break; }
-        const reason = this.lootNearestBag(p) ? undefined : this.harvest(p);
-        ok(reason);
+        const bag = this.lootNearestBag(p);
+        if (bag) { this.lootReceipt(p, cmd.actionId, bag, null); break; }
+        ok(this.harvest(p));
         break;
       }
       case 'chat': {
@@ -881,18 +915,28 @@ export class Simulation {
       if (!owner) return view('Only the owner can lock this door');
       const code = String(payload.code ?? '');
       if (!CODE_RE.test(code)) return view('Code must be 4 to 12 digits');
-      door.extra = { ...door.extra, code, open: false };
+      door.extra = { ...door.extra, code, open: false, fails: undefined, retryTick: undefined };
       return view(null);
     }
     if (op === 'clear') {
       if (!owner) return view('Only the owner can unlock this door');
-      door.extra = { ...door.extra, code: undefined };
+      door.extra = { ...door.extra, code: undefined, fails: undefined, retryTick: undefined };
       return view(null);
     }
     if (op === 'open') {
       if (door.extra?.open) return view(null);
-      if (door.extra?.code && String(payload.code ?? '') !== door.extra.code) return view('Wrong code');
-      door.extra = { ...door.extra, open: true };
+      // A locked door throttles wrong codes; the code itself stays private.
+      const retryTick = Number(door.extra?.retryTick ?? 0);
+      if (retryTick > this.tick) {
+        return view(`Too many attempts, try again in ${Math.ceil((retryTick - this.tick) / TICK_RATE)} s`);
+      }
+      if (door.extra?.code && String(payload.code ?? '') !== door.extra.code) {
+        const fails = Number(door.extra?.fails ?? 0) + 1;
+        if (fails >= DOOR_ATTEMPTS) door.extra = { ...door.extra, fails: 0, retryTick: this.tick + DOOR_LOCKOUT_TICKS };
+        else door.extra = { ...door.extra, fails };
+        return view('Wrong code');
+      }
+      door.extra = { ...door.extra, open: true, fails: undefined, retryTick: undefined };
       return view(null);
     }
     if (op === 'close') {
@@ -1183,7 +1227,7 @@ export class Simulation {
         id: s.id,
         kind: ENTITY_KIND.PLACED,
         // Material rides in the placed flags; aux stays the plain type index.
-        flags: placedFlags(materialOf(s.extra)),
+        flags: this.placedFlagsFor(s),
         x: s.x + 0.5, y: s.y, z: s.z + 0.5,
         yaw: 0, hp: s.hp, aux: placedTypeIndex(s.type),
       });
@@ -1254,7 +1298,7 @@ export class Simulation {
     for (const id of this.nearPlaced) {
       const st = this.world.placedById(id);
       if (!st) continue;
-      enc.entity(st.id, ENTITY_KIND.PLACED, placedFlags(materialOf(st.extra)),
+      enc.entity(st.id, ENTITY_KIND.PLACED, this.placedFlagsFor(st),
         qpos(st.x + 0.5), qpos(st.y), qpos(st.z + 0.5), 0, st.hp, placedTypeIndex(st.type));
     }
     this.bagGrid.queryInto(p.ms.x, p.ms.z, this.nearBags);
