@@ -78,6 +78,8 @@ The fur texture is fetched by `tools/fetch-creature-textures.py`.
 | `wolf.glb` | Animated Animals Vol. 2, `Wolf` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `cow.glb`, `pig.glb`, `sheep.glb`, `horse.glb` | Farm Animals, same names | Quaternius | CC0 1.0 | https://quaternius.com/packs/farmanimal.html (also https://opengameart.org/content/lowpoly-animated-farm-animal-pack) |
 | `redfox.glb` | Low Poly Animals, `Red Fox` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `dog.glb`, `cat.glb` | Animated Animals Vol. 2, `Dog`, `Cat` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `pug.glb` | Farm Animals, `Pug` | Quaternius | CC0 1.0 | https://quaternius.com/packs/farmanimal.html |
 
 Fur grain: Poly Haven `Faux Fur Geometric` diffuse (1K), photography by
 colormass, processing by Rico Cilliers, CC0 1.0,
