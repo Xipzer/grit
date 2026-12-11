@@ -21,6 +21,12 @@ export interface MultiplayerHooks {
   onCreatures?(list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }[], dt: number): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
   onContainer?(payload: Record<string, unknown>): void;
+  /** A chat message arrived (channel defaults to global for old servers). */
+  onChat?(from: number, name: string, text: string, channel: 'global' | 'local'): void;
+  /** Someone died: victim name and killer name ("the wild" for fauna). */
+  onDeath?(name: string, byName: string): void;
+  /** The online roster or its clan tags changed. */
+  onRoster?(): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -111,6 +117,8 @@ export class Multiplayer {
   // Presentation only. Network hulls never enter Vehicles.list or a local save.
   readonly hulls = new Map<number, Vehicle>();
   private names = new Map<number, string>();
+  /** Clan tag per player id, from the roster and clan receipts. */
+  private clans = new Map<number, string>();
   private hooks: MultiplayerHooks;
   private clanView: ClanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
   private shopView: ShopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
@@ -149,6 +157,8 @@ export class Multiplayer {
         for (const mesh of this.placed.values()) this.group.remove(mesh);
         this.placed.clear();
         this.names.clear();
+        this.clans.clear();
+        this.hooks.onRoster?.();
         this.clanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
         this.shopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
         this.doorView = { placedId: null, locked: null, open: null, status: '' };
@@ -250,6 +260,20 @@ export class Multiplayer {
       .map((e) => ({ id: e.id, name: this.names.get(e.id) ?? `#${e.id}` }));
   }
 
+  /** Online players for the compact list: everyone known, self first. */
+  players(): { id: number; name: string; clan: string | null; self: boolean }[] {
+    const list = [...this.names.entries()].map(([id, name]) => ({
+      id, name, clan: this.clans.get(id) ?? null, self: id === this.net.playerId,
+    }));
+    list.sort((a, b) => (b.self ? 1 : 0) - (a.self ? 1 : 0) || a.name.localeCompare(b.name));
+    return list;
+  }
+
+  /** Send a chat line on a channel; the server echoes it back to everyone. */
+  chat(text: string, channel: 'global' | 'local' = 'global'): void {
+    this.net.sendAction('chat', { text, channel });
+  }
+
   /** Send one clan/storage action; the private receipt updates the mirror. */
   clanAction(op: string, payload: Record<string, unknown> = {}): void {
     this.net.sendAction('clan', { op, ...payload });
@@ -303,7 +327,17 @@ export class Multiplayer {
   }
 
   private setClan(patch: Partial<ClanView>): void {
+    const before = this.clanView.clan;
     Object.assign(this.clanView, patch);
+    // Members in a receipt carry the clan tag in the player list.
+    if (patch.members !== undefined || patch.clan !== undefined) {
+      const name = this.clanView.clan;
+      for (const m of this.clanView.members) {
+        if (name) this.clans.set(m.id, name);
+        else this.clans.delete(m.id);
+      }
+      if (before !== this.clanView.clan) this.hooks.onRoster?.();
+    }
     this.hooks.onClan?.();
   }
 
@@ -467,20 +501,28 @@ export class Multiplayer {
   private onEvent(e: EventMsg): void {
     switch (e.type) {
       case 'roster': {
-        const list = (e.payload.players as { id: number; name: string }[] | undefined) ?? [];
-        for (const p of list) this.names.set(p.id, p.name);
+        const list = (e.payload.players as { id: number; name: string; clan?: string | null }[] | undefined) ?? [];
+        for (const p of list) {
+          this.names.set(p.id, p.name);
+          if (p.clan) this.clans.set(p.id, p.clan);
+          else this.clans.delete(p.id);
+        }
+        this.hooks.onRoster?.();
         break;
       }
       case 'join': {
         const id = Number(e.payload.id);
         const name = String(e.payload.name ?? `#${id}`);
         this.names.set(id, name);
+        this.hooks.onRoster?.();
         break;
       }
       case 'leave': {
         const id = Number(e.payload.id);
         this.names.delete(id);
+        this.clans.delete(id);
         this.removeAvatar(id);
+        this.hooks.onRoster?.();
         break;
       }
       case 'hit': {
@@ -492,13 +534,18 @@ export class Multiplayer {
         break;
       }
       case 'death':
-        this.hooks.toast(`${e.payload.name} was killed by ${e.payload.byName}`);
+        this.hooks.onDeath?.(String(e.payload.name ?? 'Someone'), String(e.payload.byName ?? 'the wild'));
         break;
       case 'looted':
         if (Number(e.payload.by) === this.net.playerId) this.hooks.toast('Looted a bag', { kind: 'good' });
         break;
       case 'chat':
-        this.hooks.toast(`${e.payload.name}: ${e.payload.text}`);
+        this.hooks.onChat?.(
+          Number(e.payload.from ?? 0),
+          String(e.payload.name ?? '???'),
+          String(e.payload.text ?? ''),
+          e.payload.channel === 'local' ? 'local' : 'global',
+        );
         break;
       case 'wipe':
         // A live Game and its meshes belong to one generator and seed.

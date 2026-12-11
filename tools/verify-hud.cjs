@@ -14,6 +14,10 @@
 //   - combat/menu depth: pooled damage numbers (headshot/kill variants,
 //     world-to-screen projection), craft queue (order, live bar, background
 //     drain, cancel/clear), search filters in the inventory and craft panels
+//   - chat/social depth: channel tabs and system lines, auto-scroll pinning,
+//     DOM cap vs log cap, Enter opens the line (text mode owns keys), Tab
+//     switches channel, send routing, kill feed expiry, online list with
+//     clan tags, per-session persistence
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -585,6 +589,150 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.menus.close();
     return { ok: dimmed === 23 && woodShown && cleared && stillOpen && only && campfireShown && craftCleared,
       dimmed, woodShown, cleared, stillOpen, only, campfireShown, craftCleared };
+  `);
+
+  // ---- chat and social depth -----------------------------------------
+  await run('chat: channels render their own tab, system entries in every tab', `
+    g.menus.close();
+    g.input.locked = true;
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    g.receiveChat(1, 'Ana', 'hello there', 'global');
+    g.receiveChat(2, 'Bo', 'psst nearby', 'local');
+    g.reportDeath('Cy', 'Bo');
+    const lines = () => [...document.querySelectorAll('#chat-feed .chat-line')];
+    const inGlobal = lines().map((l) => l.textContent);
+    const ana = inGlobal.some((t) => t.includes('Ana') && t.includes('hello there'));
+    const boHidden = !inGlobal.some((t) => t.includes('psst nearby'));
+    const death = inGlobal.some((t) => t.includes('Cy was killed by Bo'));
+    document.querySelector('#chat-tabs button[data-chat-tab="local"]').click();
+    const inLocal = lines().map((l) => l.textContent);
+    const bo = inLocal.some((t) => t.includes('Bo') && t.includes('psst nearby'));
+    const anaHidden = !inLocal.some((t) => t.includes('hello there'));
+    const deathLocal = inLocal.some((t) => t.includes('Cy was killed by Bo'));
+    const tabOn = document.querySelector('#chat-tabs button[data-chat-tab="local"]').classList.contains('on');
+    document.querySelector('#chat-tabs button[data-chat-tab="global"]').click();
+    return { ok: ana && boHidden && death && bo && anaHidden && deathLocal && tabOn,
+      ana, boHidden, death, bo, anaHidden, deathLocal, tabOn };
+  `);
+
+  await run('chat: auto-scroll pins to the newest line until the reader scrolls up', `
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    for (let i = 0; i < 60; i++) g.receiveChat(1, 'Ana', 'line ' + i, 'global');
+    const feed = document.querySelector('#chat-feed');
+    const overflows = feed.scrollHeight > feed.clientHeight + 40;
+    const pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    feed.scrollTop = 0;
+    g.receiveChat(1, 'Ana', 'while reading', 'global');
+    const stayed = feed.scrollTop === 0;
+    feed.scrollTop = feed.scrollHeight;
+    g.receiveChat(1, 'Ana', 'back at the bottom', 'global');
+    const rePinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    const last = [...feed.querySelectorAll('.chat-line')].pop().textContent;
+    return { ok: overflows && pinned && stayed && rePinned && last.includes('back at the bottom'),
+      overflows, pinned, stayed, rePinned, last };
+  `);
+
+  await run('chat: the feed keeps the last 100 lines while the log keeps 200', `
+    g.chat.clear();
+    for (let i = 0; i < 130; i++) g.receiveChat(1, 'Ana', 'flood ' + i, 'global');
+    const dom = document.querySelectorAll('#chat-feed .chat-line').length;
+    const log = g.chat.messages.length;
+    const last = [...document.querySelectorAll('#chat-feed .chat-line')].pop().textContent;
+    const first = document.querySelector('#chat-feed .chat-line').textContent;
+    return { ok: dom === 100 && log === 130 && last.includes('flood 129') && first.includes('flood 30'),
+      dom, log, last, first };
+  `);
+
+  await run('chat: the input opens on Enter, owns the keys, Tab switches channel', `
+    const press = (code, opts = {}) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...opts }));
+    g.menus.close();
+    g.input.locked = true;
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    press('Enter');
+    const input = document.querySelector('#chat-input');
+    const opened = !input.classList.contains('hidden') && document.activeElement === input;
+    const textMode = g.input.textMode;
+    g.input.keys.clear();
+    press('KeyW');
+    const noMove = !g.input.keys.has('KeyW');
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true }));
+    const local = g.chat.tab === 'local';
+    input.value = 'hello world';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }));
+    const closed = input.classList.contains('hidden') && !g.input.textMode;
+    const note = [...document.querySelectorAll('#chat-feed .chat-line')].pop().textContent;
+    const soloNote = note.includes('Chat is for online worlds');
+    return { ok: opened && textMode && noMove && local && closed && soloNote,
+      opened, textMode, noMove, local, closed, note };
+  `);
+
+  await run('chat: a sent line goes to the network on the active channel', `
+    const input = document.querySelector('#chat-input');
+    const sent = [];
+    const real = g.multiplayer;
+    g.multiplayer = { chat: (t, c) => sent.push([t, c]) };
+    g.chatPanel.open();
+    g.chatPanel.setTab('local');
+    input.value = 'over here';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }));
+    g.chatPanel.open();
+    g.chatPanel.setTab('global');
+    input.value = 'everyone';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, cancelable: true }));
+    g.multiplayer = real;
+    return { ok: sent.length === 2 && sent[0][0] === 'over here' && sent[0][1] === 'local'
+      && sent[1][0] === 'everyone' && sent[1][1] === 'global', sent };
+  `);
+
+  await run('chat: kill feed renders and expires', `
+    return new Promise((resolve) => {
+      document.querySelector('#killfeed').innerHTML = '';
+      g.chatPanel.killTtl = 40;
+      g.reportDeath('Ana', 'Bo');
+      const el = document.querySelector('#killfeed .kf-entry');
+      const shown = !!el && el.querySelector('.kf-killer').textContent === 'Bo'
+        && el.querySelector('.kf-victim').textContent === 'Ana';
+      setTimeout(() => {
+        g.chatPanel.killTtl = 8000;
+        const gone = document.querySelector('#killfeed .kf-entry') === null;
+        resolve({ ok: shown && gone, shown, gone });
+      }, 700);
+    });
+  `);
+
+  await run('chat: the online list shows clan tags, self first, and hides when empty', `
+    g.chatPanel.setPlayers([
+      { id: 7, name: 'Bo', clan: null },
+      { id: 3, name: 'Ana', clan: 'RAID', self: true },
+    ]);
+    const panel = document.querySelector('#playerlist');
+    const rows = [...panel.querySelectorAll('.pl-row')];
+    const shown = !panel.classList.contains('hidden') && rows.length === 2;
+    const tag = rows[0].querySelector('.pl-clan')?.textContent;
+    const noTag = rows[1].querySelector('.pl-clan') === null;
+    const self = rows[0].classList.contains('pl-self');
+    const count = document.querySelector('#playerlist-count').textContent;
+    g.chatPanel.setPlayers([]);
+    const hidden = panel.classList.contains('hidden');
+    return { ok: shown && tag === '[RAID]' && noTag && self && count === '2' && hidden,
+      shown, tag, noTag, self, count, hidden };
+  `);
+
+  await run('chat: the log persists for the browser session and restores', `
+    g.chat.clear();
+    g.chatPanel.setTab('global');
+    g.receiveChat(1, 'Ana', 'persist me', 'global');
+    g.chatPanel.setTab('local');
+    const saved = JSON.parse(sessionStorage.getItem('grit-chat-v1') || 'null');
+    const fresh = new g.chat.constructor();
+    const restored = fresh.loadSaved();
+    const last = fresh.messages[fresh.messages.length - 1];
+    return { ok: saved && saved.messages.length === g.chat.messages.length && saved.tab === 'local'
+      && restored && last.text === 'persist me' && fresh.tab === 'local',
+      savedCount: saved?.messages.length, tab: saved?.tab, restored, last: last?.text, freshTab: fresh.tab };
   `);
 
   const failed = results.filter((r) => !r.ok);

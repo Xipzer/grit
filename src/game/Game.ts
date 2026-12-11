@@ -42,6 +42,8 @@ import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
 import { Hud, hitKind, HitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
+import { ChatPanel } from '../ui/Chat';
+import { ChatLog } from './ChatLog';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
   matchGraphicsPreset, normalizeGraphicsSettings, saveGraphicsSettings,
@@ -245,6 +247,11 @@ export class Game {
   private craftQueue: CraftJob[] = [];
   /** Seconds spent on the first queued job. */
   private craftProgress = 0;
+  /** In-game chat log (persisted per browser session) and its HUD panel. */
+  readonly chat = new ChatLog();
+  private chatPanel: ChatPanel | null = null;
+  /** The pointer was locked when the chat line opened: re-lock on close. */
+  private chatFromLock = false;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -554,6 +561,16 @@ export class Game {
       if (this.menus.open === 'craft') this.menus.refresh();
     };
 
+    // Social HUD: chat log + line, kill feed and online list. The log
+    // restores this browser session's conversation; the player list stays
+    // hidden until a server roster arrives.
+    this.chat.loadSaved();
+    this.chatPanel = new ChatPanel(this.chat, {
+      onSend: (text, channel) => this.sendChat(text, channel),
+      onOpenChange: (open) => this.onChatOpen(open),
+    });
+    this.chatPanel.setPlayers([]);
+
     // Airdrops (roadmap 1.5): periodic supply drops with a beacon.
     this.airdrop = new Airdrop(this.world, this.scene, assets);
     this.airdrop.onSpawn = () => {
@@ -857,7 +874,7 @@ export class Game {
       if (locked) {
         this.overlay.classList.add('hidden');
         startAudio();
-      } else if (!this.menus.open) this.overlay.classList.remove('hidden');
+      } else if (!this.menus.open && !this.chatPanel?.active) this.overlay.classList.remove('hidden');
     };
 
     this.inventory.onChange = () => {
@@ -905,6 +922,12 @@ export class Game {
       // Escape peels one layer at a time: an inventory selection, then the
       // open panel, then build mode, and only then the pause screen.
       if (e.code === 'Escape') {
+        // The chat line is the topmost layer while it is open.
+        if (this.chatPanel?.active) {
+          e.preventDefault();
+          this.chatPanel.close();
+          return;
+        }
         if (this.menus.cancelSelection()) {
           e.preventDefault();
           this.audio.uiClick();
@@ -973,6 +996,13 @@ export class Game {
       }
       if (this.menus.open) return;
       if (!this.input.locked) return;
+      // Enter opens the chat line; while it has focus its own handler owns
+      // the keys (the `typing` guard above returns first).
+      if (e.code === 'Enter' && !e.repeat) {
+        e.preventDefault();
+        this.chatPanel?.open();
+        return;
+      }
       if (!this.multiplayer && !this.vehicles.boarded && (e.code === 'KeyG' || e.code === 'KeyH')) {
         const cart = this.carts.target(this.player,this.input.yaw);
         if (cart) {
@@ -1103,6 +1133,9 @@ export class Game {
           onContainer: (p) => this.onContainerReceipt(p),
           onBagReceipt: (p) => this.onBagReceipt(p),
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
+          onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
+          onDeath: (name, byName) => this.reportDeath(name, byName),
+          onRoster: () => this.refreshPlayers(),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
         },
@@ -1157,6 +1190,50 @@ export class Game {
 
   private syncPointer(): void {
     if (this.menus.open && document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Route an incoming chat line into the log and the HUD feed. */
+  private receiveChat(_from: number, name: string, text: string, channel: 'global' | 'local'): void {
+    this.chatPanel?.append(this.chat.add(channel, name, text));
+  }
+
+  /** A death from the server: kill-feed line plus a system entry. */
+  private reportDeath(name: string, byName: string): void {
+    this.chatPanel?.killFeed(name, byName);
+    this.chatPanel?.append(this.chat.add('system', '', `${name} ${name === 'You' ? 'were' : 'was'} killed by ${byName}`));
+  }
+
+  /** Send a chat line typed in the input; solo worlds only note the fact. */
+  private sendChat(text: string, channel: 'global' | 'local'): void {
+    if (this.multiplayer) {
+      this.multiplayer.chat(text, channel);
+      return;
+    }
+    this.chatPanel?.append(this.chat.add('system', '', 'Chat is for online worlds'));
+  }
+
+  /** Re-render the online list from the roster and clan tags. */
+  private refreshPlayers(): void {
+    this.chatPanel?.setPlayers(this.multiplayer?.players() ?? []);
+  }
+
+  /**
+   * The chat line opened or closed. While typing, the keyboard belongs to
+   * the input (no movement) and the pointer is released; closing hands
+   * both back if the player had them.
+   */
+  private onChatOpen(open: boolean): void {
+    this.input.textMode = open;
+    if (open) {
+      this.input.clearKeys();
+      this.chatFromLock = this.input.locked;
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.overlay.classList.add('hidden');
+    } else {
+      const relock = this.chatFromLock;
+      this.chatFromLock = false;
+      if (relock && !this.input.locked && !this.menus.open) void this.input.lock();
+    }
   }
 
   /** Toggle a panel, remembering where it was opened from. */
@@ -1852,6 +1929,7 @@ export class Game {
           this.carts.pushing = null;
           this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
           this.hud.toast('You died. Respawning at spawn.');
+          this.reportDeath('You', 'the wild');
         }
       }
     }
