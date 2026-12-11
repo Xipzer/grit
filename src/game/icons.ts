@@ -130,12 +130,14 @@ function bullet(long: boolean): THREE.Group {
  * representative props; campfire and workbench reuse their world GLBs.
  */
 import { skiffModel } from './skiffModel';
+import { motorboatModel } from './motorboatModel';
 import { buggyModel } from './buggyModel';
 import { motorcycleModel } from './motorcycleModel';
 import { handcartModel } from './handcartModel';
 
 export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null {
   if (id === 'skiff_kit') return skiffModel(assets);
+  if (id === 'motorboat_kit') return motorboatModel(assets);
   if (id === 'buggy_kit') return buggyModel();
   if (id === 'motorcycle_kit') return motorcycleModel();
   if (id === 'handcart_kit') return handcartModel();
@@ -699,6 +701,69 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
         head.position.set(-0.16, 0.18, 0);
         g.add(head);
       }
+      break;
+    }
+    case 'grilled_fish': {
+      // Skewer: a charred fillet on a stick with a lemon wedge.
+      const fillet = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.26, 4, 8), M.meatCooked);
+      fillet.rotation.z = Math.PI / 2;
+      fillet.scale.set(1, 1, 0.6);
+      g.add(fillet);
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.62, 6), M.wood);
+      stick.rotation.z = Math.PI / 2;
+      stick.position.set(0.0, 0.02, 0.02);
+      g.add(stick);
+      const lemon = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), M.wheat);
+      lemon.scale.set(1, 0.55, 1);
+      lemon.position.set(-0.24, -0.05, 0.06);
+      g.add(lemon);
+      break;
+    }
+    case 'hearty_stew': {
+      // Iron pot with a lid knob and a wooden spoon.
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.24, 14), M.iron);
+      pot.position.y = -0.04;
+      g.add(pot);
+      const broth = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.215, 0.04, 14), M.meatCooked);
+      broth.position.y = 0.08;
+      g.add(broth);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.022, 6, 16), M.metal);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.08;
+      g.add(rim);
+      const spoon = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.5, 6), M.wood);
+      spoon.rotation.z = -0.6;
+      spoon.position.set(0.12, 0.24, 0);
+      g.add(spoon);
+      for (const hx of [-0.3, 0.3]) {
+        const handle = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.018, 6, 10), M.iron);
+        handle.position.set(hx * 0.85, 0, 0);
+        handle.rotation.y = Math.PI / 2;
+        g.add(handle);
+      }
+      break;
+    }
+    case 'porridge': {
+      // Clay bowl with a milky oat fill and a berry on top.
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.14, 0.16, 14), M.planks);
+      bowl.position.y = -0.06;
+      g.add(bowl);
+      const fill = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.16, 0.05, 14), M.milk);
+      fill.position.y = 0.05;
+      g.add(fill);
+      for (let i = 0; i < 5; i++) {
+        const oat = new THREE.Mesh(new THREE.SphereGeometry(0.025, 6, 4), M.wheat);
+        const a = (i / 5) * Math.PI * 2;
+        oat.position.set(Math.cos(a) * 0.1, 0.09, Math.sin(a) * 0.1);
+        g.add(oat);
+      }
+      const berry = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), M.meatRaw);
+      berry.position.set(0, 0.11, 0);
+      g.add(berry);
+      const spoon = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.42, 6), M.wood);
+      spoon.rotation.z = 0.9;
+      spoon.position.set(0.18, 0.18, 0.02);
+      g.add(spoon);
       break;
     }
     default:

@@ -17,10 +17,21 @@ import { hash2 } from '../world/noise.ts';
 import { findSpawn } from '../world/gen.ts';
 import { worldFor } from '../world/worldgen.ts';
 
-export type VehicleKind = 'raft' | 'skiff' | 'buggy' | 'motorcycle';
+export type VehicleKind = 'raft' | 'skiff' | 'motorboat' | 'buggy' | 'motorcycle';
 /** Seconds at full throttle. Idle and unoccupied boats consume nothing. */
 export const SKIFF_TANK = 120;
+/** The motorboat's smaller tank (fuel-seconds at its burn rate). */
+export const MOTORBOAT_TANK = 90;
+/** Fuel burned per second at full throttle, relative to the skiff's 1. */
+export const MOTORBOAT_BURN = 1.5;
 export const SKIFF_SERVICE_SPEED = 0.4;
+/** Seconds of fuel one wood adds to a powered boat's tank. */
+export const BOAT_FUEL_PER_WOOD = 60;
+
+/** Water hulls with a fuel tank and an engine (skiff, motorboat). */
+export const isPoweredBoat = (kind: VehicleKind): boolean => kind === 'skiff' || kind === 'motorboat';
+/** Tank size in fuel-seconds for a powered hull. */
+export const boatTank = (kind: VehicleKind): number => kind === 'motorboat' ? MOTORBOAT_TANK : SKIFF_TANK;
 
 /** Serializable vehicle state (the multiplayer lane ships this). */
 export interface VehicleState {
@@ -113,7 +124,9 @@ export const BUGGY_LAT_DRAG = 6;
 export const BUGGY_TURN = 1.35;
 export const BUGGY_YAW_RESPONSE = 8;
 /** Speed (m/s) at which steering is at full lock. */
-export const BUGGY_TURN_SPEED = 3;
+export const BUGGY_TURN_SPEED = 1.8;
+/** Share of steering authority kept at a crawl: tight low-speed turns. */
+export const BUGGY_PIVOT = 0.15;
 /** Slope pull along the nose (m/s^2 per unit grade). */
 export const BUGGY_GRAVITY = 5;
 /** Collision footprint and tallest step it can climb. */
@@ -137,7 +150,9 @@ export const MOTORCYCLE_ROLL = 0.9;
 export const MOTORCYCLE_LAT_DRAG = 5;
 export const MOTORCYCLE_TURN = 1.8;
 export const MOTORCYCLE_YAW_RESPONSE = 9;
-export const MOTORCYCLE_TURN_SPEED = 2.5;
+export const MOTORCYCLE_TURN_SPEED = 1.2;
+/** The bike pivots harder than the buggy at walking pace. */
+export const MOTORCYCLE_PIVOT = 0.25;
 export const MOTORCYCLE_GRAVITY = 5;
 export const MOTORCYCLE_RADIUS = 0.55;
 export const MOTORCYCLE_STEP = 0.5;
@@ -148,23 +163,23 @@ export const MOTORCYCLE_SEAT = 0.62;
 export interface LandSpec {
   accel: number; brake: number; reverse: number; top: number; reverseTop: number;
   drag: number; roll: number; latDrag: number; turn: number; yawResponse: number;
-  turnSpeed: number; gravity: number; radius: number; step: number; ford: number;
-  seat: number;
+  turnSpeed: number; pivot: number; gravity: number; radius: number; step: number;
+  ford: number; seat: number;
 }
 
 export const BUGGY_SPEC: LandSpec = {
   accel: BUGGY_ACCEL, brake: BUGGY_BRAKE, reverse: BUGGY_REVERSE, top: BUGGY_TOP, reverseTop: BUGGY_REVERSE_TOP,
   drag: BUGGY_DRAG, roll: BUGGY_ROLL, latDrag: BUGGY_LAT_DRAG, turn: BUGGY_TURN, yawResponse: BUGGY_YAW_RESPONSE,
-  turnSpeed: BUGGY_TURN_SPEED, gravity: BUGGY_GRAVITY, radius: BUGGY_RADIUS, step: BUGGY_STEP, ford: BUGGY_FORD,
-  seat: BUGGY_SEAT,
+  turnSpeed: BUGGY_TURN_SPEED, pivot: BUGGY_PIVOT, gravity: BUGGY_GRAVITY, radius: BUGGY_RADIUS,
+  step: BUGGY_STEP, ford: BUGGY_FORD, seat: BUGGY_SEAT,
 };
 
 export const MOTORCYCLE_SPEC: LandSpec = {
   accel: MOTORCYCLE_ACCEL, brake: MOTORCYCLE_BRAKE, reverse: MOTORCYCLE_REVERSE, top: MOTORCYCLE_TOP,
   reverseTop: MOTORCYCLE_REVERSE_TOP, drag: MOTORCYCLE_DRAG, roll: MOTORCYCLE_ROLL, latDrag: MOTORCYCLE_LAT_DRAG,
   turn: MOTORCYCLE_TURN, yawResponse: MOTORCYCLE_YAW_RESPONSE, turnSpeed: MOTORCYCLE_TURN_SPEED,
-  gravity: MOTORCYCLE_GRAVITY, radius: MOTORCYCLE_RADIUS, step: MOTORCYCLE_STEP, ford: MOTORCYCLE_FORD,
-  seat: MOTORCYCLE_SEAT,
+  pivot: MOTORCYCLE_PIVOT, gravity: MOTORCYCLE_GRAVITY, radius: MOTORCYCLE_RADIUS, step: MOTORCYCLE_STEP,
+  ford: MOTORCYCLE_FORD, seat: MOTORCYCLE_SEAT,
 };
 
 /** Handling profile for a land kind, or null for a water hull. */
@@ -186,6 +201,85 @@ export function raftExit(s: VehicleState) {
   return { x: s.x + Math.cos(s.heading) * off, y: s.y - 0.2, z: s.z - Math.sin(s.heading) * off };
 }
 
+/** Collision footprint per hull kind (land radius, else the raft's). */
+export const hullRadius = (kind: VehicleKind): number => landSpec(kind)?.radius ?? RAFT_RADIUS;
+
+/** Impacts below this speed (m/s) are bumps; above it the hull takes
+ *  COLLISION_DAMAGE per m/s of the excess (a head-on wall at a buggy's
+ *  top speed costs about 24 of its 40). */
+export const COLLISION_SAFE_SPEED = 5;
+export const COLLISION_DAMAGE = 3;
+export const collisionDamage = (impact: number): number =>
+  impact > COLLISION_SAFE_SPEED ? Math.max(1, Math.round((impact - COLLISION_SAFE_SPEED) * COLLISION_DAMAGE)) : 0;
+
+/** Hull integrity restored by one repair kit (solo and server). */
+export const REPAIR_HULL = 20;
+
+/** Trunk radius of a tree, by its scale: the canopy is drivable under. */
+const TRUNK = 0.45;
+const SOLID_PROPS = new Set(['stump', 'stone', 'metal', 'sulfur', 'boulder', 'milcrate', 'airdrop',
+  'raft', 'skiff', 'motorboat', 'buggy', 'motorcycle']);
+/** Footprint a world object presents to a land vehicle, or null when the
+ *  vehicle drives through it (bushes, hemp, small loot). The client and the
+ *  server share this rule, so both stop at the same trunk. */
+export function vehicleObstacleRadius(o: { type: string; radius: number; scale: number }): number | null {
+  if (o.type === 'tree_oak' || o.type === 'tree_pine') return TRUNK * o.scale;
+  return SOLID_PROPS.has(o.type) ? o.radius * o.scale : null;
+}
+
+/** Feet height of a seated occupant, before any cosmetic swell or spring. */
+export function seatHeight(s: VehicleState): number {
+  const spec = landSpec(s.kind);
+  return spec ? s.y + spec.seat : s.y + RAFT_SEAT;
+}
+
+/** Wire ids for hull kinds (multiplayer snapshot byte). */
+export const KIND_CODES: readonly VehicleKind[] = ['raft', 'skiff', 'motorboat', 'buggy', 'motorcycle'];
+
+/** Kits that deploy a server-owned hull in multiplayer, and their kind. */
+export const NET_VEHICLE_KITS: Readonly<Record<string, VehicleKind>> = {
+  buggy_kit: 'buggy', motorcycle_kit: 'motorcycle', motorboat_kit: 'motorboat',
+};
+
+interface SiteWorld {
+  heightAt(x: number, z: number): number;
+  /** False outside a finite world (with margin). */
+  inBounds(x: number, z: number): boolean;
+}
+
+/** Where a land kit parks: `ahead` m in front of the feet on dry, gentle
+ *  ground, or the reason it cannot. Obstacles are the caller's check. */
+export function landParkSite(kind: VehicleKind, feet: { x: number; z: number }, yaw: number, w: SiteWorld): string | { x: number; z: number } {
+  const ahead = kind === 'motorcycle' ? 3 : 3.5;
+  const maxRelief = kind === 'motorcycle' ? 1.8 : 1.6;
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const x = feet.x + fx * ahead, z = feet.z + fz * ahead;
+  if (!w.inBounds(x, z)) return 'Too close to the edge of the world';
+  if (w.heightAt(x, z) < WATER_LEVEL + 0.3) return 'Find dry ground';
+  let lo = Infinity, hi = -Infinity;
+  for (const along of [-1.5, 0, 1.5]) for (const across of [-1, 0, 1]) {
+    const h = w.heightAt(x + fx * along - fz * across, z + fz * along + fx * across);
+    lo = Math.min(lo, h);
+    hi = Math.max(hi, h);
+  }
+  if (hi - lo > maxRelief || lo < WATER_LEVEL + 0.2) return 'Find clear, level, dry ground';
+  return { x, z };
+}
+
+/** Where a boat kit launches: 4 m ahead with water under the keel and both
+ *  beams, from the waterline. Obstacles are the caller's check. */
+export function waterLaunchSite(feet: { x: number; y: number; z: number }, yaw: number, w: SiteWorld): string | { x: number; z: number } {
+  if (Math.abs(feet.y - WATER_LEVEL) > 3) return 'Approach the waterline';
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const x = feet.x + fx * 4, z = feet.z + fz * 4;
+  for (const along of [-2.35, 0, 2.35]) for (const across of [-1.2, 0, 1.2]) {
+    const px = x + fx * along - fz * across, pz = z + fz * along + fx * across;
+    if (!w.inBounds(px, pz)) return 'Face back into the bay';
+    if (w.heightAt(px, pz) > WATER_LEVEL - 0.6) return 'Aim towards deeper water';
+  }
+  return { x, z };
+}
+
 export function createVehicleState(
   kind: VehicleKind,
   x: number,
@@ -194,7 +288,7 @@ export function createVehicleState(
 ): VehicleState {
   return {
     kind, x, y: WATER_LEVEL, z, vx: 0, vy: 0, vz: 0,
-    ...(kind === 'skiff' ? { fuel: 0 } : {}),
+    ...(isPoweredBoat(kind) ? { fuel: 0 } : {}),
     heading, yawRate: 0, occupants: [], grounded: false,
   };
 }
@@ -202,20 +296,19 @@ export function createVehicleState(
 const waterAt = (w: VehicleWorld, x: number, z: number): number =>
   w.waterLevelAt ? w.waterLevelAt(x, z) : WATER_LEVEL;
 
-/** Advance one step. Pure: mutates `s` from (s, input, world, dt) only. */
+/** Advance one step. Pure: mutates `s` from (s, input, world, dt) only.
+ *  Returns the impact speed (m/s) lost to an obstacle, shore or structure
+ *  this step (0 when the move was free); hull damage is the caller's. */
 export function stepVehicle(
   s: VehicleState,
   input: VehicleInput,
   world: VehicleWorld,
   dt: number,
-): void {
+): number {
   const throttle = Math.max(-1, Math.min(1, input.throttle));
   const steer = Math.max(-1, Math.min(1, input.steer));
   const spec = landSpec(s.kind);
-  if (spec) {
-    stepLand(s, throttle, steer, world, dt, spec);
-    return;
-  }
+  if (spec) return stepLand(s, throttle, steer, world, dt, spec);
 
   // Buoyancy: the waterline relaxes onto the sea surface at (x, z).
   const water = waterAt(world, s.x, s.z);
@@ -239,9 +332,11 @@ export function stepVehicle(
 
   // Paddle thrust along the heading; reverse strokes are weaker.
   const thrust = throttle >= 0 ? throttle : throttle * RAFT_REVERSE;
-  if (s.kind === 'skiff') {
+  if (isPoweredBoat(s.kind)) {
     const fuel = s.fuel ?? 0;
-    const burn = Math.min(fuel, Math.abs(throttle) * dt);
+    // The motorboat's engine drinks faster than the skiff's boiler, and
+    // the extra burn is what makes it the quicker hull.
+    const burn = Math.min(fuel, Math.abs(throttle) * dt * (s.kind === 'motorboat' ? MOTORBOAT_BURN : 1));
     s.fuel = fuel - burn;
     // A partial last drop powers just its fraction of the tick.
     fwd += Math.sign(thrust) * burn * 5.8 * (throttle < 0 ? RAFT_REVERSE : 1);
@@ -259,12 +354,16 @@ export function stepVehicle(
   // actual rate eases toward it, so turns build and settle with weight.
   // Positive steer (D) turns right = decreasing yaw (player convention).
   const speed = Math.hypot(fwd, lat);
-  const pivot = s.kind === 'skiff' ? 0 : RAFT_PIVOT;
+  const pivot = isPoweredBoat(s.kind) ? 0 : RAFT_PIVOT;
   const authority = pivot + (1 - pivot) * Math.min(1, speed / RAFT_TURN_SPEED);
   // Paddling backward steers the stern, like a car in reverse.
   const dir = fwd < -0.2 ? -1 : 1;
-  const targetRate = -steer * RAFT_TURN * authority * dir;
-  s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-RAFT_YAW_RESPONSE * dt));
+  // The motorboat is the nimble hull: quicker steering and a snappier
+  // response than the heavy skiff.
+  const turn = s.kind === 'motorboat' ? RAFT_TURN * 1.3 : RAFT_TURN;
+  const response = s.kind === 'motorboat' ? RAFT_YAW_RESPONSE * 1.35 : RAFT_YAW_RESPONSE;
+  const targetRate = -steer * turn * authority * dir;
+  s.yawRate += (targetRate - s.yawRate) * (1 - Math.exp(-response * dt));
   const nextHeading = s.heading + s.yawRate * dt;
 
   // Recompose in the new heading frame: momentum carries through the turn
@@ -278,14 +377,17 @@ export function stepVehicle(
   // is cancelled (the hull stops at the shore; reverse paddles it off).
   const nx = s.x + s.vx * dt;
   const nz = s.z + s.vz * dt;
-  if (s.kind === 'skiff' && (nx !== s.x || nz !== s.z || nextHeading !== s.heading) &&
+  let impact = 0;
+  if (isPoweredBoat(s.kind) && (nx !== s.x || nz !== s.z || nextHeading !== s.heading) &&
       world.blocksSkiff?.(s, nx, nz, nextHeading)) {
+    impact = Math.hypot(s.vx, s.vz);
     s.vx = s.vz = s.yawRate = 0;
-    return;
+    return impact;
   }
   s.heading = nextHeading;
   const nDepth = waterAt(world, nx, nz) - world.heightAt(nx, nz);
   if (nDepth < RAFT_AGROUND && nDepth < depth) {
+    impact = Math.hypot(s.vx, s.vz);
     s.vx = 0;
     s.vz = 0;
     s.grounded = true;
@@ -302,6 +404,7 @@ export function stepVehicle(
     if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
     else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
   }
+  return impact;
 }
 
 /**
@@ -318,7 +421,7 @@ function stepLand(
   world: VehicleWorld,
   dt: number,
   spec: LandSpec,
-): void {
+): number {
   const ground = world.heightAt(s.x, s.z);
   s.y = ground;
   s.vy = 0;
@@ -343,8 +446,11 @@ function stepLand(
   lat *= Math.exp(-spec.latDrag * dt);
 
   // A wheeled vehicle turns only while rolling; reversing swaps the sense.
+  // A pivot share keeps the steering tight at a crawl instead of fading to
+  // nothing with speed.
   const speed = Math.hypot(fwd, lat);
-  const target = -steer * spec.turn * Math.min(1, speed / spec.turnSpeed) * (fwd < -0.3 ? -1 : 1);
+  const authority = spec.pivot + (1 - spec.pivot) * Math.min(1, speed / spec.turnSpeed);
+  const target = -steer * spec.turn * authority * (fwd < -0.3 ? -1 : 1);
   s.yawRate += (target - s.yawRate) * (1 - Math.exp(-spec.yawResponse * dt));
   const nextHeading = s.heading + s.yawRate * dt;
 
@@ -356,6 +462,7 @@ function stepLand(
   const dx = s.vx * dt, dz = s.vz * dt;
   const nx = s.x + dx;
   const nz = s.z + dz;
+  let impact = 0;
   const canEnter = (x: number, z: number): boolean => {
     const h = world.heightAt(x, z);
     return h >= waterAt(world, x, z) - spec.ford
@@ -369,12 +476,14 @@ function stepLand(
     // Glancing contact slides along the obstacle instead of stopping the
     // vehicle dead: drop the velocity into the face, then move along it.
     // (A jagged wall of separate cells can still wedge at a notch; the
-    // common straight runs slide.)
+    // common straight runs slide.) The speed lost into the obstacle is the
+    // impact the caller may turn into hull damage.
+    const before = Math.hypot(s.vx, s.vz);
     const n = world.vehicleContact?.(nx, nz, spec.radius) ?? null;
     let mx = 0, mz = 0;
     if (n) {
       const vn = s.vx * n.x + s.vz * n.z;
-      if (vn < 0) { s.vx -= n.x * vn; s.vz -= n.z * vn; }
+      if (vn < 0) { s.vx -= n.x * vn; s.vz -= n.z * vn; impact = -vn; }
       mx = s.vx * dt; mz = s.vz * dt;
       if (!canEnter(s.x + mx, s.z + mz)) { mx = 0; mz = 0; }
     }
@@ -385,6 +494,7 @@ function stepLand(
       s.vx = 0;
       s.vz = 0;
       s.yawRate = 0;
+      impact = before;
     }
   }
   s.heading = nextHeading;
@@ -397,6 +507,7 @@ function stepLand(
     if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
     else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
   }
+  return impact;
 }
 
 /** Number of world rafts (Naval Update increment 1). */

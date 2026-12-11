@@ -194,6 +194,26 @@ export class NetClient {
     return this.sendAction('inventory', { op, ...payload });
   }
 
+  /** Deploy a vehicle kit facing `yaw` (the server checks the site). */
+  deployVehicle(kit: string, yaw: number): number {
+    return this.sendAction('vehicle', { op: 'deploy', kit, yaw });
+  }
+
+  /** Load one wood into the boarded boat's tank. */
+  refuelVehicle(): number {
+    return this.sendAction('vehicle', { op: 'fuel' });
+  }
+
+  /** Spend a repair kit on a hull (ridden or within reach). */
+  repairVehicle(hullId: number): number {
+    return this.sendAction('vehicle', { op: 'repair', hullId });
+  }
+
+  /** The hull this player drives, from the latest snapshot. */
+  boardedHull(): Snapshot['rafts'][number] | undefined {
+    return this.raftId ? this.lastSnapshot?.rafts.find((r) => r.id === this.raftId) : undefined;
+  }
+
   /** True if E targets a hull (even if the server refuses the seat). */
   useRaft(): boolean {
     const raftId = this.raftId || this.nearestRaft()?.id;
@@ -308,7 +328,8 @@ export class NetClient {
         if (e.type === 'action') {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
-            || e.payload.action === 'craft' || e.payload.action === 'inventory' || e.payload.action === 'repair')
+            || e.payload.action === 'craft' || e.payload.action === 'inventory'
+            || e.payload.action === 'repair' || e.payload.action === 'vehicle')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }

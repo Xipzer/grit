@@ -2,6 +2,7 @@ import { Inventory, type Armour } from '../game/Inventory';
 import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
+import { COOK_RECIPES, CookRecipe } from '../game/cooking';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
 import type { ClanView, ShopView, DoorView } from '../game/Multiplayer';
 import type { GraphicsSettings } from '../game/graphicsSettings';
@@ -9,6 +10,8 @@ import {
   KEYBINDS, KeybindAction, Keybinds, isModifierCode, keyLabel,
 } from '../game/keybinds';
 import type { AudioSettings } from '../game/audioSettings';
+import { PALETTES, UI_SCALE_MAX, UI_SCALE_MIN, type AccessibilitySettings, type PaletteId } from '../game/accessibility';
+import { PAD_BINDS, padButtonLabel, type GamepadSettings, type PadAction } from '../game/gamepadSettings';
 
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
@@ -18,9 +21,10 @@ import type { AudioSettings } from '../game/audioSettings';
  * P = settings (Graphics / Audio / Keys tabs, saved per device).
  */
 export class Menus {
-  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | null = null;
+  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | 'cook' | null = null;
 
   private craftEl: HTMLElement;
+  private cookEl: HTMLElement;
   private invEl: HTMLElement;
   private clanEl: HTMLElement;
   private shopEl: HTMLElement;
@@ -34,7 +38,9 @@ export class Menus {
   private renderedShopPost: number | null = null;
   private renderedDoor: number | null = null;
   /** Settings tab shown in the P panel. */
-  private settingsTab: 'graphics' | 'audio' | 'keys' = 'graphics';
+  private settingsTab: 'graphics' | 'audio' | 'keys' | 'controller' | 'access' = 'graphics';
+  /** Controller action waiting for its replacement button, if any. */
+  private pendingPadRebind: PadAction | null = null;
   /** Action waiting for its replacement key, if any. */
   private pendingRebind: KeybindAction | null = null;
   /** Pointer drag in the inventory grid (works for mouse and touch). */
@@ -80,9 +86,20 @@ export class Menus {
       resetKeybinds?: () => void;
       audio?: () => AudioSettings | null;
       onAudio?: (patch: Partial<AudioSettings>) => void;
+      /** Campfire panel: cook a recipe at the fire in reach. */
+      onCook?: (recipeId: string) => void;
+      /** True while a lit campfire is within cooking range. */
+      fireLit?: () => boolean;
+      accessibility?: () => AccessibilitySettings | null;
+      onAccessibility?: (patch: Partial<AccessibilitySettings>) => void;
+      gamepad?: () => { settings: GamepadSettings; connected: string | null } | null;
+      onGamepad?: (patch: Partial<GamepadSettings>) => void;
+      onPadBind?: (action: PadAction, button: number) => void;
+      resetPadBinds?: () => void;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
+    this.cookEl = document.getElementById('menu-cook')!;
     this.invEl = document.getElementById('menu-inv')!;
     this.clanEl = document.getElementById('menu-clan')!;
     this.shopEl = document.getElementById('menu-shop')!;
@@ -122,6 +139,10 @@ export class Menus {
       // is no hover for the detail strip.
       const row = el.closest<HTMLElement>('.recipe[data-item]');
       if (row) this.showCraftDetail(row.dataset.item!);
+    });
+    this.cookEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cook]');
+      if (btn && !btn.disabled) this.opts.onCook?.(btn.dataset.cook!);
     });
     this.invEl.addEventListener('click', (e) => {
       if (this.suppressClick) {
@@ -258,6 +279,21 @@ export class Menus {
       if (tabBtn) {
         this.settingsTab = tabBtn.dataset.setTab as Menus['settingsTab'];
         this.pendingRebind = null;
+        this.pendingPadRebind = null;
+        this.renderSettings();
+        return;
+      }
+      const padBtn = el.closest<HTMLButtonElement>('button[data-pad-bind],button[data-pad-reset],button[data-pad-invert]');
+      if (padBtn) {
+        if (padBtn.dataset.padBind) {
+          this.pendingPadRebind = padBtn.dataset.padBind as PadAction;
+        } else if (padBtn.dataset.padReset !== undefined) {
+          this.pendingPadRebind = null;
+          this.opts.resetPadBinds?.();
+        } else {
+          const s = this.opts.gamepad?.()?.settings;
+          if (s) this.opts.onGamepad?.({ invertY: !s.invertY });
+        }
         this.renderSettings();
         return;
       }
@@ -269,6 +305,18 @@ export class Menus {
           this.pendingRebind = null;
           this.opts.resetKeybinds?.();
         }
+        this.renderSettings();
+        return;
+      }
+      const paletteBtn = el.closest<HTMLButtonElement>('button[data-a11y-palette]');
+      if (paletteBtn) {
+        this.opts.onAccessibility?.({ palette: paletteBtn.dataset.a11yPalette as PaletteId });
+        this.renderSettings();
+        return;
+      }
+      const capBtn = el.closest<HTMLButtonElement>('button[data-a11y-captions]');
+      if (capBtn) {
+        this.opts.onAccessibility?.({ captions: capBtn.getAttribute('aria-pressed') !== 'true' });
         this.renderSettings();
         return;
       }
@@ -301,12 +349,36 @@ export class Menus {
         this.opts.onAudio?.({ [key]: Number(el.value) / 100 });
         const out = this.settingsEl.querySelector(`#${el.id}-val`);
         if (out) out.textContent = `${el.value}%`;
+      } else if (el.id === 'acc-scale') {
+        // Applied live; no re-render, so the drag is never interrupted.
+        const scale = Number(el.value);
+        this.opts.onAccessibility?.({ uiScale: scale });
+        const out = this.settingsEl.querySelector('#acc-scale-val');
+        if (out) out.textContent = `${Math.round(scale * 100)}%`;
+      } else if (el.id === 'pad-deadzone') {
+        const v = Number(el.value);
+        this.opts.onGamepad?.({ deadzone: v });
+        const out = this.settingsEl.querySelector('#pad-deadzone-val');
+        if (out) out.textContent = `${Math.round(v * 100)}%`;
+      } else if (el.id === 'pad-look') {
+        const v = Number(el.value);
+        this.opts.onGamepad?.({ lookSensitivity: v });
+        const out = this.settingsEl.querySelector('#pad-look-val');
+        if (out) out.textContent = `${v.toFixed(1)}×`;
       }
     });
     // Rebind capture: while a key button waits, the next key press is
     // swallowed (capture phase, before the game's shortcuts) and becomes
     // the new binding. Esc cancels; a bare modifier keeps waiting.
     window.addEventListener('keydown', (e) => {
+      // Esc cancels a controller rebind that is waiting for a button.
+      if (this.pendingPadRebind && e.code === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.pendingPadRebind = null;
+        this.renderSettings();
+        return;
+      }
       if (!this.pendingRebind) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -416,7 +488,7 @@ export class Menus {
     box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
-  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings'): void {
+  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | 'cook'): void {
     if (this.open === which) this.close();
     else {
       this.open = which;
@@ -436,14 +508,35 @@ export class Menus {
     return true;
   }
 
+  /** A controller rebind is waiting: the pad's next button belongs to it. */
+  get padCaptureActive(): boolean {
+    return this.pendingPadRebind !== null;
+  }
+
+  /** Bind the waiting controller action to `button` (from the pad poller). */
+  capturePadButton(button: number): void {
+    const action = this.pendingPadRebind;
+    if (!action) return;
+    this.pendingPadRebind = null;
+    this.opts.onPadBind?.(action, button);
+    this.renderSettings();
+  }
+
+  /** Re-render the Controller tab when a pad connects or disconnects. */
+  refreshControllerStatus(): void {
+    if (this.open === 'settings' && this.settingsTab === 'controller') this.renderSettings();
+  }
+
   close(): void {
     const active = document.activeElement as HTMLElement | null;
     if (active && active !== document.body && active.closest?.('.menu')) active.blur();
     this.open = null;
     this.invSel = -1;
     this.pendingRebind = null;
+    this.pendingPadRebind = null;
     this.dragCancel();
     this.craftEl.classList.add('hidden');
+    this.cookEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
     this.clanEl.classList.add('hidden');
     this.shopEl.classList.add('hidden');
@@ -511,6 +604,7 @@ export class Menus {
     const map: Record<string, HTMLElement> = {
       craft: this.craftEl, inv: this.invEl, clan: this.clanEl,
       shop: this.shopEl, door: this.doorEl, settings: this.settingsEl,
+      cook: this.cookEl,
     };
     return map[which] ?? null;
   }
@@ -518,12 +612,14 @@ export class Menus {
   /** Show/hide + re-render the open menu. */
   refresh(): void {
     this.craftEl.classList.toggle('hidden', this.open !== 'craft');
+    this.cookEl.classList.toggle('hidden', this.open !== 'cook');
     this.invEl.classList.toggle('hidden', this.open !== 'inv');
     this.clanEl.classList.toggle('hidden', this.open !== 'clan');
     this.shopEl.classList.toggle('hidden', this.open !== 'shop');
     this.doorEl.classList.toggle('hidden', this.open !== 'door');
     this.settingsEl.classList.toggle('hidden', this.open !== 'settings');
     if (this.open === 'craft') this.renderCraft();
+    if (this.open === 'cook') this.renderCook();
     if (this.open === 'inv') this.renderInv();
     if (this.open === 'clan') this.renderClan();
     if (this.open === 'shop') this.renderShop();
@@ -760,6 +856,51 @@ export class Menus {
     this.renderInv();
   }
 
+  /// ---------------------------------------------------------- campfire
+
+  private renderedFireLit: boolean | null = null;
+
+  /** Dim/brighten the fire rows when the campfire in reach burns out or is
+   *  relit while the panel is open. */
+  refreshFireReach(): void {
+    if (this.open !== 'cook') return;
+    const lit = this.opts.fireLit?.() ?? false;
+    if (lit !== this.renderedFireLit) this.renderCook();
+  }
+
+  private renderCook(): void {
+    const lit = this.opts.fireLit?.() ?? false;
+    this.renderedFireLit = lit;
+    const inv = this.inventory;
+    const afford = (r: CookRecipe): boolean =>
+      Object.entries(r.cost).every(([id, n]) => inv.count(id) >= n);
+    const rows = COOK_RECIPES.map((r) => {
+      const ok = lit && afford(r);
+      const cost = Object.entries(r.cost)
+        .map(([id, n]) => {
+          const owned = inv.count(id);
+          const label = `${item(id).name}: ${owned} owned, ${n} required`;
+          return `<span class="cost ${owned >= n ? '' : 'lack'}" title="${label}" aria-label="${label}">${iconHtml(id)} ${owned}/${n}</span>`;
+        })
+        .join(' ');
+      const effect = [`+${r.hunger} hunger`, r.thirst ? `+${r.thirst} thirst` : '', r.health ? `+${r.health} HP` : '']
+        .filter(Boolean).join(', ');
+      return `<div class="recipe ${ok ? '' : 'dim'}" data-cook-row="${r.id}">
+        <span class="r-icon">${iconHtml(r.id)}</span>
+        <span class="r-name">${item(r.id).name}<small class="r-guide">Eat: ${effect}</small></span>
+        <span class="r-cost">${cost}</span>
+        <button data-cook="${r.id}" ${ok ? '' : 'disabled'}>Cook</button>
+      </div>`;
+    }).join('');
+    const html = `<div class="menu-head">
+      <h2>Campfire</h2>
+      <div class="menu-sub">E / Esc to close &middot; meals need a lit fire</div>
+    </div>
+    ${lit ? '' : '<p class="bp-guide">The fire is out. Right-click it with 5 wood to relight.</p>'}
+    <div class="tier">Cook a meal</div>${rows}`;
+    this.cookEl.querySelector('.menu-body')!.innerHTML = html;
+  }
+
   private renderInv(): void {
     const inv = this.mirrorInv();
     this.captureSearchFocus();
@@ -786,7 +927,7 @@ export class Menus {
         q && (!id || !this.itemMatch(id, q)) ? 'filtered' : '',
       ].join(' ');
       html +=
-        `<div class="${cls}" data-slot="${i}"${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
+        `<div class="${cls}" data-slot="${i}"${i === 0 ? ' data-pad-first' : ''}${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
         (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${inv.counts[i]}</span>` : '') +
         `</div>`;
     }
@@ -1074,6 +1215,76 @@ export class Menus {
           ${row('music', 'Music &amp; ambience', a.music)}
           <p class="clan-note">Saved on this device. Effects covers guns, harvest and UI; music rides the ambient beds (birds, crickets, wind, water, fire, rain).</p>
         </section>` : '';
+    } else if (this.settingsTab === 'controller') {
+      const pad = this.opts.gamepad?.() ?? null;
+      if (pad) {
+        const s = pad.settings;
+        const groups = new Map<string, typeof PAD_BINDS>();
+        for (const def of PAD_BINDS) {
+          const list = groups.get(def.group) ?? [];
+          list.push(def);
+          groups.set(def.group, list);
+        }
+        let rows = '';
+        for (const [group, defs] of groups) {
+          rows += `<div class="kb-group"><div class="kb-group-name">${group}</div>` + defs.map((def) => {
+            const waiting = this.pendingPadRebind === def.id;
+            const label = padButtonLabel(s.bindings[def.id]);
+            const face = /^[ABXY]$/.test(label) ? ` pad-face pad-${label.toLowerCase()}` : '';
+            return `<div class="kb-row"><span>${def.label}</span>
+              <button class="kb-key${waiting ? ' waiting' : ''}" data-pad-bind="${def.id}">${waiting ? 'Press a button…' : `<kbd class="glyph${face}">${label}</kbd>`}</button></div>`;
+          }).join('') + '</div>';
+        }
+        body = `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Controller</h3><span class="clan-chip">${pad.connected ? 'CONNECTED' : 'NONE'}</span></div>
+          <p class="clan-note pad-status">${pad.connected
+            ? `Using ${pad.connected.replace(/</g, '&lt;').slice(0, 60)}`
+            : 'No controller detected. Connect one and press any button.'}</p>
+          <label class="set-row"><span>Stick deadzone</span>
+            <input id="pad-deadzone" type="range" min="0.05" max="0.4" step="0.01" value="${s.deadzone}" />
+            <b id="pad-deadzone-val">${Math.round(s.deadzone * 100)}%</b></label>
+          <label class="set-row"><span>Look sensitivity</span>
+            <input id="pad-look" type="range" min="0.3" max="3" step="0.1" value="${s.lookSensitivity}" />
+            <b id="pad-look-val">${s.lookSensitivity.toFixed(1)}×</b></label>
+          <div class="set-toggles"><button class="set-toggle ${s.invertY ? 'on' : ''}" data-pad-invert aria-pressed="${s.invertY}">Invert look Y<b>${s.invertY ? 'ON' : 'OFF'}</b></button></div>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Buttons</h3><span class="clan-chip">THIS DEVICE</span></div>
+          <div class="kb-groups">${rows}</div>
+          <div class="kb-foot">
+            <button data-pad-reset>Reset defaults</button>
+            <span>Select an action, then press its new button. A button already in use swaps. Menus always use A to select and B to go back.</span>
+          </div>
+        </section>`;
+      }
+    } else if (this.settingsTab === 'access') {
+      const acc = this.opts.accessibility?.() ?? null;
+      if (acc) {
+        const pct = Math.round(acc.uiScale * 100);
+        const paletteBtn = (p: typeof PALETTES[number]): string =>
+          `<button data-a11y-palette="${p.id}" class="${acc.palette === p.id ? 'on' : ''}" title="${p.note}">`
+          + `<span class="pal-sw pal-${p.id}"><i class="sw-u"></i><i class="sw-r"></i><i class="sw-e"></i><i class="sw-t"></i></span>${p.label}</button>`;
+        const note = PALETTES.find((p) => p.id === acc.palette)?.note ?? '';
+        body = `
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Interface size</h3><span class="clan-chip">LIVE</span></div>
+          <label class="set-row"><span>UI scale</span>
+            <input id="acc-scale" type="range" min="${UI_SCALE_MIN}" max="${UI_SCALE_MAX}" step="0.05" value="${acc.uiScale}" />
+            <b id="acc-scale-val">${pct}%</b></label>
+          <p class="clan-note">Scales the HUD, menus and touch controls together.</p>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Colour palette</h3><span class="clan-chip">${acc.palette === 'default' ? 'DEFAULT' : 'COLOUR-BLIND SAFE'}</span></div>
+          <div class="set-presets pal-row">${PALETTES.map(paletteBtn).join('')}</div>
+          <p class="clan-note">${note} Applies to rarity, hit markers, damage numbers and health / threat cues.</p>
+        </section>
+        <section class="clan-card">
+          <div class="clan-card-head"><h3>Captions</h3></div>
+          <div class="set-toggles"><button class="set-toggle ${acc.captions ? 'on' : ''}" data-a11y-captions aria-pressed="${acc.captions}">Sound captions<b>${acc.captions ? 'ON' : 'OFF'}</b></button></div>
+          <p class="clan-note">On-screen captions with direction and distance for nearby gunshots, creatures noticing you, low health and thunder.</p>
+        </section>`;
+      }
     } else if (k) {
       const groups = new Map<string, typeof KEYBINDS>();
       for (const def of KEYBINDS) {
@@ -1104,7 +1315,7 @@ export class Menus {
       <h2>Settings</h2>
       <div class="menu-sub">Saved on this device &middot; P / Esc to close</div>
     </div><div class="clan settings-body">
-      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}</div>
+      <div class="set-tabs">${tabBtn('graphics', 'Graphics')}${tabBtn('audio', 'Audio')}${tabBtn('keys', 'Keys')}${tabBtn('controller', 'Controller')}${tabBtn('access', 'Access')}</div>
       ${body}
     </div>`;
   }

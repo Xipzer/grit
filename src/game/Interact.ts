@@ -26,6 +26,8 @@ import {
 import * as THREE from 'three';
 import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
+import { SPECIES_BY_ID } from './creatures';
+import { COOK_BY_ID } from './cooking';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -39,7 +41,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', buggy: 'Dune Buggy', motorcycle: 'Motorcycle',
+  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', motorboat: 'Motorboat', buggy: 'Dune Buggy', motorcycle: 'Motorcycle',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -98,10 +100,17 @@ export class Interact {
   onPickup: ((id: string, n: number) => void) | null = null;
   /** Placement / campfire relight: dust or spark burst. */
   onPlace: ((x: number, y: number, z: number, kind: 'dust' | 'spark' | 'splash') => void) | null = null;
+  /** A new structure or item was placed in the world (not a refuel, relight
+   *  or repair): drives the first-steps objective. */
+  onBuilt: ((type: string) => void) | null = null;
+  /** The player ate or drank something that counted. */
+  onConsume: ((what: 'eat' | 'drink') => void) | null = null;
   /** E on a loot container: dust burst at the hit point. */
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** E on a campfire: Game opens the campfire cooking panel. */
+  onCookFire: ((id: string) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
   /** A melee swing landed on a creature: Game routes it to the creature manager. */
@@ -199,7 +208,7 @@ export class Interact {
       const o = h.obj;
       if (o.hp <= 0) return null;
       // A ray hit alone does not make a distant hull boardable.
-      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'buggy' || o.type === 'motorcycle') {
+      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'motorboat' || o.type === 'buggy' || o.type === 'motorcycle') {
         return null;
       }
       const woodSource = o.type === 'tree_oak' || o.type === 'tree_pine' || o.type === 'stump';
@@ -214,6 +223,14 @@ export class Interact {
         name: item(h.placed.type).name,
         hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
+      };
+    }
+    if (h.kind === 'placed' && h.placed?.type === 'campfire') {
+      const lit = (h.placed.extra?.lit ?? 0) > 0;
+      return {
+        name: item('campfire').name,
+        hp: 0, maxHp: 0, kind: 'station',
+        hint: lit ? 'Press E to cook' : 'Press E to cook · right-click to relight',
       };
     }
     if (h.kind === 'placed' && h.placed) {
@@ -572,6 +589,13 @@ export class Interact {
       } else this.toast('Face clear water from shore or the surface to launch');
       return;
     }
+    if (this.inventory.selectedId() === 'motorboat_kit' && this.vehicles) {
+      if (this.vehicles.launchMotorboat(this.player.pos, this.input.yaw)) {
+        this.inventory.remove('motorboat_kit', 1);
+        this.toast('Motorboat launched. Board and press G to fuel with wood.');
+      } else this.toast('Face clear water from shore or the surface to launch');
+      return;
+    }
     const h = this.hit;
     if (!h) {
       // Right-click also aims down sights: only a placeable item expects
@@ -648,6 +672,8 @@ export class Interact {
       z: cell.z,
       extra: def.placeable === 'campfire'
         ? { lit: 1 }
+        : def.placeable === 'snare_trap'
+          ? { armed: 1 }
         : def.placeable === 'crop_plot'
           ? { grow: 0 }
           : def.placeable === 'cow_pen' || def.placeable === 'sheep_pen'
@@ -655,6 +681,7 @@ export class Interact {
             : undefined,
     });
     if (this.onPlace) this.onPlace(cell.x + 0.5, cell.y + 0.15, cell.z + 0.5, 'dust');
+    this.onBuilt?.(def.placeable);
     this.toast(`${def.name} placed`);
   }
 
@@ -717,6 +744,7 @@ export class Interact {
       edge: anchor.edge,
     });
     if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.onBuilt?.('structure');
     this.toast(`${name} placed`);
   }
 
@@ -760,6 +788,7 @@ export class Interact {
       extra: this.buildMaterial === 'wood' ? undefined : { material: this.buildMaterial },
     });
     if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.onBuilt?.('structure');
     this.toast(`${this.buildLabel(kind)} placed`);
   }
 
@@ -932,6 +961,12 @@ export class Interact {
       this.onBuildPreview?.('Steam skiff', typeof site !== 'string', typeof site === 'string' ? site : 'Launch');
       return;
     }
+    if (this.input.locked && sel === 'motorboat_kit' && this.vehicles) {
+      const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
+      this.ghost.visible = false;
+      this.onBuildPreview?.('Motorboat', typeof site !== 'string', typeof site === 'string' ? site : 'Launch');
+      return;
+    }
     const def = sel ? ITEMS[sel] : null;
     const placeable = def?.placeable;
     const show = this.input.locked && !!placeable && !!this.hit
@@ -1012,8 +1047,17 @@ export class Interact {
       this.toast(open ? 'Door opened' : 'Door closed');
       return;
     }
+    if (h?.kind === 'placed' && h.placed?.type === 'snare_trap') {
+      this.useSnare(h.placed);
+      return;
+    }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    // Campfires open the cooking panel (recipes need a lit fire).
+    if (h?.kind === 'placed' && h.placed?.type === 'campfire' && this.onCookFire) {
+      this.onCookFire(h.placed.id);
       return;
     }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
@@ -1153,6 +1197,26 @@ export class Interact {
     return true;
   }
 
+  /** E on a snare: collect the catch (re-arms) or pack the trap up. */
+  useSnare(p: Placed): void {
+    if (p.extra?.catch) {
+      const name = SPECIES_BY_ID[p.extra.catch]?.name ?? p.extra.catch;
+      const loot = p.extra.loot ?? [];
+      // All or nothing: a partial payout would lose the rest of the catch.
+      if (!loot.every(([id, n]) => this.inventory.canFit(id, n))) {
+        this.toast('Bag full · loot remains');
+        return;
+      }
+      for (const [id, n] of loot) this.inventory.add(id, n);
+      p.extra = { ...p.extra, armed: 1, catch: undefined, loot: undefined };
+      this.toast(`Collected ${name}`, { kind: 'good' });
+    } else {
+      this.world.removePlaced(p.id);
+      this.inventory.add('snare_trap', 1);
+      this.toast('Snare packed up', { item: 'snare_trap' });
+    }
+  }
+
   /** Roll once. A fixed container stays in the world until its final stack fits. */
   private openContainer(o: WorldObject, openedWithE = true): void {
     if (o.hp <= 0) return;
@@ -1208,22 +1272,35 @@ export class Interact {
       if (ate(this.survival.eat(40, 5))) {
         this.inventory.remove('food', 1);
         this.toast('Ate food (+40 hunger)', { item: 'food' });
+        this.onConsume?.('eat');
       }
     } else if (sel === 'meat') {
       if (ate(this.survival.eat(15, 0))) {
         this.inventory.remove('meat', 1);
         this.toast('Ate raw meat (+15 hunger)', { item: 'meat' });
+        this.onConsume?.('eat');
       }
     } else if (sel === 'cooked_meat') {
       if (ate(this.survival.eat(60, 10))) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+        this.onConsume?.('eat');
+      }
+    } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
+      // Campfire meals share their numbers with the recipe table.
+      const r = COOK_BY_ID.get(sel)!;
+      if (ate(this.survival.eat(r.hunger, r.health))) {
+        if (r.thirst) this.survival.drink(r.thirst);
+        this.inventory.remove(sel, 1);
+        this.toast(`Ate ${item(sel).name} (+${r.hunger} hunger${r.health ? `, +${r.health} HP` : ''}${r.thirst ? `, +${r.thirst} thirst` : ''})`, { item: sel });
       }
     } else if (sel === 'milk') {
       if (ate(this.survival.eat(10, 5))) {
         this.survival.drink(25);
         this.inventory.remove('milk', 1);
         this.toast('Drank milk (+25 thirst, +10 hunger, +5 HP)', { item: 'milk' });
+        this.onConsume?.('eat');
+        this.onConsume?.('drink');
       }
     }
     // Any other held item: E is the interact key, silence is correct when
@@ -1235,6 +1312,9 @@ export class Interact {
       this.toast('Stand in water to drink', { kind: 'warn' });
       return;
     }
-    if (this.survival.drink()) this.toast('Drank water (+60 thirst)');
+    if (this.survival.drink()) {
+      this.toast('Drank water (+60 thirst)');
+      this.onConsume?.('drink');
+    }
   }
 }

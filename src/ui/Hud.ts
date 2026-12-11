@@ -10,7 +10,9 @@ import {
   StructureMaterial, STRUCTURE_MATERIALS, STRUCTURE_MATERIAL_LIST, materialCost,
 } from '../world/structureMaterials';
 import { recipeById } from '../game/recipes';
-import { codeFor, keyLabel } from '../game/keybinds';
+import { Onboarding } from './Onboarding';
+import { glyph, glyphHtml, inputDevice, localizePrompt, onInputDeviceChange } from '../game/glyphs';
+import { angleDelta, bearingTo } from '../game/waypoints';
 
 /** Hit marker variant: body or headshot, each in a normal and a killing blow. */
 export type HitKind = 'body' | 'head' | 'kill' | 'head-kill';
@@ -38,6 +40,8 @@ export class Hud {
   private stats: HTMLElement;
   private toasts: HTMLElement;
   private target: HTMLElement;
+  /** First-hour tips, objective tracker and empty-state hint. */
+  readonly onboarding = new Onboarding();
   private raftHelm = document.getElementById('raft-helm')!;
   private surveyNote = document.getElementById('survey-note')!;
   private diveAid = document.getElementById('dive-aid')!;
@@ -56,7 +60,8 @@ export class Hud {
   private helmKmh?: number;
   private helmLand?: string;
   private helmHull?: string;
-  setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string): void {
+  private helmBoat?: string;
+  setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string, boatName = 'Steam Skiff'): void {
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
     if (landSpeed !== undefined) {
       const kmh = Math.round(landSpeed * 3.6);
@@ -76,19 +81,34 @@ export class Hud {
       this.helmFuel = -1;
     }
     const seconds = fuel === undefined ? undefined : Math.ceil(fuel);
-    if (this.helmFuel !== seconds || this.helmHold !== hold || this.helmHull !== hull) {
+    if (this.helmFuel !== seconds || this.helmHold !== hold || this.helmHull !== hull || this.helmBoat !== boatName) {
       this.helmFuel = seconds;
       this.helmHold = hold;
       this.helmHull = hull;
+      this.helmBoat = boatName;
       this.raftHelm.innerHTML = seconds === undefined
         ? (hull ? `<strong>Raft</strong><span>${hull}</span><span><kbd>W/S</kbd> Paddle</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span>` : this.raftControls)
-        : `<strong>Steam Skiff</strong><span>${seconds ? `Fuel ${seconds}s` : 'Tank empty'}</span>${hull ? `<span>${hull}</span>` : ''}${hold ? `<span>${hold}</span>` : ''}<span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Wood</span><span><kbd>T</kbd> Stow · <kbd>⇧T</kbd> Take</span><span><kbd>E</kbd> Exit</span>`;
+        : `<strong>${boatName}</strong><span>${seconds ? `Fuel ${seconds}s` : 'Tank empty'}</span>${hull ? `<span>${hull}</span>` : ''}${hold ? `<span>${hold}</span>` : ''}<span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Wood</span>${hold ? `<span><kbd>T</kbd> Stow · <kbd>⇧T</kbd> Take</span>` : ''}<span><kbd>E</kbd> Exit</span>`;
     }
   }
   private ring: HTMLElement;
   private compassEl: HTMLElement;
   private compassTape: HTMLElement;
   private compassHalf = 310;
+  /** Waypoint markers over the compass and the waypoints they stand for. */
+  private wpWrap: HTMLElement;
+  private wpEls: HTMLElement[] = [];
+  private waypoints: { x: number; z: number; label: string }[] = [];
+  /** On-screen captions for important sounds (accessibility). */
+  captionsEnabled = false;
+  private captionEl: HTMLElement | null = null;
+  private captions: {
+    key: string; el: HTMLElement; text: string; count: number; until: number;
+    x?: number; z?: number;
+  }[] = [];
+  /** Seconds of HUD time, the caption clock (advances with update()). */
+  private hudClock = 0;
+  private static readonly CAPTION_MAX = 4;
   private hpVal: HTMLElement;
   private bleedingEl = document.getElementById('ci-bleeding')!;
   private staminaLabel = document.querySelector<HTMLElement>('#ci-stamina .ci-label')!;
@@ -194,10 +214,10 @@ export class Hud {
     const hint = document.createElement('div');
     hint.className = 'bhint';
     hint.id = 'buildbar-hint';
-    hint.innerHTML = '<span><kbd>RMB</kbd> place</span><span><kbd>Wheel</kbd> piece</span>'
-      + '<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span>'
-      + `<span><kbd data-key="build">${keyLabel(codeFor('build'))}</kbd> exit</span>`;
     this.buildBar.appendChild(hint);
+    this.renderBuildHints();
+    // Prompts follow the device in use (keyboard or controller).
+    onInputDeviceChange(() => this.refreshKeyHints());
 
     for (const id of ['stamina', 'hunger', 'thirst', 'temp']) {
       const row = document.getElementById(`ci-${id}`)!;
@@ -207,12 +227,121 @@ export class Hud {
 
     this.buildCompass();
     this.measureCompass();
+    // Waypoint pips ride above the tape, in the same pixel-per-degree frame.
+    this.wpWrap = document.createElement('div');
+    this.wpWrap.id = 'compass-wp';
+    this.compassEl.appendChild(this.wpWrap);
     window.addEventListener('resize', () => this.measureCompass());
+
+    this.onboarding.mount({
+      tips: document.getElementById('starter-tips')!,
+      objectives: document.getElementById('objectives')!,
+      hint: document.getElementById('hotbar-hint')!,
+    });
   }
 
   /** Keep the heading centred when the responsive CSS resizes the compass. */
   private measureCompass(): void {
     this.compassHalf = (this.compassEl.clientWidth || 620) / 2;
+  }
+
+  /** Re-measure after a layout change that is not a resize (UI scale). */
+  relayout(): void {
+    this.measureCompass();
+  }
+
+  /**
+   * Pin the player's waypoints on the compass: each pip sits at its bearing
+   * relative to the heading, clamped to the tape's edge (as a pointing
+   * arrow) when the target is outside the visible window.
+   */
+  setWaypoints(list: { x: number; z: number; label: string }[]): void {
+    this.waypoints = list.slice(0, 12);
+    this.wpWrap.innerHTML = '';
+    this.wpEls = this.waypoints.map((w) => {
+      const el = document.createElement('div');
+      el.className = 'c-wp';
+      el.title = w.label;
+      this.wpWrap.appendChild(el);
+      return el;
+    });
+  }
+
+  /**
+   * Caption an important sound: "[▲ Gunshot ×2 · NE · 40 m]". A caption
+   * with a world position shows a live arrow relative to the view and the
+   * distance; the same key refreshes and counts instead of stacking. Does
+   * nothing while captions are off.
+   */
+  caption(key: string, text: string, opts: { x?: number; z?: number; kind?: 'threat' | 'info'; ttl?: number } = {}): void {
+    if (!this.captionsEnabled) return;
+    if (!this.captionEl) this.captionEl = document.getElementById('captions');
+    const box = this.captionEl;
+    if (!box) return;
+    const ttl = opts.ttl ?? 4;
+    let c = this.captions.find((k) => k.key === key);
+    if (c) {
+      c.count++;
+      c.until = this.hudClock + ttl;
+    } else {
+      const el = document.createElement('div');
+      el.className = `cap cap-${opts.kind ?? 'info'}`;
+      el.innerHTML = '<span class="cap-arrow"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M5 0.5 9.2 9.5 5 7.2 0.8 9.5Z" fill="currentColor"/></svg></span><span class="cap-text"></span><span class="cap-meta"></span>';
+      box.appendChild(el);
+      c = { key, el, text, count: 1, until: this.hudClock + ttl };
+      this.captions.push(c);
+      while (this.captions.length > Hud.CAPTION_MAX) this.captions.shift()!.el.remove();
+    }
+    c.text = text;
+    c.x = opts.x;
+    c.z = opts.z;
+    c.el.dataset.key = key;
+    c.el.querySelector('.cap-text')!.textContent = c.count > 1 ? `${text} ×${c.count}` : text;
+    c.el.classList.toggle('cap-dir', opts.x !== undefined);
+  }
+
+  /** Drop every caption (captions turned off). */
+  clearCaptions(): void {
+    for (const c of this.captions) c.el.remove();
+    this.captions = [];
+  }
+
+  /** Advance the caption clock, expire old captions, aim the arrows. */
+  private updateCaptions(dt: number, heading: number, pos: { x: number; z: number }): void {
+    this.hudClock += dt;
+    if (!this.captions.length) return;
+    this.captions = this.captions.filter((c) => {
+      if (this.hudClock < c.until) return true;
+      c.el.remove();
+      return false;
+    });
+    for (const c of this.captions) {
+      if (c.x === undefined || c.z === undefined) continue;
+      const bearing = bearingTo(pos.x, pos.z, c.x, c.z);
+      const rel = angleDelta(bearing, heading);
+      (c.el.querySelector('.cap-arrow') as HTMLElement).style.transform = `rotate(${rel}deg)`;
+      c.el.dataset.rel = String(Math.round(rel));
+      const dist = Math.round(Math.hypot(c.x - pos.x, c.z - pos.z));
+      c.el.querySelector('.cap-meta')!.textContent = `${COMPASS_DIRS[Math.round(bearing / 45) % 8]} · ${dist} m`;
+    }
+  }
+
+  /** Per-frame placement of the waypoint pips (heading is 0..360). */
+  private updateWaypointPips(heading: number, pos: { x: number; z: number }): void {
+    const max = Math.max(10, this.compassHalf - 8);
+    for (let i = 0; i < this.waypoints.length; i++) {
+      const w = this.waypoints[i];
+      const el = this.wpEls[i];
+      if (!el) continue;
+      const raw = angleDelta(bearingTo(pos.x, pos.z, w.x, w.z), heading) * Hud.PX_PER_DEG;
+      const clamped = Math.max(-max, Math.min(max, raw));
+      el.style.left = `${this.compassHalf + clamped}px`;
+      const edge = Math.abs(raw) > max;
+      el.classList.toggle('edge', edge);
+      if (edge) el.dataset.side = raw < 0 ? 'l' : 'r';
+      else delete el.dataset.side;
+      el.title = `${w.label} · ${Math.round(Math.hypot(w.x - pos.x, w.z - pos.z))} m`;
+    }
   }
 
   /**
@@ -354,11 +483,11 @@ export class Hud {
     st.id = 'damage-number-css';
     st.textContent = `
 .dmg-num{position:absolute;pointer-events:none;z-index:6;transform:translate(-50%,-50%);
-  font-weight:800;font-size:15px;line-height:1;color:#ffd7a0;opacity:0;
+  font-weight:800;font-size:calc(15px * var(--ui-scale, 1));line-height:1;color:var(--dmg-body,#ffd7a0);opacity:0;
   text-shadow:0 1px 2px #000,0 0 6px rgba(0,0,0,.65);font-variant-numeric:tabular-nums}
-.dmg-num.head{font-size:20px;color:#ff8a2a}
-.dmg-num.kill{color:#fff}
-.dmg-num.head.kill{color:#ff5c33}
+.dmg-num.head{font-size:calc(20px * var(--ui-scale, 1));color:var(--hm-head,#ff8a2a)}
+.dmg-num.kill{color:var(--hm-kill,#fff)}
+.dmg-num.head.kill{color:var(--dmg-headkill,#ff5c33)}
 .dmg-num.pop{animation:dmg-float .8s cubic-bezier(.15,.6,.3,1) forwards}
 @keyframes dmg-float{
   0%{opacity:0;transform:translate(-50%,-50%) scale(.6)}
@@ -383,9 +512,9 @@ export class Hud {
         st.id = 'hitmarker-css';
         st.textContent = `
 #hitmarker{position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;opacity:0;--hm-scale:1.3}
-#hitmarker.hm-head,#hitmarker.hm-head-kill{--hm-scale:1.55;color:#ff8a2a}
-#hitmarker.hm-kill{--hm-scale:1.5;color:#fff}
-#hitmarker.hm-body{color:#fff}
+#hitmarker.hm-head,#hitmarker.hm-head-kill{--hm-scale:1.55;color:var(--hm-head,#ff8a2a)}
+#hitmarker.hm-kill{--hm-scale:1.5;color:var(--hm-kill,#fff)}
+#hitmarker.hm-body{color:var(--hm-body,#fff)}
 #hitmarker .hm-tick{position:absolute;left:-1px;top:-1px;width:2px;height:7px;background:currentColor;transform-origin:1px 1px;box-shadow:0 0 2px rgba(0,0,0,.8)}
 #hitmarker.hm-head .hm-tick,#hitmarker.hm-head-kill .hm-tick,#hitmarker.hm-kill .hm-tick{width:2.5px;height:9px}
 #hitmarker .hm-ring{display:none;position:absolute;left:-9px;top:-9px;width:18px;height:18px;border:1.5px solid currentColor;border-radius:50%;box-shadow:0 0 2px rgba(0,0,0,.7)}
@@ -413,7 +542,8 @@ export class Hud {
       this.hitDot = document.createElement('div');
       this.hitDot.className = 'hm-dot';
       el.append(this.hitRing, this.hitDot);
-      document.body.appendChild(el);
+      // Inside #hud so it scales with the crosshair under the UI scale.
+      (document.getElementById('hud') ?? document.body).appendChild(el);
       this.hitEl = el;
     }
     const el = this.hitEl;
@@ -583,10 +713,24 @@ export class Hud {
     });
   }
 
-  /** Keep the build-bar key hints in step with a rebind. */
+  /** Keep the build-bar and build-tag prompts in step with a rebind or a
+   *  switch between keyboard and controller. */
   refreshKeyHints(): void {
-    const el = document.querySelector<HTMLElement>('#buildbar-hint kbd[data-key="build"]');
-    if (el) el.textContent = keyLabel(codeFor('build'));
+    this.renderBuildHints();
+    const key = this.buildTag.querySelector('.bt-key');
+    if (key) key.textContent = glyph('place');
+  }
+
+  /** The build bar legend, in the glyphs of the active device. */
+  private renderBuildHints(): void {
+    const el = document.getElementById('buildbar-hint');
+    if (!el) return;
+    const pad = inputDevice() === 'pad';
+    el.innerHTML = pad
+      ? `<span>${glyphHtml('place')} place</span><span>${glyphHtml('hotbarPrev')}${glyphHtml('hotbarNext')} piece</span>`
+        + `<span><kbd class="glyph pad">D←</kbd><kbd class="glyph pad">D→</kbd> material</span><span>${glyphHtml('build')} exit</span>`
+      : `<span>${glyphHtml('place')} place</span><span><kbd>Wheel</kbd> piece</span>`
+        + `<span><kbd>1-4</kbd> piece</span><span><kbd>5-7</kbd> material</span><span>${glyphHtml('build')} exit</span>`;
   }
 
   update(
@@ -628,6 +772,8 @@ export class Hud {
     const deg = Math.round(heading) % 360;
     this.bearingDeg.textContent = `${deg}°`;
     this.bearingDir.textContent = COMPASS_DIRS[Math.round(heading / 45) % 8];
+    this.updateWaypointPips(heading, pos);
+    this.updateCaptions(dt, heading, pos);
 
     // Character info (bottom-right).
     this.hpVal.textContent = String(Math.max(0, Math.round(stats.health)));
@@ -671,7 +817,7 @@ export class Hud {
 
     if (target) {
       const hp = target.maxHp > 0 ? `  ${target.hp}/${target.maxHp}` : '';
-      const hint = target.hint ? `   ${target.hint}` : '';
+      const hint = target.hint ? `   ${localizePrompt(target.hint)}` : '';
       this.target.textContent = `${target.name}${hp}${hint}`;
       this.target.style.display = 'block';
       this.target.dataset.kind = target.kind;

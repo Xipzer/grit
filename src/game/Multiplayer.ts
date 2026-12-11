@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { NetClient } from '../net/NetClient';
-import { ENTITY_KIND, materialFromFlags, creatureHp } from '../net/protocol';
+import { ENTITY_KIND, materialFromFlags, creatureHp, TICK_RATE } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
 import { speciesAt } from './creatures';
@@ -27,6 +27,8 @@ export interface MultiplayerHooks {
   onDeath?(name: string, byName: string): void;
   /** The online roster or its clan tags changed. */
   onRoster?(): void;
+  /** Another player fired at (x, z): for the gunshot caption. */
+  onShot?(x: number, z: number, weapon: string): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
   onLocalDamage?(dmg: number): void;
 }
@@ -274,6 +276,17 @@ export class Multiplayer {
     this.net.sendAction('chat', { text, channel });
   }
 
+  /** Online clan mates with their authoritative interpolated positions. */
+  mateMarkers(): { id: number; name: string; x: number; z: number }[] {
+    const out: { id: number; name: string; x: number; z: number }[] = [];
+    for (const m of this.clanView.members) {
+      if (m.id === this.net.playerId) continue;
+      const pose = this.net.sampleEntity(m.id);
+      if (pose) out.push({ id: m.id, name: m.name, x: pose.x, z: pose.z });
+    }
+    return out;
+  }
+
   /** Send one clan/storage action; the private receipt updates the mirror. */
   clanAction(op: string, payload: Record<string, unknown> = {}): void {
     this.net.sendAction('clan', { op, ...payload });
@@ -344,13 +357,34 @@ export class Multiplayer {
   private onSnapshot(snap: Snapshot): void {
     for (const r of snap.rafts) {
       let hull = this.hulls.get(r.id);
+      // A wipe can reuse an id for another kind: rebuild the model then.
+      if (hull && hull.kind !== r.kind) {
+        this.group.remove(hull.group);
+        this.hulls.delete(r.id);
+        hull = undefined;
+      }
       if (!hull) {
-        hull = new Vehicle(`net:raft:${r.id}`, r.x, r.z, r.heading, this.opts.assets, this.opts.world);
+        hull = new Vehicle(`net:${r.kind}:${r.id}`, r.x, r.z, r.heading, this.opts.assets, this.opts.world, r.kind);
         this.hulls.set(r.id, hull);
         this.group.add(hull.group);
+        hull.netTick = snap.tick;
       }
+      // Velocity and yaw rate from consecutive snapshots: the helm speed,
+      // turn lean and banking read them; the wire carries only the pose.
+      const ticks = snap.tick - hull.netTick;
+      if (ticks > 0 && ticks < TICK_RATE) {
+        const dt = ticks / TICK_RATE;
+        hull.state.vx = (r.x - hull.state.x) / dt;
+        hull.state.vz = (r.z - hull.state.z) / dt;
+        const turn = Math.atan2(Math.sin(r.heading - hull.state.heading), Math.cos(r.heading - hull.state.heading));
+        hull.state.yawRate = turn / dt;
+      } else if (ticks !== 0) hull.state.vx = hull.state.vz = hull.state.yawRate = 0;
+      hull.netTick = snap.tick;
       Object.assign(hull.state, { x: r.x, y: r.y, z: r.z, heading: r.heading,
         grounded: r.grounded, occupants: r.driver ? [String(r.driver)] : [] });
+      if ('fuel' in hull.state) hull.state.fuel = r.fuel;
+      hull.netHp = r.hp;
+      hull.setWrecked(r.hp <= 0);
     }
     for (const [id, hull] of this.hulls) {
       if (!snap.rafts.some((r) => r.id === id)) {
@@ -536,6 +570,11 @@ export class Multiplayer {
       case 'death':
         this.hooks.onDeath?.(String(e.payload.name ?? 'Someone'), String(e.payload.byName ?? 'the wild'));
         break;
+      case 'shot':
+        if (Number(e.payload.id) !== this.net.playerId) {
+          this.hooks.onShot?.(Number(e.payload.x), Number(e.payload.z), String(e.payload.weapon ?? ''));
+        }
+        break;
       case 'looted':
         if (Number(e.payload.by) === this.net.playerId) this.hooks.toast('Looted a bag', { kind: 'good' });
         break;
@@ -585,13 +624,22 @@ export class Multiplayer {
         else if (e.payload.action === 'clan') this.clanReceipt(e.payload);
         else if (e.payload.action === 'shop') this.shopReceipt(e.payload);
         else if (e.payload.action === 'door') this.doorReceipt(e.payload);
-        else if (e.payload.action === 'craft' || e.payload.action === 'inventory') this.bagReceipt(e.payload);
+        else if (e.payload.action === 'craft' || e.payload.action === 'inventory' || e.payload.action === 'vehicle') this.bagReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
-        else if (e.payload.action === 'boardRaft') this.hooks.toast('Boarded raft: W/S paddle, A/D steer, E to exit');
-        else if (e.payload.action === 'exitRaft') this.hooks.toast('Left raft');
+        else if (e.payload.action === 'boardRaft') this.hooks.toast(this.boardHint());
+        else if (e.payload.action === 'exitRaft') this.hooks.toast('Left vehicle');
         break;
       case 'inventory': this.hooks.onInventory?.(); break;
+      case 'vehicleHit': {
+        // Only the shooter, the rider and an ejected rider hear about it.
+        const me = this.net.playerId, p = e.payload;
+        const hull = `${p.wrecked ? 'wrecked' : `hull ${p.hp}/40`}`;
+        if (p.ejected === me) this.hooks.toast('Your vehicle was wrecked. A Repair Kit (E) patches it.', { kind: 'damage' });
+        else if (p.by === me) this.hooks.toast(`Hit ${String(p.kind)} · ${hull}`, { kind: 'good' });
+        else if (this.net.raftId === p.id) this.hooks.toast(`${p.cause === 'collision' ? 'Crash' : 'Under fire'} · ${hull}`, { kind: 'damage' });
+        break;
+      }
       default:
         break;
     }
@@ -709,6 +757,14 @@ export class Multiplayer {
     this.hooks.toast(`Door ${String(p.placedId)}: ${state}`, { kind: 'good' });
   }
 
+  /** Toast for a granted seat, named for the kind of hull. */
+  private boardHint(): string {
+    const kind = (this.net.boardedHull() ?? this.net.nearestRaft())?.kind ?? 'raft';
+    if (kind === 'raft') return 'Boarded raft: W/S paddle, A/D steer, E to exit';
+    if (kind === 'motorboat') return 'Aboard the motorboat: W/S drive, A/D steer, G loads wood, E to exit';
+    return `Riding the ${kind === 'buggy' ? 'dune buggy' : 'motorcycle'}: W throttle, S brake, A/D steer, E to exit`;
+  }
+
   /** Private craft/inventory receipt: the bag is already committed. */
   private bagReceipt(p: Record<string, unknown>): void {
     this.hooks.onBagReceipt?.(p);
@@ -724,6 +780,8 @@ export class Multiplayer {
       const made = Object.entries((p.produced ?? {}) as Record<string, number>)
         .map(([id, n]) => `${n} ${id}`).join(', ');
       this.hooks.toast(`Crafted ${made || 'nothing'}`, { kind: 'good' });
+    } else if (p.action === 'vehicle') {
+      this.hooks.toast(String(p.message ?? 'Done'), { kind: 'good' });
     } else if (p.op === 'equip') {
       this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
     } else if (p.action === 'repair') {

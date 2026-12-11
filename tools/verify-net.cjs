@@ -492,6 +492,21 @@ function near(a, b, eps = 1e-6) {
     check('between-tick chat is delivered', events.some((e) => e.type === 'chat' && e.payload.text === 'hi'));
     check('garbage frame rejected, not thrown', gs.handleMessage(c.id, new Uint8Array([P.OP.INPUT, 1])) === false);
   }
+  {
+    // A shot is heard by everyone else (caption cue), never echoed to the shooter.
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const a = sim.addPlayer('shooter');
+    const b = sim.addPlayer('listener');
+    sim.drainEvents();
+    a.fireCooldown = 0;
+    sim.applyAction(a.id, { actionId: 9, type: 'shoot', payload: {} });
+    const shots = sim.drainEvents().filter((e) => e.type === 'shot');
+    const s = shots[0];
+    check('shot is broadcast to others with a coarse position', shots.length === 1 && s.to === 'others'
+      && s.except === a.id && s.payload.id === a.id && s.payload.x === Math.round(a.ms.x) && s.payload.z === Math.round(a.ms.z),
+      JSON.stringify(s && { to: s.to, except: s.except, payload: s.payload }));
+    check('listener is a different player', b.id !== a.id);
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);

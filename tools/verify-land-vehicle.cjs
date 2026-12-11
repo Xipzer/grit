@@ -95,7 +95,7 @@ const wheelGaps = (v) => {
       }
       if (!best) return { ok: false, detail: 'no climbing meadow route near spawn' };
       window.__route = best;
-      return { ok: true, rise: r3(best.rise), biome: g.world.biome(best.x, best.z) };
+      return { ok: true, rise: r3(best.rise), biome: g.world.biome(best.x, best.z), x: best.x, z: best.z, heading: best.heading };
     `);
     if (!route.ok) throw Error('no route');
 
@@ -488,6 +488,94 @@ const wheelGaps = (v) => {
       return { ok: boarded && along > 12 && perp <= 4 - 1.1 + 0.05 && perp > 2.0,
         alongMetres: r3(along), perpendicular: r3(perp), wallAt: 4, hull: 1.1 };
     `);
+
+    // Feedback tuning: both land vehicles turn tight at a crawl (a pivot
+    // share of steering survives at low speed). Pre-tune radii at 1.2 m/s
+    // were buggy 2.22 m and motorcycle 1.39 m.
+    for (const [kind, limit] of [['buggy', 1.6], ['motorcycle', 1.0]]) {
+      await run(`handling: the ${kind} turns tight at a crawl (radius < ${limit} m)`, `
+        const v = g.vehicles.list.find((h) => h.kind === '${kind}');
+        const sp = g.world.findSpawn();
+        // A flat, clear pad 8 m across.
+        let pad = null;
+        for (let ring = 0; ring <= 200 && !pad; ring += 10) for (let k = 0; k < 32 && !pad; k++) {
+          const x = sp.x + Math.cos(k) * ring, z = sp.z + Math.sin(k) * ring;
+          let ok = true;
+          for (let a = 0; a < 16 && ok; a++) for (const r of [0, 2, 4]) {
+            const px = x + Math.cos(a / 16 * Math.PI * 2) * r, pz = z + Math.sin(a / 16 * Math.PI * 2) * r;
+            if (g.world.heightAt(px, pz) < WL + 0.6 || g.world.slopeAt(px, pz) > 0.08 || g.world.vehicleBlocked(px, pz, 1.4)) ok = false;
+          }
+          if (ok) pad = { x, z };
+        }
+        if (!pad) return { ok: false, detail: 'no flat pad' };
+        v.state.x = pad.x; v.state.z = pad.z; v.state.y = g.world.heightAt(pad.x, pad.z);
+        v.state.vx = v.state.vz = v.state.yawRate = 0;
+        g.player.pos.set(v.state.x, v.state.y, v.state.z);
+        steps(1);
+        const boarded = g.vehicles.tryBoard(v.state.x, v.state.z, v.state.y);
+        g.input.keys.add('KeyD');
+        let yaw = 0, dist = 0, minSpeed = Infinity;
+        for (let i = 0; i < 240; i++) {
+          const fwd = -(v.state.vx * Math.sin(v.state.heading) + v.state.vz * Math.cos(v.state.heading));
+          if (fwd < 1.2) g.input.keys.add('KeyW'); else g.input.keys.delete('KeyW');
+          const h0 = v.state.heading, x0 = v.state.x, z0 = v.state.z;
+          g.input.yaw = v.state.heading; g.update(DT);
+          if (i >= 60) {
+            yaw += Math.abs(v.state.heading - h0);
+            dist += Math.hypot(v.state.x - x0, v.state.z - z0);
+            minSpeed = Math.min(minSpeed, Math.hypot(v.state.vx, v.state.vz));
+          }
+        }
+        g.input.keys.delete('KeyW'); g.input.keys.delete('KeyD');
+        steps(90);
+        g.vehicles.tryExit();
+        steps(2);
+        const radius = dist / yaw;
+        return { ok: boarded && radius < ${limit} && minSpeed > 0.5 && yaw > 2,
+          radiusMetres: r3(radius), turnedRad: r3(yaw), metres: r3(dist), minSpeed: r3(minSpeed) };
+      `);
+    }
+
+    // Smoother suspension: the chassis eases onto its wheel plane instead of
+    // snapping to it every frame. Over the climbing route the body's peak
+    // vertical acceleration is well under the raw ground plane's, the body
+    // never strays more than 8 cm from the plane, and the wheels still touch
+    // the ground.
+    await run('suspension: the buggy body absorbs bumps and the wheels keep contact', `
+      const v = g.vehicles.list.find((h) => h.kind === 'buggy');
+      const r = arg;
+      v.state.x = r.x; v.state.z = r.z; v.state.y = g.world.heightAt(r.x, r.z); v.state.heading = r.heading;
+      v.state.vx = v.state.vz = v.state.yawRate = 0;
+      g.player.pos.set(v.state.x, v.state.y, v.state.z);
+      steps(2);
+      const boarded = g.vehicles.tryBoard(v.state.x, v.state.z, v.state.y);
+      steps(30);
+      const plane = () => {
+        const s = v.state, fx = -Math.sin(s.heading), fz = -Math.cos(s.heading), rx = -fz, rz = fx;
+        const at = (a, c) => g.world.heightAt(s.x + fx * a + rx * c, s.z + fz * a + rz * c);
+        return (at(1.25, -0.82) + at(1.25, 0.82) + at(-1.3, -0.82) + at(-1.3, 0.82)) / 4;
+      };
+      const body = [], raw = [];
+      let maxOff = 0, maxGap = 0, minGap = 0;
+      g.input.keys.add('KeyW');
+      for (let i = 0; i < 240; i++) {
+        g.input.yaw = v.state.heading; g.update(DT);
+        const p = plane();
+        body.push(v.bodyY); raw.push(p);
+        maxOff = Math.max(maxOff, Math.abs(v.bodyY - p));
+        for (const gap of wheelGaps(v)) { maxGap = Math.max(maxGap, gap); minGap = Math.min(minGap, gap); }
+      }
+      g.input.keys.delete('KeyW');
+      steps(120);
+      // Peak vertical acceleration (m/s^2): the jolt a rider feels.
+      const peak = (a) => { let m = 0; for (let i = 2; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - 2 * a[i - 1] + a[i - 2]) / (DT * DT)); return m; };
+      const pb = peak(body), pr = peak(raw);
+      g.vehicles.tryExit();
+      steps(2);
+      return { ok: boarded && pb < pr * 0.6 && maxOff <= 0.08 + 1e-6 && maxGap < 0.05 && minGap > -0.05,
+        bodyPeakAccel: r3(pb), groundPeakAccel: r3(pr), reduction: r3(1 - pb / pr), maxBodyOffset: r3(maxOff),
+        wheelFloatMax: r3(maxGap), wheelSinkMax: r3(-minGap) };
+    `, route);
 
     if (process.argv[2]) {
       await evalIn(`

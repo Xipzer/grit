@@ -139,6 +139,22 @@ async function waitFor(port, route, label) {
     }
     console.error(`[verify] both clients render creature ${sharedBeast}`);
 
+    // One shared day/night clock: the server broadcasts the phase and every
+    // client shows it (Game.updateDayNight prefers net.serverTimeOfDay).
+    for (const { page } of clients) {
+      await page.waitForFunction(() => window.__game.multiplayer.net.serverTimeOfDay !== null,
+        { polling: 100, timeout: 15000 });
+    }
+    const clocks = await Promise.all(clients.map(({ page }) => page.evaluate(() => ({
+      server: window.__game.multiplayer.net.serverTimeOfDay,
+      shown: window.__game.timeOfDay,
+    }))));
+    if (Math.abs(clocks[0].server - clocks[1].server) > 0.005) throw Error('clients disagree on the clock: ' + JSON.stringify(clocks));
+    for (const c of clocks) {
+      if (Math.abs(c.shown - c.server) > 0.02) throw Error('client clock does not follow the server: ' + JSON.stringify(c));
+    }
+    console.error(`[verify] both clients show the server clock ${clocks[0].server.toFixed(3)}`);
+
     // Idle join, then leave Bob in a menu. Confirm neutral input on a live
     // frame before simulating Chrome suspending rAF for a background tab.
     const bobPage = clients[1].page;

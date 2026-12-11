@@ -115,6 +115,11 @@ const setClock = (frac) => { g.time = frac * DAY_LENGTH; };
     clear();
     const c = place('wolf', 8, 0);
     if (!c) return { ok: false, error: 'no wolf proto' };
+    // The caption cue fires exactly once, on the alert edge, with the
+    // creature's name and position.
+    const alerts = [];
+    const realAlert = cm.onAlert;
+    cm.onAlert = (name, x, z) => { alerts.push({ name, x: +x.toFixed(1), z: +z.toFixed(1) }); realAlert(name, x, z); };
     const d0 = dist(c);
     const seen = [];
     let alertFrames = 0;
@@ -123,9 +128,11 @@ const setClock = (frac) => { g.time = frac * DAY_LENGTH; };
       if (state(c) === 'alert') alertFrames++;
       if (!seen.length || seen[seen.length - 1] !== state(c)) seen.push(state(c));
     }
+    cm.onAlert = realAlert;
+    const cue = alerts.length === 1 && alerts[0].name === c.species.name && Math.abs(alerts[0].x - 8) < 1;
     return { ok: seen[0] === 'alert' && seen.includes('pursue') && dist(c) < d0 - 5 &&
-        Math.abs(alertFrames / 60 - 0.35) < 0.1,
-      order: seen, alertSeconds: +(alertFrames / 60).toFixed(2), d0: +d0.toFixed(1), d1: +dist(c).toFixed(1), final: state(c) };
+        Math.abs(alertFrames / 60 - 0.35) < 0.1 && cue,
+      order: seen, alertSeconds: +(alertFrames / 60).toFixed(2), d0: +d0.toFixed(1), d1: +dist(c).toFixed(1), final: state(c), alerts };
   `);
 
   await run('passive: a zebra seeing the player flees instead of pursuing', `

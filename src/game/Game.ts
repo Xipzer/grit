@@ -18,6 +18,7 @@ import { Character } from './Character';
 import { Interact } from './Interact';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
+import { COOK_BY_ID } from './cooking';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
@@ -34,10 +35,10 @@ import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
 import { Vehicles } from './Vehicle';
-import { HOLD_SLOTS, transferCargo, type FleetSave } from './Vehicle';
+import { HOLD_SLOTS, RAFT_HP, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED, landSpec } from './vehicles';
+import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -45,6 +46,11 @@ import { Hud, hitKind, HitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 import { ChatPanel } from '../ui/Chat';
 import { ChatLog } from './ChatLog';
+import { MapPanel } from '../ui/Map';
+import {
+  Waypoint, loadWaypoints, normalizeWaypoints, saveWaypoints,
+} from './waypoints';
+import { monumentSites } from '../world/terrain';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
   matchGraphicsPreset, normalizeGraphicsSettings, saveGraphicsSettings,
@@ -55,6 +61,19 @@ import {
 import {
   AudioSettings, defaultAudioSettings, loadAudioSettings, normalizeAudioSettings, saveAudioSettings,
 } from './audioSettings';
+import {
+  AccessibilitySettings, applyAccessibilityToDocument, defaultAccessibilitySettings,
+  loadAccessibilitySettings, normalizeAccessibilitySettings, saveAccessibilitySettings,
+} from './accessibility';
+import {
+  GamepadSettings, defaultGamepadSettings, defaultPadBindings, loadGamepadSettings,
+  normalizeGamepadSettings, saveGamepadSettings, withPadBinding, type PadAction,
+} from './gamepadSettings';
+import { PadController, type PadMode } from './Gamepad';
+import { PadNav, type NavDir } from '../ui/PadNav';
+import {
+  glyph, glyphHtml, inputDevice, onInputDeviceChange, setInputDevice, setPadBindingsSource, watchKeyboardMouse,
+} from './glyphs';
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
@@ -139,6 +158,9 @@ export class Game {
   private vmCamera: THREE.PerspectiveCamera;
   /** Recoil punch already applied to the aim (pitch, yaw). */
   private lastPunch = new THREE.Vector3();
+  /** Take-off feet height and airborne flag (vault detection, presentation only). */
+  private lastFeetY = 0;
+  private airborne = false;
   /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
   private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
@@ -243,6 +265,17 @@ export class Game {
   readonly keybinds: Keybinds;
   /** Volume options for this device. */
   audioSettings: AudioSettings;
+  /** Accessibility options for this device (scale, palette, captions). */
+  accessibility: AccessibilitySettings;
+  /** Controller options and bindings for this device. */
+  gamepadSettings: GamepadSettings;
+  /** Gamepad API poller and the menu focus navigator it drives. */
+  readonly pad: PadController;
+  readonly padNav = new PadNav();
+  private padConnected: string | null = null;
+  private padLegendKey = '';
+  /** The low-health caption fired; re-arms once health recovers. */
+  private lowHpCaptioned = false;
   /** Craft jobs waiting to run, oldest first; the first one is in progress. */
   private craftQueue: CraftJob[] = [];
   /** Seconds spent on the first queued job. */
@@ -252,6 +285,11 @@ export class Game {
   private chatPanel: ChatPanel | null = null;
   /** The pointer was locked when the chat line opened: re-lock on close. */
   private chatFromLock = false;
+  /** Player waypoints (per device) and the world map panel that edits them. */
+  waypoints: Waypoint[] = [];
+  readonly worldMap: MapPanel;
+  /** The map was opened from the pause screen: closing returns there. */
+  private mapFromPause = false;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -303,6 +341,16 @@ export class Game {
     this.keybinds = keybinds();
     this.audioSettings = loadAudioSettings() ?? defaultAudioSettings();
     this.audio.applyVolumes(this.audioSettings);
+    // Accessibility applies to the document before the HUD is built, so the
+    // first frame already has the right scale and palette.
+    this.accessibility = loadAccessibilitySettings() ?? defaultAccessibilitySettings();
+    applyAccessibilityToDocument(this.accessibility);
+    // Controller bindings feed the prompt glyphs; real keyboard / mouse use
+    // switches the prompts back.
+    this.gamepadSettings = loadGamepadSettings() ?? defaultGamepadSettings();
+    setPadBindingsSource(() => this.gamepadSettings.bindings);
+    watchKeyboardMouse();
+    document.body.dataset.input = inputDevice();
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -520,6 +568,23 @@ export class Game {
     this.overlay = document.getElementById('overlay')!;
     this.input = new Input(canvas);
     this.hud = new Hud();
+    this.hud.captionsEnabled = this.accessibility.captions;
+    this.pad = new PadController(this.input, {
+      mode: () => this.padMode(),
+      settings: () => this.gamepadSettings,
+      onActivity: () => setInputDevice('pad'),
+      tap: (code) => this.tapKey(code),
+      pause: () => this.padPause(),
+      resume: () => this.padResume(),
+      back: () => (this.padMode() === 'pause' ? this.padResume() : this.tapKey('Escape')),
+      navMove: (dir) => this.padNavMove(dir),
+      navConfirm: () => this.padNavConfirm(),
+      mapPan: (dx, dy) => this.worldMap.panBy(-dx, -dy),
+      mapZoom: (f) => this.worldMap.zoomAt(320, 320, f),
+      mapToggleWaypoint: () => this.worldMap.toggleAt(320, 320),
+      side: (dir) => this.padSide(dir),
+      capture: (button) => this.menus.capturePadButton(button),
+    });
     this.menus = new Menus(this.inventory, {
       craftLevel: () => this.multiplayer
         ? this.multiplayer.net.workbenchLevel()
@@ -558,6 +623,14 @@ export class Game {
       },
       audio: () => this.audioSettings,
       onAudio: (patch) => this.applyAudio(patch),
+      onCook: (id) => this.cook(id),
+      fireLit: () => this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3),
+      accessibility: () => this.accessibility,
+      onAccessibility: (patch) => this.applyAccessibility(patch),
+      gamepad: () => ({ settings: this.gamepadSettings, connected: this.pad.connected }),
+      onGamepad: (patch) => this.applyGamepad(patch),
+      onPadBind: (action, button) => this.applyPadBinding(action, button),
+      resetPadBinds: () => this.applyGamepad({ bindings: defaultPadBindings() }),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -567,11 +640,31 @@ export class Game {
     // restores this browser session's conversation; the player list stays
     // hidden until a server roster arrives.
     this.chat.loadSaved();
+    // Prompts that are not part of the HUD follow the device too.
+    onInputDeviceChange((d) => {
+      const hint = this.overlay.querySelector('.resume-hint');
+      if (hint) hint.textContent = d === 'pad' ? `Press ${glyph('confirm', 'pad')} to resume` : 'Click to resume';
+    });
     this.chatPanel = new ChatPanel(this.chat, {
       onSend: (text, channel) => this.sendChat(text, channel),
       onOpenChange: (open) => this.onChatOpen(open),
     });
     this.chatPanel.setPlayers([]);
+
+    // World map (M): the island silhouette plus monuments, base, clan
+    // mates, the player and this device's waypoints. Waypoint edits go
+    // through setWaypoints, which persists them and moves the compass pips.
+    this.waypoints = loadWaypoints();
+    this.worldMap = new MapPanel({
+      seed: () => this.seed,
+      player: () => ({ x: this.player.pos.x, z: this.player.pos.z, yaw: this.input.yaw }),
+      monuments: () => monumentSites(this.seed),
+      base: () => this.baseMarker(),
+      mates: () => this.multiplayer?.mateMarkers() ?? [],
+      waypoints: () => this.waypoints,
+      setWaypoints: (list) => this.setWaypoints(list),
+    }, document.getElementById('map-panel')!);
+    this.hud.setWaypoints(this.waypoints);
 
     // Airdrops (roadmap 1.5): periodic supply drops with a beacon.
     this.airdrop = new Airdrop(this.world, this.scene, assets);
@@ -656,7 +749,12 @@ export class Game {
     this.interact.onPickup = (id, n) => {
       this.hud.pickup(id, n);
       this.audio.pickup();
+      // Real gathering (a drop from a harvested tree/rock) completes the
+      // first objective; loot from containers does not.
+      if (id === 'wood' || id === 'stone') this.hud.onboarding.event('harvest');
     };
+    this.interact.onBuilt = () => this.hud.onboarding.event('build');
+    this.interact.onConsume = (what) => this.hud.onboarding.event(what);
     // A hit on a placed structure had no sound at all (melee or bullet): route
     // the material through the same impact palette as harvesting, at the hit
     // point so the dust/spark burst matches the sound.
@@ -678,6 +776,14 @@ export class Game {
     this.interact.onCraftStation = () => {
       // Mirror the KeyQ path: open the craft menu above the resume overlay.
       this.menus.toggle('craft');
+      this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+      this.overlay.classList.toggle('hidden', !!this.menus.open);
+      this.syncPointer();
+    };
+    this.interact.onCookFire = () => {
+      // Same overlay handling as the craft station: the campfire panel is a
+      // normal menu over the resume screen.
+      this.menus.toggle('cook');
       this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
       this.overlay.classList.toggle('hidden', !!this.menus.open);
       this.syncPointer();
@@ -784,7 +890,7 @@ export class Game {
       this.audio.reload();
       this.character.playReload(duration);
     };
-    this.weapon.onBowRelease = () => this.audio.bowRelease();
+    this.weapon.onBowRelease = () => { this.audio.bowRelease(); this.character.playBowRelease(); };
     this.weapon.onBowDrawStart = () => this.audio.bowDraw();
     this.weapon.onSwing = () => this.audio.swingWhoosh();
     this.projectiles.onImpact = (hit, shot) => {
@@ -859,6 +965,8 @@ export class Game {
     this.creatures.onCreatureHit = (x, y, z) => {
       this.particles.burst(x, y, z, 'blood');
     };
+    // Caption cue: a hostile creature noticed the player.
+    this.creatures.onAlert = (name, x, z) => this.captionAt(`alert:${name}`, `${name} alerted`, x, z, 80);
     this.creatures.onDrops = (items, x, y, z) => {
       for (const [it, n] of items) {
         const left = this.inventory.add(it, n);
@@ -888,7 +996,7 @@ export class Game {
       if (locked) {
         this.overlay.classList.add('hidden');
         startAudio();
-      } else if (!this.menus.open && !this.chatPanel?.active) this.overlay.classList.remove('hidden');
+      } else if (!this.menus.open && !this.chatPanel?.active && !this.worldMap?.active) this.overlay.classList.remove('hidden');
     };
 
     this.inventory.onChange = () => {
@@ -905,6 +1013,10 @@ export class Game {
     // A network session has no local fleet. Its autosave must never replace
     // a solo world's fleet with an empty one.
     if (serverUrl) this.saveKey += generationVersion === 1 ? '-network' : `-network-g${generationVersion}`;
+    // First-steps progress is per save; the sandbox starts with a full kit
+    // and never shows it.
+    this.hud.onboarding.configure(this.saveKey);
+    this.hud.onboarding.setEnabled(!this.sandbox);
     const fleet = this.load();
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
@@ -920,7 +1032,11 @@ export class Game {
         this.toggleMenu('settings');
         return;
       }
-      if (this.menus.open) return; // menu backdrops handle themselves
+      if ((e.target as HTMLElement).closest?.('#map-btn')) {
+        this.toggleMap();
+        return;
+      }
+      if (this.menus.open || this.worldMap.active) return; // menu backdrops handle themselves
       startAudio();
       void this.input.lock();
     });
@@ -940,6 +1056,11 @@ export class Game {
         if (this.chatPanel?.active) {
           e.preventDefault();
           this.chatPanel.close();
+          return;
+        }
+        if (this.worldMap.active) {
+          e.preventDefault();
+          this.closeMap();
           return;
         }
         if (this.menus.cancelSelection()) {
@@ -977,7 +1098,15 @@ export class Game {
       const typing = tag === 'TEXTAREA' || tag === 'SELECT'
         || (tag === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes(field!.type));
       if (typing) return;
-      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP')) return;
+      if (e.repeat && (e.code === 'KeyQ' || e.code === 'Tab' || e.code === 'KeyC' || e.code === 'KeyB' || e.code === 'KeyO' || e.code === 'KeyP' || e.code === 'KeyM')) return;
+      if (e.code === 'KeyM') {
+        this.toggleMap();
+        return;
+      }
+      // Any other panel replaces the map.
+      if (this.worldMap.active && ['KeyP', 'KeyO', 'KeyB', 'KeyC', 'KeyQ', 'Tab'].includes(e.code)) {
+        this.worldMap.close();
+      }
       if (e.code === 'KeyP') {
         this.toggleMenu('settings');
         return;
@@ -1009,6 +1138,7 @@ export class Game {
         return;
       }
       if (this.menus.open) return;
+      if (this.worldMap.active) return;
       if (!this.input.locked) return;
       // Enter opens the chat line; while it has focus its own handler owns
       // the keys (the `typing` guard above returns first).
@@ -1030,15 +1160,24 @@ export class Game {
           return;
         }
       }
-      if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded?.kind === 'skiff') {
-        const s = this.vehicles.boarded.state;
+      if (e.code === 'KeyG' && !e.repeat && this.multiplayer) {
+        const hull = this.multiplayer.net.boardedHull();
+        if (hull && isPoweredBoat(hull.kind)) {
+          if (this.input.keys.has('KeyW') || this.input.keys.has('KeyS')) this.hud.toast('Release the throttle and stop to refuel');
+          else this.multiplayer.net.refuelVehicle();
+        }
+      }
+      if (e.code === 'KeyG' && !e.repeat && this.vehicles.boarded && isPoweredBoat(this.vehicles.boarded.kind)) {
+        const boat = this.vehicles.boarded;
+        const s = boat.state;
+        const tank = boatTank(boat.kind);
         if (Math.hypot(s.vx, s.vz) > SKIFF_SERVICE_SPEED || this.input.keys.has('KeyW') || this.input.keys.has('KeyS')) {
           this.hud.toast('Release the throttle and stop to refuel');
-        } else if (s.fuel! >= SKIFF_TANK) this.hud.toast('Tank full');
+        } else if (s.fuel! >= tank) this.hud.toast('Tank full');
         else if (this.inventory.remove('wood', 1) === 1) {
-          s.fuel = Math.min(SKIFF_TANK, s.fuel! + FUEL_PER_WOOD);
+          s.fuel = Math.min(tank, s.fuel! + FUEL_PER_WOOD);
           this.hud.toast(`Loaded 1 Wood · ${Math.ceil(s.fuel)}s fuel`);
-        } else this.hud.toast('Need 1 Wood for the boiler');
+        } else this.hud.toast(`Need 1 Wood for the ${boat.kind === 'motorboat' ? 'engine' : 'boiler'}`);
       }
       // T stows the selected supply stack in the skiff's hold; Shift+T
       // takes the oldest hold stack back. Only the pilot touches the hold.
@@ -1060,7 +1199,9 @@ export class Game {
         this.interact.setBuildMode(on);
         this.hud.renderBuild(on, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
         this.hud.toast(on
-          ? `Build mode · ${this.interact.buildLabel()} · 1-4 piece · 5-7 material · RMB / Place`
+          ? `Build mode · ${this.interact.buildLabel()} · ${inputDevice() === 'pad'
+            ? `${glyph('hotbarPrev')}/${glyph('hotbarNext')} piece · D-pad material · ${glyph('place')} place`
+            : `1-4 piece · 5-7 material · ${glyph('place')} / Place`}`
           : 'Build mode off');
       }
       if (isAction(e.code, 'interact')) {
@@ -1069,7 +1210,11 @@ export class Game {
         if (this.multiplayer) {
           const net = this.multiplayer.net;
           if (!e.repeat) {
-            if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
+            // A selected Repair Kit patches the damaged hull you ride or
+            // stand beside (wrecks too); otherwise E keeps its meaning.
+            const fix = this.inventory.selectedId() === 'repair_kit' ? (net.boardedHull() ?? net.nearestRaft()) : undefined;
+            if (fix && fix.hp < RAFT_HP) net.repairVehicle(fix.id);
+            else if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
             else if (!this.interact.useMedical() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
               if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
@@ -1112,6 +1257,10 @@ export class Game {
     // Menu backdrops close the menu. Listen for a real pointerdown, not the
     // compatibility click after a touch: a tap that opens a menu would
     // otherwise land its synthesized click on the backdrop and close it.
+    const mapPanel = document.getElementById('map-panel');
+    mapPanel?.addEventListener('pointerdown', (e) => {
+      if (e.target === mapPanel) this.closeMap();
+    });
     for (const el of [document.getElementById('menu-craft'), document.getElementById('menu-inv'), document.getElementById('menu-clan'), document.getElementById('menu-shop'), document.getElementById('menu-door'), document.getElementById('menu-settings')]) {
       el?.addEventListener('pointerdown', (e) => {
         if (e.target === el) this.closeMenu();
@@ -1150,6 +1299,7 @@ export class Game {
           onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
           onDeath: (name, byName) => this.reportDeath(name, byName),
           onRoster: () => this.refreshPlayers(),
+          onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
         },
@@ -1229,6 +1379,65 @@ export class Game {
   /** Re-render the online list from the roster and clan tags. */
   private refreshPlayers(): void {
     this.chatPanel?.setPlayers(this.multiplayer?.players() ?? []);
+  }
+
+  /** Replace the waypoints: persist them, repin the compass, redraw the map. */
+  setWaypoints(list: Waypoint[]): void {
+    this.waypoints = normalizeWaypoints(list);
+    saveWaypoints(this.waypoints);
+    this.hud.setWaypoints(this.waypoints);
+    if (this.worldMap?.active) this.worldMap.draw();
+  }
+
+  /**
+   * The base marker: the centre of the largest cluster of the player's
+   * placed structures (solo), so a lone campfire far away never drags it.
+   * Dedicated sessions have no local placed list, so no marker.
+   */
+  private baseMarker(): { x: number; z: number } | null {
+    if (this.multiplayer) return null;
+    const placed = this.world.placedList();
+    if (!placed.length) return null;
+    let best: { x: number; z: number } | null = null;
+    let bestN = 0;
+    for (const p of placed) {
+      let n = 0, sx = 0, sz = 0;
+      for (const q of placed) {
+        if (Math.abs(q.x - p.x) > 40 || Math.abs(q.z - p.z) > 40) continue;
+        n++; sx += q.x; sz += q.z;
+      }
+      if (n > bestN) { bestN = n; best = { x: sx / n, z: sz / n }; }
+    }
+    return best;
+  }
+
+  /** Open or close the world map, like a panel (M, or the pause menu). */
+  toggleMap(): void {
+    if (this.worldMap.active) {
+      this.closeMap();
+      return;
+    }
+    if (this.menus.open) this.menus.close();
+    this.mapFromPause = !this.overlay.classList.contains('hidden');
+    this.worldMap.open();
+    this.audio.uiOpen();
+    this.overlay.classList.add('hidden');
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Close the map and return to where it was opened from. */
+  private closeMap(): void {
+    this.worldMap.close();
+    this.audio.uiClick();
+    if (this.mapFromPause) {
+      this.overlay.classList.remove('hidden');
+      return;
+    }
+    if (!this.input.locked) {
+      void this.input.lock().then((ok) => {
+        if (!ok && !this.menus.open && !this.worldMap.active) this.overlay.classList.remove('hidden');
+      });
+    }
   }
 
   /**
@@ -1329,6 +1538,8 @@ export class Game {
     else if (worn === null) this.inventory.setWorn(null);
     this.menus.inventoryAck(p);
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
+    // The server committed a craft: that counts as the first craft too.
+    if (p.ok && !p.recovered && p.action === 'craft') this.hud.onboarding.event('craft');
   }
 
   /** E on a wearable in a dedicated session: the server decides the equip. */
@@ -1336,6 +1547,35 @@ export class Game {
     const sel = this.inventory.selectedId();
     if (!this.multiplayer || !sel || item(sel).kind !== 'armour') return false;
     this.multiplayer.net.inventoryIntent('equip', { item: sel });
+    return true;
+  }
+
+  /**
+   * Cook one campfire recipe: needs a lit fire in reach, pays the raw
+   * ingredients and adds the meal. All or nothing, like crafting.
+   */
+  cook(id: string): boolean {
+    const r = COOK_BY_ID.get(id);
+    if (!r) return false;
+    if (this.multiplayer) {
+      this.hud.toast('Cooking is available in solo worlds');
+      return false;
+    }
+    if (!this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
+      this.hud.toast('Stand near a lit campfire');
+      return false;
+    }
+    const before = this.inventory.serialize();
+    if (!this.inventory.pay(r.cost)) {
+      this.hud.toast('Not enough ingredients');
+      return false;
+    }
+    if (this.inventory.add(id, 1) > 0) {
+      this.inventory.load(before);
+      this.hud.toast('Inventory full');
+      return false;
+    }
+    this.hud.toast(`Cooked ${item(id).name}`, { item: id });
     return true;
   }
 
@@ -1350,7 +1590,7 @@ export class Game {
       }
       return true;
     }
-    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
+    if (this.multiplayer && r.id === 'skiff_kit') {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
       return false;
     }
@@ -1428,6 +1668,7 @@ export class Game {
       return false;
     }
     this.hud.toast(`Crafted ${item(r.id).name}`);
+    this.hud.onboarding.event('craft');
     return true;
   }
 
@@ -1713,6 +1954,9 @@ export class Game {
 
   private update(dt: number): void {
     this.time += dt;
+    // Controller first: it feeds this frame's movement, look and edges.
+    this.pad.update(dt);
+    this.updatePadUi();
     this.adaptQuality(dt);
     // Look deltas drive the viewmodel sway spring.
     const dYaw = this.input.yaw - this.lastYaw;
@@ -1726,7 +1970,10 @@ export class Game {
     this.assets.swayUniforms.uTime.value = this.time;
     this.assets.swayUniforms.uSway.value = this.weather.profile.wind;
     this.updateRain(dt);
-    if (this.weather.lightningEdge) this.audio.thunder();
+    if (this.weather.lightningEdge) {
+      this.audio.thunder();
+      this.hud.caption('thunder', 'Thunder', { kind: 'info' });
+    }
 
     const playing = this.input.locked && !this.menus.open;
     this.touch?.setMenuOpen(this.menus.open !== null);
@@ -1833,12 +2080,16 @@ export class Game {
         this.exitViewRemaining = 0;
         if (this.multiplayer) {
           const type = this.interact.buildMode ? this.interact.buildKind : this.inventory.selectedId();
+          const kit = !!type && !this.interact.buildMode && !!NET_VEHICLE_KITS[type];
           // A non-building item in hand services the nearest server structure
           // (the snapshot is the only placed list this client has).
-          const target = !this.interact.buildMode && !(type ? ITEMS[type]?.placeable : false)
+          const target = !kit && !this.interact.buildMode && !(type ? ITEMS[type]?.placeable : false)
             ? this.multiplayer.net.nearestPlaced()
             : null;
-          if (target) {
+          if (kit && type) {
+            // Vehicle kits deploy a server-owned hull ahead of the player.
+            this.multiplayer.net.deployVehicle(type, this.input.yaw);
+          } else if (target) {
             this.multiplayer.net.sendAction('repair', { placedId: target.id });
           } else if (type) {
             this.multiplayer.net.sendAction('place', {
@@ -1877,12 +2128,24 @@ export class Game {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
         else this.interact.drink();
       }
+      const threat = this.creatures.threat(this.player.pos.x, this.player.pos.z, this.input.yaw);
+      // Landing well above the take-off height (a jump onto a ledge, crate
+      // or slab) reads as a vault: both hands plant and push.
+      if (this.player.onGround) {
+        if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault();
+        this.airborne = false;
+        this.lastFeetY = this.player.pos.y;
+      } else if (!this.player.inWater) this.airborne = true;
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
         // Network rafts have no local hull: they paddle too.
-        raftThrottle: ridingRaft && (this.vehicles.boarded?.kind ?? 'raft') === 'raft' ? raftThrottle : undefined,
+        raftThrottle: ridingRaft && (this.vehicles.boarded?.kind
+          ?? this.multiplayer?.net.boardedHull()?.kind ?? 'raft') === 'raft' ? raftThrottle : undefined,
         swimming: this.player.inWater && !ridingRaft,
+        climbReach: !this.player.onGround && !this.player.inWater && !ridingRaft
+          ? Math.min(1, Math.max(0, this.player.vel.y / 4)) : 0,
+        threat: threat.k, threatSide: threat.side,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
       });
@@ -1956,6 +2219,9 @@ export class Game {
     }
 
     this.world.updatePlaced(dt);
+    if (this.menus.open === 'cook') this.menus.refreshFireReach();
+    // Snare traps spring on small animals (solo: the server owns creatures).
+    if (!this.multiplayer) this.updateTraps(dt);
     // Power grid (roadmap 1.3): rebuild grids and move energy before the
     // consumers (upkeep, farm) read their powered state this tick.
     this.power.update(dt, this.world.placedList());
@@ -1992,6 +2258,15 @@ export class Game {
     // point of queuing), solo only.
     if (!this.multiplayer) this.updateCraftQueue(dt);
 
+    // Low-health caption: once per drop below 25 HP, re-armed above 30.
+    {
+      const hp = this.survival.stats.health;
+      if (hp > 0 && hp < 25 && !this.lowHpCaptioned) {
+        this.lowHpCaptioned = true;
+        this.hud.caption('lowhp', 'Low health · heartbeat', { kind: 'threat', ttl: 5 });
+      } else if (hp >= 30) this.lowHpCaptioned = false;
+    }
+
     // Airdrops (roadmap 1.5): periodic supply drops + beacon pulse.
     this.airdrop.update(dt, this.player.pos.x, this.player.pos.z);
 
@@ -2019,19 +2294,22 @@ export class Game {
 
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
-    const driver = this.vehicles.boarded;
+    const netDriver = this.multiplayer ? this.multiplayer.hulls.get(this.multiplayer.net.raftId) ?? null : null;
+    const driver = this.vehicles.boarded ?? netDriver;
     // Hull condition only when it matters (damaged), with the repair hint
     // when a kit is selected.
     let hullCondition: string | undefined;
     if (driver) {
-      const { hp, max } = this.vehicles.hullHp(driver);
+      const { hp, max } = driver === netDriver ? { hp: driver.netHp, max: RAFT_HP } : this.vehicles.hullHp(driver);
       if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
     }
-    this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
-      driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined,
+    const boat = driver && isPoweredBoat(driver.kind) ? driver : null;
+    this.hud.setRaftHelm(helm, boat?.state.fuel,
+      boat?.kind === 'skiff' ? `Hold ${boat.cargo.length}/${HOLD_SLOTS}` : undefined,
       driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
       driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
-      hullCondition);
+      hullCondition,
+      boat?.kind === 'motorboat' ? 'Motorboat' : 'Steam Skiff');
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;
@@ -2066,8 +2344,13 @@ export class Game {
     if (cart) target = { name:'Handcart', kind:'vehicle', hp:0, maxHp:0, hint:this.carts.hint(cart) };
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();
-      if (networkHull) target = { name: 'Raft', hp: 0, maxHp: 0, kind: 'vehicle',
-        hint: networkHull.driver ? 'Occupied' : 'E · Board' };
+      if (networkHull) {
+        const fix = this.inventory.selectedId() === 'repair_kit' && networkHull.hp < RAFT_HP;
+        const seat = networkHull.hp <= 0 ? 'Wrecked' : networkHull.driver ? 'Occupied' : 'E · Board';
+        target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
+          hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
+          hint: fix ? (networkHull.hp <= 0 ? 'Wrecked · E · Repair' : 'E · Repair') : seat };
+      }
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {
       const doorId = this.multiplayer.nearDoor(this.player.yaw);
@@ -2093,6 +2376,16 @@ export class Game {
       this.inRadiation,
     );
     this.hud.updateResearch(this.research);
+    // First-steps tips only advance while the player is actually playing,
+    // so a paused menu does not burn through them.
+    if (playing) {
+      const s = this.survival.stats;
+      this.hud.onboarding.update(dt, {
+        hunger: s.hunger, thirst: s.thirst, inWater: this.player.inWater,
+        hasFood: this.inventory.count('food') + this.inventory.count('meat')
+          + this.inventory.count('cooked_meat') + this.inventory.count('milk') > 0,
+      });
+    }
 
     // Aim, interaction and projectiles above always sampled the swimmer's
     // real transform. Only the view sent to render crosses the gunwale.
@@ -2395,6 +2688,131 @@ export class Game {
     this.audio.applyVolumes(this.audioSettings);
   }
 
+  /** Apply an accessibility change live and persist it for this device. */
+  applyAccessibility(patch: Partial<AccessibilitySettings>): void {
+    this.accessibility = normalizeAccessibilitySettings({ ...this.accessibility, ...patch });
+    saveAccessibilitySettings(this.accessibility);
+    applyAccessibilityToDocument(this.accessibility);
+    this.hud.relayout();
+    this.hud.captionsEnabled = this.accessibility.captions;
+    if (!this.accessibility.captions) this.hud.clearCaptions();
+  }
+
+  /** Caption a sound that has a world position, if it is within earshot. */
+  captionAt(key: string, text: string, x: number, z: number, range: number, kind: 'threat' | 'info' = 'threat'): void {
+    if (Math.hypot(x - this.player.pos.x, z - this.player.pos.z) > range) return;
+    this.hud.caption(key, text, { x, z, kind });
+  }
+
+  // ------------------------------------------------------------ controller
+
+  /** Apply a controller option change and persist it for this device. */
+  applyGamepad(patch: Partial<GamepadSettings>): void {
+    this.gamepadSettings = normalizeGamepadSettings({ ...this.gamepadSettings, ...patch });
+    saveGamepadSettings(this.gamepadSettings);
+    this.hud.refreshKeyHints();
+  }
+
+  /** Bind (or swap) one controller action's button. */
+  applyPadBinding(action: PadAction, button: number): void {
+    this.applyGamepad(withPadBinding(this.gamepadSettings, action, button));
+  }
+
+  /** What the controller drives right now. */
+  padMode(): PadMode {
+    if (this.menus.padCaptureActive) return 'capture';
+    if (this.menus.open || this.chatPanel?.active) return 'menu';
+    if (this.worldMap?.active) return 'map';
+    if (!this.input.locked) return 'pause';
+    return 'play';
+  }
+
+  /** The panel the D-pad moves focus in: the open menu, or the pause screen. */
+  private padNavRoot(): HTMLElement | null {
+    if (this.menus.open) return document.querySelector<HTMLElement>('.menu:not(.hidden)');
+    if (!this.input.locked) return this.overlay.classList.contains('hidden') ? null : this.overlay;
+    return null;
+  }
+
+  private padNavMove(dir: NavDir): void {
+    if (this.padNav.move(this.padNavRoot(), dir)) this.audio.uiClick();
+  }
+
+  /** A on the pause screen resumes unless a pause-screen button has focus. */
+  private padNavConfirm(): void {
+    if (this.padMode() === 'pause') {
+      const el = this.padNavRoot() ? this.padNav.ensure(this.padNavRoot()) : null;
+      if (!el || el.classList.contains('resume-hint')) this.padResume();
+      else el.click();
+      return;
+    }
+    if (this.padNav.confirm(this.padNavRoot())) this.audio.uiClick();
+  }
+
+  /** Menu (Start) in play: pause. Closes the chat line first. */
+  private padPause(): void {
+    if (this.chatPanel?.active) { this.chatPanel.close(); return; }
+    this.pad.releaseHeld();
+    this.input.disengage();
+  }
+
+  /** Resume from the pause screen (no pointer lock needed for a pad). */
+  private padResume(): void {
+    this.padNav.clear();
+    this.input.engage();
+    this.overlay.classList.add('hidden');
+  }
+
+  /** D-pad left / right in play: cycle the build material in build mode. */
+  private padSide(dir: -1 | 1): void {
+    if (!this.interact.buildMode) return;
+    const list = STRUCTURE_MATERIAL_LIST;
+    const i = list.indexOf(this.interact.buildMaterial);
+    this.interact.setBuildMaterial(list[(i + dir + list.length) % list.length]);
+    this.hud.renderBuild(true, this.interact.buildKind, this.interact.buildMaterial, this.inventory);
+  }
+
+  /**
+   * Per-frame controller presentation: the focus ring in menus, the map
+   * reticle, the button legend, the resume prompt and connection notices.
+   */
+  private updatePadUi(): void {
+    const connected = this.pad.connected;
+    if (connected !== this.padConnected) {
+      if (connected) this.hud.toast(`Controller connected`, { kind: 'good' });
+      else if (this.padConnected) {
+        this.hud.toast('Controller disconnected');
+        // Unplugged mid-game: pause rather than run on with no input.
+        if (this.input.controllerEngaged) this.input.disengage();
+      }
+      this.padConnected = connected;
+      this.menus.refreshControllerStatus();
+    }
+    const pad = inputDevice() === 'pad';
+    const mode = this.padMode();
+    if (pad && (mode === 'menu' || mode === 'pause')) this.padNav.ensure(this.padNavRoot());
+    else if (this.padNav.current) this.padNav.clear();
+    if (this.worldMap?.active && this.worldMap.reticle !== pad) {
+      this.worldMap.reticle = pad;
+      this.worldMap.draw();
+    }
+    const legendKey = pad && mode !== 'play' ? mode : '';
+    if (legendKey !== this.padLegendKey) {
+      this.padLegendKey = legendKey;
+      const el = document.getElementById('pad-legend');
+      if (el) {
+        const g = (a: Parameters<typeof glyphHtml>[0]): string => glyphHtml(a, 'pad');
+        const k = (t: string): string => `<kbd class="glyph pad">${t}</kbd>`;
+        el.innerHTML = legendKey === 'menu' ? `<span>${g('confirm')} Select</span><span>${g('back')} Back</span><span>${k('D-pad')} Move</span>`
+          : legendKey === 'map' ? `<span>${k('L-stick')} Pan</span><span>${k('RT')}${k('LT')} Zoom</span><span>${g('confirm')} Waypoint</span><span>${g('back')} Back</span>`
+          : legendKey === 'pause' ? `<span>${g('confirm')} Resume / select</span><span>${k('D-pad')} Move</span>`
+          : legendKey === 'capture' ? '<span>Press the new button &middot; Esc cancels</span>'
+          : '';
+        el.classList.toggle('hidden', !legendKey);
+      }
+    }
+  }
+
   /** Current chunk radius (adaptive); exposed for tooling and HUD. */
   get renderDistance(): number {
     return this.renderDist;
@@ -2504,6 +2922,23 @@ export class Game {
   }
 
   // ------------------------------------------------------------ save
+
+  private trapAcc = 0;
+
+  /** Check armed snares a few times a second for a catch. */
+  private updateTraps(dt: number): void {
+    this.trapAcc += dt;
+    if (this.trapAcc < 0.25) return;
+    this.trapAcc = 0;
+    for (const p of this.world.placedList()) {
+      if (p.type !== 'snare_trap' || !p.extra?.armed) continue;
+      const caught = this.creatures.snare(p.x + 0.5, p.z + 0.5, 1.6);
+      if (!caught) continue;
+      p.extra = { ...p.extra, armed: 0, catch: caught.species, loot: caught.drops };
+      this.particles.burst(p.x + 0.5, p.y + 0.15, p.z + 0.5, 'blood');
+      this.audio.place('wood');
+    }
+  }
 
   private save(): void {
     const data: SaveData = {

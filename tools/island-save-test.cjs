@@ -12,6 +12,10 @@ const legacy = require('./fixtures/fa00bd2-coast.json');
 const foundation = legacy.placed[0], key = 'grit-save-v1';
 const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 1e-5, `${label}: got ${actual}, expected ${expected}`);
 const ready = page => page.waitForFunction('!!window.__game', { polling: 100, timeout: 90000 });
+// The wire bytes stay hand-crafted (independent of the encoder), but the
+// version follows the real protocol so a bump cannot silently stall this.
+const V = Number(/PROTOCOL_VERSION = (\d+)/.exec(
+  require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'net', 'protocol.ts'), 'utf8'))[1]);
 
 async function solo(browser, old) {
   const ctx = await browser.createBrowserContext();
@@ -107,16 +111,16 @@ async function checkDiscovery(wsUrl, gen, stats) {
   const describe = await connect();
   try {
     const reply = once(describe,'message',{signal:AbortSignal.timeout(5000)});
-    describe.send(Uint8Array.of(0x05,5,0));
+    describe.send(Uint8Array.of(0x05,V,0));
     const [event] = await reply;
-    assert.deepEqual([...new Uint8Array(event.data)],[0x85,5,0,123,0,0,0,gen]);
+    assert.deepEqual([...new Uint8Array(event.data)],[0x85,V,0,123,0,0,0,gen]);
     assert.equal((await stats()).allocations,0,'discovery allocated a player');
   } finally { describe.close(); }
   const stale = await connect();
   try {
     const closed = once(stale,'close',{signal:AbortSignal.timeout(5000)});
     // HELLO v5, name "qa", empty token, correct seed but stale generation.
-    stale.send(Uint8Array.of(1,5,0,2,0,113,97,0,0,123,0,0,0,3-gen));
+    stale.send(Uint8Array.of(1,V,0,2,0,113,97,0,0,123,0,0,0,3-gen));
     assert.equal((await closed)[0].code,1008);
     assert.equal((await stats()).allocations,0,'stale join allocated a player');
   } finally { stale.close(); }
@@ -157,14 +161,23 @@ async function joinAndShutdown(browser, save, gen, phase) {
     });
     console.log(`${phase} / joined client:`, JSON.stringify({authoritative:[auth.seed,auth.ground,auth.bed],joined}));
     assert.equal(joined.seed,auth.seed); assert.equal(joined.welcomeSeed,auth.seed);
-    assert.deepEqual(welcome,[5,joined.id,123,gen]);
+    assert.deepEqual(welcome,[V,joined.id,123,gen]);
     assert.equal(joined.bridges,gen === 1 ? 0 : 4);
     near(joined.ground,auth.ground,'joined client foundation support'); near(joined.bed,auth.bed,'joined client harbour bed');
     child.kill('SIGTERM'); await exited;
     const upgraded = JSON.parse(await fs.readFile(save,'utf8'));
     assert.equal(upgraded.world.generationVersion,gen,'server resave marker');
     assert.equal(upgraded.world.seed,123);
-    if (gen === 1) assert.deepEqual(upgraded.world.placed,require('./fixtures/pre-island-server.json').world.placed);
+    if (gen === 1) {
+      // Decay is server-owned now, so hp ticks down while the server runs:
+      // compare every other field exactly and keep hp within one point of max.
+      const expected = require('./fixtures/pre-island-server.json').world.placed;
+      const actual = upgraded.world.placed;
+      assert.equal(actual.length, expected.length, 'server placed count');
+      const strip = ({ hp, ...rest }) => rest;
+      assert.deepEqual(actual.map(strip), expected.map(strip));
+      for (const a of actual) assert.ok(a.hp > a.maxHp - 1 && a.hp <= a.maxHp, `decayed but alive: ${a.type} ${a.hp}/${a.maxHp}`);
+    }
   } finally {
     await ctx.close(); child.kill('SIGTERM'); await exited;
   }

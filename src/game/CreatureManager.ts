@@ -4,7 +4,7 @@ import { siteGuard } from '../world/diveSite';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
-import { SPECIES, SPECIES_BY_ID, Spawn, spawnForChunk, headKind } from './creatures';
+import { SPECIES, SPECIES_BY_ID, Species, Spawn, spawnForChunk, headKind } from './creatures';
 import { Creature, CreatureProto, NoiseEvent } from './Creature';
 
 /**
@@ -136,6 +136,8 @@ export class CreatureManager {
   onPlayerHit: (dmg: number, x: number, y: number, z: number) => void = () => {};
   /** A projectile hit a creature (for the blood burst). */
   onCreatureHit: (x: number, y: number, z: number) => void = () => {};
+  /** A hostile creature noticed the player (caption cue). */
+  onAlert: (name: string, x: number, z: number) => void = () => {};
 
   constructor(scene: THREE.Scene, world: World, seed: number) {
     this.scene = scene;
@@ -348,6 +350,11 @@ export class CreatureManager {
 
     for (const l of this.live.values()) {
       l.c.update(dt, this.player, night, this.noiseEv);
+      if (l.c.alerted) {
+        l.c.alerted = false;
+        const p = l.c.group.position;
+        this.onAlert(l.c.species.name, p.x, p.z);
+      }
       if (l.c.deadDone) this.despawn(l.c.id);
     }
 
@@ -388,15 +395,42 @@ export class CreatureManager {
     l.c.hp -= dmg;
     if (l.c.hp > 0) return 'hit';
     l.c.kill();
-    const sp = l.c.species;
+    const items = this.rollDrops(l.c.species);
+    if (items.length) this.onDrops(items, x, y, z);
+    return 'kill';
+  }
+
+  /** Roll a species' drop table (shared by kills and snare catches). */
+  rollDrops(sp: Species): [string, number][] {
     const items: [string, number][] = [];
     for (const d of sp.drops) {
       const n = d.min + Math.floor(Math.random() * (d.max - d.min + 1));
       if (n > 0) items.push([d.id, n]);
     }
     if (Math.random() < sp.dnaChance) items.push(['dna', 1]);
-    if (items.length) this.onDrops(items, x, y, z);
-    return 'kill';
+    return items;
+  }
+
+  /**
+   * Spring a snare at (x, z): the nearest small ground animal (tier 0-1,
+   * height 1.5 m or less) within r is removed and its drops are rolled.
+   * Returns the catch, or null when nothing is in reach.
+   */
+  snare(x: number, z: number, r: number): { species: string; drops: [string, number][] } | null {
+    let best: { id: string; d: number; c: Creature } | null = null;
+    for (const [id, l] of this.live) {
+      const c = l.c;
+      if (c.state === 'dead' || c.species.water || c.species.fly) continue;
+      if (c.species.tier > 1 || c.species.size > 1.5) continue;
+      const d = Math.hypot(c.group.position.x - x, c.group.position.z - z);
+      if (d > r) continue;
+      if (!best || d < best.d) best = { id, d, c };
+    }
+    if (!best) return null;
+    const sp = best.c.species;
+    this.scene.remove(best.c.group);
+    this.live.delete(best.id);
+    return { species: sp.id, drops: this.rollDrops(sp) };
   }
 
   /** Place one creature of a species at (x, z), bypassing streaming
@@ -413,6 +447,23 @@ export class CreatureManager {
     // Owned by its chunk like a streamed spawn, so it leaves with that chunk.
     this.live.set(id, { c, chunk: `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}` });
     return id;
+  }
+
+  /** Strongest windup of a creature about to strike the player within
+   *  `range` metres (0..1), and which side it is on (-1 left, +1 right of
+   *  the given view yaw). Presentation only. */
+  threat(px: number, pz: number, yaw: number, range = 4): { k: number; side: number } {
+    let k = 0, side = 1;
+    for (const l of this.live.values()) {
+      const w = l.c.windup;
+      if (w <= k) continue;
+      const p = l.c.group.position;
+      const dx = p.x - px, dz = p.z - pz;
+      if (dx * dx + dz * dz > range * range) continue;
+      k = w;
+      side = dx * Math.cos(yaw) - dz * Math.sin(yaw) >= 0 ? 1 : -1;
+    }
+    return { k, side };
   }
 
   /** Live creature summary (test hook). */

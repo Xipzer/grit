@@ -69,6 +69,9 @@ export class Creature {
   readonly hp0: number;
   hp: number;
   state: CreatureState = 'idle';
+  /** Set when a hostile creature first notices the player; the manager
+   *  consumes it (audio caption cue). */
+  alerted = false;
 
   private mixer: THREE.AnimationMixer | null = null;
   private actions: Record<string, THREE.AnimationAction> = {};
@@ -84,6 +87,11 @@ export class Creature {
   private y: number; // feet y (ground) or body y (flyers/water)
   private attackT = 0;
   private hitDealt = false;
+  /** 0..1 windup toward the next strike on the player (0 when not attacking). */
+  get windup(): number {
+    if (this.state !== 'attack' || this.hitDealt) return 0;
+    return Math.min(1, this.attackT / Math.max(0.2, this.species.attackInterval * 0.5));
+  }
   private deadT = 0;
   /** Seconds since the last hit (visual flinch). */
   private hitT = 1;
@@ -344,6 +352,10 @@ export class Creature {
 
   private setState(state: CreatureState): void {
     if (state === this.state) return;
+    // A hostile creature noticing the player: an alert edge for captions.
+    if (state === 'alert' && !this.species.passive && (this.state === 'idle' || this.state === 'wander')) {
+      this.alerted = true;
+    }
     this.state = state;
     this.t = 0;
     this.attackT = 0;

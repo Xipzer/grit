@@ -93,6 +93,7 @@ export const rarityOf = (id: string): Rarity => ITEMS[id]?.rarity ?? 'common';
 export const ITEMS: Record<string, ItemDef> = {
   handcart_kit: I({ id: 'handcart_kit', name: 'Handcart Kit', icon: '🛒', max: 1, kind: 'building', desc: 'Right-click on clear, dry ground. G loads the selected supply stack or unloads the cart. H takes or parks the handles.' }),
   skiff_kit: I({ id: 'skiff_kit', name: 'Steam Skiff Kit', icon: '🚤', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. W/S drive, A/D steer.' }),
+  motorboat_kit: I({ id: 'motorboat_kit', name: 'Motorboat Kit', icon: '🛥️', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. Faster than the skiff, but thirstier.' }),
   buggy_kit: I({ id: 'buggy_kit', name: 'Dune Buggy Kit', icon: '🛞', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, level, dry ground. E to drive; W/S throttle and brake, A/D steer.' }),
   motorcycle_kit: I({ id: 'motorcycle_kit', name: 'Motorcycle Kit', icon: '🏍️', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, dry ground. E to ride; W/S throttle and brake, A/D steer.' }),
   // ---- resources ----
@@ -121,6 +122,9 @@ export const ITEMS: Record<string, ItemDef> = {
   metal_armour: I({ id: 'metal_armour', name: 'Metal Armour', icon: '🛡️', max: 1, kind: 'armour', rarity: 'rare', desc: 'Select and press E to wear or remove. Blocks 1 HP per 2 creature damage. One armour set at a time.' }),
   meat: I({ id: 'meat', name: 'Raw Meat', icon: '🍖', max: 50, kind: 'consumable', rarity: 'common', desc: 'From creatures. Cook at a lit campfire (E) or eat raw: +15 hunger.' }),
   cooked_meat: I({ id: 'cooked_meat', name: 'Cooked Meat', icon: '🥩', max: 50, kind: 'consumable', rarity: 'common', desc: 'Cooked at a campfire. Eat (E): +60 hunger, +10 health.' }),
+  grilled_fish: I({ id: 'grilled_fish', name: 'Grilled Fish', icon: '🍢', max: 30, kind: 'consumable', rarity: 'common', desc: 'Cooked at a campfire. Eat (E): +35 hunger, +5 thirst, +5 health.' }),
+  hearty_stew: I({ id: 'hearty_stew', name: 'Hearty Stew', icon: '🍲', max: 20, kind: 'consumable', rarity: 'uncommon', desc: 'Cooked at a campfire. Eat (E): +90 hunger, +10 thirst, +25 health.' }),
+  porridge: I({ id: 'porridge', name: 'Porridge', icon: '🥣', max: 20, kind: 'consumable', rarity: 'common', desc: 'Cooked at a campfire. Eat (E): +55 hunger, +10 thirst, +8 health.' }),
   hide: I({ id: 'hide', name: 'Hide', icon: '🟤', max: 50, kind: 'resource', rarity: 'common', desc: 'From creatures. Leather and clothing.' }),
   bone: I({ id: 'bone', name: 'Bone', icon: '🦴', max: 50, kind: 'resource', rarity: 'common', desc: 'From creatures. Tools and spears.' }),
   slime_gel: I({ id: 'slime_gel', name: 'Slime Gel', icon: '🟢', max: 50, kind: 'resource', rarity: 'uncommon', desc: 'From slimes. Sticky and strange.' }),
@@ -289,6 +293,7 @@ export const ITEMS: Record<string, ItemDef> = {
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', rarity: 'common', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),
+  snare_trap: I({ id: 'snare_trap', name: 'Snare Trap', icon: '🪤', max: 5, kind: 'building', rarity: 'common', placeable: 'snare_trap', desc: 'Right-click on open ground. Catches small animals that wander onto it. E collects the catch or packs it up.' }),
   workbench1: I({ id: 'workbench1', name: 'Workbench 1', icon: '🛠️', max: 3, kind: 'building', rarity: 'uncommon', placeable: 'workbench1', desc: '500 wood + 100 metal. Unlocks tier 1 crafting.' }),
   workbench2: I({ id: 'workbench2', name: 'Workbench 2', icon: '🛠️', max: 3, kind: 'building', rarity: 'rare', placeable: 'workbench2', desc: '1000 wood + 1000 metal + 50 scrap. Unlocks tier 2.' }),
   workbench3: I({ id: 'workbench3', name: 'Workbench 3', icon: '🛠️', max: 3, kind: 'building', rarity: 'epic', placeable: 'workbench3', desc: '2000 wood + 2000 metal + 100 scrap. Unlocks tier 3.' }),

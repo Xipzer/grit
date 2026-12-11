@@ -20,6 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 // Ordered cheapest/most fundamental first, so an early failure is informative.
 const BATTERIES = [
+  'verify-gpu-render',
   'verify-build',
   'verify-world',
   'meadow-interaction-test',
@@ -33,6 +34,7 @@ const BATTERIES = [
   'verify-save-compat',
   'verify-hud',
   'verify-mobile-input',
+  'verify-keybinds',
   'verify-graphics-settings',
   'post-effects-test',
   'verify-flyers',
@@ -61,6 +63,8 @@ const BATTERIES = [
   'net-smelt-menu-test',
   'verify-multiplayer-browser',
   'verify-raft-multiplayer',
+  'verify-net-vehicles',
+  'verify-vehicle-multiplayer',
   'mechanics-test',
   'verify-weapons',
   'verify-weapon-feel',
@@ -70,6 +74,8 @@ const BATTERIES = [
   'tool-sway-test',
   'shore-tool-test',
   'verify-fishing',
+  'verify-trapping',
+  'verify-cooking',
   'creature-test',
   'verify-creature-ai',
   'verify-armour',
@@ -95,6 +101,7 @@ const BATTERIES = [
   'skiff-journey-test',
   'deep-salvage-test',
   'skiff-coast-test',
+  'motorboat-test',
   'skiff-cargo-test',
   'handcart-test',
   'cart-pose-test',
