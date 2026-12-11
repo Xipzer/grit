@@ -960,6 +960,70 @@ const findFlat = () => {
     return { ok: matches(topUp, 1, 2, 19) && matches(full, 2, 2, 18) && matches(last, 1, 1, 0), topUp, full, last };
   `);
 
+  await run('ADS: transition eases in and out without overshoot', `
+    arm('rifle', ['ammo_556', 60]);
+    steps(30);
+    g.input.aimHeld = true;
+    const up = [];
+    for (let i = 0; i < 20; i++) { steps(1); up.push(g.weapon.ads); }
+    g.input.aimHeld = false;
+    const down = [];
+    for (let i = 0; i < 30; i++) { steps(1); down.push(g.weapon.ads); }
+    const mono = (a) => a.every((v, i) => i === 0 || v >= a[i - 1] - 1e-6);
+    const flags = { monoUp: mono(up),
+      monoDown: down.every((v, i) => i === 0 || v <= down[i - 1] + 1e-3),
+      mid: up[3] > 0.03 && up[3] < 0.97, full: up[19] > 0.99, zero: down[29] < 1e-3, last: down[29] };
+    return {
+      ok: Object.values(flags).every((v) => v === true || typeof v === 'number'),
+      flags, up: up.map((v) => +v.toFixed(2)), down: down.map((v) => +v.toFixed(2)),
+    };
+  `);
+
+  await run('reload: every gun returns to a seated rest pose', `
+    const out = {};
+    for (const [id, ammo] of [['pistol', 'ammo_9'], ['rifle', 'ammo_556'], ['shotgun', 'ammo_12']]) {
+      arm(id, [ammo, 80]);
+      steps(30);
+      g.weapon.mag = 1;
+      g.weapon.startReload();
+      for (let i = 0; i < 400 && g.weapon.reloading; i++) steps(1);
+      steps(10);
+      out[id] = { reloading: g.weapon.reloading, magState: g.character.magState,
+        visible: g.character.held.visible, id: g.character.heldId };
+    }
+    return { ok: Object.values(out).every((v) => !v.reloading && v.magState === 'gun' && v.visible && v.id), out };
+  `);
+
+  await run('door: reach pose extends the right hand and restores the item', `
+    arm('pistol', ['ammo_9', 10]);
+    steps(40);
+    const ch = g.character;
+    const p0 = ch.group.worldToLocal(ch.body.gripWorld('r', new T.Vector3()));
+    ch.playDoor();
+    steps(6);
+    const p1 = ch.group.worldToLocal(ch.body.gripWorld('r', new T.Vector3()));
+    const hidden = !ch.held.visible;
+    steps(40);
+    return {
+      ok: hidden && p1.z < p0.z - 0.04 && ch.doorT >= 1 && ch.held.visible,
+      p0: p0.toArray().map((v) => +v.toFixed(2)), p1: p1.toArray().map((v) => +v.toFixed(2)),
+      hidden, restored: ch.held.visible,
+    };
+  `);
+
+  await run('hurt: flinch displaces the viewmodel then settles', `
+    arm('pistol', ['ammo_9', 10]);
+    steps(40);
+    const ch = g.character;
+    const rest = ch.held.position.clone();
+    ch.playHurt();
+    steps(5);
+    const peak = ch.held.position.distanceTo(rest);
+    steps(40);
+    const settled = ch.held.position.distanceTo(rest);
+    return { ok: peak > 0.01 && settled < 0.006, peak: +peak.toFixed(3), settled: +settled.toFixed(3) };
+  `);
+
   await run('vmfade: no world mesh shares viewmodel materials', `
     arm('pistol', ['ammo_9', 10]);
     steps(5);
@@ -993,6 +1057,54 @@ const findFlat = () => {
     const restoredOk = before.every((b, i) => Math.abs(after[i][0] - b[0]) < 1e-4 && after[i][1] === b[1]);
     const fadedOk = faded.every((f) => f[0] < 0.01 && f[1] === true);
     return { ok: restoredOk && fadedOk, before, faded, after };
+  `);
+
+  await run('shotgun: pump cycle plays and returns before the next shell', `
+    arm('shotgun', ['ammo_12', 20]);
+    steps(30);
+    const pump = g.character.parts.pump;
+    const rest = pump ? pump.position.z : 0;
+    mdown(0); steps(1); mup(0);
+    const fired = g.weapon.mag === 1;
+    const playing = !!g.character.cycle;
+    let mid = 0;
+    for (let i = 0; i < 60 && g.character.cycle; i++) {
+      steps(1);
+      if (pump) mid = Math.max(mid, Math.abs(pump.position.z - rest));
+    }
+    return { ok: fired && playing && !g.character.cycle && mid > 0.01 && Math.abs(pump.position.z - rest) < 1e-3,
+      fired, playing, mid: +mid.toFixed(3), settled: +Math.abs(pump.position.z - rest).toFixed(4) };
+  `);
+
+  await run('melee: three-step combo chains on queued input and resets', `
+    arm('spear');
+    steps(30);
+    const chain = [];
+    const orig = g.weapon.onSwing;
+    g.weapon.onSwing = () => chain.push(g.weapon.combo);
+    const click = () => { mdown(0); steps(1); mup(0); };
+    click(); steps(20);
+    click(); steps(20); steps(10);
+    click(); steps(60);
+    g.weapon.onSwing = orig;
+    return { ok: chain.length === 3 && chain[0] === 0 && chain[1] === 1 && chain[2] === 2 &&
+      g.weapon.combo === 0 && g.weapon.swingT === 0,
+      chain, combo: g.weapon.combo, swingT: g.weapon.swingT };
+  `);
+
+  await run('sprint-to-fire: a semi-auto tap during sprint-out is buffered, not lost', `
+    arm('pistol', ['ammo_9', 20]);
+    const flat = findFlat();
+    if (flat) teleport(flat.x, flat.z);
+    steps(30);
+    g.input.keys.add('KeyW'); g.input.keys.add('ShiftLeft');
+    steps(20);
+    const mag0 = g.weapon.mag;
+    mdown(0); steps(1); mup(0);
+    g.input.keys.clear(); // stop sprinting: the buffered tap must still fire
+    let frames = 0;
+    while (g.weapon.mag === mag0 && frames < 60) { steps(1); frames++; }
+    return { ok: g.weapon.mag === mag0 - 1 && frames >= 5 && frames <= 40, frames };
   `);
 
   // ------------------------------------------------------------------ report

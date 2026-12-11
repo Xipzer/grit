@@ -52,6 +52,8 @@ const BATTERIES = [
   'verify-net-shop',
   'verify-net-door',
   'door-panel-test',
+  'clan-panel-test',
+  'shop-panel-test',
   'verify-net-material',
   'verify-net-creatures',
   'verify-net-inventory',
@@ -96,6 +98,7 @@ const BATTERIES = [
   'cart-pose-test',
   'cart-tool-test',
   'skiff-beach-test',
+  'verify-soak',
 ];
 
 const args = process.argv.slice(2);

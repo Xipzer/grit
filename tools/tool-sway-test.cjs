@@ -155,6 +155,37 @@ const arm = (id) => {
   `);
   results.push({ id: 'fireaxe', kind: 'bob', ...bob });
 
+  const hurt = await run('hurt-fireaxe', `
+    arm('fireaxe');
+    steps(40);
+    const base = toolLocal();
+    g.character.playHurt();
+    let maxD = 0;
+    for (let i = 0; i < 35; i++) {
+      const p = toolLocal();
+      if (p) maxD = Math.max(maxD, Math.hypot(p.x - base.x, p.y - base.y, p.z - base.z));
+      steps(1);
+    }
+    steps(40);
+    const end = toolLocal();
+    return { ok: true, hurtDisp: +maxD.toFixed(4),
+      settled: +Math.hypot(end.x - base.x, end.y - base.y, end.z - base.z).toFixed(4) };
+  `);
+  results.push({ id: 'fireaxe', kind: 'hurt', ...hurt });
+
+  const combo = await run('combo-spear', `
+    arm('spear');
+    steps(40);
+    const at = (n) => {
+      g.weapon.swingT = 0.3; g.weapon.combo = n;
+      g.update(0);
+      return toolLocal();
+    };
+    const a = at(0), b = at(1);
+    return { ok: true, comboDelta: +Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z).toFixed(4) };
+  `);
+  results.push({ id: 'spear', kind: 'combo', ...combo });
+
   // ---- report + assert ---------------------------------------------------
   console.log('\n=== TOOL SWAY/BOB ===');
   let failed = 0;
@@ -162,11 +193,13 @@ const arm = (id) => {
     if (!r.ok) { console.log('FAIL ' + r.id + ' (' + r.kind + ')  ' + JSON.stringify(r).slice(0, 160)); failed++; continue; }
     let ok, thr;
     if (r.kind === 'sway') { thr = 0.004; ok = r.swayDisp >= thr; }
+    else if (r.kind === 'hurt') { thr = 0.01; ok = r.hurtDisp >= thr && r.settled < 0.004; }
+    else if (r.kind === 'combo') { thr = 0.005; ok = r.comboDelta >= thr; }
     else { thr = 0.002; ok = r.bobOsc >= thr; }
-    const val = r.kind === 'sway' ? r.swayDisp : r.bobOsc;
-    console.log((ok ? 'PASS' : 'FAIL') + ' ' + r.id + ' ' + r.kind + '  ' +
-      (r.kind === 'sway' ? 'disp=' + r.swayDisp : 'osc=' + r.bobOsc) +
-      '  (threshold ' + thr + ')');
+    const val = r.kind === 'sway' ? 'disp=' + r.swayDisp
+      : r.kind === 'hurt' ? 'disp=' + r.hurtDisp + ' settled=' + r.settled
+      : r.kind === 'combo' ? 'delta=' + r.comboDelta : 'osc=' + r.bobOsc;
+    console.log((ok ? 'PASS' : 'FAIL') + ' ' + r.id + ' ' + r.kind + '  ' + val + '  (threshold ' + thr + ')');
     if (!ok) failed++;
   }
   console.log('\n=== SUMMARY ===');

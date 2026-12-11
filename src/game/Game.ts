@@ -37,7 +37,7 @@ import { Vehicles } from './Vehicle';
 import { HOLD_SLOTS, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
+import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED, landSpec } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -653,7 +653,7 @@ export class Game {
       this.carts.pushing = null;
       this.player.vel.set(0, 0, 0);
       this.player.sprinting = false;
-      if (v.kind === 'buggy') return;
+      if (landSpec(v.kind)) return;
       this.audio.splash();
       this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
     };
@@ -666,7 +666,7 @@ export class Game {
       this.player.eyePosition(this.eye);
       this.exitViewOffset.subVectors(this.camera.position, this.eye);
       this.exitViewRemaining = EXIT_VIEW_SECONDS;
-      if (v.kind === 'buggy') {
+      if (landSpec(v.kind)) {
         this.player.vel.set(0, 0, 0);
         this.player.inWater = false;
         this.player.onGround = true;
@@ -796,6 +796,7 @@ export class Game {
     this.creatures = new CreatureManager(this.scene, this.world, this.seed);
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
+    this.interact.onDoor = () => this.character.playDoor();
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
       const res = this.creatures.damage(id, dmg, x, y, z);
       if (!res) return;
@@ -820,6 +821,7 @@ export class Game {
     this.creatures.onPlayerHit = (dmg, x, y, z) => {
       if (this.sandbox) return;
       const taken = this.survival.damage(dmg, this.inventory.equippedArmour);
+      this.character.playHurt(x < this.player.pos.x ? -1 : 1);
       this.hud.damageFlash();
       this.particles.burst(x, y, z, 'blood');
       this.hud.toast(`-${taken} HP`, { kind: 'damage' });
@@ -1013,6 +1015,7 @@ export class Game {
                 if (doorId !== null) {
                   const view = this.multiplayer.door();
                   const open = view.placedId === doorId && view.open;
+                  this.character.playDoor();
                   this.multiplayer.doorAction(open ? 'close' : 'open', { placedId: doorId });
                 } else net.sendAction('harvest', {});
               }
@@ -1081,7 +1084,7 @@ export class Game {
           onBagReceipt: (p) => this.onBagReceipt(p),
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           toast: (t, o) => this.hud.toast(t, o),
-          onLocalDamage: () => this.hud.damageFlash(),
+          onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
         },
       });
     }
@@ -1233,7 +1236,7 @@ export class Game {
       if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
       return;
     }
-    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit')) {
+    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
       return;
     }
@@ -1484,7 +1487,7 @@ export class Game {
       this.post.available && this.post.enabled ? 1 : 0;
     this.cartPose.bind(this.carts.pushing?.model, this.camera.position);
     if (this.character.held && !this.character.paddle.root.visible) {
-      this.character.held.visible = !this.carts.pushing && !this.character.switching;
+      this.character.held.visible = !this.carts.pushing && !this.character.switching && !this.character.inDoorAction;
     }
     // Post draws the world; unsupported contexts keep the direct path.
     if (!this.post.render(this.scene, this.camera)) this.renderer.render(this.scene, this.camera);
@@ -1815,9 +1818,18 @@ export class Game {
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
     const driver = this.vehicles.boarded;
+    // Hull condition only when it matters (damaged), with the repair hint
+    // when a kit is selected.
+    let hullCondition: string | undefined;
+    if (driver) {
+      const { hp, max } = this.vehicles.hullHp(driver);
+      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+    }
     this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
       driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined,
-      driver?.kind === 'buggy' ? Math.hypot(driver.state.vx, driver.state.vz) : undefined);
+      driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
+      driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
+      hullCondition);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;

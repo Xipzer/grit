@@ -1062,25 +1062,48 @@ export class World {
    * never collides with itself.
    */
   vehicleBlocked(x: number, z: number, radius: number, ignoreId?: string): boolean {
+    return this.vehicleContact(x, z, radius, ignoreId) !== null;
+  }
+
+  /**
+   * Push-out normal from the deepest obstacle overlapping a land vehicle at
+   * (x, z), or null when it is clear. Round objects push radially; placed
+   * cells push along the face with the smallest overlap, so a long wall
+   * gives a consistent normal to slide along.
+   */
+  vehicleContact(x: number, z: number, radius: number, ignoreId?: string): { x: number; z: number } | null {
     const y = this.heightAt(x, z);
+    let best: { x: number; z: number } | null = null;
+    let bestDepth = 0;
     for (const p of this.placed.values()) {
       const h = this.placedHeight(p.type);
       if (y + 1.2 < p.y || y > p.y + h) continue;
-      const cx = Math.max(p.x, Math.min(x, p.x + 1));
-      const cz = Math.max(p.z, Math.min(z, p.z + 1));
-      if (Math.hypot(x - cx, z - cz) < radius) return true;
+      const dx = x - (p.x + 0.5), dz = z - (p.z + 0.5);
+      const ox = 0.5 + radius - Math.abs(dx);
+      const oz = 0.5 + radius - Math.abs(dz);
+      if (ox <= 0 || oz <= 0) continue;
+      const depth = Math.min(ox, oz);
+      if (depth <= bestDepth) continue;
+      bestDepth = depth;
+      best = ox < oz ? { x: Math.sign(dx) || 1, z: 0 } : { x: 0, z: Math.sign(dz) || 1 };
     }
     for (const o of this.objectsNear(x, z, radius + 4)) {
       if (o.id === ignoreId || o.hp <= 0) continue;
       const r = o.type === 'tree_oak' || o.type === 'tree_pine'
         ? 0.45 * o.scale
         : o.radius * o.scale;
-      if (Math.hypot(o.x - x, o.z - z) < r + radius) return true;
+      const dx = x - o.x, dz = z - o.z;
+      const d = Math.hypot(dx, dz);
+      const depth = r + radius - d;
+      if (depth <= bestDepth) continue;
+      bestDepth = depth;
+      best = d > 1e-6 ? { x: dx / d, z: dz / d } : { x: 1, z: 0 };
     }
-    return false;
+    return best;
   }
 
-  objectById(id: string): WorldObject | undefined {    const [cx, cz] = id.split(':').map(Number);
+  objectById(id: string): WorldObject | undefined {
+    const [cx, cz] = id.split(':').map(Number);
     const c = this.chunks.get(this.key(cx, cz));
     if (c) {
       const o = c.objects.get(id);

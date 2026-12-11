@@ -1,0 +1,14 @@
+{
+  "texture": "tools/staging/textures/fur/faux_fur_geometric_diff_1k.jpg",
+  "detail": 0.4,
+  "tile": 3,
+  "resolution": 512,
+  "species": {
+    "wolf": { "shade": ["#ffffff", "#8a8578"] },
+    "cow": { "shade": ["#ffffff", "#efe9e0"] },
+    "pig": { "shade": ["#ffffff", "#e8bdb6"] },
+    "sheep": { "shade": ["#ffffff", "#e8e4da"] },
+    "horse": { "shade": ["#ffffff", "#c9a184"] },
+    "redfox": { "shade": ["#ffffff", "#c0561c"] }
+  }
+}

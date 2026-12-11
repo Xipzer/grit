@@ -39,7 +39,7 @@ export const OBJ_NAMES: Record<ObjType, string> = {
   stone: 'Stone Node', metal: 'Metal Node', sulfur: 'Sulfur Node', boulder: 'Boulder',
   hemp: 'Hemp', bush: 'Berry Bush',
   barrel: 'Barrel', crate: 'Crate', milcrate: 'Military Crate', ammo: 'Ammo Box',
-  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', buggy: 'Dune Buggy',
+  airdrop: 'Airdrop', raft: 'Raft', skiff: 'Steam Skiff', buggy: 'Dune Buggy', motorcycle: 'Motorcycle',
 };
 
 /** Drops per hp point of damage: [item, min, max]. Loot types roll tables. */
@@ -102,6 +102,8 @@ export class Interact {
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** A door was swung open (true) or shut. */
+  onDoor: ((open: boolean) => void) | null = null;
   /** Melee swing landed on a creature: Game routes it to the creature manager. */
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
@@ -169,8 +171,16 @@ export class Interact {
       // A selected medical item consumes E before any boarding attempt.
       if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
-        const near = this.vehicles.nearestBoardable(x, z, y);
-        if (near) return { name: near.name, hp: 0, maxHp: 0, kind: 'vehicle', hint: 'E · Board' };
+        const hull = this.vehicles.nearestHull(x, z, y);
+        if (hull) {
+          const { hp, max } = this.vehicles.hullHp(hull);
+          const free = !hull.state.occupants.length;
+          const fix = this.inventory.selectedId() === 'repair_kit' && hp > 0 && hp < max;
+          return {
+            name: hull.name, hp, maxHp: max, kind: 'vehicle',
+            hint: [free ? 'E · Board' : 'Occupied', fix ? 'E · Repair' : ''].filter(Boolean).join(' · '),
+          };
+        }
       }
     }
     if (!h) return null;
@@ -183,7 +193,7 @@ export class Interact {
       const o = h.obj;
       if (o.hp <= 0) return null;
       // A ray hit alone does not make a distant hull boardable.
-      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'buggy') {
+      if (o.type === 'raft' || o.type === 'skiff' || o.type === 'buggy' || o.type === 'motorcycle') {
         return null;
       }
       const woodSource = o.type === 'tree_oak' || o.type === 'tree_pine' || o.type === 'stump';
@@ -538,6 +548,13 @@ export class Interact {
         this.inventory.remove('buggy_kit', 1);
         this.toast('Dune buggy parked. Press E to drive.');
       } else this.toast('Find clear, level, dry ground for the buggy');
+      return;
+    }
+    if (this.inventory.selectedId() === 'motorcycle_kit' && this.vehicles) {
+      if (this.vehicles.launchMotorcycle(this.player.pos, this.input.yaw)) {
+        this.inventory.remove('motorcycle_kit', 1);
+        this.toast('Motorcycle parked. Press E to ride.');
+      } else this.toast('Find clear, dry ground for the motorcycle');
       return;
     }
     if (this.inventory.selectedId() === 'skiff_kit' && this.vehicles) {
@@ -896,6 +913,11 @@ export class Interact {
       this.onBuildPreview?.('Dune buggy', true, 'Right-click to park');
       return;
     }
+    if (this.input.locked && sel === 'motorcycle_kit' && this.vehicles) {
+      this.ghost.visible = false;
+      this.onBuildPreview?.('Motorcycle', true, 'Right-click to park');
+      return;
+    }
     if (this.input.locked && sel === 'skiff_kit' && this.vehicles) {
       const site = this.vehicles.skiffLaunchSite(this.player.pos, this.input.yaw);
       this.ghost.visible = false;
@@ -955,6 +977,9 @@ export class Interact {
    * Containers can still be destroyed with melee — both paths roll once.
    */
   interact(): void {
+    // A selected Repair Kit patches the hull you face (or ride) with E;
+    // elsewhere E keeps its usual board/exit meaning.
+    if (this.useRepairKit()) return;
     // Vehicles (Naval Update): aboard, E always exits.
     if (this.vehicles?.boarded) {
       this.vehicles.tryExit();
@@ -973,7 +998,9 @@ export class Interact {
     // Doors: E swings them open and shut. The aim ray still sees an open
     // door (only movement and projectiles ignore it), so E closes it again.
     if (h?.kind === 'placed' && h.placed?.type === 'door') {
-      this.toast(this.world.toggleDoor(h.placed) ? 'Door opened' : 'Door closed');
+      const open = this.world.toggleDoor(h.placed);
+      this.onDoor?.(open);
+      this.toast(open ? 'Door opened' : 'Door closed');
       return;
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
@@ -1006,6 +1033,22 @@ export class Interact {
     const o = h?.kind === 'object' ? h.obj : undefined;
     if (!o || o.hp <= 0 || !LOOT_ONLY.has(o.type) || !this.onRemoteContainer) return false;
     return this.onRemoteContainer(o, true);
+  }
+
+  /** E with a Repair Kit selected: patch the hull you ride or face within
+   *  reach. Returns false (no message) when there is nothing to fix, so E
+   *  keeps its normal meaning. Solo only: the caller never runs this in a
+   *  multiplayer session, where hull damage is server-owned. */
+  useRepairKit(): boolean {
+    if (!this.vehicles || this.inventory.selectedId() !== 'repair_kit') return false;
+    const v = this.vehicles.boarded
+      ?? this.vehicles.nearestHull(this.player.pos.x, this.player.pos.z, this.player.pos.y);
+    if (!v) return false;
+    const r = this.vehicles.repair(v);
+    if (!r.ok) return false;
+    this.inventory.remove('repair_kit', 1);
+    this.toast(r.message, { item: 'repair_kit' });
+    return true;
   }
 
   /** E on a wearable: equip the selected armour set (swapping) or remove it. */

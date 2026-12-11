@@ -61,6 +61,9 @@ export class Weapon {
   drawT = 0;
   /** Melee swing 0..1 (>0 while swinging). */
   swingT = 0;
+  /** Chained melee swing index (0..2), reset when the chain ends. */
+  combo = 0;
+  private comboQueued = false;
   /** Sway phase (advances while moving). */
   private swayT = 0;
   /** Shot pattern index (resets after a pause) + time since last shot. */
@@ -194,6 +197,8 @@ export class Weapon {
     this.reloadT = 0;
     this.drawT = 0;
     this.swingT = 0;
+    this.combo = 0;
+    this.comboQueued = false;
     this.recoil = 0;
     this.ads = 0;
     // A swap cancels any in-flight sprint stagger and buffered semi-auto shot,
@@ -212,6 +217,8 @@ export class Weapon {
    * the magazine or releasing a drawn arrow. */
   cancelHandAction(): void {
     this.drawT = this.swingT = this.reloadT = this.ads = 0;
+    this.combo = 0;
+    this.comboQueued = false;
     this.pendingEdge = false;
   }
 
@@ -464,11 +471,26 @@ export class Weapon {
   private updateMelee(dt: number, f: WeaponFrame): void {
     const s = this.stats!;
     if (this.swingT > 0) {
+      // Queue a follow-up after the windup. The next swing keeps the same
+      // track and contact beat, only the presentation reads the combo index.
+      if (f.triggerEdge && this.swingT > 0.45) this.comboQueued = true;
       this.swingT += dt / (s.swingTime ?? 0.55);
-      if (this.swingT >= 1) this.swingT = 0;
+      if (this.swingT >= 1) {
+        if (this.comboQueued) {
+          this.combo = (this.combo + 1) % 3;
+          this.comboQueued = false;
+          this.swingT = 0.0001;
+          this.recoil = Math.min(1, this.recoil + 0.3);
+          this.onSwing?.();
+        } else {
+          this.swingT = 0;
+          this.combo = 0;
+        }
+      }
       return;
     }
     if (f.triggerEdge) {
+      this.combo = 0;
       this.swingT = 0.0001;
       this.recoil = Math.min(1, this.recoil + 0.3);
       this.onSwing?.();
