@@ -662,7 +662,12 @@ export class Game {
     this.interact.onPickup = (id, n) => {
       this.hud.pickup(id, n);
       this.audio.pickup();
+      // Real gathering (a drop from a harvested tree/rock) completes the
+      // first objective; loot from containers does not.
+      if (id === 'wood' || id === 'stone') this.hud.onboarding.event('harvest');
     };
+    this.interact.onBuilt = () => this.hud.onboarding.event('build');
+    this.interact.onConsume = (what) => this.hud.onboarding.event(what);
     // A hit on a placed structure had no sound at all (melee or bullet): route
     // the material through the same impact palette as harvesting, at the hit
     // point so the dust/spark burst matches the sound.
@@ -919,6 +924,10 @@ export class Game {
     // A network session has no local fleet. Its autosave must never replace
     // a solo world's fleet with an empty one.
     if (serverUrl) this.saveKey += generationVersion === 1 ? '-network' : `-network-g${generationVersion}`;
+    // First-steps progress is per save; the sandbox starts with a full kit
+    // and never shows it.
+    this.hud.onboarding.configure(this.saveKey);
+    this.hud.onboarding.setEnabled(!this.sandbox);
     const fleet = this.load();
     if (this.sandbox) this.setupSandbox();
     else if (this.inventory.count('rock') === 0) this.inventory.add('rock', 1);
@@ -1343,6 +1352,8 @@ export class Game {
     else if (worn === null) this.inventory.setWorn(null);
     this.menus.inventoryAck(p);
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
+    // The server committed a craft: that counts as the first craft too.
+    if (p.ok && !p.recovered && p.action === 'craft') this.hud.onboarding.event('craft');
   }
 
   /** E on a wearable in a dedicated session: the server decides the equip. */
@@ -1471,6 +1482,7 @@ export class Game {
       return false;
     }
     this.hud.toast(`Crafted ${item(r.id).name}`);
+    this.hud.onboarding.event('craft');
     return true;
   }
 
@@ -2150,6 +2162,16 @@ export class Game {
       this.inRadiation,
     );
     this.hud.updateResearch(this.research);
+    // First-steps tips only advance while the player is actually playing,
+    // so a paused menu does not burn through them.
+    if (playing) {
+      const s = this.survival.stats;
+      this.hud.onboarding.update(dt, {
+        hunger: s.hunger, thirst: s.thirst, inWater: this.player.inWater,
+        hasFood: this.inventory.count('food') + this.inventory.count('meat')
+          + this.inventory.count('cooked_meat') + this.inventory.count('milk') > 0,
+      });
+    }
 
     // Aim, interaction and projectiles above always sampled the swimmer's
     // real transform. Only the view sent to render crosses the gunwale.

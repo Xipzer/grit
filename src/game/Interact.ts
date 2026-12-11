@@ -100,6 +100,11 @@ export class Interact {
   onPickup: ((id: string, n: number) => void) | null = null;
   /** Placement / campfire relight: dust or spark burst. */
   onPlace: ((x: number, y: number, z: number, kind: 'dust' | 'spark' | 'splash') => void) | null = null;
+  /** A new structure or item was placed in the world (not a refuel, relight
+   *  or repair): drives the first-steps objective. */
+  onBuilt: ((type: string) => void) | null = null;
+  /** The player ate or drank something that counted. */
+  onConsume: ((what: 'eat' | 'drink') => void) | null = null;
   /** E on a loot container: dust burst at the hit point. */
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
@@ -669,6 +674,7 @@ export class Interact {
             : undefined,
     });
     if (this.onPlace) this.onPlace(cell.x + 0.5, cell.y + 0.15, cell.z + 0.5, 'dust');
+    this.onBuilt?.(def.placeable);
     this.toast(`${def.name} placed`);
   }
 
@@ -731,6 +737,7 @@ export class Interact {
       edge: anchor.edge,
     });
     if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.onBuilt?.('structure');
     this.toast(`${name} placed`);
   }
 
@@ -774,6 +781,7 @@ export class Interact {
       extra: this.buildMaterial === 'wood' ? undefined : { material: this.buildMaterial },
     });
     if (this.onPlace) this.onPlace(anchor.x + 0.5, anchor.y + 0.2, anchor.z + 0.5, 'dust');
+    this.onBuilt?.('structure');
     this.toast(`${this.buildLabel(kind)} placed`);
   }
 
@@ -1251,16 +1259,19 @@ export class Interact {
       if (ate(this.survival.eat(40, 5))) {
         this.inventory.remove('food', 1);
         this.toast('Ate food (+40 hunger)', { item: 'food' });
+        this.onConsume?.('eat');
       }
     } else if (sel === 'meat') {
       if (ate(this.survival.eat(15, 0))) {
         this.inventory.remove('meat', 1);
         this.toast('Ate raw meat (+15 hunger)', { item: 'meat' });
+        this.onConsume?.('eat');
       }
     } else if (sel === 'cooked_meat') {
       if (ate(this.survival.eat(60, 10))) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+        this.onConsume?.('eat');
       }
     } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
       // Campfire meals share their numbers with the recipe table.
@@ -1275,6 +1286,8 @@ export class Interact {
         this.survival.drink(25);
         this.inventory.remove('milk', 1);
         this.toast('Drank milk (+25 thirst, +10 hunger, +5 HP)', { item: 'milk' });
+        this.onConsume?.('eat');
+        this.onConsume?.('drink');
       }
     }
     // Any other held item: E is the interact key, silence is correct when
@@ -1286,6 +1299,9 @@ export class Interact {
       this.toast('Stand in water to drink', { kind: 'warn' });
       return;
     }
-    if (this.survival.drink()) this.toast('Drank water (+60 thirst)');
+    if (this.survival.drink()) {
+      this.toast('Drank water (+60 thirst)');
+      this.onConsume?.('drink');
+    }
   }
 }

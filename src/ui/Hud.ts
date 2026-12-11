@@ -10,6 +10,7 @@ import {
   StructureMaterial, STRUCTURE_MATERIALS, STRUCTURE_MATERIAL_LIST, materialCost,
 } from '../world/structureMaterials';
 import { recipeById } from '../game/recipes';
+import { Onboarding } from './Onboarding';
 import { codeFor, keyLabel } from '../game/keybinds';
 
 /** Hit marker variant: body or headshot, each in a normal and a killing blow. */
@@ -38,6 +39,8 @@ export class Hud {
   private stats: HTMLElement;
   private toasts: HTMLElement;
   private target: HTMLElement;
+  /** First-hour tips, objective tracker and empty-state hint. */
+  readonly onboarding = new Onboarding();
   private raftHelm = document.getElementById('raft-helm')!;
   private surveyNote = document.getElementById('survey-note')!;
   private diveAid = document.getElementById('dive-aid')!;
@@ -208,6 +211,12 @@ export class Hud {
     this.buildCompass();
     this.measureCompass();
     window.addEventListener('resize', () => this.measureCompass());
+
+    this.onboarding.mount({
+      tips: document.getElementById('starter-tips')!,
+      objectives: document.getElementById('objectives')!,
+      hint: document.getElementById('hotbar-hint')!,
+    });
   }
 
   /** Keep the heading centred when the responsive CSS resizes the compass. */

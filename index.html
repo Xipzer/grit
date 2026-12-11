@@ -202,6 +202,40 @@
         color: rgba(255, 255, 255, 0.9); text-shadow: 0 1px 3px #000; white-space: nowrap;
       }
       #hotbar-name::before, #hotbar-name::after { content: '//'; color: rgba(255, 255, 255, 0.3); margin: 0 6px; }
+      /* First-hour onboarding: empty-state hint, one contextual tip at a
+         time, and a small objective tracker that recedes once done. */
+      #hotbar-hint {
+        position: absolute; left: 50%; bottom: calc(100% + 24px); transform: translateX(-50%);
+        font-size: 11px; font-weight: 600; letter-spacing: 0.08em; white-space: nowrap;
+        color: rgba(255, 255, 255, 0.88); text-shadow: 0 1px 3px #000, 0 0 6px rgba(0, 0, 0, 0.8);
+        opacity: 0; transition: opacity 0.4s ease; pointer-events: none;
+      }
+      #hotbar-hint.on { opacity: 1; }
+      #starter-tips {
+        position: absolute; left: 50%; top: 22%; transform: translate(-50%, 6px);
+        padding: 7px 14px; font-size: 14px; font-weight: 600; letter-spacing: 0.04em;
+        color: #fff; background: rgba(10, 12, 14, 0.62); border-left: 2px solid var(--amber);
+        text-shadow: 0 1px 2px #000; white-space: nowrap;
+        opacity: 0; transition: opacity 0.4s ease, transform 0.4s ease; pointer-events: none;
+      }
+      #starter-tips.on { opacity: 1; transform: translate(-50%, 0); }
+      #starter-tips kbd { font: inherit; font-weight: 700; color: #fff; border-bottom: 1px solid var(--amber); }
+      #objectives {
+        position: absolute; left: 14px; top: 34px;
+        display: flex; flex-direction: column; gap: 3px;
+        font-size: 12px; font-weight: 600; letter-spacing: 0.05em;
+        color: rgba(255, 255, 255, 0.82); text-shadow: 0 1px 2px #000;
+        transition: opacity 0.8s ease; pointer-events: none;
+      }
+      #objectives.done { opacity: 0; }
+      #objectives .obj-row { display: flex; align-items: center; gap: 7px; transition: color 0.3s ease; }
+      #objectives .obj-mark {
+        width: 9px; height: 9px; border: 1.5px solid rgba(255, 255, 255, 0.7); border-radius: 2px;
+      }
+      #objectives .obj-row.done { color: rgba(255, 255, 255, 0.4); }
+      #objectives .obj-row.done .obj-label { text-decoration: line-through; }
+      #objectives .obj-row.done .obj-mark { background: var(--amber); border-color: var(--amber); }
+      body.touch #objectives { top: calc(env(safe-area-inset-top) + 30px); left: calc(env(safe-area-inset-left) + 10px); }
       #hotbar-name.r-common { color: #b8c0c8; } #hotbar-name.r-uncommon { color: #8fc47a; }
       #hotbar-name.r-rare { color: #6fb0e8; } #hotbar-name.r-epic { color: #c08ce8; }
       .slot {
@@ -1555,7 +1589,9 @@
       </div>
       <div id="dive-aid"></div>
       <div id="pickup"></div>
-      <div id="hotbar"><div id="hotbar-name"></div></div>
+      <div id="hotbar"><div id="hotbar-name"></div><div id="hotbar-hint"></div></div>
+      <div id="starter-tips" role="status" aria-live="polite"></div>
+      <div id="objectives" aria-label="First steps"></div>
       <div id="buildbar" class="hidden"></div>
       <div id="build-tag"><span class="bt-key">RMB</span><span class="bt-name">BUILD</span><span class="bt-state">READY</span></div>
       <div id="ammo">
