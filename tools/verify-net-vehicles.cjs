@@ -338,6 +338,146 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       V.vehicleObstacleRadius({ type: 'boulder', radius: 1.15, scale: 1.2 }) === 1.15 * 1.2);
   }
 
+  console.log('minicopter');
+  {
+    const { BUTTON } = P;
+    const fly = (who, ticks, { forward = 0, strafe = 0, up = false, down = false, yaw } = {}) => {
+      for (let i = 0; i < ticks; i++) {
+        const h = sim.rafts.list.find((q) => q.id === who.raftId);
+        sim.queueInput(who.id, { seq: ++seq, dtMs: 50, forward, strafe, yaw: yaw ?? h?.state.heading ?? 0, pitch: 0,
+          buttons: (up ? BUTTON.JUMP : 0) | (down ? BUTTON.DESCEND : 0), raftId: who.raftId });
+        sim.step();
+      }
+    };
+    const pad = clearRun(12);
+    const dep = pad && tryDeploy(a, 'minicopter_kit', [[pad.x, pad.z]], (x, z) => sim.world.heightAt(x, z));
+    const heli = dep && sim.rafts.list.find((h) => h.id === dep.hullId);
+    check('minicopter kit sets one down on a pad', !!heli && heli.state.kind === 'minicopter' && heli.state.grounded &&
+      heli.state.fuel === 0 && (a.inventory.minicopter_kit ?? 0) === 0, dep?.message ?? 'no pad');
+    // The landing pad rule: a second minicopter right beside the first, or
+    // under a tree canopy, is refused; the rule names the problem.
+    if (heli) {
+      a.inventory.minicopter_kit = 1;
+      Object.assign(a.ms, { x: heli.state.x + 1, y: heli.state.y, z: heli.state.z - 4.5 });
+      const crowd = act(a, 'vehicle', { op: 'deploy', kit: 'minicopter_kit', yaw: 0 });
+      check('the pad rule keeps the rotor disc clear of other vehicles', !crowd.ok && a.inventory.minicopter_kit === 1, crowd.reason);
+      // A tree on flat ground: the pad centre 3 m from it is level, but the
+      // canopy reaches into the rotor disc.
+      const flat = (x, z) => V.heliPadProblem(x, z, { heightAt: (px, pz) => sim.world.heightAt(px, pz), inBounds: () => true }, () => false) === null;
+      const tree = sim.world.objectsNear(sp.x, sp.z, 400).find((o) => (o.type === 'tree_oak' || o.type === 'tree_pine') &&
+        flat(o.x + 3, o.z) && sim.world.heightAt(o.x + 3, o.z + 4.5) > WATER_LEVEL + 1);
+      if (tree) {
+        Object.assign(a.ms, { x: tree.x + 3, y: sim.world.heightAt(tree.x + 3, tree.z + 4.5), z: tree.z + 4.5 });
+        const under = act(a, 'vehicle', { op: 'deploy', kit: 'minicopter_kit', yaw: 0 });
+        check('no pad under a tree canopy (level ground, blades would strike)', !under.ok && /rotor disc/.test(under.reason ?? ''),
+          `${tree.type} 3 m away: ${under.reason}`);
+      } else check('found a tree on level ground', false);
+      const P0 = V.heliPadProblem(heli.state.x, heli.state.z, { heightAt: () => 20, inBounds: () => true }, () => false);
+      const Pslope = V.heliPadProblem(0, 0, { heightAt: (x) => 20 + x * 0.4, inBounds: () => true }, () => false);
+      const Pwet = V.heliPadProblem(0, 0, { heightAt: () => WATER_LEVEL - 1, inBounds: () => true }, () => false);
+      check('pad rule: flat dry clear passes, a 0.4 grade and water fail', P0 === null && !!Pslope && !!Pwet, `${Pslope} / ${Pwet}`);
+      a.inventory.minicopter_kit = 0;
+    }
+    if (heli) {
+      place(a, heli.state.x + 2, heli.state.z);
+      check('board the minicopter', act(a, 'boardRaft', { raftId: heli.id }).ok && Math.abs(a.ms.y - (heli.state.y + V.HELI_SEAT)) < 1e-9);
+      fly(a, 20, { up: true });
+      check('no fuel, no lift', heli.state.grounded && Math.abs(heli.state.y - sim.world.heightAt(heli.state.x, heli.state.z)) < 1e-6);
+      a.inventory.wood = 3;
+      const loads = []; for (let i = 0; i < 3; i++) loads.push(act(a, 'vehicle', { op: 'fuel' }).message);
+      check('G loads the tank on the ground', heli.state.fuel === V.HELI_TANK && (a.inventory.wood ?? 0) === 0, `${heli.state.fuel} s, wood ${a.inventory.wood ?? 0}: ${loads.join(' / ')}`);
+      const y0 = heli.state.y;
+      fly(a, 100, { up: true });
+      check('take off: Space (JUMP) climbs on the server', heli.state.y - y0 > 18 && !heli.state.grounded, `+${r3(heli.state.y - y0)} m in 5 s`);
+      a.inventory.wood = 1;
+      const airFuel = act(a, 'vehicle', { op: 'fuel' });
+      check('no refuel in the air', !airFuel.ok && a.inventory.wood === 1, airFuel.reason);
+      fly(a, 20);
+      const hy = heli.state.y, hx = heli.state.x, hz = heli.state.z;
+      let maxDy = 0;
+      for (let i = 0; i < 80; i++) { fly(a, 1); maxDy = Math.max(maxDy, Math.abs(heli.state.y - hy)); }
+      check('hover hold: hands-off altitude and position hold', maxDy < 0.5 && Math.hypot(heli.state.x - hx, heli.state.z - hz) < 0.5,
+        `within ${r3(maxDy)} m over 4 s`);
+      const h0 = heli.state.heading;
+      fly(a, 40, { yaw: h0 + 1 });
+      check('the nose follows the pilot view (INPUT yaw)', Math.abs(heli.state.heading - (h0 + 1)) < 0.05, `${r3(heli.state.heading - h0)} rad`);
+      const fx0 = heli.state.x, fz0 = heli.state.z;
+      fly(a, 60, { forward: 1 });
+      const sp = Math.hypot(heli.state.vx, heli.state.vz);
+      check('W pitches forward and flies', sp > 12 && Math.hypot(heli.state.x - fx0, heli.state.z - fz0) > 15 && heli.state.pitch > 0.3,
+        `${r3(sp)} m/s, pitch ${r3(heli.state.pitch)}`);
+      fly(a, 80);
+      const seen = hullsOf(b.raftId ? b : a).find((h) => h.id === heli.id);
+      check('altitude rides the wire pose', !!seen && Math.abs(seen.y - heli.state.y) < 0.02 && seen.kind === 'minicopter');
+      const hp0 = heli.hp;
+      let t = 0;
+      while (!heli.state.grounded && t < 400) { fly(a, 1, { down: true }); t++; }
+      check('land: Ctrl (DESCEND) sets it down with no hull loss', heli.state.grounded && heli.hp === hp0 && a.raftId === heli.id,
+        `${r3(t / 20)} s, hull ${heli.hp}/40`);
+      // Passenger seat: Bob takes the second seat of a piloted minicopter.
+      place(b, heli.state.x - 2, heli.state.z);
+      const pb = act(b, 'boardRaft', { raftId: heli.id });
+      const pose = hullsOf(b).find((h) => h.id === heli.id);
+      check('a second player boards as the passenger', pb.ok && b.raftId === heli.id && heli.state.passenger === String(b.id) &&
+        pose.driver === a.id && pose.passenger === b.id);
+      const third = sim.addPlayer('carol');
+      place(third, heli.state.x + 1, heli.state.z + 1);
+      check('a third player finds no seat', !act(third, 'boardRaft', { raftId: heli.id }).ok);
+      sim.removePlayer?.(third.id);
+      const pilotSeat = V.heliSeat(heli.state, false), passSeat = V.heliSeat(heli.state, true);
+      check('pilot and passenger sit side by side', Math.hypot(a.ms.x - pilotSeat.x, a.ms.z - pilotSeat.z) < 1e-9 &&
+        Math.hypot(b.ms.x - passSeat.x, b.ms.z - passSeat.z) < 1e-9 && Math.hypot(a.ms.x - b.ms.x, a.ms.z - b.ms.z) > 0.4);
+      // The passenger's input cannot fly it; the pilot's lifts both.
+      const g0 = heli.state.y;
+      for (let i = 0; i < 20; i++) {
+        sim.queueInput(b.id, { seq: ++seq, dtMs: 50, forward: 1, strafe: 0, yaw: 0, pitch: 0, buttons: BUTTON.JUMP, raftId: heli.id });
+        sim.step();
+      }
+      // (A few mm is the skids settling on the slope after the landing.)
+      check("the passenger's controls do nothing", Math.abs(heli.state.y - g0) < 0.05 && heli.state.grounded,
+        `dy ${r3(heli.state.y - g0)} m, still on the skids`);
+      fly(a, 100, { up: true });
+      check('the passenger rides along', heli.state.y - g0 > 15 && Math.abs(b.ms.y - (heli.state.y + V.HELI_SEAT)) < 1e-9);
+      // Autorotation: the tank runs dry with the pilot aboard: the rotor
+      // windmills, the sink is held to about 6 m/s and it lands, scuffed.
+      heli.state.fuel = 0;
+      const hpAuto = heli.hp;
+      let maxSink = 0, t2 = 0;
+      while (!heli.state.grounded && t2 < 400) { fly(a, 1); maxSink = Math.max(maxSink, -heli.state.vy); t2++; }
+      check('autorotation: a dry tank sinks at ~6 m/s and lands, not a wreck', heli.state.grounded && heli.hp > 0 &&
+        maxSink < V.HELI_AUTO_SINK + 0.5 && hpAuto - heli.hp <= 5 && a.raftId === heli.id && b.raftId === heli.id,
+        `max sink ${r3(maxSink)} m/s, hull ${heli.hp}/40`);
+      // Flare: from the same height, Space in the last 4 m lands it clean.
+      a.inventory.wood = 2; act(a, 'vehicle', { op: 'fuel' });
+      fly(a, 100, { up: true });
+      heli.state.fuel = 0;
+      const hpFlare = heli.hp;
+      let t3 = 0;
+      while (!heli.state.grounded && t3 < 400) {
+        fly(a, 1, { up: heli.state.y - sim.world.heightAt(heli.state.x, heli.state.z) < 4 });
+        t3++;
+      }
+      check('a flare in the last 4 m lands an autorotation with no hull loss', heli.state.grounded && heli.hp === hpFlare,
+        `hull ${heli.hp}/40`);
+      // Crash: the pilot bails out at altitude: no pilot, no rotor: a fall.
+      a.inventory.wood = 2; act(a, 'vehicle', { op: 'fuel' });
+      fly(a, 120, { up: true });
+      const high = heli.state.y - sim.world.heightAt(heli.state.x, heli.state.z);
+      act(a, 'exitRaft', { raftId: heli.id });
+      sim.events.length = 0;
+      let crash = null;
+      for (let i = 0; i < 200 && !crash; i++) {
+        sim.step();
+        crash = sim.events.find((e) => e.type === 'vehicleHit' && e.payload.id === heli.id)?.payload ?? null;
+      }
+      check('abandoned at altitude it falls and crashes into a wreck, the passenger thrown out', !!crash && crash.cause === 'collision' &&
+        crash.wrecked && heli.hp === 0 && crash.ejectedPassenger === b.id && !b.raftId && !heli.state.passenger,
+        crash ? `fell ${r3(high)} m, -${crash.dmg} hull` : 'no crash');
+      place(a, heli.state.x + 2, heli.state.z);
+      check('a wrecked minicopter cannot be boarded', !act(a, 'boardRaft', { raftId: heli.id }).ok);
+    }
+  }
+
   console.log('wire');
   const snap = sim.buildSnapshot(a);
   check('both snapshot encoders agree with mixed kinds',

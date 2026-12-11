@@ -61,8 +61,26 @@ export class Hud {
   private helmLand?: string;
   private helmHull?: string;
   private helmBoat?: string;
-  setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string, boatName = 'Steam Skiff'): void {
+  private helmAir?: string;
+  setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string, boatName = 'Steam Skiff',
+    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean }): void {
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
+    if (air) {
+      const key = `${Math.ceil(air.fuel)}|${Math.round(air.altitude)}|${Math.round(air.speed * 3.6)}|${hull ?? ''}|${air.passenger}`;
+      if (this.helmAir !== key) {
+        this.helmAir = key;
+        this.helmKmh = -1;
+        this.helmLand = undefined;
+        this.helmFuel = -1;
+        const fuelText = air.fuel > 0 ? `Fuel ${Math.ceil(air.fuel)}s`
+          : air.altitude > 0.5 ? 'Tank empty · Autorotating · Space flares' : 'Tank empty';
+        this.raftHelm.innerHTML = air.passenger
+          ? `<strong>Minicopter · Passenger</strong><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>E</kbd> Exit</span>`
+          : `<strong>Minicopter</strong><span>${fuelText}</span><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>Space</kbd>/<kbd>Ctrl</kbd> Climb · Sink</span><span><kbd>W/S</kbd> Pitch</span><span><kbd>A/D</kbd> Roll</span><span>Look / <kbd>←→</kbd> Yaw</span><span><kbd>G</kbd> Wood</span><span><kbd>E</kbd> Exit</span>`;
+      }
+      return;
+    }
+    this.helmAir = undefined;
     if (landSpeed !== undefined) {
       const kmh = Math.round(landSpeed * 3.6);
       if (this.helmKmh !== kmh || this.helmLand !== landName || this.helmHull !== hull) {

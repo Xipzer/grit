@@ -221,6 +221,121 @@ const until = async (f, what = 'server') => {
     await until(() => fixer.raftId === hull.id, 'reboard');
     assert.deepEqual(errors, []);
     console.log(`PASS repair: E with a kit ("${hint.trim()}") -> hull 20 on both clients, kit spent, reboarded; no page errors`);
+
+    // Minicopter: the shooter (on foot) deploys one by right-click on a pad,
+    // boards with E, fuels with G and takes off with Space; both clients see
+    // it climb; a dry tank then drops it into a wreck on both.
+    const pilot = shooter, pilotTab = shooterTab;
+    let pad = null;
+    for (let r = 10; r <= 300 && !pad; r += 4) for (let k = 0; k < 24 && !pad; k++) {
+      const x = hull.state.x + Math.cos(k / 24 * Math.PI * 2) * r, z = hull.state.z + Math.sin(k / 24 * Math.PI * 2) * r;
+      const yaw = k / 24 * Math.PI * 2;
+      const site = V.landParkSite('minicopter', { x, z }, yaw, sw);
+      if (typeof site !== 'object') continue;
+      // The shared landing pad rule, with the server's blade-strike set.
+      const strike = (px, pz, r) => sim.world.objectsNear(px, pz, r + 4).some((o) => {
+        const tree = o.type === 'tree_oak' || o.type === 'tree_pine';
+        const or = tree ? o.radius * o.scale : V.vehicleObstacleRadius(o);
+        return or !== null && Math.hypot(o.x - px, o.z - pz) < r + or;
+      }) || sim.rafts.list.some((h) => Math.hypot(h.state.x - px, h.state.z - pz) < r + V.hullRadius(h.state.kind));
+      const clear = V.heliPadProblem(site.x, site.z, sw, strike) === null;
+      if (clear) pad = { x, z, yaw };
+    }
+    assert(pad, 'no minicopter pad');
+    Object.assign(pilot.ms, { x: pad.x, y: sim.world.heightAt(pad.x, pad.z), z: pad.z, vx: 0, vy: 0, vz: 0, inWater: false, onGround: true });
+    pilot.inputQueue.length = 0;
+    pilot.inventory.minicopter_kit = 1; pilot.inventory.wood = 3;
+    await sync(); await sync();
+    const fleetBefore = sim.rafts.list.length;
+    await pilotTab.evaluate((yaw) => {
+      const g = window.__game;
+      g.inventory.add('minicopter_kit', 1); g.inventory.add('wood', 3);
+      g.inventory.setSelected(g.inventory.slots.indexOf('minicopter_kit'));
+      g.input.yaw = yaw;
+      document.querySelector('canvas').dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+      g.update(0.016);
+      g.inventory.setSelected(0);
+    }, pad.yaw);
+    await until(() => sim.rafts.list.length === fleetBefore + 1, 'minicopter deploy');
+    const heli = sim.rafts.list.at(-1);
+    assert.equal(heli.state.kind, 'minicopter');
+    Object.assign(pilot.ms, { x: heli.state.x + 2, y: heli.state.y, z: heli.state.z });
+    await sync();
+    await key(pilotTab, 'KeyE');
+    await until(() => pilot.raftId === heli.id, 'board minicopter');
+    await sync();
+    for (let i = 0; i < 3; i++) {
+      const acked = pilot.ackedAction;
+      await key(pilotTab, 'KeyG');
+      await until(() => pilot.ackedAction > acked, 'refuel');
+    }
+    assert.equal(heli.state.fuel, V.HELI_TANK);
+    // The other client leaves the buggy and takes the passenger seat with E.
+    const flyer = sim.players.get(otherId);
+    await key(riderTab, 'KeyE');
+    await until(() => !flyer.raftId, 'leave buggy');
+    Object.assign(flyer.ms, { x: heli.state.x - 2, y: heli.state.y, z: heli.state.z });
+    await sync();
+    const seatHint = await riderTab.evaluate(() => { const g = window.__game; g.update(0);
+      const t = document.querySelector('#target'); return t.getClientRects().length ? t.textContent : ''; });
+    assert.match(seatHint, /Passenger seat/);
+    await key(riderTab, 'KeyE');
+    await until(() => flyer.raftId === heli.id, 'passenger seat');
+    await sync();
+    assert.equal(heli.state.passenger, String(otherId));
+    // Hold Space through Game.update -> NetClient (JUMP) -> WebSocket.
+    const y0 = heli.state.y;
+    await pilotTab.evaluate(() => { const g = window.__game; g.input.keys.add('Space'); g.update(0.05); });
+    await until(() => pilot.inputQueue.length > 0, 'pilot input');
+    for (let i = 0; i < 80; i++) {
+      await pilotTab.evaluate(() => window.__game.multiplayer.net.update(0.05));
+      await until(() => pilot.inputQueue.length > 0, 'pilot input');
+      fixture.tick();
+    }
+    await pilotTab.evaluate(() => window.__game.input.keys.delete('Space'));
+    await sync();
+    const airView = (tab) => tab.evaluate((id) => {
+      const g = window.__game; g.update(0);
+      const mp = g.multiplayer, r = mp.net.lastSnapshot.rafts.find(h => h.id === id), v = mp.hulls.get(id);
+      return { r, kind: v.kind, modelY: v.group.position.y, wrecked: v.wrecked, seat: mp.net.raftId,
+        helm: !document.querySelector('#raft-helm').hidden ? document.querySelector('#raft-helm').textContent : null };
+    }, heli.id);
+    const air = await Promise.all(tabs.map(airView));
+    const climbed = heli.state.y - y0;
+    assert(climbed > 12, `climbed only ${climbed}`);
+    assert.deepEqual(air[0].r, air[1].r);
+    for (const v of air) assert(v.kind === 'minicopter' && Math.abs(v.modelY - heli.state.y) < 0.02);
+    const pilotHelm = air[tabs.indexOf(pilotTab)].helm ?? '';
+    const passHelm = air[tabs.indexOf(riderTab)].helm ?? '';
+    assert.match(pilotHelm, /^Minicopter.*Alt \d+ m/);
+    assert.match(passHelm, /^Minicopter · Passenger.*E Exit/);
+    for (const v of air) assert.equal(v.r.passenger, otherId);
+    assert.equal(air[tabs.indexOf(riderTab)].seat, heli.id);
+    assert(Math.abs(flyer.ms.y - (heli.state.y + V.HELI_SEAT)) < 1e-9, 'the passenger rides along');
+    console.log(`PASS minicopter: right-click deploy #${heli.id}, E + G x3; #${otherId} takes the passenger seat ("${seatHint.trim()}"); Space climbs ${climbed.toFixed(1)} m with both aboard; both clients agree; pilot helm "${pilotHelm.slice(0, 40)}...", passenger helm "${passHelm}"`);
+
+    // Crash: the pilot bails out (E) at altitude; with no pilot the rotor
+    // has no control and it falls with the passenger into a wreck.
+    // Climb higher first (a fall from ~15 m only scuffs it).
+    await pilotTab.evaluate(() => { const g = window.__game; g.input.keys.add('Space'); g.update(0.05); });
+    for (let i = 0; i < 80; i++) {
+      await pilotTab.evaluate(() => window.__game.multiplayer.net.update(0.05));
+      await until(() => pilot.inputQueue.length > 0, 'pilot input');
+      fixture.tick();
+    }
+    await pilotTab.evaluate(() => window.__game.input.keys.delete('Space'));
+    const bailHeight = heli.state.y - sim.world.heightAt(heli.state.x, heli.state.z);
+    await key(pilotTab, 'KeyE');
+    await until(() => !pilot.raftId, 'bail out');
+    for (let i = 0; i < 160 && heli.hp > 0; i++) fixture.tick();
+    await sync();
+    const after2 = await Promise.all(tabs.map(airView));
+    assert.equal(heli.hp, 0);
+    assert.equal(flyer.raftId, 0, 'the passenger is thrown out');
+    for (const v of after2) assert.deepEqual([v.r.hp, v.r.driver, v.r.passenger, v.wrecked, v.seat === heli.id], [0, 0, 0, true, false]);
+    assert.deepEqual(errors, []);
+    console.log(`PASS minicopter crash: pilot bails out at ${bailHeight.toFixed(1)} m -> falls -> wreck on both clients, passenger thrown out; no page errors`);
   } finally {
     await browser?.close(); server?.close(); await web.close();
   }

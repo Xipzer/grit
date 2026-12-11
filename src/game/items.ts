@@ -95,6 +95,7 @@ export const ITEMS: Record<string, ItemDef> = {
   skiff_kit: I({ id: 'skiff_kit', name: 'Steam Skiff Kit', icon: '🚤', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. W/S drive, A/D steer.' }),
   motorboat_kit: I({ id: 'motorboat_kit', name: 'Motorboat Kit', icon: '🛥️', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. Faster than the skiff, but thirstier.' }),
   buggy_kit: I({ id: 'buggy_kit', name: 'Dune Buggy Kit', icon: '🛞', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, level, dry ground. E to drive; W/S throttle and brake, A/D steer.' }),
+  minicopter_kit: I({ id: 'minicopter_kit', name: 'Minicopter Kit', icon: '🚁', max: 1, kind: 'building', rarity: 'epic', desc: 'Right-click on a flat, dry pad. E boards; G loads wood on the ground. Space/Ctrl climb and sink, W/S pitch, A/D roll; the nose follows your view (arrows turn it).' }),
   motorcycle_kit: I({ id: 'motorcycle_kit', name: 'Motorcycle Kit', icon: '🏍️', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, dry ground. E to ride; W/S throttle and brake, A/D steer.' }),
   // ---- resources ----
   bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop light bleeding. Does not restore health or close a heavy wound.' }),

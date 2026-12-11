@@ -19,6 +19,7 @@ export const RECIPES: Recipe[] = [
   { id: 'motorboat_kit', level: 1, cost: { wood: 140, metal_fragment: 90, scrap: 18 } },
   { id: 'buggy_kit', level: 1, cost: { wood: 200, metal_fragment: 150, scrap: 25 } },
   { id: 'motorcycle_kit', level: 1, cost: { wood: 120, metal_fragment: 80, scrap: 15 } },
+  { id: 'minicopter_kit', level: 2, cost: { wood: 200, metal_fragment: 250, scrap: 40 } },
   { id: 'repair_kit', level: 1, cost: { wood: 60, metal_fragment: 40, scrap: 5 } },
   { id: 'bandage', level: 0, cost: { cloth: 4 } },
   { id: 'medical_kit', level: 1, cost: { cloth: 6, metal_fragment: 4 } },
