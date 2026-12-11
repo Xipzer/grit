@@ -442,6 +442,23 @@ export class CreatureManager {
     return id;
   }
 
+  /** Strongest windup of a creature about to strike the player within
+   *  `range` metres (0..1), and which side it is on (-1 left, +1 right of
+   *  the given view yaw). Presentation only. */
+  threat(px: number, pz: number, yaw: number, range = 4): { k: number; side: number } {
+    let k = 0, side = 1;
+    for (const l of this.live.values()) {
+      const w = l.c.windup;
+      if (w <= k) continue;
+      const p = l.c.group.position;
+      const dx = p.x - px, dz = p.z - pz;
+      if (dx * dx + dz * dz > range * range) continue;
+      k = w;
+      side = dx * Math.cos(yaw) - dz * Math.sin(yaw) >= 0 ? 1 : -1;
+    }
+    return { k, side };
+  }
+
   /** Live creature summary (test hook). */
   list(): { id: string; species: string; state: string; hp: number; maxHp: number }[] {
     const out: { id: string; species: string; state: string; hp: number; maxHp: number }[] = [];
