@@ -314,21 +314,39 @@ export class Multiplayer {
 
   /** Door the player is aiming at within reach (server uses the same 6 m). */
   nearDoor(yaw: number): number | null {
+    return this.nearPlaced('door', yaw, 6);
+  }
+
+  /** Storage box in front of the player within the server's reach. */
+  nearStorageBox(yaw: number): number | null {
+    return this.nearPlaced('storage_box', yaw, 3.3);
+  }
+
+  /** The best placed structure of `type` roughly in front within `reach`. */
+  private nearPlaced(type: string, yaw: number, reach: number): number | null {
     const snap = this.net.lastSnapshot;
     if (!snap) return null;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     let best: number | null = null, bestScore = -1;
     for (const e of snap.entities) {
-      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== 'door') continue;
+      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== type) continue;
       const dx = e.x + 0.5 - snap.self.x, dz = e.z + 0.5 - snap.self.z;
       const d = Math.hypot(dx, dz);
-      if (d > 6) continue;
+      if (d > reach) continue;
       const dot = d < 0.01 ? 1 : (dx * fx + dz * fz) / d;
       if (dot < 0.35) continue; // must be roughly in front, not behind
       const score = dot - d * 0.01;
       if (score > bestScore) { best = e.id; bestScore = score; }
     }
     return best;
+  }
+
+  /** Last server view of a storage box (from a box receipt). */
+  boxView: { id: number; items: Record<string, number> } | null = null;
+
+  /** Send one inventory intent; returns its action id. */
+  inventoryIntent(op: string, payload: Record<string, unknown> = {}): number {
+    return this.net.inventoryIntent(op, payload);
   }
 
   door(): DoorView { return this.doorView; }
@@ -777,6 +795,9 @@ export class Multiplayer {
 
   /** Private craft/inventory receipt: the bag is already committed. */
   private bagReceipt(p: Record<string, unknown>): void {
+    // Box receipts carry the box's authoritative contents for the panel.
+    const box = p.box as { id: number; items: Record<string, number> } | null | undefined;
+    if (box && typeof box.id === 'number') this.boxView = { id: box.id, items: { ...box.items } };
     this.hooks.onBagReceipt?.(p);
     if (!p.ok) {
       this.hooks.toast(String(p.reason ?? 'Inventory action failed'), { kind: 'damage' });
@@ -796,6 +817,8 @@ export class Multiplayer {
       this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
     } else if (p.action === 'repair') {
       this.hooks.toast(`Repaired: ${Math.round(Number(p.hp))}/${Math.round(Number(p.maxHp))}`, { kind: 'good' });
+    } else if (p.op === 'drop' && Array.isArray(p.dropped)) {
+      this.hooks.toast(`Dropped ${p.dropped[1]} ${p.dropped[0]}`);
     }
   }
 

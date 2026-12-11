@@ -297,17 +297,38 @@ counts, tracks the worn armour, and acks with the same counts plus
 `equippedArmour`. A client may rearrange its view, but only the server can
 create, consume or transfer an item. Consumable use (eating, bandages) is a
 later authority slice and stays local for now.
+
+The same action carries the ops that do move items (`src/net/sim/storage.ts`):
+`drop {item, count}` takes the items out of the bag into a loot bag 1.1 m in
+front of the player (a later drop joins the player's own bag within 1.5 m;
+`harvest`/E loots it back), and the storage-box ops `boxView`, `boxPut`,
+`boxTake {box, item, count}`, `boxPutAll {box, items?}` ("Deposit all": the
+client names its backpack stacks, so the hotbar stays) and `boxTakeAll`
+("Loot all"). The server checks reach (3.5 m), that the player or box really
+holds the count, and capacity by packing both sides into slots (bag 24, box
+18); a partial fit moves what fits and reports it in `moved`. Box contents
+live in the placed structure's `extra.items`, persist with the world save, are
+returned to the requester in the receipt's `box` (never in snapshots), and
+spill as a loot bag when the box is shot apart.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
-duplicate suppression, validated intents and reconnect recovery.
+duplicate suppression, validated intents, reconnect recovery, drop (merge,
+forged drops refused, loot back) and the storage box (forged stacks, reach per
+player, slot capacity, exact partial Loot all, conservation, persistence).
 
-The browser's inventory and crafting panels follow the same split: in a
-dedicated session they render the authoritative counts, a two-click swap
-sends `move` and only applies after the receipt, the armour button sends
-`equip`, and a craft button sends `craft`. The local bag is reconciled from
-each receipt (`Inventory.applyCounts`); it is never mirrored eagerly from a
-snapshot, because replacing it mid-frame would change the held item and start
-a holster the player did not ask for.
+The browser's inventory and crafting panels follow the same split. In a
+dedicated session the inventory panel shows the local slot layout after
+reconciling it with the authoritative counts (`Inventory.applyCounts`, which
+keeps stacks in their slots) on open, on every count push while open and on
+every receipt. Layout changes (drag, merge, right-drag or control split,
+shift-click hotbar/backpack) send `move`/`merge`/`split` and apply only on an
+ok receipt; drops and box moves send their op and the receipt decides how
+much left which slot (so a drop from slot 7 empties slot 7, not the first
+matching stack). Loot from a box opens new stacks in the backpack first. The
+armour button sends `equip`, and a craft button sends `craft`. The local bag
+is never mirrored eagerly from a snapshot while the panel is closed, because
+replacing it mid-frame would change the held item and start a holster the
+player did not ask for.
 
 **Raiding upkeep.** The server decays placed structures at 4 Hz with the
 browser's own rate (`decayPerSecond`, scaled by base size) and material

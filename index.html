@@ -899,6 +899,34 @@
         letter-spacing: 0.16em; text-transform: uppercase;
       }
       .inv-sort:hover { color: var(--amber); border-color: var(--amber); }
+      /* Storage box beside the bag, and the stack control row. */
+      .box-head {
+        display: flex; align-items: center; gap: 12px; padding: 10px 18px 0;
+        font-size: 9px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted);
+        border-top: 1px solid rgba(255, 255, 255, 0.07); margin-top: 4px;
+      }
+      .box-title { color: var(--amber); font-size: 11px; }
+      .box-used b { color: var(--amber); }
+      .box-head button, .stack-ctl button {
+        padding: 4px 12px; cursor: pointer; border: 0;
+        background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+        color: rgba(255, 255, 255, 0.85); font: 700 9px/1.4 var(--font); letter-spacing: 0.16em; text-transform: uppercase;
+        clip-path: var(--cut-sm);
+      }
+      .box-head button:hover:not([disabled]), .stack-ctl button:hover { color: #0c0e11; background: var(--amber); }
+      .box-head button[disabled] { opacity: 0.4; cursor: default; }
+      .box-head button:first-of-type { margin-left: auto; }
+      .box-grid { grid-template-columns: repeat(9, 1fr); }
+      .inv-slot.box-slot { background: linear-gradient(180deg, rgba(232, 163, 61, 0.05), rgba(0, 0, 0, 0.3)); }
+      .stack-ctl {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        margin: -4px 18px 8px; padding: 6px 10px;
+        background: rgba(0, 0, 0, 0.28); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+        font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+      }
+      .stack-ctl input[type="range"] { flex: 1; min-width: 90px; accent-color: var(--amber); }
+      .stack-ctl b { color: var(--amber); min-width: 34px; font-variant-numeric: tabular-nums; }
+      .inv-ghost.drop-out { box-shadow: inset 0 0 0 2px var(--threat); background: rgba(var(--threat-rgb), 0.35); }
       /* Search rows (inventory + crafting) and filtered-out entries. */
       .menu-search-row { padding: 8px 18px 0; }
       .menu-search {
