@@ -40,6 +40,11 @@ if (params.get('fresh') === '1') {
     const suffix = params.get('server') ? '-network' : '';
     localStorage.removeItem('grit-save-v1' + suffix);
     localStorage.removeItem('grit-save-v1-sandbox' + suffix);
+    // First-steps progress belongs to the save it was earned in.
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('grit-onboarding-v1:')) localStorage.removeItem(k);
+    }
     if (suffix) {
       localStorage.removeItem('grit-save-v1-network-g2');
       localStorage.removeItem('grit-save-v1-sandbox-network-g2');
