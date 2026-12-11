@@ -13,6 +13,10 @@
 //   - no material bits: every placed structure loads, defaults to wood
 //     durability/resistance (not stone or metal), keeps its extra state, and
 //     blueprint progress (books + active page) is preserved
+//   - door open state + foundation mounts: a swung-open door stays open (and
+//     stops colliding), a closed one stays closed, deployables mounted on
+//     level-0 and level-1 foundation floors load flush on the slab, both are
+//     re-saved unchanged, and removing a foundation removes its mount
 //
 // A case fails if the page throws, if the fixture is silently discarded
 // (Game.load catches errors and starts fresh), or if any restored value is
@@ -208,6 +212,49 @@ async function withSave(browser, data, body) {
         bag: [inv.slots.filter(Boolean).length, inv.selected],
         resaved: saved && saved.research,
       };
+    }));
+
+    // ------------------------------------- door open state + foundation mounts
+    const mounts = fixture('door-mounts-71ffbaf.json');
+    record('door open + foundation mounts: state, floor snap, collision and re-save survive', await withSave(browser, mounts, () => {
+      const g = window.__game;
+      const w = g.world;
+      const all = w.placedList();
+      const f0 = all.find((p) => p.type === 'foundation' && (p.level ?? 0) === 0);
+      const f1 = all.find((p) => p.type === 'foundation' && (p.level ?? 0) === 1);
+      const doorOpen = all.find((p) => p.type === 'door' && p.extra?.open === true);
+      const doorShut = all.find((p) => p.type === 'door' && p.extra?.open === undefined);
+      if (!f0 || !f1 || !doorOpen || !doorShut) {
+        return { ok: false, error: 'fixture pieces missing', types: all.map((p) => p.type + '/' + p.id) };
+      }
+      const FOUNDATION_H = w.placedHeight('foundation');
+      const fire = w.mountAt(f0.x, f0.z, 0, 'campfire');
+      const bench = w.mountAt(f1.x, f1.z, 1, 'workbench1');
+      const checks = {
+        count: all.length === 6,
+        openDoor: doorOpen.extra.open === true && doorShut.extra.open === undefined,
+        openHp: doorOpen.extra.hp === 8 && doorShut.extra.hp === 8,
+        doorCollision: w.placedHeight('door', doorOpen.id) === 0 && w.placedHeight('door', doorShut.id) === 1.8,
+        fireMount: !!fire && fire.type === 'campfire' && Math.abs(fire.y - (f0.y + FOUNDATION_H)) < 1e-9 &&
+          Math.abs(fire.extra.lit - 0.6) < 1e-9,
+        benchMount: !!bench && bench.type === 'workbench1' && Math.abs(bench.y - (f1.y + FOUNDATION_H)) < 1e-9,
+        floorSnap: Math.abs(f1.y - (f0.y + window.__building.storey)) < 1e-9,
+      };
+      // Re-save: the open state and both mounts must be written back as-is.
+      g.save();
+      const saved = JSON.parse(localStorage.getItem('grit-save-v1') || 'null');
+      const savedById = Object.fromEntries((saved?.placed ?? []).map((p) => [p.id, p]));
+      checks.resaved = !!savedById[doorOpen.id] && savedById[doorOpen.id].extra.open === true &&
+        !!savedById[doorShut.id] && savedById[doorShut.id].extra.open === undefined &&
+        !!savedById[fire.id] && !!savedById[bench.id];
+      // A foundation takes its mount with it (the pair's contract).
+      w.removePlaced(f0.id);
+      checks.unmount = w.mountAt(f0.x, f0.z, 0, 'campfire') === undefined;
+      return { ok: Object.values(checks).every(Boolean), checks,
+        f0: { x: f0.x, y: +f0.y.toFixed(3) }, f1: { x: f1.x, y: +f1.y.toFixed(3) },
+        fire: fire && { y: +fire.y.toFixed(3), lit: fire.extra.lit },
+        bench: bench && { y: +bench.y.toFixed(3) },
+        doors: { open: w.placedHeight('door', doorOpen.id), shut: w.placedHeight('door', doorShut.id) } };
     }));
   } finally {
     await browser.close();

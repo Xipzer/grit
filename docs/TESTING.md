@@ -72,7 +72,8 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | Graphics settings | `verify-graphics-settings` | Low/Medium/High presets apply live (pixel ratio, shadows, SSAO, bloom, view distance), each toggle and slider changes the renderer, the choice persists across reload, the automatic Low fallback fires only on a fresh device with sustained slow frames, and Low frame time is under 16 ms |
 | Menus / sandbox | `verify-menu-sandbox` | start menu layout, pause/resume flow, Q menu over the pause screen, sandbox kit/display/building cluster/frozen stats, survival regression |
 | Save / load | `verify-save-load` | full localStorage round-trip (bag, stats, time, placed, object HP, extra, research), cross-seed rejection, sandbox key isolation, corrupted-save recovery |
-| Save compatibility | `verify-save-compat` | old world-format save (no generation field) boots its own generation, pre-blueprints save loads with empty research, material-less structures default to wood durability/resistance, blueprint books + active page preserved, fixtures upgrade on re-save |
+| Save compatibility | `verify-save-compat` | old world-format save (no generation field) boots its own generation, pre-blueprints save loads with empty research, material-less structures default to wood durability/resistance, blueprint books + active page preserved, door open state + collision exemption, foundation-mounted deployables load flush on their slab, fixtures upgrade on re-save |
+| Memory / soak | `verify-soak` | 10 minutes of real play under churn (chunk streaming, fauna spawn/kill, build/damage/remove, door open/close, autosave): forced-GC heap growth stays under 24 MB after warmup, the last quarter stays flat, chunks/creatures/scene children/geometries/placed stay capped, no page errors; the heap/chunk/creature/scene/geometry/texture counters are printed every 15 s |
 | Monuments / airdrops | `verify-monuments` | deterministic site mask, flattened pads, stamped layouts, tier-scaled loot, airdrop spawn/beacon/loot/expiry |
 | Weather / atmosphere | `verify-atmosphere`, `verify-polish` | sky at four times of day, stars/moon, harvest particles, weather states, rain field, lightning/thunder, biome decoration |
 | Input / movement / collision | `mechanics-test` | key/mouse/wheel mapping, walk/sprint/jump/fall/swim/fly, AABB collisions, step-up, slope walls |
@@ -93,13 +94,17 @@ The matrix above lists what is asserted. This table is the domain-level audit be
 | Multiplayer authority | `verify-net*` family, `verify-multiplayer-browser`, `verify-raft-multiplayer`, `net-smelt-menu-test`, `door-panel-test`, `clan-panel-test`, `shop-panel-test` | Server-owned bags, containers, clans, shops, doors, materials and creatures are covered. Reconnect/resume exists (`src/net/NetClient.ts` resume key) but only `net-reconnect-probe` exercises it, and it is not registered. |
 | UI / menus | `verify-hud`, `verify-menu-sandbox`, `verify-graphics-settings`, `verify-mobile-input` | HUD, pause, Q menu, sandbox, graphics settings, audio/keybind tabs, inventory drag/sort and mobile input are covered. The door panel in solo is thin. |
 | Armour | `verify-armour`, `verify-survival` | Vest mitigation, real creature hits, no stacking and save round trip are covered. |
+| Memory / long play | `verify-soak` | 10 min of real play under churn with a forced-GC heap gate and object caps. GPU texture retention under churn is measured, not yet gated (see gaps). |
 
 Gaps the audit surfaced, worth a lane:
 - **Creatures ignore placed structures.** `Creature.move` only collides with rad-town panels, so walls do not shelter the player: a pursued wolf started east of a placed wall, crossed it (x 4.0 -> 0.0) and killed the player. Owner: creatures/world.
 - **Underwater state is untested.** Camera, fog and horizon switch on submersion (`Game.frame`, `SUBMERGED_HOR`) but no battery asserts them.
 - **Reconnect/resume is only probed.** The resume path is real but unregistered.
+- **Renderer textures are retained under churn.** `verify-soak` measured the texture count climbing to ~3.5k over 10 minutes (chunk churn + creature spawn/kill): +1 per creature that is never released, a one-time +112 on the first creature death, and further growth with streaming. The heap and every other counter stay flat, so this is GPU-side retention, not a JS leak. Owner: creatures/world. Once fixed, tighten `CAPS.textures` in `verify-soak`.
 
-Three of the largest gaps were closed here with new batteries: `verify-creature-ai` (behaviour states), `verify-armour` (protection contract), `verify-vertical-world` (multi-storey support and clearance).
+The audit also classified every tool in `tools/`: the only unregistered ones with a pass/fail contract were `clan-panel-test` and `shop-panel-test`, both now registered. Everything else unregistered is a probe, screenshot tool, load test (`net-load`), server helper or generator, listed under Diagnostics.
+
+The largest gaps closed so far: `verify-creature-ai` (behaviour states), `verify-armour` (protection contract), `verify-vertical-world` (multi-storey support and clearance), `verify-soak` (long-play memory).
 
 ### Diagnostics (not batteries)
 
