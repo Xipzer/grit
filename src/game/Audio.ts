@@ -37,7 +37,11 @@ const LOOP_NAMES = [
   'amb_day', 'amb_night', 'amb_wind', 'amb_water', 'fire',
   'step_grass', 'step_dirt', 'step_stone',
   'rain', // synthesized in init(), not fetched
+  'amb_forest', 'amb_coast', 'amb_jungle', // synthesized in init(), not fetched
 ] as const;
+
+/** Loops with no asset file: synthesized in init() before the loops start. */
+const SYNTH_LOOPS = new Set<string>(['rain', 'amb_forest', 'amb_coast', 'amb_jungle']);
 
 /**
  * How each gun's shot is voiced. Tier guns share a sample but differ in
@@ -74,6 +78,8 @@ export type HarvestSound =
 interface Loop {
   src: AudioBufferSourceNode;
   gain: GainNode;
+  /** Wind only: brightness follows the weather strength. */
+  filter?: BiquadFilterNode;
 }
 
 export class Audio {
@@ -118,7 +124,7 @@ export class Audio {
     this.ambBus.connect(this.musicBus);
 
     await Promise.all(
-      [...SFX_NAMES, ...LOOP_NAMES.filter((n) => n !== 'rain')].map(async (n) => {
+      [...SFX_NAMES, ...LOOP_NAMES.filter((n) => !SYNTH_LOOPS.has(n))].map(async (n) => {
         const res = await fetch(`assets/audio/${n}.ogg`);
         if (!res.ok) throw new Error(`audio ${n}: HTTP ${res.status}`);
         const data = await res.arrayBuffer();
@@ -167,9 +173,78 @@ export class Audio {
       this.buffers.bow_draw = buf;
     }
 
+    // Biome beds: three synthesized loops layered over the day/night beds,
+    // crossfaded by biome (see update). No asset files, so every biome has a
+    // voice even where the sample set is generic.
+    // - forest: canopy rustle, band-limited noise with slow swells and leaf
+    //   flutters
+    // - coast: surf, a low wash swelling on an 8 s period
+    // - jungle: insect chorus, high noise gated by two chirp rhythms plus a
+    //   faint low hum
+    this.buffers.amb_forest = this.synthLoop(6, (d, sr, n) => {
+      let lp = 0, hp = 0;
+      const a = Math.exp((-2 * Math.PI * 1600) / sr);
+      const ah = Math.exp((-2 * Math.PI * 250) / sr);
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, w = Math.random() * 2 - 1;
+        lp = a * lp + (1 - a) * w;
+        hp = ah * hp + (1 - ah) * lp;
+        const band = lp - hp; // 250-1600 Hz rustle
+        const swell = 0.5 + 0.5 * Math.sin(t * 1.1 + Math.sin(t * 0.37) * 2);
+        const flutter = Math.pow(Math.max(0, Math.sin(t * 7.3 + Math.sin(t * 2.1))), 8) * 0.6;
+        d[i] = band * (0.25 + 0.5 * swell + flutter) * 1.6;
+      }
+    });
+    this.buffers.amb_coast = this.synthLoop(8, (d, sr, n) => {
+      let lp = 0, lp2 = 0;
+      const a = Math.exp((-2 * Math.PI * 600) / sr);
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, w = Math.random() * 2 - 1;
+        lp = a * lp + (1 - a) * w;
+        lp2 = 0.995 * lp2 + 0.005 * lp;
+        const swell = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin((2 * Math.PI * t) / 8), 2);
+        d[i] = (lp * 0.8 + lp2 * 2.5) * swell * 1.4;
+      }
+    });
+    this.buffers.amb_jungle = this.synthLoop(6, (d, sr, n) => {
+      let lp = 0, hp = 0;
+      const a = Math.exp((-2 * Math.PI * 2600) / sr);
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, w = Math.random() * 2 - 1;
+        lp = a * lp + (1 - a) * w;
+        hp = 0.6 * hp + 0.4 * (w - lp);
+        const chirp = Math.pow(0.5 + 0.5 * Math.sin(t * 2 * Math.PI * 7.3 + Math.sin(t * 1.7) * 3), 6);
+        const chirp2 = Math.pow(0.5 + 0.5 * Math.sin(t * 2 * Math.PI * 9.1 + 1.3), 10);
+        const hum = Math.sin(t * 2 * Math.PI * 180) * 0.02 * (0.5 + 0.5 * Math.sin(t * 0.7));
+        d[i] = hp * (0.12 + chirp * 0.5 + chirp2 * 0.25) + hum;
+      }
+    });
+
     for (const n of LOOP_NAMES) this.startLoop(n);
     this.ready = true;
     if (ctx.state === 'suspended') void ctx.resume();
+  }
+
+  /**
+   * Build a seamless looping buffer of `seconds` length: the generator fills
+   * `seconds + 0.25` of audio, then the extra tail is crossfaded into the
+   * head so the loop point has no click.
+   */
+  private synthLoop(seconds: number, fill: (d: Float32Array, sr: number, n: number) => void): AudioBuffer {
+    const ctx = this.ctx!;
+    const sr = ctx.sampleRate;
+    const n = Math.floor(sr * seconds);
+    const fade = Math.floor(sr * 0.25);
+    const raw = new Float32Array(n + fade);
+    fill(raw, sr, n + fade);
+    const buf = ctx.createBuffer(1, n, sr);
+    const out = buf.getChannelData(0);
+    out.set(raw.subarray(0, n));
+    for (let i = 0; i < fade; i++) {
+      const k = i / fade;
+      out[i] = raw[i] * k + raw[n + i] * (1 - k);
+    }
+    return buf;
   }
 
   private startLoop(name: string): void {
@@ -182,10 +257,23 @@ export class Audio {
     src.playbackRate.value = 0.92 + Math.random() * 0.16;
     const gain = ctx.createGain();
     gain.gain.value = 0;
-    src.connect(gain);
+    // The wind bed gets a lowpass whose cutoff follows the weather strength,
+    // so a gale is brighter as well as louder, not just the same hiss at
+    // higher gain.
+    let filter: BiquadFilterNode | undefined;
+    if (name === 'amb_wind') {
+      filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 900;
+      filter.Q.value = 0.6;
+      src.connect(filter);
+      filter.connect(gain);
+    } else {
+      src.connect(gain);
+    }
     gain.connect(this.ambBus!);
     src.start(Math.random() * this.buffers[name].duration * 0.5);
-    this.loops[name] = { src, gain };
+    this.loops[name] = { src, gain, filter };
   }
 
   /**
@@ -207,11 +295,20 @@ export class Audio {
       amb_water: nearWater ? 0.5 : 0,
       fire: this.fireOn ? 0.55 : 0,
       rain: 0.55 * rain,
+      // Biome beds ride on top of the day/night pair; the coast bed follows
+      // the shoreline (there is no coast biome, water is the cue).
+      amb_forest: biome === 'forest' ? 0.36 : 0,
+      amb_jungle: biome === 'jungle' ? 0.38 : 0,
+      amb_coast: nearWater ? 0.32 : 0,
       step_grass: 0, step_dirt: 0, step_stone: 0, // slices, not beds
     };
     for (const n in targets) {
       const l = this.loops[n];
       if (l) l.gain.gain.setTargetAtTime(targets[n], t, 0.9);
+    }
+    const windLoop = this.loops.amb_wind;
+    if (windLoop?.filter) {
+      windLoop.filter.frequency.setTargetAtTime(500 + 2600 * Math.min(1, wind), t, 0.9);
     }
   }
 
@@ -364,6 +461,19 @@ export class Audio {
     src.onended = () => gain.disconnect();
   }
 
+  /** Shared short noise transient for hit feedback (built once). */
+  private hitNoise(): AudioBuffer {
+    const ctx = this.ctx!;
+    if (!this.hitNoiseBuf) {
+      const n = Math.floor(ctx.sampleRate * 0.06);
+      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-(i / n) * 22);
+      this.hitNoiseBuf = buf;
+    }
+    return this.hitNoiseBuf;
+  }
+
   /**
    * Hit marker feedback: a punchy tick for a body hit, a sharper and brighter
    * crack for a headshot, and a low boom layered on top for a kill. The noise
@@ -376,16 +486,9 @@ export class Audio {
     const head = kind === 'head' || kind === 'head-kill';
     const kill = kind === 'kill' || kind === 'head-kill';
     const t = ctx.currentTime;
-    if (!this.hitNoiseBuf) {
-      const n = Math.floor(ctx.sampleRate * 0.06);
-      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
-      const d = buf.getChannelData(0);
-      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-(i / n) * 22);
-      this.hitNoiseBuf = buf;
-    }
     // Crack: the noise transient, brighter for a headshot.
     const src = ctx.createBufferSource();
-    src.buffer = this.hitNoiseBuf;
+    src.buffer = this.hitNoise();
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.value = head ? 3600 : 1900;
@@ -415,6 +518,43 @@ export class Audio {
     };
     tone(head ? 920 : 330, head ? 0.3 : 0.42, 0.08);
     if (kill) tone(110, 0.5, 0.18);
+  }
+
+  /**
+   * Melee contact on a creature: a wet thump under the hit marker tick. A
+   * killing blow drops the pitch and rings longer. Uses the shared noise
+   * buffer, so no per-hit allocation beyond the Web Audio nodes.
+   */
+  meleeImpact(kill = false): void {
+    const ctx = this.ctx;
+    const bus = this.sfxBus;
+    if (!ctx || !bus) return;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.hitNoise();
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 900;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.7, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(bus);
+    src.start(t);
+    src.onended = () => g.disconnect();
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(kill ? 130 : 95, t);
+    o.frequency.exponentialRampToValueAtTime(40, t + (kill ? 0.22 : 0.12));
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(kill ? 0.9 : 0.6, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + (kill ? 0.24 : 0.13));
+    o.connect(og);
+    og.connect(bus);
+    o.start(t);
+    o.stop(t + 0.25);
+    o.onended = () => og.disconnect();
   }
 
   /** Synthesized mechanical click: decaying noise burst through a bandpass. */
@@ -516,7 +656,11 @@ export class Audio {
     if (!ctx) return;
     const t = ctx.currentTime;
     const set = (gain: GainNode | null, v: number): void => {
-      if (gain) gain.gain.setTargetAtTime(v, t, 0.03);
+      if (!gain) return;
+      // Drop pending automation first: a slider drag schedules many targets
+      // and an old one must not win over the newest value.
+      gain.gain.cancelScheduledValues(t);
+      gain.gain.setTargetAtTime(v, t, 0.03);
     };
     set(this.master, s.master);
     set(this.sfxBus, s.sfx);

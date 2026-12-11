@@ -262,6 +262,8 @@ export class Game {
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private frustum = new THREE.Frustum();
+  private shadowFrustum = new THREE.Frustum();
+  private shadowViewProj = new THREE.Matrix4();
   private viewProj = new THREE.Matrix4();
   private overlay: HTMLElement;
   /** On-screen touch controls on iOS/iPadOS; null on pointer devices. */
@@ -655,6 +657,15 @@ export class Game {
       this.hud.pickup(id, n);
       this.audio.pickup();
     };
+    // A hit on a placed structure had no sound at all (melee or bullet): route
+    // the material through the same impact palette as harvesting, at the hit
+    // point so the dust/spark burst matches the sound.
+    this.interact.onPlacedHit = (material, kind, x, y, z) => {
+      const burst = material === 'metal' ? 'spark' : material === 'stone' ? 'dust' : 'wood';
+      this.particles.burst(x, y, z, burst);
+      this.audio.harvest(material === 'metal' ? 'metal' : material === 'stone' ? 'stone' : 'wood');
+      if (kind === 'melee') this.audio.meleeImpact(false);
+    };
     this.interact.onPlace = (x, y, z, kind) => {
       this.particles.burst(x, y, z, kind);
       if (kind === 'splash') this.audio.splash();
@@ -841,6 +852,8 @@ export class Game {
       this.hud.hitmarker(kind);
       this.audio.hitmarker(kind);
       this.showDamageNumber(x, y + 0.35, z, dmg, kind);
+      // Melee contact also lands a wet thump under the marker tick.
+      this.audio.meleeImpact(res === 'kill');
       if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
@@ -2472,8 +2485,15 @@ export class Game {
     const eye = this.camera.position;
     const token = `${Math.round(eye.x)},${Math.round(eye.y)},${Math.round(eye.z)},`
       + `${Math.round(this.input.yaw * 10)},${Math.round(this.input.pitch * 10)}`;
+    // Sun shadow camera, so solid instances outside both it and the view can
+    // be dropped. Its matrix is a frame stale at worst (the shadow pass
+    // refreshes it during render); the cull margin covers that.
+    const sc = this.sun.shadow.camera;
+    sc.updateMatrixWorld();
+    this.shadowFrustum.setFromProjectionMatrix(
+      this.shadowViewProj.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse));
     this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum,
-      this.player.pos.x, this.player.pos.z, { eye, token });
+      this.player.pos.x, this.player.pos.z, { eye, token, shadowFrustum: this.shadowFrustum });
   }
 
   // ------------------------------------------------------------ save

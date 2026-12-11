@@ -13,7 +13,7 @@ import {
 import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher, instanceVisible, type InstanceCull } from './batching';
 import { MONUMENT_MODELS } from './monuments';
-import { Assets, GlbName, addLodFade } from './assets';
+import { Assets, GlbName, addLodFade, lodUniforms } from './assets';
 import {
   ObjType, OBJ_HP, OBJ_RADIUS, generateChunkObjects, monumentPropsInChunk, findSpawn,
 } from './gen';
@@ -284,11 +284,14 @@ export class World {
   });
   /** Bumped when chunks load/unload or an instance is hidden. */
   private chunkVersion = 0;
-  /** The cull context the detail batch was last rebuilt with, cloned so it
-   *  does not follow the live frustum. Read by tools/batch-test.cjs. */
+  /** The cull contexts the batches were last rebuilt with, cloned so they do
+   *  not follow the live frustums. Read by tools/batch-test.cjs. */
   detailCull: InstanceCull | null = null;
-  /** Per-instance detail culling switch (frame-breakdown A/B, tests). */
+  nearCull: InstanceCull | null = null;
+  shadowCull: InstanceCull | null = null;
+  /** Per-instance culling switches (frame-breakdown A/B, tests). */
   detailCullEnabled = true;
+  solidCullEnabled = true;
 
   /** Live creatures (fauna layer) — filled by the CreatureManager. */
   creatures = new Map<string, CreatureRef>();
@@ -444,7 +447,7 @@ export class World {
 
   updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum,
     px = pcx * CHUNK + CHUNK / 2, pz = pcz * CHUNK + CHUNK / 2,
-    view?: { eye: THREE.Vector3; token: string }): void {
+    view?: { eye: THREE.Vector3; token: string; shadowFrustum?: THREE.Frustum }): void {
     const detail: THREE.InstancedMesh[] = [];
     const near: THREE.InstancedMesh[] = [];
     const hidden: THREE.InstancedMesh[] = [];
@@ -454,8 +457,17 @@ export class World {
     // Per-instance culling for the detail layer (grass, decoration): it never
     // casts shadows, so an off-screen instance can be dropped outright. The
     // solid layers keep every instance: a culled caster would lose its shadow.
+    // Past the detail fade end an instance contributes no fragment at all
+    // (the shader discards it), so the same pass cuts it by distance.
+    const fadeEnd = lodUniforms.uLodFadeEnd.value;
     const cull = view && this.detailCullEnabled
-      ? { frustum, eye: view.eye, tanMargin: INSTANCE_CULL_TAN }
+      ? { frustum, eye: view.eye, tanMargin: INSTANCE_CULL_TAN,
+        maxDist: lodUniforms.uLodDither.value > 0.5 ? fadeEnd : undefined }
+      : undefined;
+    // Solid layers draw in the view and cast into the shadow camera: an
+    // instance outside EITHER can be dropped, inside either must stay.
+    const solidCull = view?.shadowFrustum && this.solidCullEnabled
+      ? { frustum, eye: view.eye, tanMargin: INSTANCE_CULL_TAN, also: view.shadowFrustum }
       : undefined;
     const sR2 = shadowR * shadowR;
     // A chunk returns to the near ring only this far inside the boundary, so
@@ -480,21 +492,30 @@ export class World {
       else { hidden.push(...c.casters); sigH += key; }
     }
     const rebuilt = this.detailBatch.update(
-      view ? `${sigD}|${view.token}|${this.detailCullEnabled ? 1 : 0}` : sigD, detail, cull);
+      view ? `${sigD}|${view.token}|${this.detailCullEnabled ? 1 : 0}|${fadeEnd}|${lodUniforms.uLodDither.value}` : sigD,
+      detail, cull);
     if (rebuilt) {
       this.detailCull = cull
-        ? { frustum: frustum.clone(), eye: view!.eye, tanMargin: INSTANCE_CULL_TAN }
+        ? { ...cull, frustum: frustum.clone(), eye: view!.eye }
         : null;
     }
-    this.nearBatch.update(sigN, near);
-    this.shadowOnlyBatch.update(sigH, hidden);
+    const nearRebuilt = this.nearBatch.update(
+      solidCull ? `${sigN}|${view!.token}|${this.solidCullEnabled ? 1 : 0}` : sigN, near, solidCull);
+    const hiddenRebuilt = this.shadowOnlyBatch.update(
+      solidCull ? `${sigH}|${view!.token}|${this.solidCullEnabled ? 1 : 0}` : sigH, hidden, solidCull);
+    const solidSnapshot = solidCull
+      ? () => ({ ...solidCull, frustum: frustum.clone(), also: view!.shadowFrustum!.clone(), eye: view!.eye })
+      : () => null;
+    if (nearRebuilt) this.nearCull = solidSnapshot();
+    if (hiddenRebuilt) this.shadowCull = solidSnapshot();
     this.farBatch.update(sigF, far);
   }
 
-  /** Test hook: the same per-instance cull production applied to the detail
-   *  batch at its last rebuild, so tools/batch-test.cjs checks the real rule. */
-  instanceCulled(m: THREE.InstancedMesh, i: number): boolean {
-    return !!this.detailCull && !instanceVisible(m, i, this.detailCull);
+  /** Test hook: the same per-instance cull production applied to a batch at
+   *  its last rebuild, so tools/batch-test.cjs checks the real rule. */
+  instanceCulled(m: THREE.InstancedMesh, i: number, layer: 'detail' | 'near' | 'shadow' = 'detail'): boolean {
+    const cull = layer === 'detail' ? this.detailCull : layer === 'near' ? this.nearCull : this.shadowCull;
+    return !!cull && !instanceVisible(m, i, cull);
   }
 
   entries(): IterableIterator<Chunk> {
