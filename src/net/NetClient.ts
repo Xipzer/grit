@@ -68,6 +68,8 @@ export class NetClient {
   predictor: Predictor | null = null;
   entities = new Map<number, Interpolator>();
   lastSnapshot: Snapshot | null = null;
+  /** Server-owned day/night phase from the latest `time` event. */
+  serverTimeOfDay: number | null = null;
   /** Private count mirror. Never used to authorise a server transaction. */
   inventory: Record<string, number> = {};
   /** Confirmed by a snapshot, never set optimistically on E. */
@@ -106,6 +108,7 @@ export class NetClient {
     };
     ws.onclose = (event) => {
       this.lastSnapshot = null;
+      this.serverTimeOfDay = null;
       this.inventory = {};
       this.raftId = 0;
       this.predictor = null;
@@ -285,6 +288,10 @@ export class NetClient {
           return; // private transport metadata, never forward to HUD/log callbacks
         }
         if (e.type === 'inventory') this.inventory = e.payload.counts as Record<string, number>;
+        if (e.type === 'time') {
+          const t = Number(e.payload.timeOfDay);
+          if (Number.isFinite(t)) this.serverTimeOfDay = ((t % 1) + 1) % 1;
+        }
         if (e.type === 'action') {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
