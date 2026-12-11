@@ -1,11 +1,11 @@
 // Matched creature presentation captures: the same spot, camera, state and
-// pose for wolf, skeleton and cow, so before/after differ only by styling.
-// Usage: node tools/creature-shots.cjs <outDir>
+// pose for each species, so before/after differ only by styling.
+// Usage: node tools/creature-shots.cjs <outDir> [species ...]
 const fs = require('node:fs');
 const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/creature-shots';
-const SPECIES = ['wolf', 'skeleton', 'cow'];
+const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 'skeleton', 'cow'];
 
 (async () => {
   const browser = await pp.launch({ executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
@@ -16,7 +16,7 @@ const SPECIES = ['wolf', 'skeleton', 'cow'];
     await page.evaluateOnNewDocument(() => { window.requestAnimationFrame = () => 1; });
     await page.goto(url);
     await page.waitForFunction('!!window.__game', { polling: 100, timeout: 90000 });
-    await page.waitForFunction(ids => ids.every(id => window.__game.creatures.protos.has(id)), { timeout: 60000 }, SPECIES);
+    await page.waitForFunction(ids => ids.every(id => window.__game.creatures.protos.has(id)), { timeout: 60000, polling: 100 }, SPECIES);
     for (const species of SPECIES) {
       for (const state of ['idle', 'attack']) {
         const ok = await page.evaluate(({ species, state }) => {
@@ -37,11 +37,13 @@ const SPECIES = ['wolf', 'skeleton', 'cow'];
           if (!l) return false;
           const c = l.c;
           const y = g.world.heightAt(x, z);
+          // Frame by species size so a fox and a cow both fill the shot.
+          const dist = Math.max(2.2, Math.min(7, c.species.size * 2.2));
           c.group.position.set(x, y, z);
-          g.player.pos.set(x, y, z + 5);
+          g.player.pos.set(x, y, z + dist);
           g.player.vel.set(0, 0, 0);
           g.input.yaw = 0;
-          g.input.pitch = Math.atan2(y + c.species.size * 0.5 - (y + g.player.eyeHeight), 5);
+          g.input.pitch = Math.atan2(y + c.species.size * 0.5 - (y + g.player.eyeHeight), dist);
           g.update(1 / 60);
           c.group.position.set(x, y, z);
           c.state = state; c.t = 0;
