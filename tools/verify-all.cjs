@@ -70,6 +70,7 @@ const BATTERIES = [
   'shore-tool-test',
   'verify-fishing',
   'verify-trapping',
+  'verify-cooking',
   'creature-test',
   'verify-creature-ai',
   'verify-armour',

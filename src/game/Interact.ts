@@ -27,6 +27,7 @@ import * as THREE from 'three';
 import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
 import { SPECIES_BY_ID } from './creatures';
+import { COOK_BY_ID } from './cooking';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -103,6 +104,8 @@ export class Interact {
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** E on a campfire: Game opens the campfire cooking panel. */
+  onCookFire: ((id: string) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
   /** A melee swing landed on a creature: Game routes it to the creature manager. */
@@ -215,6 +218,14 @@ export class Interact {
         name: item(h.placed.type).name,
         hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
+      };
+    }
+    if (h.kind === 'placed' && h.placed?.type === 'campfire') {
+      const lit = (h.placed.extra?.lit ?? 0) > 0;
+      return {
+        name: item('campfire').name,
+        hp: 0, maxHp: 0, kind: 'station',
+        hint: lit ? 'Press E to cook' : 'Press E to cook · right-click to relight',
       };
     }
     if (h.kind === 'placed' && h.placed) {
@@ -1023,6 +1034,11 @@ export class Interact {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
       return;
     }
+    // Campfires open the cooking panel (recipes need a lit fire).
+    if (h?.kind === 'placed' && h.placed?.type === 'campfire' && this.onCookFire) {
+      this.onCookFire(h.placed.id);
+      return;
+    }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
     if (h?.kind === 'placed' && h.placed && this.farm?.use(h.placed)) return;
     // A raft within boarding range (crosshair off it, e.g. swimming
@@ -1245,6 +1261,14 @@ export class Interact {
       if (ate(this.survival.eat(60, 10))) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+      }
+    } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
+      // Campfire meals share their numbers with the recipe table.
+      const r = COOK_BY_ID.get(sel)!;
+      if (ate(this.survival.eat(r.hunger, r.health))) {
+        if (r.thirst) this.survival.drink(r.thirst);
+        this.inventory.remove(sel, 1);
+        this.toast(`Ate ${item(sel).name} (+${r.hunger} hunger${r.health ? `, +${r.health} HP` : ''}${r.thirst ? `, +${r.thirst} thirst` : ''})`, { item: sel });
       }
     } else if (sel === 'milk') {
       if (ate(this.survival.eat(10, 5))) {
