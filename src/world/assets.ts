@@ -316,8 +316,8 @@ export const FP_MODELS = [
 const LEAF_SIZE = 512;
 
 /** Terrain splat layers, in array-texture order (see meshing.ts). */
-export const TERRAIN_LAYERS = ['grass', 'forest', 'dirt', 'rock', 'gravel', 'sand', 'snow', 'dry'] as const;
-export type TerrainLayer = (typeof TERRAIN_LAYERS)[number];
+import { TERRAIN_LAYERS, type TerrainLayer } from './terrainLayers';
+export { TERRAIN_LAYERS, type TerrainLayer };
 
 export interface TerrainLayers {
   diffuse: THREE.DataArrayTexture;

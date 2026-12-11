@@ -13,6 +13,7 @@ import {
 } from './structureMaterials';
 import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher, instanceVisible, type InstanceCull } from './batching';
+import { TerrainPrefetch } from './TerrainPrefetch';
 import { MONUMENT_MODELS } from './monuments';
 import { Assets, GlbName, addLodFade, lodUniforms } from './assets';
 import {
@@ -296,6 +297,10 @@ export class World {
   detailCull: InstanceCull | null = null;
   nearCull: InstanceCull | null = null;
   shadowCull: InstanceCull | null = null;
+  /** Off-thread terrain builds for chunks about to stream in (Game turns it
+   *  on; the menu backdrop and headless harnesses build in place). */
+  terrainPrefetch: TerrainPrefetch | null = null;
+
   /** Per-instance culling switches (frame-breakdown A/B, tests). */
   detailCullEnabled = true;
   solidCullEnabled = true;
@@ -537,7 +542,7 @@ export class World {
 
     c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, lodFar: false, dirty: false };
 
-    const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!);
+    const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!, this.terrainPrefetch?.take(cx, cz));
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
     c.mesh.receiveShadow = true;
     scene.add(c.mesh);

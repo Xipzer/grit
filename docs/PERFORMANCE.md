@@ -1,5 +1,57 @@
 # GRIT — Performance
 
+## Terrain on worker threads (shore route, Dec 2026)
+
+Measured on master `076578a` with both profilers before touching anything.
+The steady GPU frame (`tools/frame-breakdown.cjs`, 1440x810 DPR 1) is
+7.4-8.6 ms full-frame p50 at spawn/forest/coast, with no single pass above
+~2.6 ms: trees+props 1.5-2.6, grass+decor 0.9-2.1, water reflection 1.2-1.6,
+shadows 0-2.4 (paired savings, host under load). None of those is close to
+the frame budget. The shore route (`tools/shore-town-profile.cjs`) showed
+the real cost: every streaming frame missed its vsync slot.
+
+| Shore route, median of 3 runs | Before | After |
+|---|---:|---:|
+| Frame interval, p50 | 16.7 ms | 16.7 ms |
+| Frame interval, p95 | 25.4 ms | **19.3 ms** |
+| Frame interval, p99 | 35.1 ms | 28.9 ms |
+| Frames over 20 ms (of 480) | 51 | **20** |
+| Frames over 33.3 ms (of 480) | 5 | 4 |
+| Streaming frame, p50 | 24.7 ms | **18.4 ms** |
+| `update()`, p95 | 13.6 ms | 6.0 ms |
+| Chunk build, p50 / p95 | 12.7 / 17.7 ms | **5.0 / 7.8 ms** |
+| Terrain part of a build, p50 / p95 | 8.1 / 11.8 ms | 0.1 / 0.2 ms |
+| Resident terrain hash (all runs) | 1942324535 | 1942324535 |
+
+A chunk build spent ~8 ms of its ~13 ms on the heightfield, normals and splat
+weights, a pure function of (chunk, seed, generation). That code now lives
+in `src/world/terrainArrays.ts` (no three.js, no DOM) and runs on two module
+workers (`terrainWorker.ts`, `TerrainPrefetch.ts`). Each frame the game asks
+the workers for chunks one ring beyond the render distance, nearest first,
+at most 4 in flight. When a chunk is built, `ensureChunk` takes the
+prefetched arrays if they arrived and otherwise builds them in place with the
+same function, so a miss costs what it always did and never waits. The
+buffers are transferred, not copied.
+
+The streaming budget also changed: it used to start another build whenever
+less than 6 ms had passed. With 5 ms builds that let two into one frame. It
+now starts another only if the smoothed cost of one build still fits.
+
+Parity is exact. The route's resident terrain hash (every attribute and index
+byte of all 52 streamed chunks) is identical before and after. Matched
+captures at spawn/forest/coast, workers vs in-place builds (Worker removed
+before load), have identical terrain hashes in every pose. They differ by
+0.084 / 0.176 / 0.345% of pixels, while two in-place captures differ by
+0.092 / 0.641 / 0.590%, which is the host's capture noise. Teleporting to a
+pose mostly misses the prefetch (2-12 hits of 50-126 requests), which is
+expected: prefetch serves continuous travel, and the shore route shows it
+hits there (terrain p95 0.2 ms).
+
+The render path is unchanged by this work, so the frame-breakdown numbers
+above stand. `post-effects-test`, `verify-world` (10/10), `verify-jungle`
+(10/10), `batch-test`, `worldgen-test` (17/17) and `mechanics-test` (28/28)
+pass.
+
 ## Shore to rad-town streaming
 
 Baseline `08acd8d`. Seed 123, generation 2, 1280×720, RTX 4070 SUPER

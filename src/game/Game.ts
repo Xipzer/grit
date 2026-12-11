@@ -3,6 +3,7 @@ import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { makeSkyMaterial } from './sky';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
+import { TerrainPrefetch } from '../world/TerrainPrefetch';
 import { atmosphereUniforms, setHazeColors, updateCloudShadows } from '../world/atmosphere';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
@@ -95,6 +96,8 @@ const DETAIL_DIST = 2;
 /** Chunks around the player that cast shadows. */
 const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
 const GEN_BUDGET_MS = 6;
+/** Terrain chunks queued on the workers at once (see TerrainPrefetch). */
+const TERRAIN_PREFETCH_IN_FLIGHT = 4;
 const SAVE_KEY = 'grit-save-v1';
 const EXIT_VIEW_SECONDS = 0.35;
 
@@ -313,6 +316,8 @@ export class Game {
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private frustum = new THREE.Frustum();
+  /** Smoothed cost of one chunk build (ms), for the streaming budget. */
+  private chunkBuildMs = 8;
   private shadowFrustum = new THREE.Frustum();
   private shadowViewProj = new THREE.Matrix4();
   private viewProj = new THREE.Matrix4();
@@ -573,6 +578,7 @@ export class Game {
     this.scene.add(this.lightning.target);
 
     this.world = new World(seed, assets, this.scene);
+    this.world.terrainPrefetch = new TerrainPrefetch(seed);
     this.player = new Player(this.world);
     this.player.eyeHeight = gender === 'f' ? 1.55 : 1.62;
     this.spawnPoint = this.world.findSpawn();
@@ -3235,12 +3241,38 @@ export class Game {
       }
     }
     genQueue.sort((a, b) => a.d - b.d);
-    // Time-budget the build: one chunk is ~8 ms, so a fixed count of 2 can
-    // blow a whole frame. Always build at least one, then stop at the budget.
+    // Time-budget the build: always build at least one, then only start
+    // another if the measured cost of a build still fits in the budget. With
+    // terrain prefetched a build is ~5 ms, so a plain "stop once over" check
+    // let two in and pushed the frame past its vsync slot.
     const budgetStart = performance.now();
     for (let i = 0; i < genQueue.length; i++) {
-      if (i > 0 && performance.now() - budgetStart > GEN_BUDGET_MS) break;
+      if (i > 0 && performance.now() - budgetStart + this.chunkBuildMs > GEN_BUDGET_MS) break;
+      const t0 = performance.now();
       this.world.ensureChunk(genQueue[i].cx, genQueue[i].cz, this.scene);
+      this.chunkBuildMs = this.chunkBuildMs * 0.8 + (performance.now() - t0) * 0.2;
+    }
+    // Prefetch terrain one ring further out on the workers, so a chunk's
+    // heightfield is ready before the ring reaches it. Nearest first, a few
+    // at a time, so a fast boat never queues a backlog of stale chunks.
+    const pf = this.world.terrainPrefetch;
+    if (pf?.enabled) {
+      const RP = R + 1;
+      const want: { cx: number; cz: number; d: number }[] = [];
+      for (let dx = -RP; dx <= RP; dx++) {
+        for (let dz = -RP; dz <= RP; dz++) {
+          const d = dx * dx + dz * dz;
+          if (d > RP * RP) continue;
+          if (!this.world.getChunk(pcx + dx, pcz + dz)) want.push({ cx: pcx + dx, cz: pcz + dz, d });
+        }
+      }
+      want.sort((a, b) => a.d - b.d);
+      for (const c of want) {
+        if (pf.inFlight >= TERRAIN_PREFETCH_IN_FLIGHT) break;
+        pf.request(c.cx, c.cz);
+      }
+      const keep = (RP + 1) * (RP + 1);
+      pf.retain((cx, cz) => (cx - pcx) ** 2 + (cz - pcz) ** 2 <= keep);
     }
 
     const maxD = (R + 1) * (R + 1);
