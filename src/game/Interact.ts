@@ -100,6 +100,8 @@ export class Interact {
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** A door was swung open (true) or shut. */
+  onDoor: ((open: boolean) => void) | null = null;
   /** Melee swing landed on a creature: Game routes it to the creature manager. */
   onCreatureHit: ((id: string, dmg: number, x: number, y: number, z: number) => void) | null = null;
   /** A blueprint book was looted (skip-ahead): Game grants the unlock. */
@@ -971,7 +973,9 @@ export class Interact {
     // Doors: E swings them open and shut. The aim ray still sees an open
     // door (only movement and projectiles ignore it), so E closes it again.
     if (h?.kind === 'placed' && h.placed?.type === 'door') {
-      this.toast(this.world.toggleDoor(h.placed) ? 'Door opened' : 'Door closed');
+      const open = this.world.toggleDoor(h.placed);
+      this.onDoor?.(open);
+      this.toast(open ? 'Door opened' : 'Door closed');
       return;
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
