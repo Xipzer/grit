@@ -452,18 +452,24 @@ export class CreatureManager {
   /** Strongest windup of a creature about to strike the player within
    *  `range` metres (0..1), and which side it is on (-1 left, +1 right of
    *  the given view yaw). Presentation only. */
-  threat(px: number, pz: number, yaw: number, range = 4): { k: number; side: number } {
-    let k = 0, side = 1;
+  threat(px: number, pz: number, yaw: number, range = 4): { k: number; side: number; bearing: number; ahead: number; heavy: number } {
+    let k = 0, side = 1, bearing = 0, ahead = 0, heavy = 0;
     for (const l of this.live.values()) {
       const w = l.c.windup;
       if (w <= k) continue;
       const p = l.c.group.position;
       const dx = p.x - px, dz = p.z - pz;
-      if (dx * dx + dz * dz > range * range) continue;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > range * range) continue;
+      const d = Math.max(1e-3, Math.sqrt(d2));
       k = w;
-      side = dx * Math.cos(yaw) - dz * Math.sin(yaw) >= 0 ? 1 : -1;
+      // Right and forward components of the view (yaw 0 looks down -z).
+      bearing = (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / d;
+      ahead = (-dx * Math.sin(yaw) - dz * Math.cos(yaw)) / d;
+      side = bearing >= 0 ? 1 : -1;
+      heavy = Math.min(1, l.c.species.damage / 10);
     }
-    return { k, side };
+    return { k, side, bearing, ahead, heavy };
   }
 
   /** Live creature summary (test hook). */

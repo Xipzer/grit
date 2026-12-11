@@ -209,6 +209,24 @@ const arm = (id) => {
   `);
   results.push({ id: 'bow', kind: 'hurt', ...bowSnap });
 
+  const land = await run('land-fireaxe', `
+    arm('fireaxe');
+    steps(40);
+    const base = toolLocal();
+    g.character.playLand(1);
+    let maxD = 0;
+    for (let i = 0; i < 40; i++) {
+      const p = toolLocal();
+      if (p) maxD = Math.max(maxD, Math.hypot(p.x - base.x, p.y - base.y, p.z - base.z));
+      steps(1);
+    }
+    steps(30);
+    const end = toolLocal();
+    return { ok: true, hurtDisp: +maxD.toFixed(4),
+      settled: +Math.hypot(end.x - base.x, end.y - base.y, end.z - base.z).toFixed(4) };
+  `);
+  results.push({ id: 'fireaxe-land', kind: 'hurt', ...land });
+
   const combo = await run('combo-spear', `
     arm('spear');
     steps(40);
