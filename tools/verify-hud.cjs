@@ -1908,6 +1908,46 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: renameSent && asked && live && stale, renameSent, asked, live, stale, sent: sent.at(-1) };
   `);
 
+  await run('clan panel: a bag opened before the inventory sync redraws when the counts arrive (deposit rows appear, patched in place)', `
+    ${invH}
+    reset(); put(0, 'rock', 1);
+    g.menus.close();
+    const realMp = g.multiplayer;
+    // Online, before the first inventory push: net.inventory is unset.
+    const net = { inventory: null };
+    g.multiplayer = {
+      net,
+      clan: () => ({ clan: 'Wolves', status: '', invite: null, members: [{ id: 1, name: 'alice' }], storage: {} }),
+      nearbyPlayers: () => [],
+      clanAction() {},
+    };
+    g.toggleMenu('clan');
+    const bagBox = () => document.querySelector('#menu-clan .clan-storage .clan-box');
+    const before = bagBox().textContent.replace(/\\s+/g, ' ');
+    const staleFirst = before.includes('Rock') && !bagBox().querySelector('button[data-item="wood"]');
+    // The server's counts land while the panel is open.
+    net.inventory = { rock: 1, wood: 25 };
+    g.onNetInventory();
+    const after = bagBox().textContent.replace(/\\s+/g, ' ');
+    const depositBtn = !!bagBox().querySelector('button[data-clan="deposit"][data-item="wood"][data-n="25"]');
+    const bagSynced = inv.count('wood') === 25 && inv.count('rock') === 1;
+    // A later push patches the rows in place: the button under the pointer
+    // stays the same node (a click racing the redraw still lands).
+    const btn = bagBox().querySelector('button[data-clan="deposit"][data-item="wood"][data-n="1"]');
+    net.inventory = { rock: 1, wood: 30 };
+    g.onNetInventory();
+    const sameNode = btn.isConnected && bagBox().querySelector('button[data-clan="deposit"][data-item="wood"][data-n="1"]') === btn
+      && bagBox().textContent.includes('×30') && !!bagBox().querySelector('button[data-item="wood"][data-n="30"]');
+    // The craft panel keeps refreshing; play (no panel) leaves the bag alone.
+    g.closeMenu();
+    net.inventory = { rock: 1, wood: 40 };
+    g.onNetInventory();
+    const untouchedInPlay = inv.count('wood') === 30;
+    g.multiplayer = realMp;
+    return { ok: staleFirst && after.includes('Wood') && after.includes('25') && depositBtn && bagSynced && sameNode && untouchedInPlay,
+      staleFirst, before, after, depositBtn, bagSynced, sameNode, untouchedInPlay };
+  `);
+
   // Reload last: a fresh page must restore this device's waypoints (junk
   // entries dropped, duplicate ids made unique, coordinates clamped).
   await page.evaluate(() => localStorage.setItem('grit-waypoints-v1', JSON.stringify([

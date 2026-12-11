@@ -1332,16 +1332,7 @@ export class Game {
         world: this.world,
         scene: this.scene,
         hooks: {
-          onInventory: () => {
-            // Counts reach the local bag from craft/inventory receipts, not
-            // eagerly: replacing the starter bag mid-frame would change the
-            // held item and start a holster the player never asked for.
-            // With the inventory open, though, the panel is the bag view.
-            if (this.menus.open === 'inv' && this.multiplayer?.net.inventory) {
-              this.inventory.applyCounts(this.multiplayer.net.inventory);
-            }
-            if (this.menus.open === 'craft' || this.menus.open === 'inv') this.menus.refresh();
-          },
+          onInventory: () => this.onNetInventory(),
           onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); this.menus.refreshDoorReach(); },
           onClan: () => { if (this.menus.open === 'clan') this.menus.refresh(); },
           onShop: () => { if (this.menus.open === 'shop') this.menus.refresh(); },
@@ -1520,7 +1511,7 @@ export class Game {
     }
     // Online the panel shows the local slot layout: bring its counts in
     // line with the server first (stacks keep their slots).
-    if (which === 'inv' && this.multiplayer?.net.inventory) this.inventory.applyCounts(this.multiplayer.net.inventory);
+    if ((which === 'inv' || which === 'clan') && this.multiplayer?.net.inventory) this.inventory.applyCounts(this.multiplayer.net.inventory);
     if (which !== 'inv') this.container = null;
     if (!this.menus.open) this.menuFromPause = !this.overlay.classList.contains('hidden');
     this.menus.toggle(which);
@@ -1584,6 +1575,22 @@ export class Game {
     }
     for (const [it, n] of produced) this.hud.toast(`+${n} ${item(it).name}`, { item: it });
     if (remaining.length) this.hud.toast('Bag full · loot remains here', { kind: 'item' });
+  }
+
+  /**
+   * The server pushed new inventory counts. They reach the local bag from
+   * craft/inventory receipts, not eagerly: replacing the starter bag
+   * mid-frame would change the held item and start a holster the player
+   * never asked for. With a bag view open (the inventory, or the clan
+   * panel's "Your bag" and its deposit buttons) the player is in a menu,
+   * not mid-swing, so the bag is brought in line and redrawn now.
+   */
+  onNetInventory(): void {
+    const open = this.menus.open;
+    const bagView = open === 'inv' || open === 'clan';
+    const counts = this.multiplayer?.net.inventory;
+    if (bagView && counts) this.inventory.applyCounts(counts);
+    if (bagView || open === 'craft') this.menus.refresh();
   }
 
   /** Mirror a craft/inventory receipt: the server already committed. */

@@ -1,6 +1,7 @@
 import { Inventory, type Armour } from '../game/Inventory';
 import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
+import { morphInto } from './morph';
 import { BOX_LABEL_MAX, BOX_NEAR_FULL } from '../game/storageBox';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { COOK_RECIPES, CookRecipe } from '../game/cooking';
@@ -1310,7 +1311,9 @@ export class Menus {
       }
       html += '</div>';
     }
-    this.clanEl.querySelector('.menu-body')!.innerHTML = html;
+    // Patched in place: server pushes (bag counts, roster, the shared box)
+    // redraw this panel while the player is clicking its buttons.
+    morphInto(this.clanEl.querySelector('.menu-body')!, html);
   }
 
   /** Authoritative bag counts when online, else the local inventory totals. */
