@@ -289,6 +289,7 @@ export const ITEMS: Record<string, ItemDef> = {
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', rarity: 'common', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),
+  snare_trap: I({ id: 'snare_trap', name: 'Snare Trap', icon: '🪤', max: 5, kind: 'building', rarity: 'common', placeable: 'snare_trap', desc: 'Right-click on open ground. Catches small animals that wander onto it. E collects the catch or packs it up.' }),
   workbench1: I({ id: 'workbench1', name: 'Workbench 1', icon: '🛠️', max: 3, kind: 'building', rarity: 'uncommon', placeable: 'workbench1', desc: '500 wood + 100 metal. Unlocks tier 1 crafting.' }),
   workbench2: I({ id: 'workbench2', name: 'Workbench 2', icon: '🛠️', max: 3, kind: 'building', rarity: 'rare', placeable: 'workbench2', desc: '1000 wood + 1000 metal + 50 scrap. Unlocks tier 2.' }),
   workbench3: I({ id: 'workbench3', name: 'Workbench 3', icon: '🛠️', max: 3, kind: 'building', rarity: 'epic', placeable: 'workbench3', desc: '2000 wood + 2000 metal + 100 scrap. Unlocks tier 3.' }),

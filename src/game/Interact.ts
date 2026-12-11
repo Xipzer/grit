@@ -26,6 +26,7 @@ import {
 import * as THREE from 'three';
 import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
+import { SPECIES_BY_ID } from './creatures';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -648,6 +649,8 @@ export class Interact {
       z: cell.z,
       extra: def.placeable === 'campfire'
         ? { lit: 1 }
+        : def.placeable === 'snare_trap'
+          ? { armed: 1 }
         : def.placeable === 'crop_plot'
           ? { grow: 0 }
           : def.placeable === 'cow_pen' || def.placeable === 'sheep_pen'
@@ -1012,6 +1015,10 @@ export class Interact {
       this.toast(open ? 'Door opened' : 'Door closed');
       return;
     }
+    if (h?.kind === 'placed' && h.placed?.type === 'snare_trap') {
+      this.useSnare(h.placed);
+      return;
+    }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
       return;
@@ -1151,6 +1158,26 @@ export class Interact {
     this.toast('Line cast');
     this.onPlace?.(h.x, WATER_LEVEL, h.z, 'splash');
     return true;
+  }
+
+  /** E on a snare: collect the catch (re-arms) or pack the trap up. */
+  useSnare(p: Placed): void {
+    if (p.extra?.catch) {
+      const name = SPECIES_BY_ID[p.extra.catch]?.name ?? p.extra.catch;
+      const loot = p.extra.loot ?? [];
+      // All or nothing: a partial payout would lose the rest of the catch.
+      if (!loot.every(([id, n]) => this.inventory.canFit(id, n))) {
+        this.toast('Bag full · loot remains');
+        return;
+      }
+      for (const [id, n] of loot) this.inventory.add(id, n);
+      p.extra = { ...p.extra, armed: 1, catch: undefined, loot: undefined };
+      this.toast(`Collected ${name}`, { kind: 'good' });
+    } else {
+      this.world.removePlaced(p.id);
+      this.inventory.add('snare_trap', 1);
+      this.toast('Snare packed up', { item: 'snare_trap' });
+    }
   }
 
   /** Roll once. A fixed container stays in the world until its final stack fits. */

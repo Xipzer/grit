@@ -1949,6 +1949,8 @@ export class Game {
     }
 
     this.world.updatePlaced(dt);
+    // Snare traps spring on small animals (solo: the server owns creatures).
+    if (!this.multiplayer) this.updateTraps(dt);
     // Power grid (roadmap 1.3): rebuild grids and move energy before the
     // consumers (upkeep, farm) read their powered state this tick.
     this.power.update(dt, this.world.placedList());
@@ -2497,6 +2499,23 @@ export class Game {
   }
 
   // ------------------------------------------------------------ save
+
+  private trapAcc = 0;
+
+  /** Check armed snares a few times a second for a catch. */
+  private updateTraps(dt: number): void {
+    this.trapAcc += dt;
+    if (this.trapAcc < 0.25) return;
+    this.trapAcc = 0;
+    for (const p of this.world.placedList()) {
+      if (p.type !== 'snare_trap' || !p.extra?.armed) continue;
+      const caught = this.creatures.snare(p.x + 0.5, p.z + 0.5, 1.6);
+      if (!caught) continue;
+      p.extra = { ...p.extra, armed: 0, catch: caught.species, loot: caught.drops };
+      this.particles.burst(p.x + 0.5, p.y + 0.15, p.z + 0.5, 'blood');
+      this.audio.place('wood');
+    }
+  }
 
   private save(): void {
     const data: SaveData = {
