@@ -1,6 +1,7 @@
 import {
   createVehicleState, raftExit, raftSites, stepVehicle, withinBoardReach, landSpec, hullRadius, seatHeight,
   isPoweredBoat, boatTank, landParkSite, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
+  collisionDamage, vehicleObstacleRadius, REPAIR_HULL,
 } from '../../game/vehicles.ts';
 import type { VehicleState, VehicleWorld, VehicleKind } from '../../game/vehicles.ts';
 import { WATER_LEVEL } from '../../world/terrain.ts';
@@ -39,7 +40,19 @@ export interface FleetSave {
 /** Placed structures near a point (the simulation's spatial grid). */
 export type NearPlaced = (x: number, z: number) => Iterable<SimPlaced>;
 
-/** Result of a fleet action that touches the bag (deploy, refuel). */
+/** A hull losing integrity this tick (collision or weapon). */
+export interface HullHit {
+  id: number;
+  kind: VehicleKind;
+  dmg: number;
+  hp: number;
+  wrecked: boolean;
+  cause: 'collision' | 'weapon';
+  /** Rider thrown out when the hull was wrecked (0 when empty). */
+  ejected: number;
+}
+
+/** Result of a fleet action that touches the bag (deploy, refuel, repair). */
 export interface FleetResult {
   reason: string | null;
   message: string;
@@ -49,7 +62,9 @@ export interface FleetResult {
 /**
  * The sole writer of seat assignments and hull state, for every kind: the
  * seed's rafts plus buggies, motorcycles and motorboats deployed from kits.
- * No socket, renderer or local save state.
+ * Hulls lose integrity to hard impacts and weapons; at zero a hull becomes a
+ * wreck (rider thrown out, no seat) that stays in the world and the save
+ * until a repair kit patches it. No socket, renderer or local save state.
  */
 export class RaftFleet {
   private readonly hulls = new Map<number, Hull>();
@@ -96,6 +111,10 @@ export class RaftFleet {
     if (this.structureNear(site.x, site.z, land ? r : 2.6, land ? world.heightAt(site.x, site.z) : WATER_LEVEL)) {
       return fail('Move clear of structures');
     }
+    if (land && world.objectsNear(site.x, site.z, r + 4).some((o) => {
+      const or = vehicleObstacleRadius(o);
+      return or !== null && Math.hypot(o.x - site.x, o.z - site.z) < or + r;
+    })) return fail('Move clear of trees and rocks');
     const spacing = land ? 3 : 4.8;
     for (const h of this.hulls.values()) {
       if (Math.hypot(h.state.x - site.x, h.state.z - site.z) < spacing) return fail('Move clear of other vehicles');
@@ -125,10 +144,62 @@ export class RaftFleet {
     return { reason: null, message: `Loaded 1 Wood · ${Math.ceil(s.fuel)}s fuel`, hullId: hull.id };
   }
 
+  /** E with a repair kit: patch a hull within reach (or the one ridden),
+   *  wrecks included, by REPAIR_HULL up to full; spends one kit. */
+  repair(p: SimPlayer, id: unknown): FleetResult {
+    const hull = typeof id === 'number' ? this.hulls.get(id) : undefined;
+    const fail = (reason: string): FleetResult => ({ reason, message: reason, hullId: hull?.id ?? 0 });
+    if (!hull || p.dead) return fail('No vehicle to repair');
+    if (p.raftId !== hull.id && !withinBoardReach(hull.state, p.ms)) return fail('Vehicle out of reach');
+    if (hull.hp >= HULL_HP) return fail('Hull undamaged');
+    if ((p.inventory.repair_kit ?? 0) < 1) return fail('Need a Repair Kit');
+    removeItem(p, 'repair_kit', 1);
+    const before = hull.hp;
+    hull.hp = Math.min(HULL_HP, hull.hp + REPAIR_HULL);
+    return { reason: null, hullId: hull.id,
+      message: `${before <= 0 ? 'Wreck patched' : 'Repaired'} +${hull.hp - before} · hull ${hull.hp}/${HULL_HP}` };
+  }
+
+  /** Damage a hull. At zero it becomes a wreck and throws its rider out. */
+  damage(id: number, dmg: number, cause: HullHit['cause'], players: Map<number, SimPlayer>, world: SimWorld): HullHit | null {
+    const hull = this.hulls.get(id);
+    if (!hull || hull.hp <= 0 || !(dmg > 0)) return null;
+    hull.hp = Math.max(0, hull.hp - dmg);
+    let ejected = 0;
+    if (hull.hp <= 0) {
+      const rider = players.get(Number(hull.state.occupants[0]));
+      if (rider && rider.raftId === hull.id) {
+        this.exit(rider, hull.id, world);
+        ejected = rider.id;
+      }
+      hull.state.occupants.length = 0;
+      hull.intent.throttle = hull.intent.steer = 0;
+      hull.inputTick = -Infinity;
+    }
+    return { id, kind: hull.state.kind, dmg, hp: hull.hp, wrecked: hull.hp <= 0, cause, ejected };
+  }
+
+  /** Nearest hull a shot ray hits before `maxT`, skipping the shooter's own. */
+  raycast(origin: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }, maxT: number,
+    raySphere: (o: { x: number; y: number; z: number }, d: { x: number; y: number; z: number },
+      c: { x: number; y: number; z: number }, r: number, maxT: number) => number,
+    skipId: number): { id: number; t: number } | null {
+    let best: { id: number; t: number } | null = null;
+    for (const hull of this.hulls.values()) {
+      if (hull.id === skipId) continue;
+      const s = hull.state;
+      const land = !!landSpec(s.kind);
+      const t = raySphere(origin, dir, { x: s.x, y: s.y + (land ? 0.6 : 0.2), z: s.z }, hullRadius(s.kind), best?.t ?? maxT);
+      if (t >= 0 && t < (best?.t ?? maxT)) best = { id: hull.id, t };
+    }
+    return best;
+  }
+
   board(p: SimPlayer, id: unknown): string | undefined {
     const hull = typeof id === 'number' && this.hulls.get(id);
     if (!hull || p.dead || p.raftId) return 'Cannot board';
     if (!withinBoardReach(hull.state, p.ms)) return 'Vehicle out of reach';
+    if (hull.hp <= 0) return 'Wrecked: repair it first';
     if (hull.state.occupants.length) return 'Seat occupied';
     hull.state.occupants.push(String(p.id));
     p.raftId = hull.id;
@@ -177,13 +248,19 @@ export class RaftFleet {
     hull.inputTick = tick;
   }
 
-  step(world: SimWorld, players: Map<number, SimPlayer>, tick: number): void {
+  /** One tick for every hull. Hard impacts damage the hull; the hits are
+   *  returned for the caller's events. */
+  step(world: SimWorld, players: Map<number, SimPlayer>, tick: number): HullHit[] {
+    const hits: HullHit[] = [];
     for (const hull of this.hulls.values()) {
-      if (tick - hull.inputTick > 3) hull.intent.throttle = hull.intent.steer = 0;
-      stepVehicle(hull.state, hull.intent, this.worldFor(hull, world), 1 / TICK_RATE);
+      if (tick - hull.inputTick > 3 || hull.hp <= 0) hull.intent.throttle = hull.intent.steer = 0;
+      const impact = stepVehicle(hull.state, hull.intent, this.worldFor(hull, world), 1 / TICK_RATE);
+      const hit = this.damage(hull.id, collisionDamage(impact), 'collision', players, world);
+      if (hit) hits.push(hit);
       const driver = players.get(Number(hull.state.occupants[0]));
       if (driver) this.seat(driver, hull.state);
     }
+    return hits;
   }
 
   /** The surface a hull drives on. Water hulls see the bed and bounds;
@@ -215,6 +292,17 @@ export class RaftFleet {
       if (depth <= bestDepth) continue;
       bestDepth = depth;
       best = ox < oz ? { x: Math.sign(dx) || 1, z: 0 } : { x: 0, z: Math.sign(dz) || 1 };
+    }
+    // Trees, stumps, rocks and boulders: the client's rule (bushes and
+    // hemp are driven through), from the same seeded chunk objects.
+    for (const o of world.objectsNear(x, z, radius + 4)) {
+      const r = vehicleObstacleRadius(o);
+      if (r === null) continue;
+      const dx = x - o.x, dz = z - o.z, d = Math.hypot(dx, dz);
+      const depth = r + radius - d;
+      if (depth <= bestDepth) continue;
+      bestDepth = depth;
+      best = d > 1e-6 ? { x: dx / d, z: dz / d } : { x: 1, z: 0 };
     }
     for (const o of this.hulls.values()) {
       if (o === self) continue;
@@ -253,7 +341,8 @@ export class RaftFleet {
     return poses;
   }
 
-  /** Durable fleet: every hull's pose, hp and fuel. Seats are not saved. */
+  /** Durable fleet: every hull's pose, hp and fuel, wrecks included.
+   *  Seats are not saved. */
   save(): FleetSave {
     return {
       nextId: this.nextId,
@@ -282,7 +371,8 @@ const KINDS = new Set<VehicleKind>(['raft', 'motorboat', 'buggy', 'motorcycle'])
 function validHull(h: HullSave): boolean {
   const s = h?.state;
   if (!s || !Number.isSafeInteger(h.id) || h.id < 1 || h.id > MAX_HULL_ID || !KINDS.has(s.kind)) return false;
-  if (![h.hp, s.x, s.y, s.z, s.heading].every(Number.isFinite) || h.hp <= 0 || h.hp > HULL_HP) return false;
+  // hp 0 is a wreck: it persists until repaired.
+  if (![h.hp, s.x, s.y, s.z, s.heading].every(Number.isFinite) || h.hp < 0 || h.hp > HULL_HP) return false;
   if (isPoweredBoat(s.kind) && !(typeof s.fuel === 'number' && s.fuel >= 0 && s.fuel <= boatTank(s.kind))) return false;
   return true;
 }

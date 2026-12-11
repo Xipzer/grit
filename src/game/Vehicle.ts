@@ -32,7 +32,8 @@ export const RAFT_DRAFT = 0.3;
 /** Raft hull HP (projectiles chip it; no drops). */
 export const RAFT_HP = 40;
 /** Hull integrity restored by one repair kit. */
-export const REPAIR_HULL = 20;
+export { REPAIR_HULL } from './vehicles';
+import { REPAIR_HULL } from './vehicles';
 /** Seconds the camera body eases between the water and the deck. */
 export const BOARD_EASE = 0.35;
 /** The hull spans several metres, so it averages the swell: heave and tilt
@@ -135,6 +136,33 @@ export class Vehicle {
   netHp = 0;
   /** Network hulls: server tick of the last applied pose. */
   netTick = 0;
+  /** True while the hull is a wreck (zero integrity): drawn burnt and listing. */
+  wrecked = false;
+
+  /** Show or clear the wreck look. Materials are cloned per hull first, so
+   *  a shared model material never darkens other vehicles. */
+  setWrecked(on: boolean): void {
+    if (on === this.wrecked) return;
+    this.wrecked = on;
+    const body = this.group.children[0];
+    if (!body) return;
+    body.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      if (on) {
+        o.userData.liveMat = o.material;
+        const burn = (m: THREE.Material): THREE.Material => {
+          const c = m.clone();
+          if ('color' in c && c.color instanceof THREE.Color) c.color.multiplyScalar(0.3);
+          return c;
+        };
+        o.material = Array.isArray(o.material) ? o.material.map(burn) : burn(o.material);
+      } else if (o.userData.liveMat) {
+        o.material = o.userData.liveMat;
+        delete o.userData.liveMat;
+      }
+    });
+    body.rotation.z = on ? 0.22 : 0;
+  }
 
   private sw = { h: 0, dx: 0, dz: 0 };
   private wheels: THREE.Object3D[] = [];

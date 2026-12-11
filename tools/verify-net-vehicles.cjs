@@ -180,6 +180,164 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
     act(a, 'exitRaft', { raftId: boat.id });
   }
 
+  // A straight, gentle, dry run of `len` m with nothing in a 3 m corridor.
+  const clearRun = (len, from = sp) => {
+    for (let r = 0; r <= 400; r += 8) for (let k = 0; k < 16; k++) {
+      const x0 = from.x + Math.cos(k / 16 * Math.PI * 2) * r, z0 = from.z + Math.sin(k / 16 * Math.PI * 2) * r;
+      for (let a8 = 0; a8 < 8; a8++) {
+        const h = a8 / 8 * Math.PI * 2, ux = -Math.sin(h), uz = -Math.cos(h);
+        let ok = true, prev = sim.world.heightAt(x0, z0);
+        for (let d = 0; d <= len && ok; d += 0.5) {
+          const x = x0 + ux * d, z = z0 + uz * d, y = sim.world.heightAt(x, z);
+          if (y < WATER_LEVEL + 0.6 || Math.abs(y - prev) > 0.25) ok = false;
+          prev = y;
+          for (const o of sim.world.objectsNear(x, z, 4)) {
+            const or = V.vehicleObstacleRadius(o);
+            if (or !== null && Math.hypot(o.x - x, o.z - z) < or + 1.8) ok = false;
+          }
+          if (ok && sim.placedAround(x, z).some((q) => Math.hypot(q.x + 0.5 - x, q.z + 0.5 - z) < 3)) ok = false;
+          if (ok && sim.rafts.list.some((q) => Math.hypot(q.state.x - x, q.state.z - z) < 4)) ok = false;
+        }
+        if (ok) return { x: x0, z: z0, heading: h, ux, uz };
+      }
+    }
+    return null;
+  };
+
+  console.log('damage, wrecks and repair');
+  check('impact damage: bumps are free, a hard hit costs hull',
+    V.collisionDamage(4.9) === 0 && V.collisionDamage(13) === 24, `13 m/s -> ${V.collisionDamage(13)}`);
+  {
+    // A head-on run at a wall line 16 m away: the crash costs hull and is
+    // broadcast.
+    const lane = clearRun(20);
+    Object.assign(buggy.state, { x: lane.x, z: lane.z, heading: lane.heading, vx: 0, vz: 0, yawRate: 0 });
+    buggy.state.y = sim.world.heightAt(lane.x, lane.z);
+    for (let k = -3; k <= 3; k++) {
+      const s = sim.world.addPlaced('wall', Math.floor(lane.x + lane.ux * 16 + lane.uz * k), Math.floor(lane.z + lane.uz * 16 - lane.ux * k), b.id);
+      sim.placedGrid.set(s.id, s.x + 0.5, s.z + 0.5);
+    }
+    const h0 = buggy.hp;
+    place(a, buggy.state.x + 2 * lane.uz, buggy.state.z - 2 * lane.ux); act(a, 'boardRaft', { raftId: buggy.id });
+    let crash = null;
+    for (let i = 0; i < 120 && !crash; i++) {
+      sim.queueInput(a.id, { seq: ++seq, dtMs: 50, forward: 1, strafe: 0, yaw: 0, pitch: 0, buttons: 0, raftId: buggy.id });
+      sim.events.length = 0;
+      const speed = Math.hypot(buggy.state.vx, buggy.state.vz);
+      sim.step();
+      const ev = sim.events.find((e) => e.type === 'vehicleHit' && e.payload.id === buggy.id);
+      if (ev) crash = { ...ev.payload, speed };
+    }
+    check('a hard crash damages the server hull and is broadcast to all', !!crash && crash.cause === 'collision' &&
+      buggy.hp === h0 - crash.dmg && crash.dmg >= 5, crash ? `${r3(crash.speed)} m/s -> -${crash.dmg}, hull ${crash.hp}/40` : 'no crash');
+    const h1 = buggy.hp;
+    drive(a, 1, 0, 40);
+    check('pushing against the wall from rest costs nothing', buggy.hp === h1);
+    act(a, 'exitRaft', { raftId: buggy.id });
+  }
+  if (bike) {
+    // Bob rides the bike; Alice shoots it from 10 m with a pistol.
+    bike.hp = 40; // the earlier ride may have scraped it
+    place(b, bike.state.x + 1.5, bike.state.z); act(b, 'boardRaft', { raftId: bike.id });
+    place(a, bike.state.x + 10, bike.state.z);
+    a.inventory.pistol = 1; a.inventory.ammo_9 = 10;
+    const eyeY = a.ms.y + 1.62, cy = bike.state.y + 0.6;
+    a.yaw = Math.atan2(-(bike.state.x - a.ms.x), -(bike.state.z - a.ms.z));
+    a.pitch = Math.atan2(cy - eyeY, Math.hypot(bike.state.x - a.ms.x, bike.state.z - a.ms.z));
+    const hits = [];
+    for (let i = 0; i < 3; i++) {
+      a.fireCooldown = 0;
+      sim.events.length = 0;
+      sim.applyAction(a.id, { actionId: ++actionId, type: 'shoot', payload: {} });
+      const ev = sim.events.find((e) => e.type === 'vehicleHit');
+      if (ev) hits.push(ev.payload);
+    }
+    check('pistol shots damage the bike, not its rider', hits.length === 3 && hits[0].cause === 'weapon' &&
+      hits[0].by === a.id && hits[0].hp === 26 && b.health === 100, hits.map((h) => h.hp).join(' -> '));
+    check('at zero the hull is a wreck and throws its rider out', bike.hp === 0 && hits[2].wrecked &&
+      hits[2].ejected === b.id && !b.raftId && bike.state.occupants.length === 0);
+    const wreckPose = hullsOf(b).find((h) => h.id === bike.id);
+    check('the wreck stays in the world (hp 0 on the wire)', !!wreckPose && wreckPose.hp === 0 && wreckPose.driver === 0);
+    place(b, bike.state.x + 1.5, bike.state.z);
+    const reboard = act(b, 'boardRaft', { raftId: bike.id });
+    check('a wreck cannot be boarded', !reboard.ok && !b.raftId, reboard.reason);
+    a.fireCooldown = 0; sim.events.length = 0;
+    sim.applyAction(a.id, { actionId: ++actionId, type: 'shoot', payload: {} });
+    check('a wreck takes no more damage', !sim.events.some((e) => e.type === 'vehicleHit') && bike.hp === 0);
+    // Repair: refusals, then kit by kit back to full.
+    b.inventory.repair_kit = 0;
+    const noKit = act(b, 'vehicle', { op: 'repair', hullId: bike.id });
+    check('repair needs a kit', !noKit.ok && bike.hp === 0, noKit.reason);
+    place(a, bike.state.x + 12, bike.state.z); a.inventory.repair_kit = 1;
+    const far = act(a, 'vehicle', { op: 'repair', hullId: bike.id });
+    check('repair needs reach', !far.ok && a.inventory.repair_kit === 1, far.reason);
+    b.inventory.repair_kit = 3;
+    const r1 = act(b, 'vehicle', { op: 'repair', hullId: bike.id });
+    check('a kit patches the wreck to 20 and it can be ridden again', r1.ok && bike.hp === 20 && r1.inventory.repair_kit === 2 &&
+      act(b, 'boardRaft', { raftId: bike.id }).ok, r1.message);
+    const r2 = act(b, 'vehicle', { op: 'repair', hullId: bike.id });
+    check('the rider repairs from the seat, capped at 40', r2.ok && bike.hp === 40 && b.inventory.repair_kit === 1, r2.message);
+    const r3x = act(b, 'vehicle', { op: 'repair', hullId: bike.id });
+    check('an undamaged hull keeps the kit', !r3x.ok && b.inventory.repair_kit === 1, r3x.reason);
+    act(b, 'exitRaft', { raftId: bike.id });
+    // Leave a wreck for the persistence checks.
+    place(b, bike.state.x - 6, bike.state.z + 6); // out of the line of fire
+    for (let i = 0; i < 3; i++) {
+      a.fireCooldown = 0; place(a, bike.state.x + 10, bike.state.z);
+      a.yaw = Math.atan2(-(bike.state.x - a.ms.x), -(bike.state.z - a.ms.z));
+      a.pitch = Math.atan2(bike.state.y + 0.6 - (a.ms.y + 1.62), Math.hypot(bike.state.x - a.ms.x, bike.state.z - a.ms.z));
+      sim.applyAction(a.id, { actionId: ++actionId, type: 'shoot', payload: {} });
+    }
+    check('re-wrecked for the save', bike.hp === 0);
+  }
+
+  console.log('trees and props');
+  {
+    // A tree with a clear, gentle 9 m approach on dry ground.
+    let run = null;
+    for (let r = 0; r <= 300 && !run; r += 10) for (let k = 0; k < 16 && !run; k++) {
+      const px = sp.x + Math.cos(k / 16 * Math.PI * 2) * r, pz = sp.z + Math.sin(k / 16 * Math.PI * 2) * r;
+      for (const t of sim.world.objectsNear(px, pz, 12)) {
+        if (run || (t.type !== 'tree_oak' && t.type !== 'tree_pine')) continue;
+        for (let a8 = 0; a8 < 8 && !run; a8++) {
+          const h = a8 / 8 * Math.PI * 2, ux = Math.cos(h), uz = Math.sin(h);
+          const trunk = V.vehicleObstacleRadius(t);
+          let ok = true;
+          for (let d = trunk + 2; d <= 10 && ok; d += 0.5) {
+            const x = t.x - ux * d, z = t.z - uz * d;
+            if (sim.world.heightAt(x, z) < WATER_LEVEL + 0.6 || Math.abs(sim.world.heightAt(x, z) - sim.world.heightAt(t.x, t.z)) > 0.8) ok = false;
+            for (const o of sim.world.objectsNear(x, z, 3)) {
+              if (o !== t && V.vehicleObstacleRadius(o) !== null && Math.hypot(o.x - x, o.z - z) < V.vehicleObstacleRadius(o) + 1.6) ok = false;
+            }
+            if (sim.placedAround(x, z).length) ok = false;
+            if (sim.rafts.list.some((q) => q !== buggy && Math.hypot(q.state.x - x, q.state.z - z) < 4)) ok = false;
+          }
+          if (ok) run = { t, ux, uz, trunk };
+        }
+      }
+    }
+    if (!run) check('found a tree with a clear approach', false);
+    else {
+      const { t, ux, uz, trunk } = run;
+      Object.assign(buggy.state, { x: t.x - ux * 9, z: t.z - uz * 9, vx: 0, vz: 0, yawRate: 0,
+        heading: Math.atan2(-ux, -uz) });
+      buggy.state.y = sim.world.heightAt(buggy.state.x, buggy.state.z);
+      buggy.hp = 40;
+      place(a, buggy.state.x + 2 * uz, buggy.state.z - 2 * ux);
+      check('board the buggy for the tree run', act(a, 'boardRaft', { raftId: buggy.id }).ok);
+      drive(a, 1, 0, 60);
+      const d = Math.hypot(buggy.state.x - t.x, buggy.state.z - t.z);
+      check('a tree trunk stops the server buggy without penetration', d >= trunk + V.BUGGY_SPEC.radius - 1e-6 && d < trunk + V.BUGGY_SPEC.radius + 1.5,
+        `${t.type}, centre-to-trunk ${r3(d)} m, minimum ${r3(trunk + V.BUGGY_SPEC.radius)}`);
+      check('hitting the tree costs hull', buggy.hp < 40, `hull ${buggy.hp}/40`);
+      act(a, 'exitRaft', { raftId: buggy.id });
+    }
+    check('bushes and hemp are driven through, boulders are not',
+      V.vehicleObstacleRadius({ type: 'bush', radius: 0.75, scale: 1 }) === null &&
+      V.vehicleObstacleRadius({ type: 'hemp', radius: 0.5, scale: 1 }) === null &&
+      V.vehicleObstacleRadius({ type: 'boulder', radius: 1.15, scale: 1.2 }) === 1.15 * 1.2);
+  }
+
   console.log('wire');
   const snap = sim.buildSnapshot(a);
   check('both snapshot encoders agree with mixed kinds',
@@ -204,6 +362,9 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       (r.state.fuel ?? 0) === (h.state.fuel ?? 0) && r.hp === h.hp && r.state.occupants.length === 0;
   });
   check('kind, pose, fuel and hp are restored; seats are empty', same && sim2.rafts.list.length === sim.rafts.list.length);
+  const wreck = saved.vehicles.hulls.find((h) => h.state.kind === 'motorcycle');
+  check('a wreck persists through a server restart', !!wreck && wreck.hp === 0 &&
+    sim2.rafts.list.find((h) => h.id === wreck.id)?.hp === 0);
   const c = [...sim2.players.values()][0];
   c.inventory.buggy_kit = 1;
   const nextId = saved.vehicles.nextId;

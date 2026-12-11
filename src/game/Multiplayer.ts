@@ -371,6 +371,7 @@ export class Multiplayer {
         grounded: r.grounded, occupants: r.driver ? [String(r.driver)] : [] });
       if ('fuel' in hull.state) hull.state.fuel = r.fuel;
       hull.netHp = r.hp;
+      hull.setWrecked(r.hp <= 0);
     }
     for (const [id, hull] of this.hulls) {
       if (!snap.rafts.some((r) => r.id === id)) {
@@ -612,6 +613,15 @@ export class Multiplayer {
         else if (e.payload.action === 'exitRaft') this.hooks.toast('Left vehicle');
         break;
       case 'inventory': this.hooks.onInventory?.(); break;
+      case 'vehicleHit': {
+        // Only the shooter, the rider and an ejected rider hear about it.
+        const me = this.net.playerId, p = e.payload;
+        const hull = `${p.wrecked ? 'wrecked' : `hull ${p.hp}/40`}`;
+        if (p.ejected === me) this.hooks.toast('Your vehicle was wrecked. A Repair Kit (E) patches it.', { kind: 'damage' });
+        else if (p.by === me) this.hooks.toast(`Hit ${String(p.kind)} · ${hull}`, { kind: 'good' });
+        else if (this.net.raftId === p.id) this.hooks.toast(`${p.cause === 'collision' ? 'Crash' : 'Under fire'} · ${hull}`, { kind: 'damage' });
+        break;
+      }
       default:
         break;
     }

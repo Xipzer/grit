@@ -157,8 +157,70 @@ const until = async (f, what = 'server') => {
     await until(() => sim.players.get(otherId).raftId === hull.id, 'takeover');
     await sync();
     assert.equal((await view(driver, hull.id)).r.driver, otherId);
+    console.log(`PASS exit and takeover: #${otherId} now drives #${hull.id}`);
+
+    // Wreck: the first driver (now on foot) fires at the occupied buggy.
+    // The fixture aims for them (server yaw/pitch); the shots are real
+    // client actions over the socket.
+    const shooterId = driverId, shooter = sim.players.get(shooterId), shooterTab = driver;
+    const riderTab = other;
+    Object.assign(shooter.ms, { x: hull.state.x + 9, y: sim.world.heightAt(hull.state.x + 9, hull.state.z), z: hull.state.z });
+    shooter.inventory.pistol = 1; shooter.inventory.ammo_9 = 20;
+    await sync();
+    const hits = [];
+    for (let i = 0; i < 3; i++) {
+      shooter.yaw = Math.atan2(-(hull.state.x - shooter.ms.x), -(hull.state.z - shooter.ms.z));
+      shooter.pitch = Math.atan2(hull.state.y + 0.6 - (shooter.ms.y + 1.62), Math.hypot(hull.state.x - shooter.ms.x, hull.state.z - shooter.ms.z));
+      shooter.fireCooldown = 0;
+      const before = hull.hp;
+      const acked = shooter.ackedAction;
+      await shooterTab.evaluate(() => window.__game.multiplayer.net.sendAction('shoot', {}));
+      await until(() => shooter.ackedAction > acked, 'shot');
+      hits.push(before - hull.hp);
+    }
+    await sync();
+    assert.deepEqual(hits, [14, 14, 12], `hull losses per shot ${hits}`);
+    assert.equal(hull.hp, 0);
+    assert.equal(sim.players.get(otherId).raftId, 0, 'the rider is thrown out');
+    const wreckView = (tab) => tab.evaluate((id) => {
+      const g = window.__game; g.update(0);
+      const v = g.multiplayer.hulls.get(id), t = document.querySelector('#target');
+      return { hp: g.multiplayer.net.lastSnapshot.rafts.find(h => h.id === id).hp, wrecked: v.wrecked,
+        seat: g.multiplayer.net.raftId, helm: !document.querySelector('#raft-helm').hidden,
+        target: t.getClientRects().length ? t.textContent : '' };
+    }, hull.id);
+    const wrecks = await Promise.all(tabs.map(wreckView));
+    for (const w of wrecks) assert.deepEqual([w.hp, w.wrecked, w.seat, w.helm], [0, true, 0, false]);
+    assert.match(wrecks[tabs.indexOf(riderTab)].target, /Wrecked/);
+    console.log(`PASS wreck: 3 client shots ${hits.join('/')} -> hull 0; both clients draw the wreck, rider #${otherId} thrown out, target "${wrecks[tabs.indexOf(riderTab)].target.trim()}"`);
+
+    // Repair with the real E key and a selected kit; both clients see it.
+    const fixer = sim.players.get(otherId);
+    Object.assign(fixer.ms, { x: hull.state.x + 2, y: hull.state.y, z: hull.state.z });
+    fixer.inventory.repair_kit = 2;
+    await sync();
+    await riderTab.evaluate(() => {
+      const g = window.__game;
+      g.inventory.add('repair_kit', 2);
+      g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit'));
+      g.update(0);
+    });
+    const hint = (await wreckView(riderTab)).target;
+    assert.match(hint, /Repair/);
+    const ackedFix = fixer.ackedAction;
+    await key(riderTab, 'KeyE');
+    await until(() => fixer.ackedAction > ackedFix, 'repair');
+    await sync();
+    assert.equal(hull.hp, 20);
+    const fixed = await Promise.all(tabs.map(wreckView));
+    for (const w of fixed) assert.deepEqual([w.hp, w.wrecked], [20, false]);
+    assert.equal(await riderTab.evaluate(() => window.__game.inventory.count('repair_kit')), 1, 'receipt mirrors the bag');
+    // Patched: it can be boarded again.
+    await riderTab.evaluate(() => { const g = window.__game; g.inventory.setSelected(0); });
+    await key(riderTab, 'KeyE');
+    await until(() => fixer.raftId === hull.id, 'reboard');
     assert.deepEqual(errors, []);
-    console.log(`PASS exit and takeover: #${otherId} now drives #${hull.id}; no page errors`);
+    console.log(`PASS repair: E with a kit ("${hint.trim()}") -> hull 20 on both clients, kit spent, reboarded; no page errors`);
   } finally {
     await browser?.close(); server?.close(); await web.close();
   }

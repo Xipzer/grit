@@ -1078,7 +1078,11 @@ export class Game {
         if (this.multiplayer) {
           const net = this.multiplayer.net;
           if (!e.repeat) {
-            if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
+            // A selected Repair Kit patches the damaged hull you ride or
+            // stand beside (wrecks too); otherwise E keeps its meaning.
+            const fix = this.inventory.selectedId() === 'repair_kit' ? (net.boardedHull() ?? net.nearestRaft()) : undefined;
+            if (fix && fix.hp < RAFT_HP) net.repairVehicle(fix.id);
+            else if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
             else if (!this.interact.useMedical() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
               if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
@@ -2032,7 +2036,7 @@ export class Game {
     let hullCondition: string | undefined;
     if (driver) {
       const { hp, max } = driver === netDriver ? { hp: driver.netHp, max: RAFT_HP } : this.vehicles.hullHp(driver);
-      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' && !netDriver ? ' · E Repair' : ''}`;
+      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
     }
     const boat = driver && isPoweredBoat(driver.kind) ? driver : null;
     this.hud.setRaftHelm(helm, boat?.state.fuel,
@@ -2075,9 +2079,13 @@ export class Game {
     if (cart) target = { name:'Handcart', kind:'vehicle', hp:0, maxHp:0, hint:this.carts.hint(cart) };
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();
-      if (networkHull) target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
-        hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
-        hint: networkHull.driver ? 'Occupied' : 'E · Board' };
+      if (networkHull) {
+        const fix = this.inventory.selectedId() === 'repair_kit' && networkHull.hp < RAFT_HP;
+        const seat = networkHull.hp <= 0 ? 'Wrecked' : networkHull.driver ? 'Occupied' : 'E · Board';
+        target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
+          hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
+          hint: fix ? (networkHull.hp <= 0 ? 'Wrecked · E · Repair' : 'E · Repair') : seat };
+      }
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {
       const doorId = this.multiplayer.nearDoor(this.player.yaw);

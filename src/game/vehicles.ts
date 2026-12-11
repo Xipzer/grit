@@ -204,6 +204,29 @@ export function raftExit(s: VehicleState) {
 /** Collision footprint per hull kind (land radius, else the raft's). */
 export const hullRadius = (kind: VehicleKind): number => landSpec(kind)?.radius ?? RAFT_RADIUS;
 
+/** Impacts below this speed (m/s) are bumps; above it the hull takes
+ *  COLLISION_DAMAGE per m/s of the excess (a head-on wall at a buggy's
+ *  top speed costs about 24 of its 40). */
+export const COLLISION_SAFE_SPEED = 5;
+export const COLLISION_DAMAGE = 3;
+export const collisionDamage = (impact: number): number =>
+  impact > COLLISION_SAFE_SPEED ? Math.max(1, Math.round((impact - COLLISION_SAFE_SPEED) * COLLISION_DAMAGE)) : 0;
+
+/** Hull integrity restored by one repair kit (solo and server). */
+export const REPAIR_HULL = 20;
+
+/** Trunk radius of a tree, by its scale: the canopy is drivable under. */
+const TRUNK = 0.45;
+const SOLID_PROPS = new Set(['stump', 'stone', 'metal', 'sulfur', 'boulder', 'milcrate', 'airdrop',
+  'raft', 'skiff', 'motorboat', 'buggy', 'motorcycle']);
+/** Footprint a world object presents to a land vehicle, or null when the
+ *  vehicle drives through it (bushes, hemp, small loot). The client and the
+ *  server share this rule, so both stop at the same trunk. */
+export function vehicleObstacleRadius(o: { type: string; radius: number; scale: number }): number | null {
+  if (o.type === 'tree_oak' || o.type === 'tree_pine') return TRUNK * o.scale;
+  return SOLID_PROPS.has(o.type) ? o.radius * o.scale : null;
+}
+
 /** Feet height of a seated occupant, before any cosmetic swell or spring. */
 export function seatHeight(s: VehicleState): number {
   const spec = landSpec(s.kind);
@@ -273,20 +296,19 @@ export function createVehicleState(
 const waterAt = (w: VehicleWorld, x: number, z: number): number =>
   w.waterLevelAt ? w.waterLevelAt(x, z) : WATER_LEVEL;
 
-/** Advance one step. Pure: mutates `s` from (s, input, world, dt) only. */
+/** Advance one step. Pure: mutates `s` from (s, input, world, dt) only.
+ *  Returns the impact speed (m/s) lost to an obstacle, shore or structure
+ *  this step (0 when the move was free); hull damage is the caller's. */
 export function stepVehicle(
   s: VehicleState,
   input: VehicleInput,
   world: VehicleWorld,
   dt: number,
-): void {
+): number {
   const throttle = Math.max(-1, Math.min(1, input.throttle));
   const steer = Math.max(-1, Math.min(1, input.steer));
   const spec = landSpec(s.kind);
-  if (spec) {
-    stepLand(s, throttle, steer, world, dt, spec);
-    return;
-  }
+  if (spec) return stepLand(s, throttle, steer, world, dt, spec);
 
   // Buoyancy: the waterline relaxes onto the sea surface at (x, z).
   const water = waterAt(world, s.x, s.z);
@@ -355,14 +377,17 @@ export function stepVehicle(
   // is cancelled (the hull stops at the shore; reverse paddles it off).
   const nx = s.x + s.vx * dt;
   const nz = s.z + s.vz * dt;
+  let impact = 0;
   if (isPoweredBoat(s.kind) && (nx !== s.x || nz !== s.z || nextHeading !== s.heading) &&
       world.blocksSkiff?.(s, nx, nz, nextHeading)) {
+    impact = Math.hypot(s.vx, s.vz);
     s.vx = s.vz = s.yawRate = 0;
-    return;
+    return impact;
   }
   s.heading = nextHeading;
   const nDepth = waterAt(world, nx, nz) - world.heightAt(nx, nz);
   if (nDepth < RAFT_AGROUND && nDepth < depth) {
+    impact = Math.hypot(s.vx, s.vz);
     s.vx = 0;
     s.vz = 0;
     s.grounded = true;
@@ -379,6 +404,7 @@ export function stepVehicle(
     if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
     else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
   }
+  return impact;
 }
 
 /**
@@ -395,7 +421,7 @@ function stepLand(
   world: VehicleWorld,
   dt: number,
   spec: LandSpec,
-): void {
+): number {
   const ground = world.heightAt(s.x, s.z);
   s.y = ground;
   s.vy = 0;
@@ -436,6 +462,7 @@ function stepLand(
   const dx = s.vx * dt, dz = s.vz * dt;
   const nx = s.x + dx;
   const nz = s.z + dz;
+  let impact = 0;
   const canEnter = (x: number, z: number): boolean => {
     const h = world.heightAt(x, z);
     return h >= waterAt(world, x, z) - spec.ford
@@ -449,12 +476,14 @@ function stepLand(
     // Glancing contact slides along the obstacle instead of stopping the
     // vehicle dead: drop the velocity into the face, then move along it.
     // (A jagged wall of separate cells can still wedge at a notch; the
-    // common straight runs slide.)
+    // common straight runs slide.) The speed lost into the obstacle is the
+    // impact the caller may turn into hull damage.
+    const before = Math.hypot(s.vx, s.vz);
     const n = world.vehicleContact?.(nx, nz, spec.radius) ?? null;
     let mx = 0, mz = 0;
     if (n) {
       const vn = s.vx * n.x + s.vz * n.z;
-      if (vn < 0) { s.vx -= n.x * vn; s.vz -= n.z * vn; }
+      if (vn < 0) { s.vx -= n.x * vn; s.vz -= n.z * vn; impact = -vn; }
       mx = s.vx * dt; mz = s.vz * dt;
       if (!canEnter(s.x + mx, s.z + mz)) { mx = 0; mz = 0; }
     }
@@ -465,6 +494,7 @@ function stepLand(
       s.vx = 0;
       s.vz = 0;
       s.yawRate = 0;
+      impact = before;
     }
   }
   s.heading = nextHeading;
@@ -477,6 +507,7 @@ function stepLand(
     if (s.z < b.minZ) { s.z = b.minZ; s.vz = 0; }
     else if (s.z > b.maxZ) { s.z = b.maxZ; s.vz = 0; }
   }
+  return impact;
 }
 
 /** Number of world rafts (Naval Update increment 1). */

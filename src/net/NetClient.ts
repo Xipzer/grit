@@ -191,6 +191,11 @@ export class NetClient {
     return this.sendAction('vehicle', { op: 'fuel' });
   }
 
+  /** Spend a repair kit on a hull (ridden or within reach). */
+  repairVehicle(hullId: number): number {
+    return this.sendAction('vehicle', { op: 'repair', hullId });
+  }
+
   /** The hull this player drives, from the latest snapshot. */
   boardedHull(): Snapshot['rafts'][number] | undefined {
     return this.raftId ? this.lastSnapshot?.rafts.find((r) => r.id === this.raftId) : undefined;

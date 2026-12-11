@@ -132,8 +132,21 @@ last three bytes (v5 records were 18 bytes, rafts only). Hull IDs 1-4 are the
 `raftSites(seed)` rafts; kit-deployed hulls take the next IDs up to 255;
 driver 0 means empty. The world clock advances each shared `VehicleState`
 once per tick using `stepVehicle`, even when coasting. Land hulls collide
-with placed structures and other hulls on the server (the same face-normal
-contact and wall slide as solo); trees are not obstacles on the server yet.
+with placed structures, other hulls and the seeded trees, stumps, rocks and
+boulders on the server (`vehicleObstacleRadius`, shared with the client:
+trunks only, bushes and hemp are driven through), with the same face-normal
+contact and wall slide as solo.
+
+**Damage and wrecks.** `stepVehicle` returns the impact speed lost to an
+obstacle or shore; above 5 m/s the hull loses 3 per m/s of excess
+(`collisionDamage`). Server shots test each hull as a sphere (never the
+shooter's own seat) in the same nearest-hit pass as players, structures and
+creatures. Every loss is broadcast as `vehicleHit {id, kind, dmg, hp, wrecked,
+cause: collision|weapon, ejected, by}`. At 0 the hull is a wreck: its rider
+is thrown out, it cannot be boarded and takes no more damage, `hp` 0 on the
+wire draws it burnt and listing, and it stays in the world and the save.
+`vehicle {op: 'repair', hullId}` with a Repair Kit, from the seat or within
+boarding reach, restores 20 up to 40 (a wreck comes back at 20).
 
 A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
 (`buggy_kit`, `motorcycle_kit`, `motorboat_kit`): the server applies the solo
@@ -155,9 +168,9 @@ hulls in the solo fleet, and the wire protocol never reads or writes a local
 vehicle save.
 
 The server save carries the fleet (`vehicles: {nextId, hulls: [{id, hp,
-state}]}`, at rest, no seats). A save without it keeps the seed rafts; a hull
-with an impossible kind, hp or fuel is dropped on load; a wipe resets to the
-seed rafts.
+state}]}`, at rest, no seats, wrecks at hp 0 included). A save without it
+keeps the seed rafts; a hull with an impossible kind, hp or fuel is dropped
+on load; a wipe resets to the seed rafts.
 
 The fixture spawns clients beside a real seeded hull on loopback:
 
