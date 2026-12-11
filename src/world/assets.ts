@@ -69,8 +69,6 @@ const GLB_PATH: Partial<Record<GlbName, string>> = {
   'box-large': 'kenney/box-large.glb',
   tent: 'kenney/tent.glb',
   fence: 'kenney/fence.glb',
-  'campfire-pit': 'kenney/campfire-pit.glb',
-  workbench: 'kenney/workbench.glb',
   'tool-axe': 'kenney/tool-axe.glb',
   'tool-axe-upgraded': 'kenney/tool-axe-upgraded.glb',
   'tool-pickaxe': 'kenney/tool-pickaxe.glb',
@@ -147,7 +145,6 @@ const PH_BUDGET: Partial<Record<CatalogName, { tris: number; fit?: number; fitH?
 /** World scale baked into each model's geometry (source units vary). */
 const GLB_SCALE: Partial<Record<CatalogName, number>> = {
   barrel: 2.6, box: 2.0, 'box-large': 2.0, tent: 3.9, fence: 3.5,
-  'campfire-pit': 2.5, workbench: 3.1,
   'tool-axe': 2.2, 'tool-axe-upgraded': 2.2,
   'tool-pickaxe': 2.2, 'tool-pickaxe-upgraded': 2.2,
   'tool-hammer': 2.2, 'tool-hammer-upgraded': 2.2,
@@ -155,7 +152,6 @@ const GLB_SCALE: Partial<Record<CatalogName, number>> = {
   ammo_box_sk: 2.0,
   combat_knife: 0.0214,
   grass: 0.5, grass_2: 0.5, grass_short: 1.0,
-  bushberries_1: 0.75, bushberries_2: 0.75,
   treestump: 0.8, treestump_moss: 0.8,
   bush_1: 0.75, bush_2: 0.75, woodlog: 1.0, woodlog_moss: 1.0,
   dead_pine_tree: 1.0, sm_pine_tree: 0.8,
