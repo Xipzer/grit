@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BoxPeeks } from './storageBox';
 import { NetClient } from '../net/NetClient';
 import { ENTITY_KIND, materialFromFlags, creatureHp, TICK_RATE } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
@@ -342,7 +343,23 @@ export class Multiplayer {
   }
 
   /** Last server view of a storage box (from a box receipt). */
-  boxView: { id: number; items: Record<string, number> } | null = null;
+  boxView: { id: number; items: Record<string, number>; label: string } | null = null;
+  /** Every box this client has seen, with when (ms): the crosshair
+   *  preview reads it. Contents only ever come from the server. */
+  readonly boxSeen = new Map<number, { items: Record<string, number>; label: string; at: number }>();
+  /** Quiet crosshair looks (throttled, no toast on refusal). */
+  private peeks = new BoxPeeks();
+
+  /**
+   * Ask the server what is in a box the crosshair rests on, at most once
+   * per 1.5 s per box. The answer fills `boxSeen`; a refusal (walked
+   * out of reach) stays silent.
+   */
+  peekBox(id: number, now = performance.now()): boolean {
+    if (!this.peeks.due(id, now)) return false;
+    this.peeks.track(this.net.inventoryIntent('boxView', { box: id }));
+    return true;
+  }
 
   /** Send one inventory intent; returns its action id. */
   inventoryIntent(op: string, payload: Record<string, unknown> = {}): number {
@@ -796,9 +813,15 @@ export class Multiplayer {
   /** Private craft/inventory receipt: the bag is already committed. */
   private bagReceipt(p: Record<string, unknown>): void {
     // Box receipts carry the box's authoritative contents for the panel.
-    const box = p.box as { id: number; items: Record<string, number> } | null | undefined;
-    if (box && typeof box.id === 'number') this.boxView = { id: box.id, items: { ...box.items } };
+    const box = p.box as { id: number; items: Record<string, number>; label?: string } | null | undefined;
+    if (box && typeof box.id === 'number') {
+      const label = typeof box.label === 'string' ? box.label : '';
+      this.boxView = { id: box.id, items: { ...box.items }, label };
+      this.boxSeen.set(box.id, { items: { ...box.items }, label, at: performance.now() });
+    }
+    const peek = this.peeks.settle(Number(p.actionId));
     this.hooks.onBagReceipt?.(p);
+    if (peek) return;
     if (!p.ok) {
       this.hooks.toast(String(p.reason ?? 'Inventory action failed'), { kind: 'damage' });
       return;
@@ -815,6 +838,9 @@ export class Multiplayer {
       this.hooks.toast(String(p.message ?? 'Done'), { kind: 'good' });
     } else if (p.op === 'equip') {
       this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
+    } else if (p.op === 'boxLabel') {
+      const label = (p.box as { label?: string } | null)?.label;
+      this.hooks.toast(label ? `Box renamed: ${label}` : 'Box name cleared', { kind: 'good' });
     } else if (p.op === 'drop' && Array.isArray(p.dropped)) {
       this.hooks.toast(`Dropped ${p.dropped[1]} ${p.dropped[0]}`);
     } else if (p.action === 'repair') {

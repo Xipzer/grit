@@ -32,6 +32,8 @@
 //     shift-click quick-move, the storage box (Loot all / Deposit all),
 //     drop to ground and pick up, controller equivalents, and the online
 //     receipt flow against a stubbed server
+//   - storage box polish: names, fill warnings, crosshair contents
+//     preview, the L shortcut and the documented key strip
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -1593,7 +1595,7 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     box.extra = { ...box.extra, box: { slots: new Array(18).fill('stone'), counts: new Array(18).fill(100) } };
     g.menus.refresh();
     document.querySelector('#menu-inv button[data-bag-action="depositAll"]').click();
-    const refused = total('wood') === 300 && lastToast().includes('Box is full');
+    const refused = total('wood') === 300 && lastToast().includes('Box full');
     const refusedDetail = { wood: total('wood'), toast: lastToast(), box: g.containerView() && g.containerView().slots.slice(0, 3) };
     // Saved with the world.
     g.save();
@@ -1723,6 +1725,187 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.multiplayer = realMp;
     return { ok: waited && moved && refused && dropSent && untouched && rightSlot && putSent && partial && takeSent && backpack,
       waited, moved, refused, dropSent, untouched, rightSlot, putSent, partial, takeSent, scrapSlot };
+  `);
+
+  // ---- Storage box polish: names, fill warning, crosshair preview, keys --
+  const boxH = `
+    // Aim the crosshair at a placed box (or away) and run two frames.
+    const aimAt = (box) => {
+      $('#overlay').classList.add('hidden');
+      g.input.locked = true;
+      const eye = new T.Vector3(); g.player.eyePosition(eye);
+      const dx = box.x + 0.5 - eye.x, dz = box.z + 0.5 - eye.z, dy = box.y + 0.35 - eye.y;
+      g.input.yaw = Math.atan2(-dx, -dz); g.input.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+      steps(2);
+    };
+    const fillBox = (box, pairs) => {
+      const slots = new Array(18).fill(null), counts = new Array(18).fill(0);
+      pairs.forEach(([id, n], i) => { slots[i] = id; counts[i] = n; });
+      box.extra = { ...box.extra, box: { slots, counts } };
+    };
+    const maxOf = (id) => { const t = new g.inventory.constructor(1); return t.roomFor(id); };
+    const field = () => document.querySelector('#box-label');
+    const typeInto = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    const key = (el, k) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k === 'Enter' ? 'Enter' : k === 'Escape' ? 'Escape' : 'Key' + k.toUpperCase(), bubbles: true, cancelable: true }));
+    const action = (a) => document.querySelector('#menu-inv button[data-bag-action="' + a + '"]').click();
+  `;
+
+  await run('box names: rename from the panel (sanitised, capped, Esc cancels, empty clears, saved), label on the crosshair', `
+    ${invH}
+    ${boxH}
+    reset(); put(0, 'rock', 1);
+    const box = placeBox();
+    g.openStorage({ solo: box });
+    action('rename');
+    const focused = document.activeElement === field();
+    typeInto(field(), '  Base <loot>   "stash" ');
+    // A re-render mid-typing (a count push) keeps the draft.
+    g.menus.refresh();
+    const kept = field() && field().value === '  Base <loot>   "stash" ';
+    key(field(), 'Enter');
+    const named = box.extra.label === 'Base loot stash' && !field();
+    const title = $('#menu-inv .box-title').textContent;
+    const kind = ($('#menu-inv .box-kind') || {}).textContent;
+    // Escape cancels the edit, not the panel.
+    action('rename'); typeInto(field(), 'nope'); key(field(), 'Escape');
+    const escaped = box.extra.label === 'Base loot stash' && g.menus.open === 'inv' && !field();
+    action('rename'); typeInto(field(), 'x'.repeat(40)); key(field(), 'Enter');
+    const capped = box.extra.label === 'x'.repeat(24) && field() === null;
+    const maxlen = (() => { action('rename'); const m = field().maxLength; key(field(), 'Escape'); return m; })();
+    action('rename'); typeInto(field(), 'Ore'); action('saveLabel');
+    g.save();
+    const saved = JSON.parse(localStorage.getItem(g.saveKey)).placed.find((p) => p.id === box.id).extra.label === 'Ore';
+    g.menus.close(); steps(1);
+    aimAt(box);
+    const crosshair = $('#target').textContent;
+    g.openStorage({ solo: box });
+    action('rename'); typeInto(field(), '   '); key(field(), 'Enter');
+    const cleared = !('label' in box.extra) && $('#menu-inv .box-title').textContent === 'Wood Storage Box' && !$('#menu-inv .box-kind');
+    g.menus.close(); steps(1);
+    return { ok: focused && kept && named && title === 'Base loot stash' && kind === 'Wood Storage Box' && escaped && capped
+        && maxlen === 24 && saved && crosshair.startsWith('Ore') && cleared,
+      focused, kept, named, title, kind, escaped, capped, maxlen, saved, crosshair, cleared };
+  `);
+
+  await run('box preview: the crosshair lists the biggest stacks, slots used, +more, Empty and FULL; hidden target is empty', `
+    ${invH}
+    ${boxH}
+    g.menus.close();
+    const box = placeBox();
+    fillBox(box, [['stone', 60], ['wood', 300], ['scrap', 5], ['cloth', 10]]);
+    aimAt(box);
+    const t = $('#target');
+    const names = [...t.querySelectorAll('.tp-item')].map((e) => e.title + ':' + e.querySelector('b').textContent);
+    const listed = JSON.stringify(names) === JSON.stringify(['Wood:300', 'Stone:60', 'Cloth:10']);
+    const more = (t.querySelector('.tp-more') || {}).textContent === '+1 more';
+    const fill = (t.querySelector('.tp-fill') || {}).textContent === '4/18';
+    const hint = t.querySelector('.tg-line').textContent.includes('Open');
+    const notFull = !t.querySelector('.tp-full') && !t.classList.contains('box-full');
+    // The readout is rebuilt only when it changes (it runs every frame).
+    const node = t.querySelector('.tg-preview');
+    steps(2);
+    const stable = t.querySelector('.tg-preview') === node;
+    fillBox(box, []);
+    steps(2);
+    const empty = (t.querySelector('.tp-empty') || {}).textContent === 'Empty' && t.querySelector('.tp-fill').textContent === '0/18';
+    fillBox(box, new Array(18).fill(['stone', 10]));
+    steps(2);
+    const full = !!t.querySelector('.tp-full') && t.classList.contains('box-full') && t.querySelector('.tp-fill').textContent === '18/18';
+    g.input.pitch = -1.4; g.input.yaw += Math.PI; steps(2);
+    const hidden = t.style.display === 'none' && t.textContent === '' && !t.classList.contains('box-full');
+    g.input.pitch = 0;
+    return { ok: listed && more && fill && hint && notFull && stable && empty && full && hidden,
+      names, listed, more, fill, hint, notFull, stable, empty, full, hidden };
+  `);
+
+  await run('box fill warning: nearly full (amber), full (red), partial deposit says what stayed in the bag', `
+    ${invH}
+    ${boxH}
+    reset(); put(0, 'rock', 1);
+    const box = placeBox();
+    fillBox(box, new Array(15).fill(['stone', 1]));
+    g.openStorage({ solo: box });
+    const nearWarn = $('#menu-inv .box-warn.near');
+    const near = !!nearWarn && nearWarn.textContent.includes('3 free slots') && !!$('#menu-inv .box-used.near');
+    fillBox(box, new Array(18).fill(['stone', 1]));
+    g.menus.refresh();
+    const fullWarn = $('#menu-inv .box-warn.full');
+    const full = !!fullWarn && fullWarn.textContent.includes('Box full') && !!$('#menu-inv .box-used.full') && !$('#menu-inv .box-warn.near');
+    // One free slot left: a full wood stack goes in, the extra 50 stays.
+    const woodMax = maxOf('wood');
+    fillBox(box, new Array(17).fill(['stone', maxOf('stone')]));
+    g.menus.refresh();
+    put(7, 'wood', woodMax); put(8, 'wood', 50);
+    action('depositAll');
+    const toast = lastToast();
+    const partial = toast.includes('Box full') && toast.includes('50 Wood stayed in your bag') && total('wood') === 50;
+    const nowFull = !!$('#menu-inv .box-warn.full');
+    // Single-stack deposit into a full box: refused, said, nothing lost.
+    put(9, 'scrap', 4);
+    slotEl(9).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    const refused = total('scrap') === 4 && lastToast().startsWith('Box full');
+    fillBox(box, []);
+    g.menus.refresh();
+    const clear = !$('#menu-inv .box-warn');
+    g.menus.close();
+    return { ok: near && full && partial && nowFull && refused && clear, near, full, toast, partial, nowFull, refused, clear, woodMax };
+  `);
+
+  await run('box keys: L loots all (box open only, never while typing); the panel documents L and Shift+click', `
+    ${invH}
+    ${boxH}
+    reset(); put(0, 'rock', 1);
+    const box = placeBox();
+    fillBox(box, [['wood', 120], ['scrap', 6]]);
+    g.openStorage({ solo: box });
+    const keys = ($('#menu-inv .box-keys') || {}).textContent || '';
+    const sub = $('#menu-inv .menu-sub').textContent;
+    const btn = $('#menu-inv button[data-bag-action="lootAll"]').textContent;
+    const documented = keys.includes('L') && keys.includes('Loot all') && keys.includes('Shift') && keys.includes('Deposit') && sub.includes('L loots all') && btn.includes('L');
+    // Typing a name: L is a letter, not Loot all.
+    action('rename');
+    field().dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyL', key: 'l', bubbles: true, cancelable: true }));
+    const typing = total('wood') === 0 && g.containerView().slots.filter(Boolean).length === 2;
+    key(field(), 'Escape');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyL', key: 'l', bubbles: true, cancelable: true }));
+    const looted = total('wood') === 120 && total('scrap') === 6 && g.containerView().slots.every((s) => s === null);
+    const backpack = inv.slots.indexOf('wood') >= inv.hotbar;
+    // Bag only (no box): L does nothing.
+    g.menus.close(); openInv();
+    const before = JSON.stringify(inv.slots);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyL', key: 'l', bubbles: true, cancelable: true }));
+    const noBox = JSON.stringify(inv.slots) === before && g.menus.open === 'inv' && !$('#menu-inv .box-keys');
+    g.menus.close();
+    return { ok: documented && typing && looted && backpack && noBox, documented, keys, sub, btn, typing, looted, backpack, noBox };
+  `);
+
+  await run('online box: rename is a server intent; the crosshair preview comes from throttled server looks', `
+    ${invH}
+    reset(); put(0, 'rock', 1);
+    const sent = [];
+    let next = 1200;
+    const seen = new Map();
+    let peeks = 0;
+    const realMp = g.multiplayer;
+    g.multiplayer = {
+      net: { inventory: { rock: 1 }, inventoryIntent: (op, p) => { sent.push([op, p]); return ++next; } },
+      inventoryIntent(op, p) { return this.net.inventoryIntent(op, p); },
+      boxView: null, boxSeen: seen,
+      peekBox(id, now) { peeks++; return true; },
+    };
+    g.container = { netId: 31 };
+    g.bagOp({ kind: 'label', label: ' Raid <kit> ' });
+    const renameSent = JSON.stringify(sent.at(-1)) === JSON.stringify(['boxLabel', { box: 31, label: 'Raid kit' }]);
+    const unknown = g.netBoxTarget(31, 1000);
+    const asked = peeks === 1 && unknown.name === 'Wood Storage Box' && !unknown.preview;
+    seen.set(31, { items: { wood: 900, stone: 40 }, label: 'Raid kit', at: 1000 });
+    const fresh = g.netBoxTarget(31, 2000);
+    const live = fresh.name === 'Raid kit' && fresh.preview.used === 3 && fresh.preview.items[0][0] === 'wood' && !fresh.preview.stale;
+    const old = g.netBoxTarget(31, 9000);
+    const stale = old.preview.stale === true;
+    g.container = null;
+    g.multiplayer = realMp;
+    return { ok: renameSent && asked && live && stale, renameSent, asked, live, stale, sent: sent.at(-1) };
   `);
 
   // Reload last: a fresh page must restore this device's waypoints (junk

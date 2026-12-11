@@ -8,6 +8,7 @@
  *  - boxPutAll {items?}       "Deposit all": the given stacks (or the whole
  *                             bag), each as much as fits
  *  - boxTakeAll               "Loot all": everything that fits
+ *  - boxLabel {label}         rename the box (its owner only)
  *
  * Capacity is a slot question, so both sides are packed into the same
  * Inventory the browser uses (bag 24 slots, box 18) before deciding.
@@ -16,11 +17,13 @@ import { ITEMS } from '../../game/items.ts';
 import { packBag } from './bag.ts';
 import { addItem, removeItem, type SimPlayer } from './SimPlayer.ts';
 
-export const BOX_SLOTS = 18;
+import { BOX_SLOTS } from '../../game/storageBox.ts';
+
+export { BOX_SLOTS };
 export const BAG_SLOTS = 24;
 /** How close a box must be to use it (metres, box centre to player). */
 export const BOX_REACH = 3.5;
-export const STORAGE_OPS = new Set(['boxView', 'boxPut', 'boxTake', 'boxPutAll', 'boxTakeAll']);
+export const STORAGE_OPS = new Set(['boxView', 'boxPut', 'boxTake', 'boxPutAll', 'boxTakeAll', 'boxLabel']);
 
 export type Counts = Record<string, number>;
 

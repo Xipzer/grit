@@ -45,7 +45,7 @@ export interface SimPlaced {
   powered?: boolean;
   /** Door lock: key code (server-only, never in a snapshot), open state and
    *  structure material. */
-  extra?: { code?: string; open?: boolean; material?: string; items?: Record<string, number> };
+  extra?: { code?: string; open?: boolean; material?: string; items?: Record<string, number>; label?: string };
 }
 
 /**

@@ -1,6 +1,7 @@
 import { Inventory, type Armour } from '../game/Inventory';
 import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
+import { BOX_LABEL_MAX, BOX_NEAR_FULL } from '../game/storageBox';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { COOK_RECIPES, CookRecipe } from '../game/cooking';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
@@ -27,11 +28,17 @@ export type BagOp =
   | { kind: 'take'; slot: number; n?: number }
   | { kind: 'takeAll' }
   | { kind: 'putAll' }
-  | { kind: 'sort' };
+  | { kind: 'sort' }
+  | { kind: 'label'; label: string };
 
 /** An open container as the panel draws it. */
 export interface ContainerView {
+  /** The player's label, else the kind. */
   title: string;
+  /** What it is ("Wood Storage Box"), shown under a label. */
+  kind?: string;
+  /** The player's label ('' when none). */
+  label?: string;
   size: number;
   slots: (string | null)[];
   counts: number[];
@@ -59,6 +66,9 @@ export class Menus {
   private invSel = -1;
   /** Selected slot of the open container (-1: none). */
   private boxSel = -1;
+  /** Box rename field open, and what is typed in it (survives re-renders). */
+  private boxRenaming = false;
+  private labelDraft = '';
   /** Quantity for the split / drop / deposit controls (0: half). */
   private splitN = 0;
   /** Two-slot swap sent to the server, applied when its receipt returns. */
@@ -253,10 +263,18 @@ export class Menus {
     // The split quantity slider updates its readout without a re-render.
     this.invEl.addEventListener('input', (e) => {
       const el = e.target as HTMLInputElement;
+      if (el.id === 'box-label') { this.labelDraft = el.value; return; }
       if (el.id !== 'split-n') return;
       this.splitN = Number(el.value);
       const out = this.invEl.querySelector('#split-n-val');
       if (out) out.textContent = `×${this.splitN}`;
+    });
+    // The rename field: Enter saves, Escape cancels (before the game's own
+    // Escape handling closes the panel).
+    this.invEl.addEventListener('keydown', (e) => {
+      if ((e.target as HTMLElement).id !== 'box-label') return;
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); this.stackAction('saveLabel'); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.stackAction('cancelLabel'); }
     });
     // Right-drag splits half a stack: keep the browser menu out of the way.
     this.invEl.addEventListener('contextmenu', (e) => {
@@ -615,6 +633,7 @@ export class Menus {
     this.open = null;
     this.invSel = -1;
     this.boxSel = -1;
+    this.boxRenaming = false;
     this.splitN = 0;
     this.pendingRebind = null;
     this.pendingPadRebind = null;
@@ -727,6 +746,18 @@ export class Menus {
   /** Buttons of the stack control row under the detail strip. */
   private stackAction(action: string): void {
     const view = this.opts.container?.() ?? null;
+    if (action === 'rename' && view) {
+      this.boxRenaming = true;
+      this.labelDraft = view.label ?? '';
+      this.renderInv();
+      return;
+    }
+    if (action === 'saveLabel' || action === 'cancelLabel') {
+      if (action === 'saveLabel' && view) this.bagOp({ kind: 'label', label: this.labelDraft });
+      this.boxRenaming = false;
+      this.renderInv();
+      return;
+    }
     if (action === 'lootAll') { this.bagOp({ kind: 'takeAll' }); this.boxSel = -1; this.renderInv(); return; }
     if (action === 'depositAll') { this.bagOp({ kind: 'putAll' }); this.invSel = -1; this.renderInv(); return; }
     if (this.boxSel >= 0 && view) {
@@ -1086,13 +1117,13 @@ export class Menus {
     // the server's counts (layout kept) before and after every intent.
     const inv = this.inventory;
     const view = this.opts.container?.() ?? null;
-    if (!view) this.boxSel = -1;
+    if (!view) { this.boxSel = -1; this.boxRenaming = false; }
     this.captureSearchFocus();
     const q = this.invQuery.trim().toLowerCase();
     const used = inv.slots.filter(Boolean).length;
     const hint = this.invSel >= 0
       ? `Slot ${this.invSel + 1} selected -- click another to move -- Esc to cancel`
-      : view ? 'Shift-click moves to and from the box -- drag out to drop -- Esc to close'
+      : view ? 'L loots all -- shift-click deposits or takes -- drag out to drop -- Esc to close'
       : 'Drag to move -- right-drag splits -- shift-click hotbar / backpack -- drag out to drop';
     const slotHtml = (grid: 'bag' | 'box', i: number, id: string | null, count: number, cls: string[]): string =>
       `<div class="${['inv-slot', ...cls].filter(Boolean).join(' ')}" data-grid="${grid}" data-slot="${i}"`
@@ -1119,11 +1150,29 @@ export class Menus {
     html += '</div>';
     if (view) {
       const boxUsed = view.slots.filter(Boolean).length;
-      html += `<div class="box-head"><span class="box-title">${this.esc(view.title)}</span>
-        <span class="box-used"><b>${boxUsed}</b> / ${view.size}</span>
-        <button data-bag-action="lootAll" ${boxUsed ? '' : 'disabled'}>Loot all</button>
-        <button data-bag-action="depositAll">Deposit all</button></div>
-        <div class="inv-grid box-grid">`;
+      const fill = boxUsed >= view.size ? 'full' : boxUsed >= BOX_NEAR_FULL ? 'near' : '';
+      const name = this.boxRenaming
+        ? `<input id="box-label" class="box-label" type="text" maxlength="${BOX_LABEL_MAX}" placeholder="${this.esc(view.kind ?? view.title)}"
+            autocomplete="off" spellcheck="false" value="${this.esc(this.labelDraft)}">
+          <button data-bag-action="saveLabel">Save</button><button data-bag-action="cancelLabel">Cancel</button>`
+        : `<span class="box-title">${this.esc(view.title)}</span>`
+          + (view.label && view.kind ? `<span class="box-kind">${this.esc(view.kind)}</span>` : '')
+          + `<button class="box-rename" data-bag-action="rename" title="Name this box">Rename</button>`;
+      html += `<div class="box-head">${name}
+        <span class="box-used ${fill}"><b>${boxUsed}</b> / ${view.size}</span>
+        <button data-bag-action="lootAll" ${boxUsed ? '' : 'disabled'} title="Loot all (L)">Loot all <kbd>L</kbd></button>
+        <button data-bag-action="depositAll" title="Deposit the backpack; the hotbar stays">Deposit all</button></div>`;
+      // The keys, right under the box (the sticky detail strip would cover
+      // anything placed below the grid once the panel scrolls).
+      html += `<div class="box-keys"><span><kbd>L</kbd> Loot all</span><span><kbd>Shift</kbd>+click Deposit / take</span>`
+        + `<span>Drag out Drop</span><span>Right-drag Half</span></div>`;
+      if (fill === 'full') {
+        html += `<div class="box-warn full" role="status">Box full -- no free slots. Only matching stacks can still top up; take something out or place another box.</div>`;
+      } else if (fill === 'near') {
+        const left = view.size - boxUsed;
+        html += `<div class="box-warn near" role="status">Nearly full -- ${left} free slot${left === 1 ? '' : 's'} left</div>`;
+      }
+      html += `<div class="inv-grid box-grid">`;
       for (let i = 0; i < view.size; i++) {
         const id = view.slots[i];
         html += slotHtml('box', i, id, view.counts[i], [
@@ -1139,6 +1188,11 @@ export class Menus {
     <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
     this.invEl.querySelector('.menu-body')!.innerHTML = html;
     this.restoreSearchFocus();
+    if (this.boxRenaming) {
+      const field = this.invEl.querySelector<HTMLInputElement>('#box-label');
+      field?.focus();
+      field?.setSelectionRange(field.value.length, field.value.length);
+    }
   }
 
   /** Split / drop / deposit (bag selection) or take (box selection) row. */

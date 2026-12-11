@@ -15,7 +15,7 @@ import { STRUCTURE_MATERIAL_LIST } from '../world/structureMaterials';
 import { Input } from './Input';
 import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
-import { Interact } from './Interact';
+import { Interact, type TargetInfo } from './Interact';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
@@ -72,7 +72,7 @@ import {
 import { PadController, type PadMode } from './Gamepad';
 import { GroundBags, type GroundBagSave } from './GroundBags';
 import type { BagOp, ContainerView } from '../ui/Menus';
-import { BOX_SLOTS } from '../net/sim/storage';
+import { BOX_SLOTS, boxPreview, sanitizeBoxLabel } from './storageBox';
 import { PadNav, type NavDir } from '../ui/PadNav';
 import {
   glyph, glyphHtml, inputDevice, onInputDeviceChange, setInputDevice, setPadBindingsSource, watchKeyboardMouse,
@@ -1173,6 +1173,14 @@ export class Game {
         this.toggleMenu('inv');
         return;
       }
+      // L in the inventory with a box open: Loot all (the panel says so).
+      if (e.code === 'KeyL' && this.menus.open === 'inv' && this.container && !e.repeat) {
+        e.preventDefault();
+        this.bagOp({ kind: 'takeAll' });
+        this.menus.refresh();
+        this.audio.uiClick();
+        return;
+      }
       if (this.menus.open) return;
       if (this.worldMap.active) return;
       if (!this.input.locked) return;
@@ -1639,17 +1647,42 @@ export class Game {
   /** What the panel draws for the open container. */
   containerView(): ContainerView | null {
     if (!this.container || this.menus.open !== 'inv') return null;
-    const title = item('storage_box').name;
+    const kind = item('storage_box').name;
     if (this.container.solo) {
       const inv = this.soloBox()!;
-      return { title, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+      const label = this.container.solo.extra?.label ?? '';
+      return { title: label || kind, kind, label, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
     }
     const view = this.multiplayer?.boxView;
     const inv = new Inventory(BOX_SLOTS);
-    if (view && view.id === this.container.netId) {
-      for (const [id, n] of Object.entries(view.items)) inv.add(id, n);
-    }
-    return { title, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+    const mine = view && view.id === this.container.netId ? view : null;
+    if (mine) for (const [id, n] of Object.entries(mine.items)) inv.add(id, n);
+    const label = mine?.label ?? '';
+    return { title: label || kind, kind, label, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+  }
+
+  /**
+   * Crosshair readout for a server box: its name and contents from the
+   * last server answer, refreshed by a quiet look while the crosshair
+   * rests on it. Older than 4 s reads as "last seen".
+   */
+  netBoxTarget(boxId: number, now = performance.now()): TargetInfo {
+    const mp = this.multiplayer!;
+    mp.peekBox(boxId, now);
+    const seen = mp.boxSeen.get(boxId);
+    const name = seen?.label || item('storage_box').name;
+    if (!seen) return { name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
+    return {
+      name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open',
+      preview: { ...boxPreview(seen.items), stale: now - seen.at > 4000 },
+    };
+  }
+
+  /** The box ran out of room: say what stayed in the bag. */
+  private boxFullToast(left: Record<string, number> = {}): void {
+    const parts = Object.entries(left).map(([id, n]) => `${n} ${item(id).name}`);
+    const what = parts.length > 2 ? `${parts.slice(0, 2).join(', ')} +${parts.length - 2} more` : parts.join(', ');
+    this.hud.toast(what ? `Box full · ${what} stayed in your bag` : 'Box full', { kind: 'warn' });
   }
 
   /** Where a drop lands: just in front of the player, on the ground. */
@@ -1694,6 +1727,20 @@ export class Game {
       case 'sort':
         inv.sortBag();
         return;
+      case 'label': {
+        const label = sanitizeBoxLabel(op.label);
+        if (label === null || !this.container) return;
+        if (!net) {
+          const p = this.container.solo!;
+          const extra: NonNullable<Placed['extra']> = { ...p.extra, label };
+          if (!label) delete extra.label;
+          p.extra = extra;
+          this.hud.toast(label ? `Box renamed: ${label}` : 'Box name cleared', { kind: 'good' });
+          return;
+        }
+        intent('boxLabel', { box: boxId, label });
+        return;
+      }
       case 'move': {
         const s = stack(op.from);
         if (!s) return;
@@ -1742,16 +1789,18 @@ export class Game {
         if (!net) {
           const box = this.soloBox()!;
           const n = Math.min(want, box.roomFor(s.id));
-          if (n <= 0) { this.hud.toast('Box is full', { kind: 'warn' }); return; }
+          if (n <= 0) { this.boxFullToast(); return; }
           inv.takeFromSlot(op.from, n);
           box.add(s.id, n);
           this.saveSoloBox(box);
+          if (n < want) this.boxFullToast({ [s.id]: want - n });
           return;
         }
         // The server says how much went in; take it from this very slot.
         intent('boxPut', { box: boxId, item: s.id, count: want }, (p) => {
           const moved = (p.moved as [string, number][] | undefined)?.[0]?.[1] ?? 0;
           if (moved > 0) inv.takeFromSlot(op.from, moved);
+          if (moved < want) this.boxFullToast({ [s.id]: want - moved });
         });
         return;
       }
@@ -1802,22 +1851,26 @@ export class Game {
         if (!backpack.length) { this.hud.toast('Backpack is empty'); return; }
         if (!net) {
           const box = this.soloBox()!;
-          let full = false;
+          const left: Record<string, number> = {};
           for (const i of backpack) {
             const id = inv.slots[i]!;
             const n = Math.min(inv.counts[i], box.roomFor(id));
-            if (n < inv.counts[i]) full = true;
+            if (n < inv.counts[i]) left[id] = (left[id] ?? 0) + inv.counts[i] - n;
             if (n <= 0) continue;
             inv.takeFromSlot(i, n);
             box.add(id, n);
           }
           this.saveSoloBox(box);
-          if (full) this.hud.toast('Box is full', { kind: 'warn' });
+          if (Object.keys(left).length) this.boxFullToast(left);
           return;
         }
         const items: Record<string, number> = {};
         for (const i of backpack) items[inv.slots[i]!] = (items[inv.slots[i]!] ?? 0) + inv.counts[i];
         intent('boxPutAll', { box: boxId, items }, (p) => {
+          const left: Record<string, number> = { ...items };
+          for (const [id, n] of (p.moved as [string, number][] | undefined) ?? []) left[id] -= n;
+          for (const id of Object.keys(left)) if (left[id] <= 0) delete left[id];
+          if (Object.keys(left).length) this.boxFullToast(left);
           // Take the deposited counts out of the backpack, last slots first.
           for (const [id, n] of (p.moved as [string, number][] | undefined) ?? []) {
             let left = n;
@@ -2675,7 +2728,7 @@ export class Game {
       const boxId = this.multiplayer.nearStorageBox(this.player.yaw);
       const doorId = boxId === null ? this.multiplayer.nearDoor(this.player.yaw) : null;
       if (boxId !== null) {
-        target = { name: item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
+        target = this.netBoxTarget(boxId);
       } else if (doorId !== null) {
         const view = this.multiplayer.door();
         const known = view.placedId === doorId && view.open !== null;

@@ -29,6 +29,7 @@ import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
 import { STORAGE_OPS, BOX_REACH, storageIntent, parseDrop } from './storage.ts';
+import { sanitizeBoxLabel } from '../../game/storageBox.ts';
 import { decayPlaced, repairPlaced } from './raid.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
@@ -385,7 +386,7 @@ export class Simulation {
 
   /** Box ops: find the box, check reach, then let storageIntent decide. */
   private storageAction(p: SimPlayer, op: string, payload: Record<string, unknown>): {
-    op: string; reason: string | null; moved: [string, number][]; box: { id: number; items: Record<string, number> } | null;
+    op: string; reason: string | null; moved: [string, number][]; box: { id: number; items: Record<string, number>; label: string } | null;
   } {
     const boxId = Number(payload.box);
     const placed = Number.isSafeInteger(boxId) ? this.world.placedById(boxId) : undefined;
@@ -393,10 +394,22 @@ export class Simulation {
     if (Math.hypot(placed.x + 0.5 - p.ms.x, placed.z + 0.5 - p.ms.z) > BOX_REACH) {
       return { op, reason: 'Too far from the box', moved: [], box: null };
     }
+    const view = () => ({ id: placed.id, items: { ...(placed.extra?.items ?? {}) }, label: placed.extra?.label ?? '' });
+    if (op === 'boxLabel') {
+      // A label is the owner's: anyone may use an unlocked box, but only
+      // the player who placed it names it.
+      if (placed.ownerId !== p.id) return { op, reason: 'Only the owner can rename this box', moved: [], box: view() };
+      const label = sanitizeBoxLabel(payload.label);
+      if (label === null) return { op, reason: 'Bad label', moved: [], box: view() };
+      const extra: NonNullable<SimPlaced['extra']> = { ...placed.extra, label };
+      if (!label) delete extra.label;
+      placed.extra = extra;
+      return { op, reason: null, moved: [], box: view() };
+    }
     const items = { ...(placed.extra?.items ?? {}) };
     const result = storageIntent(p, items, op, payload);
     placed.extra = { ...placed.extra, items };
-    return { op, ...result, box: { id: placed.id, items: { ...items } } };
+    return { op, ...result, box: view() };
   }
 
   /** Take everything from the nearest bag in reach. */
@@ -569,11 +582,14 @@ export class Simulation {
         const result = STORAGE_OPS.has(op) ? this.storageAction(p, op, payload)
           : op === 'drop' ? this.dropAction(p, payload)
           : inventoryIntent(p, payload);
-        p.lastInventoryAction = {
+        const receipt = {
           action: 'inventory', actionId: cmd.actionId, ok: result.reason === null,
           ...result, inventory: { ...p.inventory },
         };
-        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        // A box look (the crosshair preview polls it) changes nothing, so it
+        // must not displace the last real action reconnect recovery replays.
+        if (op !== 'boxView') p.lastInventoryAction = receipt;
+        this.events.push({ type: 'action', to: id, recipient: p, payload: receipt });
         break;
       }
       case 'repair': {

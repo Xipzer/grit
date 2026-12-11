@@ -1,4 +1,5 @@
 import { World, WorldObject, ObjType, Placed } from '../world/World';
+import { boxPreview, type BoxPreview } from './storageBox';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
@@ -82,6 +83,9 @@ export interface TargetInfo {
   kind: 'creature' | 'object' | 'station' | 'vehicle';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
+  /** Storage box contents summary, drawn as a second line. `stale`: the
+   *  last server answer, not live. */
+  preview?: BoxPreview & { stale?: boolean };
 }
 
 /**
@@ -228,7 +232,11 @@ export class Interact {
       };
     }
     if (h.kind === 'placed' && h.placed?.type === 'storage_box') {
-      return { name: item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
+      const p = h.placed;
+      return {
+        name: p.extra?.label || item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open',
+        preview: boxPreview(p.extra?.box ?? {}),
+      };
     }
     if (h.kind === 'placed' && h.placed?.type === 'campfire') {
       const lit = (h.placed.extra?.lit ?? 0) > 0;
