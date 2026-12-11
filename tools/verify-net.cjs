@@ -199,10 +199,18 @@ function near(a, b, eps = 1e-6) {
     }
     // Steady state: chunks around players are pregenerated (as on a live server).
     sim.world.pregenerate([...sim.players.values()].map((q) => q.ms), 2, Infinity);
+    const clockBefore = sim.timeOfDay;
     const t0 = process.hrtime.bigint();
     for (let t = 0; t < 20; t++) sim.step();
     const msPerTick = Number(process.hrtime.bigint() - t0) / 1e6 / 20;
     check('20 ticks with 128 players under 15 ms/tick', msPerTick < 15, `${msPerTick.toFixed(2)} ms/tick`);
+    // One shared clock: 20 ticks is one second of a 600 s day, broadcast once.
+    const clockDelta = ((sim.timeOfDay - clockBefore) % 1 + 1) % 1;
+    check('server clock advances with ticks', Math.abs(clockDelta - 1 / 600) < 1e-6, String(clockDelta));
+    const timeEvents = sim.events.filter((e) => e.type === 'time');
+    sim.events = sim.events.filter((e) => e.type !== 'time'); // leave the queue as found
+    check('clock is broadcast once a second', timeEvents.length === 1
+      && Math.abs(timeEvents[0].payload.timeOfDay - sim.timeOfDay) < 1e-4, String(timeEvents.length));
     const p1 = sim.players.get(1);
     check('positions finite', Number.isFinite(p1.ms.x) && Number.isFinite(p1.ms.y) && Number.isFinite(p1.ms.z));
     const snap = sim.buildSnapshot(p1);

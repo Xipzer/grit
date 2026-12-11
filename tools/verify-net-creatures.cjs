@@ -61,6 +61,29 @@ async function until(fn) {
     assert(P.creatureHp(shared.flags, shared.hp) <= species.hp);
     console.log(`PASS: both clients see creature ${shared.id} (${species.id}) at the same place.`);
 
+    // 1b. One shared server clock: both clients receive the same broadcast.
+    await until(() => a.net.serverTimeOfDay !== null && b.net.serverTimeOfDay !== null);
+    assert.equal(a.net.serverTimeOfDay, b.net.serverTimeOfDay);
+    const clockSeen = a.net.serverTimeOfDay;
+    await until(() => a.net.serverTimeOfDay > clockSeen);
+    assert(Math.abs(a.net.serverTimeOfDay - game.sim.timeOfDay) < 0.01);
+    console.log(`PASS: both clients follow the server clock (${a.net.serverTimeOfDay.toFixed(3)}).`);
+
+    // 1c. Nocturnal sight follows the server clock: a cat 8 m away is ignored
+    // by day and pursued at night (aggro 10 -> 4 by day, 15 at night).
+    const night = { x: Math.floor(a.p.ms.x) + 8, z: Math.floor(a.p.ms.z) };
+    const cat = game.sim.creatures.spawnAt('cat', night.x, night.z);
+    assert(cat);
+    Object.assign(a.p.ms, { x: night.x + 8, z: night.z });
+    game.sim.timeOfDay = 0.25; // day
+    for (let i = 0; i < 4; i++) { game.tick(); await delay(60); }
+    assert.equal(cat.chasing, false, 'nocturnal creature chased in daylight');
+    game.sim.timeOfDay = 0.75; // night
+    for (let i = 0; i < 4; i++) { game.tick(); await delay(60); }
+    assert.equal(cat.chasing, true, 'nocturnal creature ignored prey at night');
+    cat.hp = 0; cat.dead = true; cat.deadUntil = game.sim.tick + 1;
+    console.log('PASS: the server clock drives fauna sight (cat ignores by day, hunts at night).');
+
     // 2. One client damages a server-owned creature: applied once, seen by both.
     const cx = Math.floor(a.p.ms.x) + 6, cz = Math.floor(a.p.ms.z);
     const cow = game.sim.creatures.spawnAt('cow', cx, cz);

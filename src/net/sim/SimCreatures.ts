@@ -40,6 +40,8 @@ export interface SimCreature {
   hp: number;
   maxHp: number;
   attackCd: number;
+  /** AI state this tick: true while pursuing a player (test/observability). */
+  chasing: boolean;
   wanderX: number;
   wanderZ: number;
   wanderT: number;
@@ -48,6 +50,8 @@ export interface SimCreature {
 }
 
 export interface CreatureHost {
+  /** Server-owned day/night phase: nocturnal species hunt after dusk. */
+  night: boolean;
   players(): Iterable<CreaturePlayer>;
   /** A creature's attack landed on a player. */
   attackPlayer(targetId: number, dmg: number, speciesName: string): void;
@@ -102,7 +106,7 @@ export class SimCreatures {
     const c: SimCreature = {
       id, species: sp.id, x, z, y: this.spawnY(sp, x, z),
       homeX: x, homeZ: z, heading: 0,
-      hp: sp.hp, maxHp: sp.hp, attackCd: 0,
+      hp: sp.hp, maxHp: sp.hp, attackCd: 0, chasing: false,
       wanderX: x, wanderZ: z, wanderT: 0, dead: false, deadUntil: 0,
     };
     this.byId.set(id, c);
@@ -161,8 +165,14 @@ export class SimCreatures {
         const d = Math.hypot(p.ms.x - c.x, p.ms.z - c.z);
         if (d < best) { best = d; target = p; }
       }
-      const aggro = sp.aggro;
-      if (target && aggro > 0 && best <= aggro) {
+      // Same sight rule as solo: night stretches nocturnal senses and
+      // shortens diurnal ones; passive species with no aggro never chase.
+      const aggro = sp.aggro * (host.night
+        ? (sp.nocturnal ? 1.5 : 0.45)
+        : (sp.nocturnal ? 0.4 : 1));
+      const chasing = !!target && aggro > 0 && best <= aggro && !sp.passive;
+      c.chasing = chasing;
+      if (chasing && target) {
         const dx = target.ms.x - c.x, dz = target.ms.z - c.z;
         const d = Math.hypot(dx, dz) || 1;
         c.heading = Math.atan2(dx, dz);

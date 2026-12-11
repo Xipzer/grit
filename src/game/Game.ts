@@ -8,6 +8,7 @@ import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
 import { PostFX } from './PostFX';
 import { WATER_LEVEL, CHUNK, biomeAt, radiationRateAt } from '../world/terrain';
+import { DAY_LENGTH } from '../world/dayCycle';
 import { Player } from './Player';
 import { diveSite } from '../world/diveSite';
 import { STRUCTURE_MATERIAL_LIST } from '../world/structureMaterials';
@@ -70,7 +71,6 @@ const DETAIL_DIST = 2;
 /** Chunks around the player that cast shadows. */
 const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
 const GEN_BUDGET_MS = 6;
-const DAY_LENGTH = 600; // seconds per full day/night cycle
 const SAVE_KEY = 'grit-save-v1';
 const EXIT_VIEW_SECONDS = 0.35;
 
@@ -1914,8 +1914,15 @@ export class Game {
   }
 
   private updateDayNight(): void {
-    const t = (this.time / DAY_LENGTH) % 1;
-    this.timeOfDay = t;
+    // A dedicated session shows the server's clock, not this tab's.
+    const serverTime = this.multiplayer?.net.serverTimeOfDay;
+    if (serverTime !== null && serverTime !== undefined) {
+      this.timeOfDay = serverTime;
+      this.time = DAY_LENGTH * serverTime;
+    } else {
+      this.timeOfDay = (this.time / DAY_LENGTH) % 1;
+    }
+    const t = this.timeOfDay;
     const angle = t * Math.PI * 2;
     const sunY = Math.sin(angle);
     const dir = new THREE.Vector3(Math.cos(angle), sunY, 0.35).normalize();
