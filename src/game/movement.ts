@@ -76,6 +76,10 @@ export interface MoveInput {
   sprint: boolean;
   /** Aiming/firing with a gun or bow cancels the sprint this frame. */
   noSprint?: boolean;
+  /** Speed multiplier (mounted riding). The browser sets it; the
+   *  multiplayer server never does, so authoritative movement is
+   *  unchanged. Defaults to 1. */
+  speedMul?: number;
 }
 
 export function createMoveState(x: number, y: number, z: number): MoveState {
@@ -130,7 +134,7 @@ export function stepMovement(
     // ADS / firing cancels the sprint (Game sets noSprint from the weapon).
     const canSprint = sprint && stamina > 0 && moving && !input.noSprint;
     s.sprinting = canSprint;
-    const speed = canSprint ? SPRINT_SPEED : WALK_SPEED;
+    const speed = (canSprint ? SPRINT_SPEED : WALK_SPEED) * (input.speedMul ?? 1);
     s.vx = mx * speed;
     s.vz = mz * speed;
     s.vy -= GRAVITY * dt;
