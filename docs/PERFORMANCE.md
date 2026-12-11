@@ -208,6 +208,50 @@ differ only in far-tree leaf detail (1.0-1.7% of pixels at the coast, forest
 and spawn poses); the near field is identical. `batch-test`, `verify-world`,
 `verify-jungle` and `post-effects-test` pass.
 
+## Per-instance frustum culling for detail vegetation
+
+The detail layer (grass, ferns, biome decoration) is batched per model
+across chunks, so its culling unit used to be the whole chunk: if a chunk's
+bounding sphere touched the view frustum, every grass tuft and every bush in
+it was submitted, including the half behind the camera. The chunk sphere is
+the union of the tallest decoration in the chunk, so a single tree-sized
+shrub kept the whole chunk's detail alive.
+
+Each instance's bounding sphere (geometry sphere times the instance's
+uniform scale) is now tested against the view frustum when the batch
+rebuilds (`instanceVisible` in `batching.ts`). The test keeps a 10 degree
+angular margin and the batch rebuilds on a quantised view token (1 m,
+~6 degrees), so an instance is only dropped when it is provably outside the
+view for the whole life of the rebuild: culling cannot change a pixel. The
+solid layers (trees, props) are deliberately not instance-culled: they cast
+shadows, and a culled caster would drop its shadow from the view.
+
+Measured with the interleaved `detailCullOff` switch in
+`tools/frame-breakdown.cjs` (1440x810, DPR 1, RTX 4070 SUPER via ANGLE
+D3D12, seed 123, sun 155, 40 frames x 3 rounds). The switch toggles exactly
+this feature in one build, so the deltas are paired and host drift cancels:
+
+| Pose | Frame p50, culling off | Frame p50, culling on | Paired median saving | Submitted triangles off → on |
+|---|---:|---:|---:|---:|
+| spawn | 7.4 ms | 7.0 ms | 0.3 ms [-1.0, 0.9] | 18,210,867 → 13,216,947 (**−27.4%**) |
+| forest | 7.7 ms | 7.1 ms | 1.5 ms [−2.2, 1.3] | 13,807,898 → 11,229,167 (**−18.7%**) |
+| coast | 5.9 ms | 5.5 ms | 0.3 ms [−0.8, 0.2] | 10,099,506 → 7,537,561 (**−25.4%**) |
+
+Instance counts at spawn: decoration 1360 → 901 (−34%), grass 2763 → 1917
+(−31%). The triangle cut is exact and deterministic; the time saving is
+modest because the frame is not triangle-bound at these poses (the same
+finding as the breakdown table), but it scales with fill rate on weaker
+GPUs.
+
+Matched captures at the same pose, cull on vs off in one build, differ by
+1.20% / 0.083% / 0.122% of pixels (spawn / forest / coast) while two
+captures of the same setting differ by 1.15% / 0.081% / 0.119%: the culling
+is pixel-identical within this host's capture noise. CPU cost of the rebuild
+while turning at ~100 deg/s: update p50 0.3 → 0.6 ms, p95 0.6 → 1.1 ms
+(standing still: unchanged, 0.3 ms). `batch-test` (which now checks parity
+against the same cull rule), `post-effects-test`, `verify-world` (10/10) and
+`verify-jungle` (10/10) pass.
+
 ## Instrumentation
 
 `World.ensureChunk()` tags every instanced mesh with

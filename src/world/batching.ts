@@ -14,6 +14,41 @@ import * as THREE from 'three';
  * on purpose: BatchedMesh needs WEBGL_multi_draw, and without it three falls
  * back to one draw call per instance.
  */
+/** Cull context for per-instance frustum culling inside a batch. */
+export interface InstanceCull {
+  frustum: THREE.Frustum;
+  /** Camera position, for the range-scaled margin. */
+  eye: THREE.Vector3;
+  /** Tangent of the extra angular margin kept around the frustum. The batch
+   *  is rebuilt when the view token changes, so a small turn between rebuilds
+   *  must not expose an instance that was culled for the previous view. */
+  tanMargin: number;
+}
+
+const cullM = new THREE.Matrix4();
+const cullP = new THREE.Vector3();
+
+/**
+ * Conservative per-instance visibility: the instance's bounding sphere
+ * (geometry sphere scaled by the instance's uniform scale) against the
+ * frustum, widened by an angular margin. Shared with tools/batch-test.cjs so
+ * the parity check applies exactly the rule production does.
+ */
+export function instanceVisible(m: THREE.InstancedMesh, i: number, cull: InstanceCull): boolean {
+  cullM.fromArray(m.instanceMatrix.array as ArrayLike<number>, i * 16);
+  cullP.setFromMatrixPosition(cullM);
+  const e = cullM.elements;
+  const scale = Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+  if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+  const radius = (m.geometry.boundingSphere?.radius ?? 0) * scale;
+  const margin = radius + cullP.distanceTo(cull.eye) * cull.tanMargin;
+  for (const p of cull.frustum.planes) {
+    const n = p.normal;
+    if (n.x * cullP.x + n.y * cullP.y + n.z * cullP.z + p.constant < -margin) return false;
+  }
+  return true;
+}
+
 export class ChunkBatcher {
   readonly group = new THREE.Group();
   private batches = new Map<string, THREE.InstancedMesh>();
@@ -32,8 +67,11 @@ export class ChunkBatcher {
     parent.add(this.group);
   }
 
-  /** Rebuild from `sources` unless `signature` matches the last build. */
-  update(signature: string, sources: Iterable<THREE.InstancedMesh>): boolean {
+  /** Rebuild from `sources` unless `signature` matches the last build.
+   *  With `cull`, instances whose bounding sphere is outside the (margin-
+   *  widened) frustum are skipped. Only pass it for batches that never cast
+   *  shadows: a culled shadow caster would drop its shadow from the view. */
+  update(signature: string, sources: Iterable<THREE.InstancedMesh>, cull?: InstanceCull): boolean {
     if (signature === this.signature) return false;
     this.signature = signature;
 
@@ -49,6 +87,8 @@ export class ChunkBatcher {
     for (const [key, im] of this.batches) if (!byModel.has(key)) im.count = 0;
 
     for (const [key, list] of byModel) {
+      // Upper bound for allocation: culling only ever removes instances, and
+      // the buffer keeps 25% headroom, so sizing for the full set is cheap.
       let total = 0;
       let colored = false;
       for (const m of list) {
@@ -88,14 +128,28 @@ export class ChunkBatcher {
       const dstC = im.instanceColor ? (im.instanceColor.array as Float32Array) : null;
       let o = 0;
       for (const m of list) {
-        dst.set((m.instanceMatrix.array as Float32Array).subarray(0, m.count * 16), o * 16);
-        if (dstC) {
-          if (m.instanceColor) dstC.set((m.instanceColor.array as Float32Array).subarray(0, m.count * 3), o * 3);
-          else dstC.fill(1, o * 3, (o + m.count) * 3);
+        if (!cull) {
+          dst.set((m.instanceMatrix.array as Float32Array).subarray(0, m.count * 16), o * 16);
+          if (dstC) {
+            if (m.instanceColor) dstC.set((m.instanceColor.array as Float32Array).subarray(0, m.count * 3), o * 3);
+            else dstC.fill(1, o * 3, (o + m.count) * 3);
+          }
+          o += m.count;
+          continue;
         }
-        o += m.count;
+        const src = m.instanceMatrix.array as Float32Array;
+        const srcC = m.instanceColor ? (m.instanceColor.array as Float32Array) : null;
+        for (let i = 0; i < m.count; i++) {
+          if (!instanceVisible(m, i, cull)) continue;
+          dst.set(src.subarray(i * 16, i * 16 + 16), o * 16);
+          if (dstC) {
+            if (srcC) dstC.set(srcC.subarray(i * 3, i * 3 + 3), o * 3);
+            else dstC.fill(1, o * 3, o * 3 + 3);
+          }
+          o++;
+        }
       }
-      im.count = total;
+      im.count = o;
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
     }

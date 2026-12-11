@@ -45,9 +45,10 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
           .multiplyMatrices(g.camera.projectionMatrix, g.camera.matrixWorldInverse));
         const cx = Math.floor(g.player.pos.x / 64), cz = Math.floor(g.player.pos.z / 64);
         const balance = new Map();
-        const count = (m, pass, sign, receives, geo = m.geometry) => {
+        const count = (m, pass, sign, receives, geo = m.geometry, skip = null) => {
           const prefix = [pass, m.userData.kind, m.userData.model, receives, geo.uuid, m.material.uuid].join('/');
           for (let i = 0; i < m.count; i++) {
+            if (skip && skip(i)) continue;
             const color = m.instanceColor?.array.subarray(3*i, 3*i+3) ?? '1,1,1';
             const k = `${prefix}/${m.instanceMatrix.array.subarray(16*i, 16*i+16)}/${color}`;
             balance.set(k, (balance.get(k) || 0) + sign);
@@ -69,7 +70,8 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
               const pass = detail || farSolid ? 'world' : on ? 'both' : 'shadow';
               // Far vegetation is drawn with its LOD index, not the source's.
               const geo = !detail && farSolid ? (w.farGeometryFor(m) ?? m.geometry) : m.geometry;
-              count(m, pass, 1, pass !== 'shadow' && m.receiveShadow, geo);
+              count(m, pass, 1, pass !== 'shadow' && m.receiveShadow, geo,
+                detail ? (i) => w.instanceCulled(m, i) : null);
             }
           }
         }

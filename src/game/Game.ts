@@ -2265,8 +2265,14 @@ export class Game {
     this.camera.updateMatrixWorld();
     this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProj);
+    // Quantised view token: the detail batch re-culls its instances when the
+    // eye or aim moves by a step (~1 m, ~6 degrees). The cull margin is wider
+    // than one step, so an instance can never pop in between rebuilds.
+    const eye = this.camera.position;
+    const token = `${Math.round(eye.x)},${Math.round(eye.y)},${Math.round(eye.z)},`
+      + `${Math.round(this.input.yaw * 10)},${Math.round(this.input.pitch * 10)}`;
     this.world.updateBatches(pcx, pcz, DETAIL_DIST, Math.min(SHADOW_DIST, this.renderDist), this.frustum,
-      this.player.pos.x, this.player.pos.z);
+      this.player.pos.x, this.player.pos.z, { eye, token });
   }
 
   // ------------------------------------------------------------ save

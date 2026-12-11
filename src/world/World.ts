@@ -11,7 +11,7 @@ import {
   materialOf, resistedDamage, scaledHp,
 } from './structureMaterials';
 import { buildTreeInstances } from './vegetation';
-import { ChunkBatcher } from './batching';
+import { ChunkBatcher, instanceVisible, type InstanceCull } from './batching';
 import { MONUMENT_MODELS } from './monuments';
 import { Assets, GlbName, addLodFade } from './assets';
 import {
@@ -37,6 +37,11 @@ export const SHADOW_ONLY_LAYER = 2;
 
 /** Chunks of overlap before a far chunk returns to the near ring. */
 const FAR_LOD_HYSTERESIS = 0.15;
+/** Angular margin (tangent, ~10 degrees) kept around the frustum when culling
+ *  individual instances. The detail batch rebuilds on a quantised view token
+ *  (~6 degrees), so the margin guarantees nothing culled can enter the view
+ *  before the next rebuild. */
+const INSTANCE_CULL_TAN = 0.18;
 
 export interface WorldObject {
   id: string;
@@ -279,6 +284,11 @@ export class World {
   });
   /** Bumped when chunks load/unload or an instance is hidden. */
   private chunkVersion = 0;
+  /** The cull context the detail batch was last rebuilt with, cloned so it
+   *  does not follow the live frustum. Read by tools/batch-test.cjs. */
+  detailCull: InstanceCull | null = null;
+  /** Per-instance detail culling switch (frame-breakdown A/B, tests). */
+  detailCullEnabled = true;
 
   /** Live creatures (fauna layer) — filled by the CreatureManager. */
   creatures = new Map<string, CreatureRef>();
@@ -433,13 +443,20 @@ export class World {
   }
 
   updateBatches(pcx: number, pcz: number, detailR: number, shadowR: number, frustum: THREE.Frustum,
-    px = pcx * CHUNK + CHUNK / 2, pz = pcz * CHUNK + CHUNK / 2): void {
+    px = pcx * CHUNK + CHUNK / 2, pz = pcz * CHUNK + CHUNK / 2,
+    view?: { eye: THREE.Vector3; token: string }): void {
     const detail: THREE.InstancedMesh[] = [];
     const near: THREE.InstancedMesh[] = [];
     const hidden: THREE.InstancedMesh[] = [];
     const far: THREE.InstancedMesh[] = [];
     const v = `${this.chunkVersion}|`;
     let sigD = v, sigN = v, sigH = v, sigF = v;
+    // Per-instance culling for the detail layer (grass, decoration): it never
+    // casts shadows, so an off-screen instance can be dropped outright. The
+    // solid layers keep every instance: a culled caster would lose its shadow.
+    const cull = view && this.detailCullEnabled
+      ? { frustum, eye: view.eye, tanMargin: INSTANCE_CULL_TAN }
+      : undefined;
     const sR2 = shadowR * shadowR;
     // A chunk returns to the near ring only this far inside the boundary, so
     // a view hovering on the edge cannot swap the LOD every frame.
@@ -462,12 +479,23 @@ export class World {
       } else if (inView) { near.push(...c.casters); sigN += key; }
       else { hidden.push(...c.casters); sigH += key; }
     }
-    this.detailBatch.update(sigD, detail);
+    const rebuilt = this.detailBatch.update(
+      view ? `${sigD}|${view.token}|${this.detailCullEnabled ? 1 : 0}` : sigD, detail, cull);
+    if (rebuilt) {
+      this.detailCull = cull
+        ? { frustum: frustum.clone(), eye: view!.eye, tanMargin: INSTANCE_CULL_TAN }
+        : null;
+    }
     this.nearBatch.update(sigN, near);
     this.shadowOnlyBatch.update(sigH, hidden);
     this.farBatch.update(sigF, far);
   }
 
+  /** Test hook: the same per-instance cull production applied to the detail
+   *  batch at its last rebuild, so tools/batch-test.cjs checks the real rule. */
+  instanceCulled(m: THREE.InstancedMesh, i: number): boolean {
+    return !!this.detailCull && !instanceVisible(m, i, this.detailCull);
+  }
 
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
