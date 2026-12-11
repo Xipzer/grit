@@ -301,6 +301,7 @@ export const ITEMS: Record<string, ItemDef> = {
   wall: I({ id: 'wall', name: 'Wood Wall', icon: '🧱', max: 50, kind: 'building', rarity: 'common', placeable: 'wall', desc: '100 wood. Base building.' }),
   roof: I({ id: 'roof', name: 'Wood Roof', icon: '📐', max: 50, kind: 'building', rarity: 'common', placeable: 'roof', desc: '100 wood. Base building.' }),
   door: I({ id: 'door', name: 'Wood Door', icon: '🚪', max: 10, kind: 'building', rarity: 'common', placeable: 'door', desc: '300 wood. Base building.' }),
+  storage_box: I({ id: 'storage_box', name: 'Wood Storage Box', icon: '📦', max: 10, kind: 'building', rarity: 'common', placeable: 'storage_box', desc: '100 wood. 18 slots of storage. E to open; shift-click moves stacks, Loot all / Deposit all.' }),
   sapling: I({ id: 'sapling', name: 'Sapling', icon: '🌱', max: 20, kind: 'building', rarity: 'common', placeable: 'sapling', desc: '10 wood + 1 cloth. Grows into a tree in 3 min.' }),
   crop_plot: I({ id: 'crop_plot', name: 'Crop Plot', icon: '🪴', max: 10, kind: 'building', rarity: 'common', placeable: 'crop_plot', desc: '50 wood + 20 stone. Plant seeds, harvest repeatedly.' }),
   cow_pen: I({ id: 'cow_pen', name: 'Cow Pen', icon: '🐄', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'cow_pen', desc: '300 wood + 30 cloth. Feed for milk; breeds.' }),

@@ -102,6 +102,8 @@ export class Interact {
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** E on a storage box (solo): the game opens it beside the bag. */
+  onStorage: ((p: Placed) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
   /** A melee swing landed on a creature: Game routes it to the creature manager. */
@@ -173,7 +175,7 @@ export class Interact {
     if (this.vehicles && !this.vehicles.boarded && this.input.locked && !this.survival.dead) {
       const p = h?.placed?.type;
       const otherAction = (h?.obj && h.obj.hp > 0 && LOOT_ONLY.has(h.obj.type)) ||
-        (p && (CRAFT_STATIONS.has(p) || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
+        (p && (CRAFT_STATIONS.has(p) || p === 'storage_box' || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
       // A selected medical item consumes E before any boarding attempt.
       if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
@@ -215,6 +217,9 @@ export class Interact {
         hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
       };
+    }
+    if (h.kind === 'placed' && h.placed?.type === 'storage_box') {
+      return { name: item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
     }
     if (h.kind === 'placed' && h.placed) {
       const p = h.placed;
@@ -1014,6 +1019,10 @@ export class Interact {
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    if (h?.kind === 'placed' && h.placed?.type === 'storage_box' && this.onStorage) {
+      this.onStorage(h.placed);
       return;
     }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.

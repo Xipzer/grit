@@ -27,6 +27,7 @@ import { LOOT_ONLY } from '../../game/containers.ts';
 import { runShop, shopSave, shopFromSave, SHOP_COST } from './shop.ts';
 import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
+import { STORAGE_OPS, BOX_REACH, storageIntent, parseDrop } from './storage.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -320,6 +321,56 @@ export class Simulation {
     this.bagGrid.delete(id);
   }
 
+  /**
+   * Drop part of the bag on the ground in front of the player. Drops land
+   * in the player's own fresh bag when one is close, so emptying a stack
+   * slot by slot makes one bag, not a pile.
+   */
+  private dropAction(p: SimPlayer, payload: Record<string, unknown>): {
+    op: string; reason: string | null; dropped: [string, number] | null; bag: number | null;
+  } {
+    const parsed = parseDrop(p, payload);
+    if (typeof parsed === 'string') return { op: 'drop', reason: parsed, dropped: null, bag: null };
+    const [item, count] = parsed;
+    const dir = viewDir(p.yaw, 0);
+    const x = p.ms.x + dir.x * 1.1;
+    const z = p.ms.z + dir.z * 1.1;
+    let bag: LootBag | null = null;
+    this.bagGrid.queryInto(x, z, this.nearBags, 1);
+    for (const id of this.nearBags) {
+      const b = this.bags.get(id);
+      if (b && b.owner === p.id && Math.hypot(b.x - x, b.z - z) < 1.5) { bag = b; break; }
+    }
+    removeItem(p, item, count);
+    if (bag) {
+      bag.items[item] = (bag.items[item] ?? 0) + count;
+      bag.expiresTick = this.tick + BAG_LIFETIME_TICKS;
+    } else {
+      bag = this.dropBagAt(x, p.ms.y, z, { [item]: count }, p.id);
+      if (!bag) {
+        addItem(p, item, count); // no bag id free: undo, nothing lost
+        return { op: 'drop', reason: 'Cannot drop here', dropped: null, bag: null };
+      }
+    }
+    return { op: 'drop', reason: null, dropped: [item, count], bag: bag.id };
+  }
+
+  /** Box ops: find the box, check reach, then let storageIntent decide. */
+  private storageAction(p: SimPlayer, op: string, payload: Record<string, unknown>): {
+    op: string; reason: string | null; moved: [string, number][]; box: { id: number; items: Record<string, number> } | null;
+  } {
+    const boxId = Number(payload.box);
+    const placed = Number.isSafeInteger(boxId) ? this.world.placedById(boxId) : undefined;
+    if (!placed || placed.type !== 'storage_box') return { op, reason: 'No storage box', moved: [], box: null };
+    if (Math.hypot(placed.x + 0.5 - p.ms.x, placed.z + 0.5 - p.ms.z) > BOX_REACH) {
+      return { op, reason: 'Too far from the box', moved: [], box: null };
+    }
+    const items = { ...(placed.extra?.items ?? {}) };
+    const result = storageIntent(p, items, op, payload);
+    placed.extra = { ...placed.extra, items };
+    return { op, ...result, box: { id: placed.id, items: { ...items } } };
+  }
+
   /** Take everything from the nearest bag in reach. */
   private lootNearestBag(p: SimPlayer): LootBag | null {
     let best: LootBag | null = null;
@@ -470,7 +521,11 @@ export class Simulation {
         break;
       }
       case 'inventory': {
-        const result = inventoryIntent(p, cmd.payload ?? {});
+        const payload = (cmd.payload ?? {}) as Record<string, unknown>;
+        const op = String(payload.op ?? '');
+        const result = STORAGE_OPS.has(op) ? this.storageAction(p, op, payload)
+          : op === 'drop' ? this.dropAction(p, payload)
+          : inventoryIntent(p, payload);
         p.lastInventoryAction = {
           action: 'inventory', actionId: cmd.actionId, ok: result.reason === null,
           ...result, inventory: { ...p.inventory },
@@ -583,6 +638,10 @@ export class Simulation {
       const post = this.world.placedById(placedId);
       const destroyed = this.world.damagePlaced(placedId, def.damage, weaponDamageKind(def));
       if (destroyed && post?.type === 'trade_post') this.destroyShop(post);
+      // A destroyed box spills its contents as a loot bag, never into the void.
+      if (destroyed && post?.type === 'storage_box' && post.extra?.items) {
+        this.dropBagAt(post.x + 0.5, post.y, post.z + 0.5, post.extra.items, post.ownerId);
+      }
       const s = this.world.placedById(placedId);
       this.events.push({
         type: 'structureHit',

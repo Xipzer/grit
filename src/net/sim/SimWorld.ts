@@ -20,14 +20,14 @@ import {
 
 /** Max HP of destructible placed structures (mirrors World.ts PLACED_HP). */
 export const PLACED_HP: Record<string, number> = {
-  foundation: 15, wall: 15, roof: 15, door: 10, trade_post: 60,
+  foundation: 15, wall: 15, roof: 15, door: 10, trade_post: 60, storage_box: 20,
 };
 
 /** Types that block movement (height >= 0.5). */
 export const PLACED_HEIGHT: Record<string, number> = {
   foundation: 0.15, wall: 1.8, roof: 0.12, door: 1.8,
   campfire: 0.5, workbench1: 1, workbench2: 1, workbench3: 1,
-  furnace: 1, sapling: 0.7, trade_post: 1,
+  furnace: 1, sapling: 0.7, trade_post: 1, storage_box: 0.6,
 };
 
 export { PLACED_TYPE_LIST, placedTypeIndex, placedTypeAt } from '../placedTypes.ts';
@@ -45,7 +45,7 @@ export interface SimPlaced {
   powered?: boolean;
   /** Door lock: key code (server-only, never in a snapshot), open state and
    *  structure material. */
-  extra?: { code?: string; open?: boolean; material?: string };
+  extra?: { code?: string; open?: boolean; material?: string; items?: Record<string, number> };
 }
 
 /**
@@ -316,7 +316,9 @@ export class SimWorld implements MoveWorld {
       generationVersion: this.generationVersion,
       seed: this.seed,
       nextPlacedId: this.nextPlacedId,
-      placed: [...this.placed.values()].map((p) => ({ ...p, extra: p.extra ? { ...p.extra } : undefined })),
+      placed: [...this.placed.values()].map((p) => ({
+        ...p, extra: p.extra ? { ...p.extra, items: p.extra.items ? { ...p.extra.items } : undefined } : undefined,
+      })),
       depleted: [...this.depleted],
       containerRemainders: Object.fromEntries(
         Object.entries(this.containerRemainders).map(([k, v]) => [k, v.map(([it, n]) => [it, n] as [string, number])]),

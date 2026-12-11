@@ -28,6 +28,10 @@
 //   - controller: a synthetic standard-mapping pad behind
 //     navigator.getGamepads() drives play, menus, rebinding, the map,
 //     pause/resume and the keyboard/controller prompt switch
+//   - Rust-style inventory: merge/split/swap drags, the split control,
+//     shift-click quick-move, the storage box (Loot all / Deposit all),
+//     drop to ground and pick up, controller equivalents, and the online
+//     receipt flow against a stubbed server
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -1475,6 +1479,246 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const ok = g.pad.connected === null && g.input.padX === 0 && g.input.padY === 0;
     window.__glyphs.setInputDevice('kbm');
     return { ok, connected: g.pad.connected };
+  `);
+
+  // ---- Rust-style inventory handling ---------------------------------
+  const invH = `
+    const inv = g.inventory;
+    const reset = () => { inv.slots.fill(null); inv.counts.fill(0); inv.selected = 0; };
+    const put = (i, id, n) => { inv.slots[i] = id; inv.counts[i] = n; };
+    const openInv = () => { g.menus.close(); g.container = null; g.menus.toggle('inv'); };
+    const slotEl = (i, grid = 'bag') => document.querySelector('#menu-inv .inv-slot[data-grid="' + grid + '"][data-slot="' + i + '"]');
+    const centre = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+    // A pointer drag from one element to another (or to a point), any button.
+    const drag = (fromEl, to, button = 0) => {
+      const a = centre(fromEl);
+      const b = to.x !== undefined ? to : centre(to);
+      const target = to.x !== undefined ? document.body : to;
+      const o = { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'mouse', button, buttons: button === 2 ? 2 : 1 };
+      fromEl.dispatchEvent(new PointerEvent('pointerdown', { ...o, clientX: a.x, clientY: a.y }));
+      window.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: a.x + 20, clientY: a.y + 20 }));
+      target.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: b.x, clientY: b.y }));
+      target.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0, clientX: b.x, clientY: b.y }));
+      // The browser's trailing click lands on whatever is under the pointer
+      // after the re-render, as in a real drag.
+      (document.elementFromPoint(b.x, b.y) || document.body).dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: b.x, clientY: b.y }));
+    };
+    const total = (id) => inv.count(id);
+    // A real click: pointerdown, pointerup, then click on the same element.
+    const tap = (el, init = {}) => {
+      const c = centre(el);
+      const o = { bubbles: true, cancelable: true, pointerId: 8, pointerType: 'mouse', button: 0, clientX: c.x, clientY: c.y };
+      el.dispatchEvent(new PointerEvent('pointerdown', { ...o, buttons: 1 }));
+      el.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }));
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: c.x, clientY: c.y, ...init }));
+    };
+    const lastToast = () => ([...document.querySelectorAll('#toasts .toast')].pop() || {}).textContent || '';
+    const placeBox = () => {
+      for (const p of [...g.world.placedList()]) g.world.removePlaced(p.id);
+      g.groundBags.load([]);
+      const x = Math.floor(g.player.pos.x) + 2, z = Math.floor(g.player.pos.z);
+      const p = { id: g.world.placedKey(x, z), type: 'storage_box', x, y: g.world.heightAt(x + 0.5, z + 0.5), z };
+      g.world.setPlaced(p);
+      return g.world.placedList().find((q) => q.id === p.id);
+    };
+  `;
+
+  await run('stacks: drag merges, right-drag carries half, split control takes a chosen amount', `
+    ${invH}
+    reset(); put(0, 'wood', 100); put(1, 'wood', 450); put(2, 'stone', 10);
+    openInv();
+    drag(slotEl(0), slotEl(1));
+    const merged = inv.counts[1] === 500 && inv.slots[0] === 'wood' && inv.counts[0] === 50;
+    drag(slotEl(2), slotEl(9), 2);
+    const half = inv.slots[9] === 'stone' && inv.counts[9] === 5 && inv.counts[2] === 5;
+    // Different items swap when the whole stack moves.
+    drag(slotEl(2), slotEl(0));
+    const swapped = inv.slots[0] === 'stone' && inv.slots[2] === 'wood' && inv.counts[2] === 50;
+    // Split control: select, choose 120, split into the first free backpack slot.
+    tap(slotEl(1));
+    const ctl = document.querySelector('#menu-inv .stack-ctl');
+    const n = document.querySelector('#split-n');
+    if (!n) return { ok: false, why: 'no split slider', sel: document.querySelector('#menu-inv .inv-slot.sel')?.dataset.slot,
+      ctl: ctl && ctl.textContent, slots: inv.slots.slice(0, 10), counts: inv.counts.slice(0, 10), menu: g.menus.open };
+    n.value = '120'; n.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#menu-inv button[data-bag-action="split"]').click();
+    const split = inv.counts[1] === 380 && inv.slots[6] === 'wood' && inv.counts[6] === 120;
+    const conserved = total('wood') === 550 && total('stone') === 10;
+    g.menus.close();
+    return { ok: merged && half && swapped && !!ctl && split && conserved, merged, half, swapped, ctl: !!ctl, split, conserved,
+      slots: inv.slots.slice(0, 10), counts: inv.counts.slice(0, 10) };
+  `);
+
+  await run('stacks: shift-click quick-moves between hotbar and backpack, merging first', `
+    ${invH}
+    reset(); put(0, 'wood', 40); put(8, 'wood', 100); put(10, 'pistol', 1);
+    openInv();
+    const shift = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    shift(slotEl(0));
+    const toBag = inv.slots[0] === null && inv.counts[8] === 140;
+    shift(slotEl(10));
+    const toHotbar = inv.slots[10] === null && inv.slots.slice(0, 6).includes('pistol');
+    g.menus.close();
+    return { ok: toBag && toHotbar, toBag, toHotbar, slots: inv.slots.slice(0, 12) };
+  `);
+
+  await run('storage box: E opens it beside the bag; shift-click, Deposit all (hotbar kept), Loot all, capacity', `
+    ${invH}
+    reset(); put(0, 'rock', 1); put(7, 'wood', 300); put(8, 'stone', 60); put(9, 'scrap', 5);
+    g.menus.close();
+    const box = placeBox();
+    // Aim at the box and press E: the real interact path opens it.
+    g.input.locked = true;
+    const eye = new T.Vector3(); g.player.eyePosition(eye);
+    const dx = box.x + 0.5 - eye.x, dz = box.z + 0.5 - eye.z, dy = box.y + 0.35 - eye.y;
+    g.input.yaw = Math.atan2(-dx, -dz); g.input.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    steps(2);
+    const hint = (g.interact.target || {}).hint;
+    g.interact.interact();
+    const opened = g.menus.open === 'inv' && !!g.container && document.querySelectorAll('#menu-inv .inv-slot[data-grid="box"]').length === 18;
+    const buttons = !!document.querySelector('#menu-inv button[data-bag-action="lootAll"]') && !!document.querySelector('#menu-inv button[data-bag-action="depositAll"]');
+    slotEl(7).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    const boxWood = () => g.containerView().slots.map((s, i) => s === 'wood' ? g.containerView().counts[i] : 0).reduce((a, b) => a + b, 0);
+    const shiftIn = inv.slots[7] === null && boxWood() === 300;
+    document.querySelector('#menu-inv button[data-bag-action="depositAll"]').click();
+    const kept = inv.slots[0] === 'rock' && inv.slots.slice(6).every((s) => s === null);
+    const inBox = g.containerView().slots.filter(Boolean).length === 3;
+    document.querySelector('#menu-inv button[data-bag-action="lootAll"]').click();
+    const back = total('wood') === 300 && total('stone') === 60 && total('scrap') === 5 && g.containerView().slots.every((s) => s === null);
+    // A full box refuses and keeps the bag intact.
+    box.extra = { ...box.extra, box: { slots: new Array(18).fill('stone'), counts: new Array(18).fill(100) } };
+    g.menus.refresh();
+    document.querySelector('#menu-inv button[data-bag-action="depositAll"]').click();
+    const refused = total('wood') === 300 && lastToast().includes('Box is full');
+    const refusedDetail = { wood: total('wood'), toast: lastToast(), box: g.containerView() && g.containerView().slots.slice(0, 3) };
+    // Saved with the world.
+    g.save();
+    const saved = JSON.parse(localStorage.getItem(g.saveKey)).placed.find((p) => p.id === box.id);
+    const persisted = saved && saved.extra && saved.extra.box && saved.extra.box.counts[0] === 100;
+    g.menus.close(); steps(1);
+    const closed = g.container === null;
+    return { ok: hint === 'E · Open' && opened && buttons && shiftIn && kept && inBox && back && refused && persisted && closed,
+      hint, opened, buttons, shiftIn, kept, inBox, back, refused, refusedDetail, persisted, closed };
+  `);
+
+  await run('drop: drag out of the panel drops on the ground; E picks it up; bags save, rot and catch a broken box', `
+    ${invH}
+    reset(); put(0, 'rock', 1); put(7, 'wood', 80); put(8, 'stone', 30);
+    g.groundBags.load([]);
+    openInv();
+    drag(slotEl(7), { x: 4, y: 4 });
+    const dropped = inv.slots[7] === null && g.groundBags.bags.length === 1 && g.groundBags.bags[0].items.wood === 80;
+    // Right-drag out drops half.
+    drag(slotEl(8), { x: 4, y: 4 }, 2);
+    const halfDrop = inv.counts[8] === 15 && g.groundBags.bags.length === 1 && g.groundBags.bags[0].items.stone === 15;
+    g.menus.close();
+    g.input.locked = true; g.input.pitch = 1.4;
+    $('#overlay').classList.add('hidden');
+    steps(2);
+    const prompt = $('#target').textContent;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', bubbles: true, cancelable: true }));
+    const picked = g.groundBags.bags.length === 0 && total('wood') === 80 && total('stone') === 30;
+    // Saved, restored, and gone after five minutes.
+    g.groundBags.drop('scrap', 3, g.player.pos.x + 1, g.player.pos.y, g.player.pos.z);
+    g.save();
+    const save = JSON.parse(localStorage.getItem(g.saveKey)).groundBags;
+    g.groundBags.load([]);
+    g.groundBags.load(save);
+    const restored = g.groundBags.bags.length === 1 && g.groundBags.bags[0].items.scrap === 3;
+    g.groundBags.update(301);
+    const rotted = g.groundBags.bags.length === 0;
+    // A destroyed box spills its contents as a ground bag.
+    const box = placeBox();
+    box.extra = { box: { slots: ['wood', ...new Array(17).fill(null)], counts: [42, ...new Array(17).fill(0)] } };
+    g.world.removePlaced(box.id);
+    const spilled = g.groundBags.bags.length === 1 && g.groundBags.bags[0].items.wood === 42;
+    g.groundBags.load([]);
+    g.input.pitch = 0;
+    return { ok: dropped && halfDrop && prompt.includes('Dropped bag') && prompt.includes('Pick up') && picked && restored && rotted && spilled,
+      dropped, halfDrop, prompt, picked, restored, rotted, spilled };
+  `);
+
+  await run('controller: X quick-move, Y split, RB drop, RT loot all, LT deposit all', `
+    ${invH}
+    ${padH}
+    plug(); neutral();
+    reset(); put(0, 'rock', 1); put(7, 'wood', 100); put(8, 'stone', 40);
+    g.groundBags.load([]);
+    const box = placeBox();
+    $('#overlay').classList.add('hidden'); g.input.locked = true;
+    g.openStorage({ solo: box });
+    steps(1);
+    g.padNav.mark(slotEl(8));
+    tapBtn(3);
+    const split = inv.counts[8] === 20 && inv.slots.filter((s) => s === 'stone').length === 2;
+    g.padNav.mark(slotEl(7));
+    tapBtn(2);
+    const quick = inv.slots[7] === null && g.containerView().slots.includes('wood');
+    tapBtn(7);
+    const lootAll = total('wood') === 100 && g.containerView().slots.every((s) => s === null);
+    tapBtn(6);
+    const depositAll = inv.slots[0] === 'rock' && inv.slots.slice(6).every((s) => s === null);
+    tapBtn(7);
+    const stoneSlot = inv.slots.findIndex((s) => s === 'stone');
+    g.padNav.mark(slotEl(stoneSlot));
+    tapBtn(5);
+    const dropped = g.groundBags.bags.length === 1 && g.groundBags.bags[0].items.stone > 0;
+    const legend = $('#pad-legend').textContent;
+    tapBtn(1);
+    g.groundBags.load([]);
+    plug(false); window.__glyphs.setInputDevice('kbm');
+    return { ok: split && quick && lootAll && depositAll && dropped && legend.includes('Loot all') && legend.includes('Quick move'),
+      split, quick, lootAll, depositAll, dropped, legend };
+  `);
+
+  await run('online: every move waits for the server receipt and lands on the right slot', `
+    ${invH}
+    reset(); put(0, 'wood', 50); put(7, 'wood', 100); put(8, 'stone', 20);
+    const sent = [];
+    let next = 900;
+    const counts = { wood: 150, stone: 20 };
+    const realMp = g.multiplayer;
+    g.multiplayer = {
+      net: { inventory: counts, inventoryIntent: (op, p) => { sent.push([op, p]); return ++next; } },
+      inventoryIntent(op, p) { return this.net.inventoryIntent(op, p); },
+      boxView: null,
+    };
+    const receipt = (extra) => g.onBagReceipt({ actionId: next, ok: true, ...extra });
+    // Layout: nothing moves before the server validates.
+    g.bagOp({ kind: 'move', from: 8, to: 12 });
+    const waited = inv.slots[8] === 'stone' && inv.slots[12] === null && sent.at(-1)[0] === 'move';
+    receipt({ op: 'move' });
+    const moved = inv.slots[12] === 'stone' && inv.slots[8] === null;
+    // A refused layout op changes nothing.
+    g.bagOp({ kind: 'split', from: 7, n: 30 });
+    g.onBagReceipt({ actionId: next, ok: false, op: 'split', reason: 'nope' });
+    const refused = inv.counts[7] === 100 && inv.slots.filter((s) => s === 'wood').length === 2;
+    // Drop from slot 7: the server removes 100 wood; slot 7 (not slot 0)
+    // must be the one that empties.
+    g.bagOp({ kind: 'drop', from: 7 });
+    const dropSent = JSON.stringify(sent.at(-1)) === JSON.stringify(['drop', { item: 'wood', count: 100 }]);
+    const untouched = inv.counts[7] === 100;
+    counts.wood = 50;
+    receipt({ op: 'drop', dropped: ['wood', 100] });
+    const rightSlot = inv.slots[7] === null && inv.slots[0] === 'wood' && inv.counts[0] === 50;
+    // Box deposit: the server's moved count is what leaves the slot.
+    g.container = { netId: 77 };
+    g.bagOp({ kind: 'put', from: 0, n: 50 });
+    const putSent = sent.at(-1)[0] === 'boxPut' && sent.at(-1)[1].box === 77 && sent.at(-1)[1].count === 50;
+    counts.wood = 20;
+    receipt({ op: 'boxPut', moved: [['wood', 30]], box: { id: 77, items: { wood: 30 } } });
+    const partial = inv.counts[0] === 20;
+    // Loot all online: the new stacks open in the backpack, not the hotbar.
+    g.bagOp({ kind: 'takeAll' });
+    const takeSent = sent.at(-1)[0] === 'boxTakeAll';
+    counts.scrap = 7;
+    receipt({ op: 'boxTakeAll', moved: [['scrap', 7]], box: { id: 77, items: {} } });
+    const scrapSlot = inv.slots.indexOf('scrap');
+    const backpack = scrapSlot >= inv.hotbar;
+    g.container = null;
+    g.multiplayer = realMp;
+    return { ok: waited && moved && refused && dropSent && untouched && rightSlot && putSent && partial && takeSent && backpack,
+      waited, moved, refused, dropSent, untouched, rightSlot, putSent, partial, takeSent, scrapSlot };
   `);
 
   // Reload last: a fresh page must restore this device's waypoints (junk

@@ -45,6 +45,7 @@ export const RECIPES: Recipe[] = [
   { id: 'wall', level: 0, cost: { wood: 100 } },
   { id: 'roof', level: 0, cost: { wood: 100 } },
   { id: 'door', level: 0, cost: { wood: 300 } },
+  { id: 'storage_box', level: 0, cost: { wood: 100 } },
   { id: 'workbench1', level: 0, cost: { wood: 500, metal_fragment: 100 } },
   { id: 'furnace', level: 0, cost: { stone: 200, wood: 100 } },
   // ---- tier 1 (workbench 1) ----

@@ -13,11 +13,37 @@ import { PALETTES, UI_SCALE_MAX, UI_SCALE_MIN, type AccessibilitySettings, type 
 import { PAD_BINDS, padButtonLabel, type GamepadSettings, type PadAction } from '../game/gamepadSettings';
 
 /**
+ * One inventory-panel operation. The panel only describes what the player
+ * asked for; the Game carries it out locally (solo) or through the
+ * server's inventory intents (online).
+ */
+export type BagOp =
+  | { kind: 'move'; from: number; to: number; n?: number }
+  | { kind: 'split'; from: number; n: number }
+  | { kind: 'quick'; from: number }
+  | { kind: 'drop'; from: number; n?: number }
+  | { kind: 'put'; from: number; n?: number }
+  | { kind: 'take'; slot: number; n?: number }
+  | { kind: 'takeAll' }
+  | { kind: 'putAll' }
+  | { kind: 'sort' };
+
+/** An open container as the panel draws it. */
+export interface ContainerView {
+  title: string;
+  size: number;
+  slots: (string | null)[];
+  counts: number[];
+}
+
+/**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
- * the blueprint research tree on top), Tab = inventory (24 slots,
- * click-to-swap or drag, backpack sort), C = clan (multiplayer roster +
- * shared storage), B = trade post (server-owned shop), O = door controls,
- * P = settings (Graphics / Audio / Keys tabs, saved per device).
+ * the blueprint research tree on top), Tab = inventory (24 slots, Rust
+ * handling: drag to move / merge / swap, right-drag or the split control
+ * for part of a stack, shift-click quick-move, drag out to drop, an open
+ * storage box beside the bag with Loot all / Deposit all), C = clan
+ * (multiplayer roster + shared storage), B = trade post (server-owned
+ * shop), O = door controls, P = settings (saved per device).
  */
 export class Menus {
   open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | null = null;
@@ -29,8 +55,12 @@ export class Menus {
   private doorEl: HTMLElement;
   private settingsEl: HTMLElement;
   private invSel = -1;
+  /** Selected slot of the open container (-1: none). */
+  private boxSel = -1;
+  /** Quantity for the split / drop / deposit controls (0: half). */
+  private splitN = 0;
   /** Two-slot swap sent to the server, applied when its receipt returns. */
-  private pendingSwap: [number, number] | null = null;
+
   private inspectedRecipe: string | null = null;
   private renderedFurnaceReach = false;
   private renderedShopPost: number | null = null;
@@ -42,7 +72,10 @@ export class Menus {
   /** Action waiting for its replacement key, if any. */
   private pendingRebind: KeybindAction | null = null;
   /** Pointer drag in the inventory grid (works for mouse and touch). */
-  private drag: { from: number; x: number; y: number; active: boolean; ghost: HTMLElement | null } | null = null;
+  private drag: {
+    from: number; grid: 'bag' | 'box'; half: boolean;
+    x: number; y: number; active: boolean; ghost: HTMLElement | null;
+  } | null = null;
   /** The click synthesized after a drag must not also swap or select. */
   private suppressClick = false;
   /** Live search text for the inventory and crafting panels. */
@@ -77,6 +110,10 @@ export class Menus {
       /** Dedicated session: inventory intents go to the server, and the
        *  panel renders the authoritative counts. */
       onInventoryIntent?: (op: string, payload?: Record<string, unknown>) => void;
+      /** Carry out an inventory-panel operation (solo or through the server). */
+      onBagOp?: (op: BagOp) => void;
+      /** The container open beside the bag, if any. */
+      container?: () => ContainerView | null;
       graphics?: () => GraphicsSettings | null;
       onGraphics?: (patch: Partial<GraphicsSettings>) => void;
       keybinds?: () => Keybinds | null;
@@ -141,7 +178,7 @@ export class Menus {
       const el = e.target as HTMLElement;
       const sortBtn = el.closest<HTMLButtonElement>('button[data-sort]');
       if (sortBtn) {
-        this.inventory.sortBag();
+        this.bagOp({ kind: 'sort' });
         this.invSel = -1;
         this.renderInv();
         return;
@@ -151,43 +188,87 @@ export class Menus {
         this.equip(equip.dataset.equip!);
         return;
       }
-      const slot = el.closest('.inv-slot');
+      const act = el.closest<HTMLButtonElement>('button[data-bag-action]');
+      if (act) {
+        this.stackAction(act.dataset.bagAction!);
+        return;
+      }
+      const slot = el.closest<HTMLElement>('.inv-slot');
       if (!slot) return;
-      const i = parseInt((slot as HTMLElement).dataset.slot ?? '', 10);
+      const i = parseInt(slot.dataset.slot ?? '', 10);
       if (Number.isNaN(i)) return;
+      const box = slot.dataset.grid === 'box';
+      // Shift-click: quick-move the whole stack across (bag <-> box when a
+      // box is open, else hotbar <-> backpack).
+      if (e.shiftKey) {
+        if (box) this.bagOp({ kind: 'take', slot: i });
+        else this.bagOp({ kind: 'quick', from: i });
+        this.invSel = this.boxSel = -1;
+        this.renderInv();
+        return;
+      }
+      if (box) {
+        if (this.invSel >= 0) {
+          this.bagOp({ kind: 'put', from: this.invSel });
+          this.invSel = -1;
+        } else {
+          this.boxSel = this.boxSel === i ? -1 : i;
+          this.splitN = 0;
+        }
+        this.renderInv();
+        return;
+      }
+      if (this.boxSel >= 0) {
+        this.bagOp({ kind: 'take', slot: this.boxSel });
+        this.boxSel = -1;
+        this.renderInv();
+        return;
+      }
       if (this.invSel < 0) {
         this.invSel = i;
+        this.splitN = 0;
         this.renderInv();
         // Touch has no hover: selecting a slot is the only way to inspect it.
         this.showInvDetail(i);
       } else if (i === this.invSel) {
         this.invSel = -1;
         this.renderInv();
-      } else if (this.opts.onInventoryIntent) {
-        // Online: the server validates the reference before the view moves.
-        this.pendingSwap = [this.invSel, i];
-        this.opts.onInventoryIntent('move', { from: this.invSel, to: i });
-        this.invSel = -1;
-        this.renderInv();
       } else {
-        this.inventory.swap(this.invSel, i);
+        this.bagOp({ kind: 'move', from: this.invSel, to: i });
         this.invSel = -1;
         this.renderInv();
       }
     });
+    // The split quantity slider updates its readout without a re-render.
+    this.invEl.addEventListener('input', (e) => {
+      const el = e.target as HTMLInputElement;
+      if (el.id !== 'split-n') return;
+      this.splitN = Number(el.value);
+      const out = this.invEl.querySelector('#split-n-val');
+      if (out) out.textContent = `×${this.splitN}`;
+    });
+    // Right-drag splits half a stack: keep the browser menu out of the way.
+    this.invEl.addEventListener('contextmenu', (e) => {
+      if ((e.target as HTMLElement).closest('.inv-slot')) e.preventDefault();
+    });
     // Drag and drop: pointerdown remembers the slot, a move past a small
-    // threshold lifts a ghost, and the drop swaps with the slot under the
-    // pointer. Works for mouse and touch alike; a plain tap stays a click.
+    // threshold lifts a ghost, and the drop moves onto the slot under the
+    // pointer (merge, split onto an empty slot, or swap), across to the box,
+    // or out of the panel onto the ground. A right-button drag carries half.
+    // Works for mouse and touch alike; a plain tap stays a click.
     this.invEl.addEventListener('pointerdown', (e) => {
       // Any fresh press clears a stale post-drag guard: the click a drag
       // synthesizes always arrives before the next pointerdown.
       this.suppressClick = false;
-      if (this.open !== 'inv' || e.button !== 0) return;
+      if (this.open !== 'inv' || (e.button !== 0 && e.button !== 2)) return;
       const slot = (e.target as HTMLElement).closest<HTMLElement>('.inv-slot');
       if (!slot) return;
       const i = parseInt(slot.dataset.slot ?? '', 10);
       if (Number.isNaN(i)) return;
-      this.drag = { from: i, x: e.clientX, y: e.clientY, active: false, ghost: null };
+      const grid = slot.dataset.grid === 'box' ? 'box' : 'bag';
+      const view = grid === 'box' ? this.opts.container?.() : null;
+      if (grid === 'bag' ? !this.inventory.slots[i] : !view?.slots[i]) return;
+      this.drag = { from: i, grid, half: e.button === 2, x: e.clientX, y: e.clientY, active: false, ghost: null };
     });
     window.addEventListener('pointermove', (e) => this.dragMove(e));
     window.addEventListener('pointerup', (e) => this.dragEnd(e));
@@ -195,9 +276,9 @@ export class Menus {
     // Hovering a slot previews it in the detail strip below the grid.
     this.invEl.addEventListener('mouseover', (e) => {
       const el = (e.target as HTMLElement).closest('.inv-slot') as HTMLElement | null;
-      if (!el) return;
+      if (!el || el.dataset.grid === 'box') return;
       const i = parseInt(el.dataset.slot ?? '', 10);
-      if (!Number.isNaN(i)) this.showInvDetail(i);
+      if (!Number.isNaN(i) && this.invSel < 0 && this.boxSel < 0) this.showInvDetail(i);
     });
     // Hovering a recipe previews its description in the crafting detail strip.
     this.craftEl.addEventListener('mouseover', (e) => {
@@ -491,8 +572,9 @@ export class Menus {
   /** Clear an inventory slot selection (Escape's first layer).
    *  Returns true when there was a selection to clear. */
   cancelSelection(): boolean {
-    if (this.open !== 'inv' || this.invSel < 0) return false;
-    this.invSel = -1;
+    if (this.open !== 'inv' || (this.invSel < 0 && this.boxSel < 0)) return false;
+    this.invSel = this.boxSel = -1;
+    this.splitN = 0;
     this.renderInv();
     return true;
   }
@@ -521,6 +603,8 @@ export class Menus {
     if (active && active !== document.body && active.closest?.('.menu')) active.blur();
     this.open = null;
     this.invSel = -1;
+    this.boxSel = -1;
+    this.splitN = 0;
     this.pendingRebind = null;
     this.pendingPadRebind = null;
     this.dragCancel();
@@ -540,23 +624,42 @@ export class Menus {
     if (!d.active) {
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8) return;
       d.active = true;
-      const src = this.invEl.querySelector<HTMLElement>(`.inv-slot[data-slot="${d.from}"]`);
+      const src = this.invEl.querySelector<HTMLElement>(`.inv-slot[data-grid="${d.grid}"][data-slot="${d.from}"]`);
       src?.classList.add('drag-src');
       const ghost = document.createElement('div');
       ghost.className = 'inv-ghost';
       ghost.innerHTML = src?.innerHTML ?? '';
+      // A right-drag carries half the stack: say so on the ghost.
+      const count = ghost.querySelector('.count');
+      const total = this.dragCount(d);
+      if (count && d.half) count.textContent = String(Math.max(1, Math.floor(total / 2)));
       document.body.appendChild(ghost);
       d.ghost = ghost;
     }
     if (d.ghost) {
       d.ghost.style.left = `${e.clientX}px`;
       d.ghost.style.top = `${e.clientY}px`;
+      // Outside the panel body the stack will be dropped on the ground.
+      d.ghost.classList.toggle('drop-out', d.grid === 'bag' && !this.insidePanel(e));
     }
     const over = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('.inv-slot') ?? null;
     for (const el of this.invEl.querySelectorAll<HTMLElement>('.inv-slot.drag-over')) {
       if (el !== over) el.classList.remove('drag-over');
     }
     over?.classList.add('drag-over');
+  }
+
+  /** Items in the dragged slot. */
+  private dragCount(d: NonNullable<Menus['drag']>): number {
+    if (d.grid === 'bag') return this.inventory.counts[d.from] ?? 0;
+    return this.opts.container?.()?.counts[d.from] ?? 0;
+  }
+
+  /** Is the pointer over the inventory panel body (not its backdrop)? */
+  private insidePanel(e: PointerEvent): boolean {
+    const body = this.invEl.querySelector('.menu-body');
+    const r = body?.getBoundingClientRect();
+    return !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
   }
 
   private dragEnd(e: PointerEvent): void {
@@ -570,13 +673,104 @@ export class Menus {
     });
     if (!d.active) return;
     this.suppressClick = true;
+    const total = this.dragCount(d);
+    const n = d.half ? Math.max(1, Math.floor(total / 2)) : undefined;
     const slot = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('.inv-slot') ?? null;
-    if (!slot) return;
+    this.invSel = this.boxSel = -1;
+    if (!slot || !this.invEl.contains(slot)) {
+      // Dragged out of the panel: a bag stack goes onto the ground.
+      if (d.grid === 'bag' && !this.insidePanel(e)) this.bagOp({ kind: 'drop', from: d.from, n });
+      this.renderInv();
+      return;
+    }
     const to = parseInt(slot.dataset.slot ?? '', 10);
-    if (Number.isNaN(to) || to === d.from) return;
-    this.inventory.swap(d.from, to);
-    this.invSel = -1;
+    if (Number.isNaN(to)) return;
+    const toBox = slot.dataset.grid === 'box';
+    if (d.grid === 'bag' && !toBox) {
+      if (to !== d.from) this.bagOp({ kind: 'move', from: d.from, to, n });
+    } else if (d.grid === 'bag' && toBox) {
+      this.bagOp({ kind: 'put', from: d.from, n });
+    } else if (d.grid === 'box' && !toBox) {
+      this.bagOp({ kind: 'take', slot: d.from, n });
+    }
     this.renderInv();
+  }
+
+  /** Hand one operation to the game (solo-only fallbacks for tests that
+   *  build Menus without the hook). */
+  private bagOp(op: BagOp): void {
+    if (this.opts.onBagOp) { this.opts.onBagOp(op); return; }
+    if (op.kind === 'sort') this.inventory.sortBag();
+    else if (op.kind === 'move') this.inventory.moveStack(op.from, op.to, op.n);
+    else if (op.kind === 'split') this.inventory.splitStack(op.from, op.n);
+    else if (op.kind === 'quick') this.inventory.quickMove(op.from);
+  }
+
+  /** Quantity the stack controls act on: the slider, or half by default. */
+  private stackQty(count: number): number {
+    const half = Math.max(1, Math.floor(count / 2));
+    return this.splitN > 0 ? Math.min(this.splitN, count) : half;
+  }
+
+  /** Buttons of the stack control row under the detail strip. */
+  private stackAction(action: string): void {
+    const view = this.opts.container?.() ?? null;
+    if (action === 'lootAll') { this.bagOp({ kind: 'takeAll' }); this.boxSel = -1; this.renderInv(); return; }
+    if (action === 'depositAll') { this.bagOp({ kind: 'putAll' }); this.invSel = -1; this.renderInv(); return; }
+    if (this.boxSel >= 0 && view) {
+      const count = view.counts[this.boxSel] ?? 0;
+      if (action === 'take') this.bagOp({ kind: 'take', slot: this.boxSel, n: this.stackQty(count) });
+      if (action === 'takeStack') this.bagOp({ kind: 'take', slot: this.boxSel });
+      this.boxSel = -1;
+      this.renderInv();
+      return;
+    }
+    const i = this.invSel;
+    if (i < 0 || !this.inventory.slots[i]) return;
+    const count = this.inventory.counts[i];
+    const n = this.stackQty(count);
+    if (action === 'half') { this.splitN = Math.max(1, Math.floor(count / 2)); this.renderInv(); return; }
+    if (action === 'split') this.bagOp({ kind: 'split', from: i, n: Math.min(n, count - 1) });
+    else if (action === 'drop') this.bagOp({ kind: 'drop', from: i, n });
+    else if (action === 'dropStack') this.bagOp({ kind: 'drop', from: i });
+    else if (action === 'put') this.bagOp({ kind: 'put', from: i, n });
+    this.invSel = -1;
+    this.splitN = 0;
+    this.renderInv();
+  }
+
+  /**
+   * Controller shortcuts on the focused slot (the pad navigator's focus):
+   * X quick-moves, Y splits off half, RB drops the stack, RT loots all,
+   * LT deposits all. Returns true when the panel used the button.
+   */
+  padInvAction(kind: 'quick' | 'split' | 'drop' | 'lootAll' | 'depositAll', el: HTMLElement | null): boolean {
+    if (this.open !== 'inv') return false;
+    const view = this.opts.container?.() ?? null;
+    if (kind === 'lootAll' || kind === 'depositAll') {
+      if (!view) return false;
+      this.bagOp({ kind: kind === 'lootAll' ? 'takeAll' : 'putAll' });
+      this.renderInv();
+      return true;
+    }
+    const slot = el?.closest<HTMLElement>('.inv-slot');
+    if (!slot) return false;
+    const i = parseInt(slot.dataset.slot ?? '', 10);
+    if (Number.isNaN(i)) return false;
+    if (slot.dataset.grid === 'box') {
+      if (kind !== 'quick') return false;
+      this.bagOp({ kind: 'take', slot: i });
+    } else if (this.inventory.slots[i]) {
+      const count = this.inventory.counts[i];
+      if (kind === 'quick') this.bagOp({ kind: 'quick', from: i });
+      else if (kind === 'split') {
+        if (count < 2) return true;
+        this.bagOp({ kind: 'split', from: i, n: Math.floor(count / 2) });
+      } else this.bagOp({ kind: 'drop', from: i });
+    }
+    this.invSel = this.boxSel = -1;
+    this.renderInv();
+    return true;
   }
 
   private dragCancel(): void {
@@ -816,22 +1010,8 @@ export class Menus {
 
   // ------------------------------------------------------------ inventory
 
-  /** Counts the server owns, laid out in the local slot frame for display. */
-  private mirrorInv(): Inventory {
-    const counts = this.opts.smeltCounts?.();
-    if (!counts) return this.inventory;
-    const inv = new Inventory(this.inventory.size);
-    for (const [id, n] of Object.entries(counts)) inv.add(id, n);
-    inv.setSelected(this.inventory.selected);
-    if (this.inventory.equippedArmour) inv.setWorn(this.inventory.equippedArmour);
-    return inv;
-  }
-
-  /** The server answered an inventory intent: apply a validated swap. */
-  inventoryAck(p: Record<string, unknown>): void {
-    const pending = this.pendingSwap;
-    this.pendingSwap = null;
-    if (pending && p.op === 'move' && p.ok) this.inventory.swap(pending[0], pending[1]);
+  /** The server answered an inventory intent: the Game already applied it. */
+  inventoryAck(_p: Record<string, unknown>): void {
     if (this.open === 'inv') this.renderInv();
   }
 
@@ -842,13 +1022,23 @@ export class Menus {
   }
 
   private renderInv(): void {
-    const inv = this.mirrorInv();
+    // The local layout is the view online too: the Game reconciles it with
+    // the server's counts (layout kept) before and after every intent.
+    const inv = this.inventory;
+    const view = this.opts.container?.() ?? null;
+    if (!view) this.boxSel = -1;
     this.captureSearchFocus();
     const q = this.invQuery.trim().toLowerCase();
     const used = inv.slots.filter(Boolean).length;
     const hint = this.invSel >= 0
-      ? `Slot ${this.invSel + 1} selected -- click another to swap -- Esc to cancel`
-      : 'Drag to move -- click two slots to swap -- Tab / Esc to close';
+      ? `Slot ${this.invSel + 1} selected -- click another to move -- Esc to cancel`
+      : view ? 'Shift-click moves to and from the box -- drag out to drop -- Esc to close'
+      : 'Drag to move -- right-drag splits -- shift-click hotbar / backpack -- drag out to drop';
+    const slotHtml = (grid: 'bag' | 'box', i: number, id: string | null, count: number, cls: string[]): string =>
+      `<div class="${['inv-slot', ...cls].filter(Boolean).join(' ')}" data-grid="${grid}" data-slot="${i}"`
+      + `${grid === 'bag' && i === 0 ? ' data-pad-first' : ''}${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>`
+      + (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${count}</span>` : '')
+      + `</div>`;
     let html = `<div class="menu-head">
       <h2>Inventory</h2>
       <div class="menu-sub">${hint}</div>
@@ -859,39 +1049,83 @@ export class Menus {
     <div class="inv-grid">`;
     for (let i = 0; i < inv.size; i++) {
       const id = inv.slots[i];
-      const cls = [
-        'inv-slot',
+      html += slotHtml('bag', i, id, inv.counts[i], [
         i < inv.hotbar ? 'hot' : '',
         i === this.invSel ? 'sel' : '',
         i === inv.selected ? 'cur' : '',
         q && (!id || !this.itemMatch(id, q)) ? 'filtered' : '',
-      ].join(' ');
-      html +=
-        `<div class="${cls}" data-slot="${i}"${i === 0 ? ' data-pad-first' : ''}${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>` +
-        (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${inv.counts[i]}</span>` : '') +
-        `</div>`;
+      ]);
     }
-    html += `</div>
-    <div class="item-detail">${this.invDetailDefault()}</div>
+    html += '</div>';
+    if (view) {
+      const boxUsed = view.slots.filter(Boolean).length;
+      html += `<div class="box-head"><span class="box-title">${this.esc(view.title)}</span>
+        <span class="box-used"><b>${boxUsed}</b> / ${view.size}</span>
+        <button data-bag-action="lootAll" ${boxUsed ? '' : 'disabled'}>Loot all</button>
+        <button data-bag-action="depositAll">Deposit all</button></div>
+        <div class="inv-grid box-grid">`;
+      for (let i = 0; i < view.size; i++) {
+        const id = view.slots[i];
+        html += slotHtml('box', i, id, view.counts[i], [
+          'box-slot',
+          i === this.boxSel ? 'sel' : '',
+          q && (!id || !this.itemMatch(id, q)) ? 'filtered' : '',
+        ]);
+      }
+      html += '</div>';
+    }
+    html += `<div class="item-detail">${this.invDetailDefault(view)}</div>
+    ${this.stackControls(view)}
     <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
     this.invEl.querySelector('.menu-body')!.innerHTML = html;
     this.restoreSearchFocus();
   }
 
+  /** Split / drop / deposit (bag selection) or take (box selection) row. */
+  private stackControls(view: ContainerView | null): string {
+    if (this.boxSel >= 0 && view?.slots[this.boxSel]) {
+      const count = view.counts[this.boxSel];
+      const n = this.stackQty(count);
+      return `<div class="stack-ctl">
+        ${count > 1 ? `<input id="split-n" type="range" min="1" max="${count}" step="1" value="${n}" /><b id="split-n-val">×${n}</b>` : ''}
+        <button data-bag-action="take">Take</button><button data-bag-action="takeStack">Take stack</button></div>`;
+    }
+    const i = this.invSel;
+    const id = i >= 0 ? this.inventory.slots[i] : null;
+    if (!id) return '';
+    const count = this.inventory.counts[i];
+    const n = this.stackQty(count);
+    return `<div class="stack-ctl">
+      ${count > 1 ? `<button data-bag-action="half">Half</button>
+        <input id="split-n" type="range" min="1" max="${count - 1}" step="1" value="${Math.min(n, count - 1)}" />
+        <b id="split-n-val">×${Math.min(n, count - 1)}</b>
+        <button data-bag-action="split">Split</button>` : ''}
+      <button data-bag-action="drop">Drop</button>
+      <button data-bag-action="dropStack">Drop stack</button>
+      ${view ? '<button data-bag-action="put">Deposit</button>' : ''}</div>`;
+  }
+
   /** Dim (never move) slots that do not match the inventory search. */
   private applyInvFilter(): void {
     const q = this.invQuery.trim().toLowerCase();
+    const view = this.opts.container?.() ?? null;
     for (const slot of this.invEl.querySelectorAll<HTMLElement>('.inv-slot')) {
-      const id = this.inventory.slots[parseInt(slot.dataset.slot ?? '', 10)];
+      const i = parseInt(slot.dataset.slot ?? '', 10);
+      const id = slot.dataset.grid === 'box' ? view?.slots[i] ?? null : this.inventory.slots[i];
       slot.classList.toggle('filtered', !!q && (!id || !this.itemMatch(id, q)));
     }
   }
 
-  private invDetailDefault(): string {
-    const inv = this.mirrorInv();
-    let i = this.invSel >= 0 ? this.invSel : inv.selectedId() ? inv.selected : inv.slots.findIndex(Boolean);
+  private invDetailDefault(view: ContainerView | null = this.opts.container?.() ?? null): string {
+    const inv = this.inventory;
+    if (this.boxSel >= 0 && view?.slots[this.boxSel]) {
+      const id = view.slots[this.boxSel]!;
+      return this.detailHtml(id, `${this.esc(view.title)} &middot; slot ${this.boxSel + 1}<br>x${view.counts[this.boxSel]}`);
+    }
+    const i = this.invSel >= 0 ? this.invSel : inv.selectedId() ? inv.selected : inv.slots.findIndex(Boolean);
     if (i < 0) return '<span class="id-empty">Backpack empty -- gather or craft something to carry</span>';
-    const id = inv.slots[i]!;
+    const id = inv.slots[i];
+    if (!id) return `<span class="id-empty">Empty slot ${i + 1}</span>`;
     const equip = id === 'hide_vest'
       ? ` <button data-equip="hide_vest">${inv.equippedArmour ? 'Remove' : 'Wear'}</button>`
       : '';

@@ -69,6 +69,9 @@ import {
   normalizeGamepadSettings, saveGamepadSettings, withPadBinding, type PadAction,
 } from './gamepadSettings';
 import { PadController, type PadMode } from './Gamepad';
+import { GroundBags, type GroundBagSave } from './GroundBags';
+import type { BagOp, ContainerView } from '../ui/Menus';
+import { BOX_SLOTS } from '../net/sim/storage';
 import { PadNav, type NavDir } from '../ui/PadNav';
 import {
   glyph, glyphHtml, inputDevice, onInputDeviceChange, setInputDevice, setPadBindingsSource, watchKeyboardMouse,
@@ -131,6 +134,8 @@ interface SaveData {
   /** Power grid wire links (roadmap 1.3). Battery charge rides on the
    *  placed structures' extra state. */
   power?: { links: [string, string][] };
+  /** Dropped stacks lying on the ground (solo). */
+  groundBags?: GroundBagSave;
 }
 
 /**
@@ -270,6 +275,12 @@ export class Game {
   readonly padNav = new PadNav();
   private padConnected: string | null = null;
   private padLegendKey = '';
+  /** Dropped stacks on the ground (solo; the server has its own bags). */
+  groundBags!: GroundBags;
+  /** The storage box open beside the bag: a solo placed box or a server id. */
+  container: { solo?: Placed; netId?: number } | null = null;
+  /** Online inventory intents waiting for their receipt, by action id. */
+  private pendingBag = new Map<number, (p: Record<string, unknown>) => void>();
   /** The low-health caption fired; re-arms once health recovers. */
   private lowHpCaptioned = false;
   /** Craft jobs waiting to run, oldest first; the first one is in progress. */
@@ -575,6 +586,9 @@ export class Game {
       back: () => (this.padMode() === 'pause' ? this.padResume() : this.tapKey('Escape')),
       navMove: (dir) => this.padNavMove(dir),
       navConfirm: () => this.padNavConfirm(),
+      menuExtra: (kind) => {
+        if (this.menus.padInvAction(kind, this.padNav.current)) this.audio.uiClick();
+      },
       mapPan: (dx, dy) => this.worldMap.panBy(-dx, -dy),
       mapZoom: (f) => this.worldMap.zoomAt(320, 320, f),
       mapToggleWaypoint: () => this.worldMap.toggleAt(320, 320),
@@ -608,6 +622,8 @@ export class Game {
       nearDoor: () => this.multiplayer?.nearDoor(this.player.yaw) ?? null,
       onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
       onInventoryIntent: (op, payload) => this.multiplayer?.net.inventoryIntent(op, payload),
+      onBagOp: (op) => this.bagOp(op),
+      container: () => this.containerView(),
       graphics: () => this.graphics,
       onGraphics: (patch) => this.applyGraphics(patch),
       keybinds: () => this.keybinds,
@@ -725,6 +741,18 @@ export class Game {
       return true;
     };
     this.scene.add(this.interact.ghost);
+    // Rust-style storage and dropping (solo): E on a box opens it beside the
+    // bag; a box that is destroyed spills its contents as a ground bag.
+    this.groundBags = new GroundBags(this.scene);
+    this.interact.onStorage = (p) => this.openStorage({ solo: p });
+    this.world.onPlacedRemoved = (p) => {
+      if (p.type !== 'storage_box') return;
+      if (this.container?.solo?.id === p.id) this.closeStorage();
+      const items: Record<string, number> = {};
+      const box = p.extra?.box;
+      box?.slots.forEach((id, i) => { if (id) items[id] = (items[id] ?? 0) + (box.counts[i] ?? 0); });
+      if (Object.keys(items).length) this.groundBags.dropAll(items, p.x + 0.5, p.y, p.z + 0.5);
+    };
     this.interact.onBuildPreview = (name, valid, reason) => this.hud.setBuildTag(name, valid, reason);
 
     // Harvest/impact feedback: material-colored particle bursts at the hit
@@ -1182,10 +1210,13 @@ export class Game {
             else if (!this.interact.useMedical() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
               if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
-                // A door within reach opens/closes with E; the O panel keeps
-                // the lock code. Nothing under the crosshair takes priority.
-                const doorId = this.interact.target ? null : this.multiplayer.nearDoor(this.player.yaw);
-                if (doorId !== null) {
+                // A storage box or door within reach takes E; the O panel
+                // keeps the lock code. Nothing under the crosshair first.
+                const boxId = this.interact.target ? null : this.multiplayer.nearStorageBox(this.player.yaw);
+                const doorId = this.interact.target || boxId !== null ? null : this.multiplayer.nearDoor(this.player.yaw);
+                if (boxId !== null) {
+                  this.openStorage({ netId: boxId });
+                } else if (doorId !== null) {
                   const view = this.multiplayer.door();
                   const open = view.placedId === doorId && view.open;
                   this.character.playDoor();
@@ -1195,7 +1226,7 @@ export class Game {
             }
           }
         }
-        else this.interact.interact();
+        else if (this.interact.target || !this.pickUpGroundBag()) this.interact.interact();
       }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
       // In build mode the digit keys pick the piece (1-4) or its material
@@ -1251,7 +1282,11 @@ export class Game {
             // Counts reach the local bag from craft/inventory receipts, not
             // eagerly: replacing the starter bag mid-frame would change the
             // held item and start a holster the player never asked for.
-            if (this.menus.open === 'craft') this.menus.refresh();
+            // With the inventory open, though, the panel is the bag view.
+            if (this.menus.open === 'inv' && this.multiplayer?.net.inventory) {
+              this.inventory.applyCounts(this.multiplayer.net.inventory);
+            }
+            if (this.menus.open === 'craft' || this.menus.open === 'inv') this.menus.refresh();
           },
           onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); this.menus.refreshDoorReach(); },
           onClan: () => { if (this.menus.open === 'clan') this.menus.refresh(); },
@@ -1429,6 +1464,10 @@ export class Game {
       this.closeMenu();
       return;
     }
+    // Online the panel shows the local slot layout: bring its counts in
+    // line with the server first (stacks keep their slots).
+    if (which === 'inv' && this.multiplayer?.net.inventory) this.inventory.applyCounts(this.multiplayer.net.inventory);
+    if (which !== 'inv') this.container = null;
     if (!this.menus.open) this.menuFromPause = !this.overlay.classList.contains('hidden');
     this.menus.toggle(which);
     this.audio.uiOpen();
@@ -1440,6 +1479,7 @@ export class Game {
    *  screen when it was opened there, otherwise straight back into play. */
   private closeMenu(): void {
     this.menus.close();
+    this.container = null;
     this.audio.uiClick();
     if (this.menuFromPause) {
       this.overlay.classList.remove('hidden');
@@ -1496,12 +1536,252 @@ export class Game {
   private onBagReceipt(p: Record<string, unknown>): void {
     const net = this.multiplayer?.net;
     if (!net) return;
-    this.inventory.applyCounts(net.inventory);
+    // A pending layout op or drop applies to the local slots first, so the
+    // right stack moves; the count reconcile below then changes nothing.
+    const actionId = Number(p.actionId);
+    const pending = this.pendingBag.get(actionId);
+    if (pending) {
+      this.pendingBag.delete(actionId);
+      if (p.ok && !p.recovered) pending(p);
+    }
+    // Loot taken from a box lands in the backpack, as it does solo.
+    const fromBox = p.op === 'boxTake' || p.op === 'boxTakeAll';
+    this.inventory.applyCounts(net.inventory, fromBox);
     const worn = p.equippedArmour;
     if (typeof worn === 'string') this.inventory.setWorn(worn as Armour);
     else if (worn === null) this.inventory.setWorn(null);
     this.menus.inventoryAck(p);
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  // ------------------------------------------------------------ storage
+
+  /** Open a storage box beside the bag (solo placed box or a server id). */
+  openStorage(target: { solo?: Placed; netId?: number }): void {
+    this.container = target;
+    if (target.netId !== undefined) {
+      this.multiplayer?.inventoryIntent('boxView', { box: target.netId });
+    }
+    if (this.menus.open !== 'inv') this.toggleMenu('inv');
+    else this.menus.refresh();
+  }
+
+  closeStorage(): void {
+    if (!this.container) return;
+    this.container = null;
+    if (this.menus.open === 'inv') this.menus.refresh();
+  }
+
+  /** The solo box behind the open container, as an 18-slot Inventory. */
+  private soloBox(): Inventory | null {
+    const p = this.container?.solo;
+    if (!p) return null;
+    const inv = new Inventory(BOX_SLOTS);
+    const save = p.extra?.box;
+    if (save && save.slots.length === BOX_SLOTS) inv.load({ slots: save.slots, counts: save.counts, selected: 0 });
+    return inv;
+  }
+
+  private saveSoloBox(inv: Inventory): void {
+    const p = this.container?.solo;
+    if (!p) return;
+    p.extra = { ...p.extra, box: { slots: [...inv.slots], counts: [...inv.counts] } };
+  }
+
+  /** What the panel draws for the open container. */
+  containerView(): ContainerView | null {
+    if (!this.container || this.menus.open !== 'inv') return null;
+    const title = item('storage_box').name;
+    if (this.container.solo) {
+      const inv = this.soloBox()!;
+      return { title, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+    }
+    const view = this.multiplayer?.boxView;
+    const inv = new Inventory(BOX_SLOTS);
+    if (view && view.id === this.container.netId) {
+      for (const [id, n] of Object.entries(view.items)) inv.add(id, n);
+    }
+    return { title, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+  }
+
+  /** Where a drop lands: just in front of the player, on the ground. */
+  private dropPoint(): { x: number; y: number; z: number } {
+    const x = this.player.pos.x - Math.sin(this.player.yaw) * 1.1;
+    const z = this.player.pos.z - Math.cos(this.player.yaw) * 1.1;
+    return { x, y: this.world.heightAt(x, z), z };
+  }
+
+  /** E with nothing under the crosshair: pick up a ground bag in reach. */
+  private pickUpGroundBag(): boolean {
+    const p = this.player.pos;
+    const bag = this.groundBags.nearest(p.x, p.y, p.z);
+    if (!bag) return false;
+    const taken = this.groundBags.pickUp(bag, this.inventory);
+    if (!taken.length) this.hud.toast('Inventory full', { kind: 'warn' });
+    for (const [id, n] of taken) this.hud.toast(`+${n} ${item(id).name}`, { item: id });
+    this.audio.pickup();
+    return true;
+  }
+
+  /**
+   * Carry out one inventory-panel operation. Solo: on the local bag, box
+   * and ground. Online: anything that changes what the player owns (box
+   * moves, drops) is an intent the server checks; slot layout (moves,
+   * merges, splits, quick-moves) is validated by the server first and
+   * applied locally on its receipt.
+   */
+  bagOp(op: BagOp): void {
+    const inv = this.inventory;
+    const net = this.multiplayer;
+    const intent = (name: string, payload: Record<string, unknown>, after?: (p: Record<string, unknown>) => void): void => {
+      if (!net) return;
+      const id = net.inventoryIntent(name, payload);
+      if (after) this.pendingBag.set(id, after);
+    };
+    const boxId = this.container?.netId;
+    const stack = (i: number): { id: string; count: number } | null =>
+      inv.slots[i] ? { id: inv.slots[i]!, count: inv.counts[i] } : null;
+
+    switch (op.kind) {
+      case 'sort':
+        inv.sortBag();
+        return;
+      case 'move': {
+        const s = stack(op.from);
+        if (!s) return;
+        if (!net) { inv.moveStack(op.from, op.to, op.n); return; }
+        const dst = inv.slots[op.to];
+        const n = op.n ?? s.count;
+        const apply = (): void => { inv.moveStack(op.from, op.to, op.n); };
+        if (dst === s.id) intent('merge', { from: op.from, to: op.to, item: s.id }, apply);
+        else if (dst === null && n < s.count) intent('split', { item: s.id, count: n }, apply);
+        else intent('move', { from: op.from, to: op.to }, apply);
+        return;
+      }
+      case 'split': {
+        const s = stack(op.from);
+        if (!s || op.n < 1 || op.n >= s.count) return;
+        if (!inv.slots.some((x) => x === null)) { this.hud.toast('No free slot to split into', { kind: 'warn' }); return; }
+        if (!net) { inv.splitStack(op.from, op.n); return; }
+        intent('split', { item: s.id, count: op.n }, () => { inv.splitStack(op.from, op.n); });
+        return;
+      }
+      case 'quick': {
+        if (this.container) { this.bagOp({ kind: 'put', from: op.from }); return; }
+        if (!stack(op.from)) return;
+        if (!net) { if (!inv.quickMove(op.from)) this.hud.toast('No room there', { kind: 'warn' }); return; }
+        intent('move', { from: op.from, to: op.from < inv.hotbar ? inv.hotbar : 0 }, () => { inv.quickMove(op.from); });
+        return;
+      }
+      case 'drop': {
+        const s = stack(op.from);
+        if (!s) return;
+        const n = Math.min(op.n ?? s.count, s.count);
+        if (!net) {
+          inv.takeFromSlot(op.from, n);
+          const at = this.dropPoint();
+          this.groundBags.drop(s.id, n, at.x, at.y, at.z);
+          this.hud.toast(`Dropped ${n} ${item(s.id).name}`, { item: s.id });
+          return;
+        }
+        intent('drop', { item: s.id, count: n }, () => { inv.takeFromSlot(op.from, n); });
+        return;
+      }
+      case 'put': {
+        const s = stack(op.from);
+        if (!s || !this.container) return;
+        const want = Math.min(op.n ?? s.count, s.count);
+        if (!net) {
+          const box = this.soloBox()!;
+          const n = Math.min(want, box.roomFor(s.id));
+          if (n <= 0) { this.hud.toast('Box is full', { kind: 'warn' }); return; }
+          inv.takeFromSlot(op.from, n);
+          box.add(s.id, n);
+          this.saveSoloBox(box);
+          return;
+        }
+        // The server says how much went in; take it from this very slot.
+        intent('boxPut', { box: boxId, item: s.id, count: want }, (p) => {
+          const moved = (p.moved as [string, number][] | undefined)?.[0]?.[1] ?? 0;
+          if (moved > 0) inv.takeFromSlot(op.from, moved);
+        });
+        return;
+      }
+      case 'take': {
+        if (!this.container) return;
+        const view = this.containerView();
+        const id = view?.slots[op.slot];
+        if (!view || !id) return;
+        const want = Math.min(op.n ?? view.counts[op.slot], view.counts[op.slot]);
+        if (!net) {
+          const box = this.soloBox()!;
+          const n = Math.min(want, inv.roomFor(id));
+          if (n <= 0) { this.hud.toast('Inventory full', { kind: 'warn' }); return; }
+          box.takeFromSlot(op.slot, n);
+          inv.add(id, n, true);
+          this.saveSoloBox(box);
+          return;
+        }
+        intent('boxTake', { box: boxId, item: id, count: want });
+        return;
+      }
+      case 'takeAll': {
+        if (!this.container) return;
+        if (!net) {
+          const box = this.soloBox()!;
+          let full = false;
+          for (let i = 0; i < box.size; i++) {
+            const id = box.slots[i];
+            if (!id) continue;
+            const n = Math.min(box.counts[i], inv.roomFor(id));
+            if (n < box.counts[i]) full = true;
+            if (n <= 0) continue;
+            box.takeFromSlot(i, n);
+            inv.add(id, n, true);
+          }
+          this.saveSoloBox(box);
+          if (full) this.hud.toast('Inventory full · some loot stays in the box', { kind: 'warn' });
+          return;
+        }
+        intent('boxTakeAll', { box: boxId });
+        return;
+      }
+      case 'putAll': {
+        if (!this.container) return;
+        // Deposit all = the backpack; the hotbar is the player's kit.
+        const backpack: number[] = [];
+        for (let i = inv.hotbar; i < inv.size; i++) if (inv.slots[i]) backpack.push(i);
+        if (!backpack.length) { this.hud.toast('Backpack is empty'); return; }
+        if (!net) {
+          const box = this.soloBox()!;
+          let full = false;
+          for (const i of backpack) {
+            const id = inv.slots[i]!;
+            const n = Math.min(inv.counts[i], box.roomFor(id));
+            if (n < inv.counts[i]) full = true;
+            if (n <= 0) continue;
+            inv.takeFromSlot(i, n);
+            box.add(id, n);
+          }
+          this.saveSoloBox(box);
+          if (full) this.hud.toast('Box is full', { kind: 'warn' });
+          return;
+        }
+        const items: Record<string, number> = {};
+        for (const i of backpack) items[inv.slots[i]!] = (items[inv.slots[i]!] ?? 0) + inv.counts[i];
+        intent('boxPutAll', { box: boxId, items }, (p) => {
+          // Take the deposited counts out of the backpack, last slots first.
+          for (const [id, n] of (p.moved as [string, number][] | undefined) ?? []) {
+            let left = n;
+            for (let i = inv.size - 1; i >= inv.hotbar && left > 0; i--) {
+              if (inv.slots[i] !== id) continue;
+              left -= inv.takeFromSlot(i, Math.min(left, inv.counts[i]))?.count ?? 0;
+            }
+          }
+        });
+        return;
+      }
+    }
   }
 
   /** E on a wearable in a dedicated session: the server decides the equip. */
@@ -2164,6 +2444,15 @@ export class Game {
     // point of queuing), solo only.
     if (!this.multiplayer) this.updateCraftQueue(dt);
 
+    // Ground bags rot away; an open box closes when its panel does or when
+    // the player walks out of reach.
+    this.groundBags.update(dt);
+    if (this.container) {
+      const p = this.container.solo;
+      const far = p && Math.hypot(p.x + 0.5 - this.player.pos.x, p.z + 0.5 - this.player.pos.z) > 4;
+      if (this.menus.open !== 'inv' || far) this.closeStorage();
+    }
+
     // Low-health caption: once per drop below 25 HP, re-armed above 30.
     {
       const hp = this.survival.stats.health;
@@ -2251,12 +2540,24 @@ export class Game {
         hint: networkHull.driver ? 'Occupied' : 'E · Board' };
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {
-      const doorId = this.multiplayer.nearDoor(this.player.yaw);
-      if (doorId !== null) {
+      const boxId = this.multiplayer.nearStorageBox(this.player.yaw);
+      const doorId = boxId === null ? this.multiplayer.nearDoor(this.player.yaw) : null;
+      if (boxId !== null) {
+        target = { name: item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
+      } else if (doorId !== null) {
         const view = this.multiplayer.door();
         const known = view.placedId === doorId && view.open !== null;
         const state = known ? (view.open ? 'E · Close' : 'E · Open') : 'E · Use';
         target = { name: 'Door', hp: 0, maxHp: 0, kind: 'object', hint: `${state} · O controls` };
+      }
+    }
+    // Solo: a dropped bag at your feet answers E.
+    if (!target && playing && !this.survival.dead && !this.multiplayer) {
+      const p = this.player.pos;
+      const bag = this.groundBags.nearest(p.x, p.y, p.z);
+      if (bag) {
+        const n = Object.values(bag.items).reduce((a, b) => a + b, 0);
+        target = { name: 'Dropped bag', hp: 0, maxHp: 0, kind: 'object', hint: `${n} items · E · Pick up` };
       }
     }
     this.hud.updateAmmo(this.weapon);
@@ -2684,7 +2985,9 @@ export class Game {
       this.worldMap.reticle = pad;
       this.worldMap.draw();
     }
-    const legendKey = pad && mode !== 'play' ? mode : '';
+    const legendKey = !pad || mode === 'play' ? ''
+      : mode === 'menu' && this.menus.open === 'inv' ? (this.container ? 'inv-box' : 'inv')
+      : mode;
     if (legendKey !== this.padLegendKey) {
       this.padLegendKey = legendKey;
       const el = document.getElementById('pad-legend');
@@ -2692,6 +2995,10 @@ export class Game {
         const g = (a: Parameters<typeof glyphHtml>[0]): string => glyphHtml(a, 'pad');
         const k = (t: string): string => `<kbd class="glyph pad">${t}</kbd>`;
         el.innerHTML = legendKey === 'menu' ? `<span>${g('confirm')} Select</span><span>${g('back')} Back</span><span>${k('D-pad')} Move</span>`
+          : legendKey === 'inv' || legendKey === 'inv-box'
+            ? `<span>${g('confirm')} Select</span><span>${k('X')} Quick move</span><span>${k('Y')} Split</span><span>${k('RB')} Drop</span>`
+              + (legendKey === 'inv-box' ? `<span>${k('RT')} Loot all</span><span>${k('LT')} Deposit all</span>` : '')
+              + `<span>${g('back')} Back</span>`
           : legendKey === 'map' ? `<span>${k('L-stick')} Pan</span><span>${k('RT')}${k('LT')} Zoom</span><span>${g('confirm')} Waypoint</span><span>${g('back')} Back</span>`
           : legendKey === 'pause' ? `<span>${g('confirm')} Resume / select</span><span>${k('D-pad')} Move</span>`
           : legendKey === 'capture' ? '<span>Press the new button &middot; Esc cancels</span>'
@@ -2824,6 +3131,7 @@ export class Game {
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
       power: this.power.serialize(),
+      groundBags: this.multiplayer ? undefined : this.groundBags.serialize(),
       vehicles: this.multiplayer ? undefined : this.vehicles.serialize(),
       carts: this.multiplayer ? undefined : this.carts.serialize(),
     };
@@ -2855,6 +3163,7 @@ export class Game {
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
       this.power.load(data.power);
+      if (!new URLSearchParams(location.search).get('server')) this.groundBags.load(data.groundBags);
       if (!new URLSearchParams(location.search).get('server')) this.carts.restore(data.carts);
       return data.vehicles;
     } catch {

@@ -93,6 +93,8 @@ export interface Placed {
     breed?: number;
     /** Door: swung open (collision and projectiles pass, the panel shows). */
     open?: boolean;
+    /** Storage box: its 18 slots (solo; the server keeps counts). */
+    box?: { slots: (string | null)[]; counts: number[] };
   };
 }
 
@@ -173,7 +175,7 @@ interface Chunk {
 export const PLACED_HP: Record<string, number> = {
   foundation: 15, wall: 15, roof: 15, door: 10,
   campfire: 10, workbench1: 30, workbench2: 40, workbench3: 50,
-  furnace: 30, generator: 40, recycler: 30, battery: 25, sleeping_bag: 5,
+  furnace: 30, generator: 40, recycler: 30, battery: 25, sleeping_bag: 5, storage_box: 20,
 };
 
 const PROP_MODEL: Partial<Record<ObjType, GlbName>> = {
@@ -1226,9 +1228,13 @@ export class World {
     return !!p.extra?.open;
   }
 
+  /** Called before a placed structure is removed (a box spills its items). */
+  onPlacedRemoved: ((p: Placed) => void) | null = null;
+
   removePlaced(id: string): void {
     const p = this.placed.get(id);
     if (!p) return;
+    this.onPlacedRemoved?.(p);
     this.placed.delete(id);
     this.doorHinges.delete(id);
     // A foundation takes whatever is mounted on its floor with it, so no
@@ -1407,6 +1413,16 @@ export class World {
         box(0.9, 1.0, 0.9, rock, 0.5);
         box(0.5, 0.3, 0.05, new THREE.MeshStandardMaterial({ color: 0x1a1a1a }), 0.35);
         break;
+      case 'storage_box': {
+        // Rust's wood storage box: a plank chest with a darker lid band
+        // and an iron latch, so it reads apart from a workbench at a glance.
+        box(0.9, 0.5, 0.6, planks, 0.25);
+        box(0.92, 0.08, 0.62, this.placedMat('rock'), 0.52);
+        const latch = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.03), new THREE.MeshStandardMaterial({ color: 0x2a2a2a, metalness: 0.6, roughness: 0.5 }));
+        latch.position.set(0, 0.42, 0.315);
+        g.add(latch);
+        break;
+      }
       case 'generator': {
         box(0.8, 0.55, 0.6, planks, 0.275);
         const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.5, 10), this.placedMat('rock'));
@@ -1828,6 +1844,8 @@ export class World {
         return 1.0;
       case 'sapling':
         return 0.7;
+      case 'storage_box':
+        return 0.6;
       default:
         return 1;
     }
