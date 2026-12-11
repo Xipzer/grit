@@ -118,6 +118,10 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
           terrainOff: [() => hide((o) => terrainMeshes.has(o)), unhide],
           treesPropsOff: [() => hide(kindIs(['tree', 'prop'])), unhide],
           grassDecorOff: [() => hide(kindIs(['grass', 'decor'])), unhide],
+          detailCullOff: [
+            () => { g.world.detailCullEnabled = false; g.update(1 / 60); },
+            () => { g.world.detailCullEnabled = true; g.update(1 / 60); },
+          ],
           scale075: [() => scale(0.75), () => scale(dpr0)],
           scale050: [() => scale(0.5), () => scale(dpr0)],
         };

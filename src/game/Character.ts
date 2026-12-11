@@ -81,6 +81,8 @@ const KICK_ROT = 0.5;
 const KICK_POS = 0.7;
 const EQUIP_DUR = 0.32;
 const HOLSTER_DUR = 0.16;
+const HURT_DUR = 0.3;
+const DOOR_DUR = 0.5;
 
 /** Damped spring, 3 channels. */
 class Spring3 {
@@ -200,6 +202,11 @@ export class Character {
   private bobPhase = 0;
   private swimCarry = 0;
   private swimDrive = 0;
+  /** Damage flinch (viewmodel only; it never moves the aim). */
+  private hurtT = 0;
+  private hurtSide = 1;
+  /** Reach-and-push door action (0..1 progress, 1 = finished). */
+  private doorT = 1;
   private time = 0;
   private equipT = 1;
   /** Old viewmodel item while it holsters; purely visual. */
@@ -303,6 +310,22 @@ export class Character {
       this.group.add(m);
       this.casings.push({ mesh: m, v: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0 });
     }
+  }
+
+  /** Short viewmodel flinch away from a hit (side -1 left, +1 right). */
+  playHurt(side = 1): void {
+    this.hurtT = HURT_DUR;
+    this.hurtSide = side < 0 ? -1 : 1;
+  }
+
+  /** Reach for a door; the world swing itself stays in the door system. */
+  playDoor(): void {
+    this.doorT = 0;
+  }
+
+  /** True while the door reach owns the arms. */
+  get inDoorAction(): boolean {
+    return this.doorT < 1;
   }
 
   /** True while an outgoing item is holstering and the incoming is hidden. */
@@ -625,6 +648,7 @@ export class Character {
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
+    this.hurtT = Math.max(0, this.hurtT - dt);
     if (this.holsterT >= 1) this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
     const ads = w?.ads ?? 0;
     const adsE = ads * ads * (3 - 2 * ads);
@@ -724,6 +748,10 @@ export class Character {
       if (held) held.visible = true;
       if (this.body) this.body.root.visible = !!held;
     }
+    if (this.doorT < 1) {
+      this.updateDoor(dt);
+      return;
+    }
     if (!held) {
       this.scopeAmount = 0;
       return;
@@ -748,12 +776,40 @@ export class Character {
     swayPos.y -= 0.060 * swim;
     swayPos.z += 0.032 * swim;
     swayRot.z += 0.19 * swim + 0.045 * sweep;
+    if (this.hurtT > 0) {
+      const hk = Math.sin((1 - this.hurtT / HURT_DUR) * Math.PI);
+      swayPos.x += hk * 0.035 * this.hurtSide;
+      swayPos.y -= hk * 0.045;
+      swayRot.x -= hk * 0.22;
+      swayRot.z += hk * 0.18 * this.hurtSide;
+    }
 
     if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
     else if (this.kind === 'bow') this.updateBow(w, swayPos, swayRot);
     else this.updateTool(dt, harvesting, w, swayPos, swayRot);
 
     this.updateScope(dt, w);
+  }
+
+  /** Bare right hand reaches forward, presses, and comes back while the
+   *  door's own swing plays in the world. */
+  private updateDoor(dt: number): void {
+    this.doorT = Math.min(1, this.doorT + dt / DOOR_DUR);
+    const k = smooth(0, 1, this.doorT);
+    const reach = Math.sin(Math.PI * Math.min(1, k * 1.1));
+    if (this.held) this.held.visible = false;
+    if (!this.body) return;
+    this.body.root.visible = true;
+    this.body.reset();
+    this.body.setFingers('r', 'flat');
+    this.body.solve('r',
+      new THREE.Vector3(0.14, -0.12 + 0.05 * reach, -0.40 - 0.12 * reach).applyMatrix4(this.camToWorld),
+      new THREE.Vector3(-1, 0, 0).transformDirection(this.camToWorld),
+      new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
+      new THREE.Vector3(0.6, -0.5, 0.2).applyMatrix4(this.camToWorld));
+    this.body.setFingers('l', 'relaxed');
+    this.body.lower('l', this.camToWorld);
+    if (this.doorT >= 1 && this.held) this.held.visible = true;
   }
 
   /** Old item drops out of frame while both hands release it. The new item
@@ -1230,6 +1286,19 @@ export class Character {
       this.harvestT = this.harvestReturn = 0;
       const s = swingAtContact(swing, w.contactTime);
       sampleSwing(s, w.swingT, pos, quat);
+      // Chain flavour fades to zero on the contact beat: the strike itself
+      // stays exactly on the crosshair for every combo step.
+      if (w.combo) {
+        const away = smooth(0.05, 0.24, Math.abs(w.swingT - w.contactTime));
+        if (w.combo === 1) {
+          pos.x += 0.06 * away;
+          quat.premultiply(this.q1.setFromEuler(new THREE.Euler(0, 0.35 * away, -0.45 * away)));
+        } else {
+          pos.y -= 0.04 * away;
+          pos.z += 0.05 * away;
+          quat.premultiply(this.q1.setFromEuler(new THREE.Euler(-0.35 * away, 0, 0.35 * away)));
+        }
+      }
       // Sway fades out around the contact beat so the strike lands on the
       // crosshair ray (the hit is raycast from the eye).
       swayW = smooth(0.06, 0.22, Math.abs(w.swingT - w.contactTime));
