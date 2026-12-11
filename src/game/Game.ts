@@ -36,7 +36,7 @@ import { Vehicles } from './Vehicle';
 import { HOLD_SLOTS, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
+import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED, landSpec } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -653,7 +653,7 @@ export class Game {
       this.carts.pushing = null;
       this.player.vel.set(0, 0, 0);
       this.player.sprinting = false;
-      if (v.kind === 'buggy') return;
+      if (landSpec(v.kind)) return;
       this.audio.splash();
       this.particles.burst(v.state.x, v.state.y + 0.15, v.state.z, 'splash');
     };
@@ -666,7 +666,7 @@ export class Game {
       this.player.eyePosition(this.eye);
       this.exitViewOffset.subVectors(this.camera.position, this.eye);
       this.exitViewRemaining = EXIT_VIEW_SECONDS;
-      if (v.kind === 'buggy') {
+      if (landSpec(v.kind)) {
         this.player.vel.set(0, 0, 0);
         this.player.inWater = false;
         this.player.onGround = true;
@@ -1236,7 +1236,7 @@ export class Game {
       if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
       return;
     }
-    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit')) {
+    if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit' || r.id === 'motorcycle_kit')) {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
       return;
     }
@@ -1818,9 +1818,18 @@ export class Game {
     this.updateChunks();
     const helm = playing && atHelm && !this.survival.dead;
     const driver = this.vehicles.boarded;
+    // Hull condition only when it matters (damaged), with the repair hint
+    // when a kit is selected.
+    let hullCondition: string | undefined;
+    if (driver) {
+      const { hp, max } = this.vehicles.hullHp(driver);
+      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+    }
     this.hud.setRaftHelm(helm, driver?.kind === 'skiff' ? driver.state.fuel : undefined,
       driver?.kind === 'skiff' ? `Hold ${driver.cargo.length}/${HOLD_SLOTS}` : undefined,
-      driver?.kind === 'buggy' ? Math.hypot(driver.state.vx, driver.state.vz) : undefined);
+      driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
+      driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
+      hullCondition);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;

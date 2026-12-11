@@ -32,7 +32,7 @@ const wheelGaps = (v) => {
   v.group.traverse((o) => {
     if (!/^wheel-/.test(o.name)) return;
     const c = o.getWorldPosition(new T.Vector3());
-    out.push(c.y - 0.44 - g.world.heightAt(c.x, c.z));
+    out.push(c.y - (o.userData.radius ?? 0.44) - g.world.heightAt(c.x, c.z));
   });
   return out;
 };
@@ -306,9 +306,192 @@ const wheelGaps = (v) => {
         offered: !!offered, boarded, hint, freeOffered };
     `);
 
+    // ---- Second land vehicle: the motorcycle ----------------------------
+    await run('motorcycle: a kit parks a bike on a clear dry run', `
+      g.input.locked = true;
+      const buggy = g.vehicles.list.find((h) => h.kind === 'buggy');
+      // 10 m clear of the buggy, dry and flat, with 25 m of clear run ahead.
+      let spot = null;
+      for (let a = 0; a < 32 && !spot; a++) {
+        const h = a / 32 * Math.PI * 2, fx = -Math.sin(h), fz = -Math.cos(h);
+        const x = buggy.state.x + fx * 10, z = buggy.state.z + fz * 10;
+        if (g.world.heightAt(x, z) < WL + 0.6 || g.world.slopeAt(x, z) > 0.2) continue;
+        let ok = true;
+        for (let d = 0; d <= 25 && ok; d += 2.5) {
+          const px = x + fx * d, pz = z + fz * d;
+          if (g.world.heightAt(px, pz) < WL + 0.4 || g.world.vehicleBlocked(px, pz, 1.4)) ok = false;
+        }
+        if (ok) spot = { x, z, h };
+      }
+      if (!spot) return { ok: false, detail: 'no clear dry run near the buggy' };
+      g.player.pos.set(spot.x, g.world.heightAt(spot.x, spot.z), spot.z);
+      g.player.vel.set(0, 0, 0);
+      g.input.yaw = spot.h; g.input.pitch = -0.2;
+      g.inventory.add('motorcycle_kit', 1);
+      g.inventory.setSelected(g.inventory.slots.indexOf('motorcycle_kit'));
+      const before = g.vehicles.list.length;
+      document.querySelector('canvas').dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+      steps(2);
+      const v = g.vehicles.list[g.vehicles.list.length - 1];
+      window.__moto = v.id;
+      return { ok: g.vehicles.list.length === before + 1 && v.kind === 'motorcycle' && g.inventory.count('motorcycle_kit') === 0 &&
+        Math.abs(v.state.y - g.world.heightAt(v.state.x, v.state.z)) < 1e-6 && v.state.occupants.length === 0,
+        id: v.id };
+    `);
+    await page.keyboard.press('e');
+    await step(30);
+    await run('motorcycle: E rides it; the helm names the bike', `
+      const v = g.vehicles.boarded;
+      const seat = v ? v.seatPosition(new T.Vector3()) : null;
+      return { ok: !!v && v.id === window.__moto && g.player.pos.distanceTo(seat) < 1e-6 && !g.player.inWater &&
+        /Motorcycle/.test(document.querySelector('#raft-helm').textContent),
+        helm: document.querySelector('#raft-helm').textContent };
+    `);
+
+    await page.keyboard.down('w');
+    await run('motorcycle: faster than the buggy, both wheels stay on the ground', `
+      const v = g.vehicles.boarded;
+      let maxGap = 0, minGap = 0, top = 0, maxDy = 0;
+      for (let i = 0; i < 120; i++) {
+        g.input.yaw = v.state.heading;
+        g.update(DT);
+        maxDy = Math.max(maxDy, Math.abs(v.state.y - g.world.heightAt(v.state.x, v.state.z)));
+        for (const gap of wheelGaps(v)) { maxGap = Math.max(maxGap, gap); minGap = Math.min(minGap, gap); }
+        top = Math.max(top, Math.hypot(v.state.vx, v.state.vz));
+      }
+      const wheels = wheelGaps(v).length;
+      return { ok: wheels === 2 && top > V.BUGGY_TOP + 1 && maxGap < 0.05 && minGap > -0.05 && maxDy < 1e-6,
+        wheels, topSpeed: r3(top), wheelFloatMax: r3(maxGap), wheelSinkMax: r3(-minGap) };
+    `);
+    await page.keyboard.up('w');
+
+    await run('motorcycle: banks into a right turn, then a left', `
+      const v = g.vehicles.boarded;
+      const lean = v.group.getObjectByName('lean');
+      g.input.keys.add('KeyW'); steps(40);
+      g.input.keys.add('KeyD'); steps(30);
+      const right = lean ? lean.rotation.z : 0;
+      g.input.keys.delete('KeyD'); g.input.keys.add('KeyA'); steps(30);
+      const left = lean ? lean.rotation.z : 0;
+      g.input.keys.delete('KeyA'); g.input.keys.delete('KeyW'); steps(90);
+      return { ok: right < -0.02 && left > 0.02, rightLean: r3(right), leftLean: r3(left) };
+    `);
+
+    await run('motorcycle: save payload keeps the bike and its rider', `
+      const v = g.vehicles.boarded;
+      v.state.vx = v.state.vz = v.state.yawRate = 0;
+      steps(3);
+      g.save();
+      const fleet = JSON.parse(localStorage.getItem('grit-save-v1')).vehicles;
+      const hull = fleet.hulls.find((h) => h.id === v.id);
+      window.__bikeSaved = JSON.stringify(hull.state);
+      return { ok: !!hull && hull.state.kind === 'motorcycle' && hull.state.occupants[0] === 'local' };
+    `);
+    const bikeState = await page.evaluate(() => window.__bikeSaved);
+    await page.reload();
+    await ready();
+    await run('motorcycle: reload restores it aboard, on the ground, unchanged', `
+      g.input.locked = true;
+      const v = g.vehicles.boarded;
+      const seat = v ? v.seatPosition(new T.Vector3()) : null;
+      return { ok: !!v && v.kind === 'motorcycle' && JSON.stringify(v.state) === arg &&
+        g.player.pos.distanceTo(seat) < 1e-6 &&
+        Math.abs(v.state.y - g.world.heightAt(v.state.x, v.state.z)) < 1e-6,
+        id: v && v.id };
+    `, bikeState);
+
+    await run('motorcycle: an occupied bike is never offered to a second rider', `
+      const v = g.vehicles.boarded;
+      g.vehicles.tryExit();
+      steps(2);
+      v.state.occupants.push('peer');
+      g.player.pos.set(v.state.x + 1.6, g.world.heightAt(v.state.x + 1.6, v.state.z), v.state.z);
+      steps(2);
+      const offered = g.vehicles.nearestBoardable(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+      const boarded = g.vehicles.tryBoard(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+      v.state.occupants = [];
+      steps(2);
+      const freeOffered = g.vehicles.nearestBoardable(g.player.pos.x, g.player.pos.z, g.player.pos.y) === v;
+      return { ok: !offered && !boarded && !g.vehicles.boarded && freeOffered, offered: !!offered, boarded, freeOffered };
+    `);
+
+    await run('repair: a kit patches the buggy with E (no boarding); a full hull falls through to board', `
+      g.input.locked = true;
+      const v = g.vehicles.list.find((h) => h.kind === 'buggy');
+      const o = g.world.objectById(v.id);
+      // Stand beside it and shoot 25 off the hull.
+      g.player.pos.set(v.state.x + 2.4, g.world.heightAt(v.state.x + 2.4, v.state.z), v.state.z);
+      g.player.vel.set(0, 0, 0);
+      steps(2);
+      g.interact.damageObject(o, 25, v.state.x, v.state.y + 0.5, v.state.z);
+      const damaged = o.hp;
+      g.inventory.add('repair_kit', 3);
+      g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit'));
+      steps(1);
+      const hint = document.querySelector('#target').textContent;
+      const firstE = g.interact.useRepairKit();
+      const after1 = o.hp, kits1 = g.inventory.count('repair_kit');
+      const secondE = g.interact.useRepairKit();
+      const after2 = o.hp, kits2 = g.inventory.count('repair_kit');
+      // Full hull: E is no longer a repair, so it boards instead.
+      const thirdE = g.interact.useRepairKit();
+      g.vehicles.tryBoard(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+      const boarded = g.vehicles.boarded === v;
+      if (boarded) g.vehicles.tryExit();
+      steps(2);
+      return { ok: damaged === 15 && firstE && after1 === 35 && kits1 === 2 && secondE && after2 === 40 && kits2 === 1 &&
+        !thirdE && boarded && /Repair/.test(hint),
+        damaged, after1, after2, kits1, kits2, boarded, hint };
+    `);
+
+    await run('slide: a glancing wall contact slides along it instead of stopping dead', `
+      const v = g.vehicles.list.find((h) => h.kind === 'buggy');
+      // A gentle, clear 30 m run along +x, with 4 m of clear ground beside it.
+      const sp = g.world.findSpawn();
+      let lane = null;
+      for (let ring = 0; ring <= 160 && !lane; ring += 20) for (let k = 0; k < 24 && !lane; k++) {
+        const sx = sp.x + Math.cos(k) * ring, sz = sp.z + Math.sin(k) * ring;
+        if (g.world.heightAt(sx, sz) < WL + 0.6 || g.world.slopeAt(sx, sz) > 0.12) continue;
+        let ok = true;
+        for (let d = 0; d <= 30 && ok; d += 1) for (const off of [0, 2, 4]) {
+          const x = sx + d, z = sz + off;
+          if (g.world.heightAt(x, z) < WL + 0.4 || g.world.slopeAt(x, z) > 0.18 || g.world.vehicleBlocked(x, z, 1.8)) ok = false;
+        }
+        if (ok) lane = { x: sx, z: sz };
+      }
+      if (!lane) return { ok: false, detail: 'no clear lane' };
+      const ids = [];
+      const wz = Math.floor(lane.z + 4);
+      for (let i = -4; i <= 34; i++) {
+        const x = Math.floor(lane.x) + i;
+        const id = 'slide-wall:' + x + ':' + wz;
+        ids.push(id);
+        g.world.setPlaced({ id, type: 'wall', x, z: wz, y: g.world.heightAt(x + 0.5, wz + 0.5) - 0.3 });
+      }
+      // Aim 35 degrees into the wall and drive.
+      const h = Math.atan2(-Math.cos(0.61), -Math.sin(0.61));
+      v.state.x = lane.x; v.state.z = lane.z; v.state.y = g.world.heightAt(lane.x, lane.z);
+      v.state.heading = h;
+      v.state.vx = v.state.vz = v.state.yawRate = 0;
+      g.player.pos.set(v.state.x, v.state.y, v.state.z);
+      steps(1);
+      const boarded = g.vehicles.tryBoard(v.state.x, v.state.z, v.state.y);
+      g.input.keys.add('KeyW');
+      for (let i = 0; i < 240; i++) { g.input.yaw = v.state.heading; g.update(DT); }
+      g.input.keys.delete('KeyW');
+      const along = v.state.x - lane.x;
+      const perp = v.state.z - lane.z;
+      for (const id of ids) g.world.removePlaced(id);
+      g.vehicles.tryExit();
+      steps(2);
+      return { ok: boarded && along > 12 && perp <= 4 - 1.1 + 0.05 && perp > 2.0,
+        alongMetres: r3(along), perpendicular: r3(perp), wallAt: 4, hull: 1.1 };
+    `);
+
     if (process.argv[2]) {
       await evalIn(`
-        const v = g.vehicles.list.find((h) => h.kind === 'buggy');
+        const v = g.vehicles.list.find((h) => h.kind === 'motorcycle') ?? g.vehicles.list.find((h) => h.kind === 'buggy');
         const fx = -Math.sin(v.state.heading), fz = -Math.cos(v.state.heading);
         g.player.pos.set(v.state.x + fx * 6 + fz * 3, g.world.heightAt(v.state.x + fx * 6 + fz * 3, v.state.z + fz * 6 - fx * 3), v.state.z + fz * 6 - fx * 3);
         const e = g.player.eyePosition(new T.Vector3());

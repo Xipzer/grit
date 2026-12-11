@@ -131,11 +131,13 @@ function bullet(long: boolean): THREE.Group {
  */
 import { skiffModel } from './skiffModel';
 import { buggyModel } from './buggyModel';
+import { motorcycleModel } from './motorcycleModel';
 import { handcartModel } from './handcartModel';
 
 export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null {
   if (id === 'skiff_kit') return skiffModel(assets);
   if (id === 'buggy_kit') return buggyModel();
+  if (id === 'motorcycle_kit') return motorcycleModel();
   if (id === 'handcart_kit') return handcartModel();
   switch (id) {
     case 'stone_hatchet': case 'metal_hatchet':
@@ -229,6 +231,24 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       box(g, 0.14, 0.04, 0.23, red);
       box(g, 0.04, 0.14, 0.23, red);
       box(g, 0.3, 0.05, 0.06, M.iron, 0, 0.17, 0);
+      break;
+    }
+    case 'repair_kit': {
+      // Toolbox: a metal case with a wrench laid across the lid.
+      box(g, 0.44, 0.26, 0.26, M.iron, 0, -0.06, 0);
+      box(g, 0.44, 0.05, 0.27, M.metal, 0, 0.09, 0);
+      box(g, 0.16, 0.05, 0.04, M.dark, 0, 0.13, 0);
+      // Wrench: shaft plus an open jaw at each end.
+      const shaft = box(g, 0.34, 0.05, 0.05, M.metal, 0.02, 0.19, 0);
+      shaft.rotation.y = 0.35;
+      const head = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.022, 6, 10, Math.PI * 1.4), M.metal);
+      head.position.set(0.21, 0.19, -0.06);
+      head.rotation.set(Math.PI / 2, 0, 0.8);
+      g.add(head);
+      const head2 = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.02, 6, 10, Math.PI * 1.4), M.metal);
+      head2.position.set(-0.16, 0.2, 0.05);
+      head2.rotation.set(Math.PI / 2, 0, -0.6);
+      g.add(head2);
       break;
     }
     case 'cloth':

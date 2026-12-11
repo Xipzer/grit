@@ -94,9 +94,11 @@ export const ITEMS: Record<string, ItemDef> = {
   handcart_kit: I({ id: 'handcart_kit', name: 'Handcart Kit', icon: '🛒', max: 1, kind: 'building', desc: 'Right-click on clear, dry ground. G loads the selected supply stack or unloads the cart. H takes or parks the handles.' }),
   skiff_kit: I({ id: 'skiff_kit', name: 'Steam Skiff Kit', icon: '🚤', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click towards clear water to launch. Board with E; G loads wood at rest. W/S drive, A/D steer.' }),
   buggy_kit: I({ id: 'buggy_kit', name: 'Dune Buggy Kit', icon: '🛞', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, level, dry ground. E to drive; W/S throttle and brake, A/D steer.' }),
+  motorcycle_kit: I({ id: 'motorcycle_kit', name: 'Motorcycle Kit', icon: '🏍️', max: 1, kind: 'building', rarity: 'rare', desc: 'Right-click on clear, dry ground. E to ride; W/S throttle and brake, A/D steer.' }),
   // ---- resources ----
   bandage: I({ id: 'bandage', name: 'Cloth Bandage', icon: '🩹', max: 10, kind: 'consumable', desc: 'Equip and press E to stop light bleeding. Does not restore health or close a heavy wound.' }),
   medical_kit: I({ id: 'medical_kit', name: 'Medical Kit', icon: '🧰', max: 5, kind: 'consumable', rarity: 'uncommon', desc: 'Equip and press E to close any bleeding and restore 40 health.' }),
+  repair_kit: I({ id: 'repair_kit', name: 'Repair Kit', icon: '🔧', max: 5, kind: 'consumable', rarity: 'uncommon', desc: 'Equip and press E next to a damaged vehicle (or while riding) to restore 20 hull.' }),
   wood: I({ id: 'wood', name: 'Wood', icon: '🪵', max: 500, kind: 'resource', rarity: 'common', desc: 'From trees, stumps and saplings.' }),
   stone: I({ id: 'stone', name: 'Stone', icon: '🪨', max: 100, kind: 'resource', rarity: 'common', desc: 'From stone nodes and boulders.' }),
   metal_ore: I({ id: 'metal_ore', name: 'Metal Ore', icon: '⚙️', max: 100, kind: 'resource', rarity: 'common', desc: 'Smelt in a furnace for metal fragments.' }),

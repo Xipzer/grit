@@ -269,32 +269,137 @@ const speedOf = (v) => Math.hypot(v.state.vx, v.state.vz);
       rightTurnRad: r3(right), leftTurnRad: r3(left), reverseMetres: r3(back) };
   `);
 
+  await run('hull: damage is visible, a Repair Kit patches it with E and is consumed', `
+    const v = g.vehicles.boarded;
+    const o = g.world.objectById(v.id);
+    g.interact.damageObject(o, 15, v.state.x, v.state.y + 0.5, v.state.z);
+    const damaged = o.hp;
+    steps(2);
+    const helmDamaged = document.querySelector('#raft-helm').textContent;
+    g.inventory.add('repair_kit', 2);
+    g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit'));
+    steps(1);
+    press('KeyE');
+    steps(2);
+    const after = o.hp;
+    // A second press with a full hull falls through to the normal E (exit).
+    press('KeyE');
+    steps(2);
+    return { ok: damaged === 25 && after === 40 && g.inventory.count('repair_kit') === 1 &&
+      /Hull 25\\/40/.test(helmDamaged) && !g.vehicles.boarded,
+      damaged, repaired: after, helmDamaged, exitedOnFullHull: !g.vehicles.boarded,
+      kits: g.inventory.count('repair_kit') };
+  `);
+
+  await run('bank: the hull leans into a turn and levels out when straight', `
+    // Board a free raft and put it in open water so it can get under way.
+    const sea = openSea();
+    const v = g.vehicles.list.find((h) => !h.state.occupants.length);
+    const home = { x: v.state.x, z: v.state.z, y: v.state.y, heading: v.state.heading };
+    v.state.x = sea.x; v.state.z = sea.z; v.state.y = WL; v.state.heading = sea.heading;
+    v.state.vx = v.state.vz = v.state.yawRate = 0;
+    g.player.pos.set(sea.x + 2.6, WL - 0.3, sea.z);
+    g.player.vel.set(0, 0, 0);
+    steps(2);
+    const boarded = g.vehicles.tryBoard(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+    hold('KeyW'); steps(150);
+    const level = v.bank;
+    hold('KeyD'); steps(90);
+    const right = v.bank;
+    release('KeyD'); hold('KeyA'); steps(90);
+    const left = v.bank;
+    release('KeyA'); steps(180);
+    const settled = v.bank;
+    release('KeyW');
+    // Back to where the shore run expects us.
+    v.state.x = home.x; v.state.z = home.z; v.state.y = home.y; v.state.heading = home.heading;
+    v.state.vx = v.state.vz = v.state.yawRate = 0;
+    steps(2);
+    return { ok: boarded && Math.abs(level) < 0.01 && right < -0.02 && left > 0.02 && Math.abs(settled) < 0.005,
+      level: r3(level), rightTurn: r3(right), leftTurn: r3(left), settled: r3(settled) };
+  `);
+
   await run('shore: the hull never drives onto land; reverse paddles it off', `
     const v = g.vehicles.boarded;
     // Point the nose at the island (back the way we came) and paddle.
     const sp = g.world.findSpawn();
     const toLand = Math.atan2(-(sp.x - v.state.x), -(sp.z - v.state.z));
     v.state.heading = toLand; v.state.vx = 0; v.state.vz = 0; v.state.yawRate = 0;
+    // The hull must stay clear of the bed across its whole footprint (bow
+    // included), not just at its centre. Sample the hull's own extents.
+    const box = new T.Box3();
+    const hp = v.group.children[0].geometry.boundingBox;
+    const hx = Math.max(-hp.min.x, hp.max.x), hz = Math.max(-hp.min.z, hp.max.z);
+    const bedUnder = () => {
+      box.setFromObject(v.group);
+      const s = v.state, fx = -Math.sin(s.heading), fz = -Math.cos(s.heading);
+      let m = -1e9;
+      for (const a of [-hz, 0, hz]) for (const c of [-hx, 0, hx])
+        m = Math.max(m, ground(s.x + fx * a - fz * c, s.z + fz * a + fx * c));
+      return m;
+    };
     hold('KeyW');
-    let minDepth = 99, grounded = false, frames = 0;
+    let minDepth = 99, grounded = false, frames = 0, minClear = 1e9;
     for (let i = 0; i < 60 * 120 && !grounded; i++) {
       steps(1);
       frames++;
       minDepth = Math.min(minDepth, depth(v.state.x, v.state.z));
+      if (i % 10 === 0) { const b = bedUnder(); minClear = Math.min(minClear, box.min.y - b); }
       if (v.state.grounded) grounded = true;
     }
     // Keep pushing for 3 s: it must not climb the beach.
     const gx = v.state.x, gz = v.state.z;
-    steps(180);
+    for (let i = 0; i < 180; i++) { steps(1); if (i % 5 === 0) { const b = bedUnder(); minClear = Math.min(minClear, box.min.y - b); } }
     const creep = Math.hypot(v.state.x - gx, v.state.z - gz);
     release('KeyW');
     minDepth = Math.min(minDepth, depth(v.state.x, v.state.z));
     // Reverse off.
     hold('KeyS'); steps(240); release('KeyS');
     const offDepth = depth(v.state.x, v.state.z);
-    return { ok: grounded && minDepth >= 0 && creep < 0.5 && offDepth > minDepth + 0.05,
+    return { ok: grounded && minDepth >= 0 && creep < 0.5 && offDepth > minDepth + 0.05 && minClear > -0.01,
       grounded, secondsToShore: r3(frames / 60), minDepth: r3(minDepth), creepAfterGrounding: r3(creep),
-      depthAfterReverse: r3(offDepth), stillOnWaterY: r3(v.state.y - WL) };
+      depthAfterReverse: r3(offDepth), stillOnWaterY: r3(v.state.y - WL), minHullToSeabed: r3(minClear) };
+  `);
+
+  await run('deep sea: 1.5 km from shore the hull floats free and never grounds', `
+    const v = g.vehicles.boarded;
+    const sp = g.world.findSpawn();
+    // A far point with at least 12 m of water 240 m around it.
+    let site = null;
+    for (let k = 0; k < 32 && !site; k++) {
+      const a = k / 32 * Math.PI * 2;
+      const x = sp.x + Math.cos(a) * 1500, z = sp.z + Math.sin(a) * 1500;
+      let ok = true;
+      for (let d = 0; d <= 240 && ok; d += 30) for (let e = -240; e <= 240 && ok; e += 30)
+        if (depth(x + Math.cos(a) * d - Math.sin(a) * e, z + Math.sin(a) * d + Math.cos(a) * e) < 12) ok = false;
+      if (ok) site = { x, z, heading: Math.atan2(-Math.cos(a), -Math.sin(a)) };
+    }
+    if (!site) return { ok: false, detail: 'no deep open sea found' };
+    const before = { x: v.state.x, z: v.state.z, y: v.state.y, heading: v.state.heading };
+    v.state.x = site.x; v.state.z = site.z; v.state.y = WL; v.state.heading = site.heading;
+    v.state.vx = v.state.vz = v.state.yawRate = 0;
+    steps(2);
+    hold('KeyW');
+    let minClear = 1e9, maxYErr = 0, grounded = 0, top = 0, minDepth = 1e9;
+    const box = new T.Box3();
+    for (let i = 0; i < 900; i++) {
+      steps(1);
+      if (i % 5 !== 0) continue;
+      box.setFromObject(v.group);
+      minClear = Math.min(minClear, box.min.y - ground(v.state.x, v.state.z));
+      maxYErr = Math.max(maxYErr, Math.abs(v.state.y - WL));
+      minDepth = Math.min(minDepth, depth(v.state.x, v.state.z));
+      if (v.state.grounded) grounded++;
+      top = Math.max(top, speedOf(v));
+    }
+    release('KeyW');
+    const travelled = Math.hypot(v.state.x - site.x, v.state.z - site.z);
+    // Put the hull back for the following shore test.
+    Object.assign(v.state, before);
+    steps(2);
+    return { ok: grounded === 0 && maxYErr < 1e-6 && minClear > 5 && top > 4.2 && travelled > 50 && minDepth > 10,
+      travelled: r3(travelled), minWaterDepth: r3(minDepth), hullToSeabedMin: r3(minClear),
+      groundedFrames: grounded, topSpeed: r3(top), waterlineErr: r3(maxYErr) };
   `);
 
   await run('exit: E drops the player into the swim state beside the hull', `
