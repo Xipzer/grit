@@ -18,6 +18,7 @@ import { Character } from './Character';
 import { Interact } from './Interact';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
+import { COOK_BY_ID } from './cooking';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
@@ -558,6 +559,8 @@ export class Game {
       },
       audio: () => this.audioSettings,
       onAudio: (patch) => this.applyAudio(patch),
+      onCook: (id) => this.cook(id),
+      fireLit: () => this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3),
     });
     this.research.onChange = () => {
       if (this.menus.open === 'craft') this.menus.refresh();
@@ -678,6 +681,14 @@ export class Game {
     this.interact.onCraftStation = () => {
       // Mirror the KeyQ path: open the craft menu above the resume overlay.
       this.menus.toggle('craft');
+      this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+      this.overlay.classList.toggle('hidden', !!this.menus.open);
+      this.syncPointer();
+    };
+    this.interact.onCookFire = () => {
+      // Same overlay handling as the craft station: the campfire panel is a
+      // normal menu over the resume screen.
+      this.menus.toggle('cook');
       this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
       this.overlay.classList.toggle('hidden', !!this.menus.open);
       this.syncPointer();
@@ -1339,6 +1350,35 @@ export class Game {
     return true;
   }
 
+  /**
+   * Cook one campfire recipe: needs a lit fire in reach, pays the raw
+   * ingredients and adds the meal. All or nothing, like crafting.
+   */
+  cook(id: string): boolean {
+    const r = COOK_BY_ID.get(id);
+    if (!r) return false;
+    if (this.multiplayer) {
+      this.hud.toast('Cooking is available in solo worlds');
+      return false;
+    }
+    if (!this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
+      this.hud.toast('Stand near a lit campfire');
+      return false;
+    }
+    const before = this.inventory.serialize();
+    if (!this.inventory.pay(r.cost)) {
+      this.hud.toast('Not enough ingredients');
+      return false;
+    }
+    if (this.inventory.add(id, 1) > 0) {
+      this.inventory.load(before);
+      this.hud.toast('Inventory full');
+      return false;
+    }
+    this.hud.toast(`Cooked ${item(id).name}`, { item: id });
+    return true;
+  }
+
   private craft(r: Recipe, batch = false): boolean {
     if (this.multiplayer && r.id === 'handcart_kit') {
       this.hud.toast('Handcarts are available in solo worlds'); return false;
@@ -1956,6 +1996,9 @@ export class Game {
     }
 
     this.world.updatePlaced(dt);
+    if (this.menus.open === 'cook') this.menus.refreshFireReach();
+    // Snare traps spring on small animals (solo: the server owns creatures).
+    if (!this.multiplayer) this.updateTraps(dt);
     // Power grid (roadmap 1.3): rebuild grids and move energy before the
     // consumers (upkeep, farm) read their powered state this tick.
     this.power.update(dt, this.world.placedList());
@@ -2504,6 +2547,23 @@ export class Game {
   }
 
   // ------------------------------------------------------------ save
+
+  private trapAcc = 0;
+
+  /** Check armed snares a few times a second for a catch. */
+  private updateTraps(dt: number): void {
+    this.trapAcc += dt;
+    if (this.trapAcc < 0.25) return;
+    this.trapAcc = 0;
+    for (const p of this.world.placedList()) {
+      if (p.type !== 'snare_trap' || !p.extra?.armed) continue;
+      const caught = this.creatures.snare(p.x + 0.5, p.z + 0.5, 1.6);
+      if (!caught) continue;
+      p.extra = { ...p.extra, armed: 0, catch: caught.species, loot: caught.drops };
+      this.particles.burst(p.x + 0.5, p.y + 0.15, p.z + 0.5, 'blood');
+      this.audio.place('wood');
+    }
+  }
 
   private save(): void {
     const data: SaveData = {

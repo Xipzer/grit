@@ -2,6 +2,7 @@ import { Inventory, type Armour } from '../game/Inventory';
 import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
+import { COOK_RECIPES, CookRecipe } from '../game/cooking';
 import { BLUEPRINTS, Research, blueprintForTier } from '../game/blueprints';
 import type { ClanView, ShopView, DoorView } from '../game/Multiplayer';
 import type { GraphicsSettings } from '../game/graphicsSettings';
@@ -18,9 +19,10 @@ import type { AudioSettings } from '../game/audioSettings';
  * P = settings (Graphics / Audio / Keys tabs, saved per device).
  */
 export class Menus {
-  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | null = null;
+  open: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | 'cook' | null = null;
 
   private craftEl: HTMLElement;
+  private cookEl: HTMLElement;
   private invEl: HTMLElement;
   private clanEl: HTMLElement;
   private shopEl: HTMLElement;
@@ -80,9 +82,14 @@ export class Menus {
       resetKeybinds?: () => void;
       audio?: () => AudioSettings | null;
       onAudio?: (patch: Partial<AudioSettings>) => void;
+      /** Campfire panel: cook a recipe at the fire in reach. */
+      onCook?: (recipeId: string) => void;
+      /** True while a lit campfire is within cooking range. */
+      fireLit?: () => boolean;
     },
   ) {
     this.craftEl = document.getElementById('menu-craft')!;
+    this.cookEl = document.getElementById('menu-cook')!;
     this.invEl = document.getElementById('menu-inv')!;
     this.clanEl = document.getElementById('menu-clan')!;
     this.shopEl = document.getElementById('menu-shop')!;
@@ -122,6 +129,10 @@ export class Menus {
       // is no hover for the detail strip.
       const row = el.closest<HTMLElement>('.recipe[data-item]');
       if (row) this.showCraftDetail(row.dataset.item!);
+    });
+    this.cookEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cook]');
+      if (btn && !btn.disabled) this.opts.onCook?.(btn.dataset.cook!);
     });
     this.invEl.addEventListener('click', (e) => {
       if (this.suppressClick) {
@@ -416,7 +427,7 @@ export class Menus {
     box.innerHTML = this.detailHtml(id, meta && `Owned / required<br>${meta}`);
   }
 
-  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings'): void {
+  toggle(which: 'craft' | 'inv' | 'clan' | 'shop' | 'door' | 'settings' | 'cook'): void {
     if (this.open === which) this.close();
     else {
       this.open = which;
@@ -444,6 +455,7 @@ export class Menus {
     this.pendingRebind = null;
     this.dragCancel();
     this.craftEl.classList.add('hidden');
+    this.cookEl.classList.add('hidden');
     this.invEl.classList.add('hidden');
     this.clanEl.classList.add('hidden');
     this.shopEl.classList.add('hidden');
@@ -511,6 +523,7 @@ export class Menus {
     const map: Record<string, HTMLElement> = {
       craft: this.craftEl, inv: this.invEl, clan: this.clanEl,
       shop: this.shopEl, door: this.doorEl, settings: this.settingsEl,
+      cook: this.cookEl,
     };
     return map[which] ?? null;
   }
@@ -518,12 +531,14 @@ export class Menus {
   /** Show/hide + re-render the open menu. */
   refresh(): void {
     this.craftEl.classList.toggle('hidden', this.open !== 'craft');
+    this.cookEl.classList.toggle('hidden', this.open !== 'cook');
     this.invEl.classList.toggle('hidden', this.open !== 'inv');
     this.clanEl.classList.toggle('hidden', this.open !== 'clan');
     this.shopEl.classList.toggle('hidden', this.open !== 'shop');
     this.doorEl.classList.toggle('hidden', this.open !== 'door');
     this.settingsEl.classList.toggle('hidden', this.open !== 'settings');
     if (this.open === 'craft') this.renderCraft();
+    if (this.open === 'cook') this.renderCook();
     if (this.open === 'inv') this.renderInv();
     if (this.open === 'clan') this.renderClan();
     if (this.open === 'shop') this.renderShop();
@@ -758,6 +773,51 @@ export class Menus {
     if (this.opts.onInventoryIntent) this.opts.onInventoryIntent('equip', { item: id });
     else this.inventory.setWorn(this.inventory.equippedArmour === id ? null : (id as Armour));
     this.renderInv();
+  }
+
+  /// ---------------------------------------------------------- campfire
+
+  private renderedFireLit: boolean | null = null;
+
+  /** Dim/brighten the fire rows when the campfire in reach burns out or is
+   *  relit while the panel is open. */
+  refreshFireReach(): void {
+    if (this.open !== 'cook') return;
+    const lit = this.opts.fireLit?.() ?? false;
+    if (lit !== this.renderedFireLit) this.renderCook();
+  }
+
+  private renderCook(): void {
+    const lit = this.opts.fireLit?.() ?? false;
+    this.renderedFireLit = lit;
+    const inv = this.inventory;
+    const afford = (r: CookRecipe): boolean =>
+      Object.entries(r.cost).every(([id, n]) => inv.count(id) >= n);
+    const rows = COOK_RECIPES.map((r) => {
+      const ok = lit && afford(r);
+      const cost = Object.entries(r.cost)
+        .map(([id, n]) => {
+          const owned = inv.count(id);
+          const label = `${item(id).name}: ${owned} owned, ${n} required`;
+          return `<span class="cost ${owned >= n ? '' : 'lack'}" title="${label}" aria-label="${label}">${iconHtml(id)} ${owned}/${n}</span>`;
+        })
+        .join(' ');
+      const effect = [`+${r.hunger} hunger`, r.thirst ? `+${r.thirst} thirst` : '', r.health ? `+${r.health} HP` : '']
+        .filter(Boolean).join(', ');
+      return `<div class="recipe ${ok ? '' : 'dim'}" data-cook-row="${r.id}">
+        <span class="r-icon">${iconHtml(r.id)}</span>
+        <span class="r-name">${item(r.id).name}<small class="r-guide">Eat: ${effect}</small></span>
+        <span class="r-cost">${cost}</span>
+        <button data-cook="${r.id}" ${ok ? '' : 'disabled'}>Cook</button>
+      </div>`;
+    }).join('');
+    const html = `<div class="menu-head">
+      <h2>Campfire</h2>
+      <div class="menu-sub">E / Esc to close &middot; meals need a lit fire</div>
+    </div>
+    ${lit ? '' : '<p class="bp-guide">The fire is out. Right-click it with 5 wood to relight.</p>'}
+    <div class="tier">Cook a meal</div>${rows}`;
+    this.cookEl.querySelector('.menu-body')!.innerHTML = html;
   }
 
   private renderInv(): void {

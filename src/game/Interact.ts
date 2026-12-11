@@ -26,6 +26,8 @@ import {
 import * as THREE from 'three';
 import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
+import { SPECIES_BY_ID } from './creatures';
+import { COOK_BY_ID } from './cooking';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -102,6 +104,8 @@ export class Interact {
   onOpen: ((x: number, y: number, z: number) => void) | null = null;
   /** E on a placed workbench/furnace: Game opens the craft menu. */
   onCraftStation: ((type: string) => void) | null = null;
+  /** E on a campfire: Game opens the campfire cooking panel. */
+  onCookFire: ((id: string) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
   /** A melee swing landed on a creature: Game routes it to the creature manager. */
@@ -214,6 +218,14 @@ export class Interact {
         name: item(h.placed.type).name,
         hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
+      };
+    }
+    if (h.kind === 'placed' && h.placed?.type === 'campfire') {
+      const lit = (h.placed.extra?.lit ?? 0) > 0;
+      return {
+        name: item('campfire').name,
+        hp: 0, maxHp: 0, kind: 'station',
+        hint: lit ? 'Press E to cook' : 'Press E to cook · right-click to relight',
       };
     }
     if (h.kind === 'placed' && h.placed) {
@@ -648,6 +660,8 @@ export class Interact {
       z: cell.z,
       extra: def.placeable === 'campfire'
         ? { lit: 1 }
+        : def.placeable === 'snare_trap'
+          ? { armed: 1 }
         : def.placeable === 'crop_plot'
           ? { grow: 0 }
           : def.placeable === 'cow_pen' || def.placeable === 'sheep_pen'
@@ -1012,8 +1026,17 @@ export class Interact {
       this.toast(open ? 'Door opened' : 'Door closed');
       return;
     }
+    if (h?.kind === 'placed' && h.placed?.type === 'snare_trap') {
+      this.useSnare(h.placed);
+      return;
+    }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    // Campfires open the cooking panel (recipes need a lit fire).
+    if (h?.kind === 'placed' && h.placed?.type === 'campfire' && this.onCookFire) {
+      this.onCookFire(h.placed.id);
       return;
     }
     // Farm structures (roadmap 1.4): plant/harvest crops, feed/collect pens.
@@ -1153,6 +1176,26 @@ export class Interact {
     return true;
   }
 
+  /** E on a snare: collect the catch (re-arms) or pack the trap up. */
+  useSnare(p: Placed): void {
+    if (p.extra?.catch) {
+      const name = SPECIES_BY_ID[p.extra.catch]?.name ?? p.extra.catch;
+      const loot = p.extra.loot ?? [];
+      // All or nothing: a partial payout would lose the rest of the catch.
+      if (!loot.every(([id, n]) => this.inventory.canFit(id, n))) {
+        this.toast('Bag full · loot remains');
+        return;
+      }
+      for (const [id, n] of loot) this.inventory.add(id, n);
+      p.extra = { ...p.extra, armed: 1, catch: undefined, loot: undefined };
+      this.toast(`Collected ${name}`, { kind: 'good' });
+    } else {
+      this.world.removePlaced(p.id);
+      this.inventory.add('snare_trap', 1);
+      this.toast('Snare packed up', { item: 'snare_trap' });
+    }
+  }
+
   /** Roll once. A fixed container stays in the world until its final stack fits. */
   private openContainer(o: WorldObject, openedWithE = true): void {
     if (o.hp <= 0) return;
@@ -1218,6 +1261,14 @@ export class Interact {
       if (ate(this.survival.eat(60, 10))) {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
+      }
+    } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
+      // Campfire meals share their numbers with the recipe table.
+      const r = COOK_BY_ID.get(sel)!;
+      if (ate(this.survival.eat(r.hunger, r.health))) {
+        if (r.thirst) this.survival.drink(r.thirst);
+        this.inventory.remove(sel, 1);
+        this.toast(`Ate ${item(sel).name} (+${r.hunger} hunger${r.health ? `, +${r.health} HP` : ''}${r.thirst ? `, +${r.thirst} thirst` : ''})`, { item: sel });
       }
     } else if (sel === 'milk') {
       if (ate(this.survival.eat(10, 5))) {
