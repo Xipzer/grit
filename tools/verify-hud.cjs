@@ -11,6 +11,9 @@
 //   - research indicator and the scoped crosshair fade
 //   - settings depth: keybind rebind (live + persisted + swap + reset),
 //     audio sliders (live bus gains + persisted), inventory drag and sort
+//   - combat/menu depth: pooled damage numbers (headshot/kill variants,
+//     world-to-screen projection), craft queue (order, live bar, background
+//     drain, cancel/clear), search filters in the inventory and craft panels
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -493,6 +496,95 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: g.inventory.slots[0] === 'rock' && bag[0] === 'sniper' && bag[1] === 'pistol'
       && bag[2] === 'scrap' && bag[3] === 'wood' && wood === 8 && bag[4] === null,
       hotbar0: g.inventory.slots[0], bag, wood };
+  `);
+
+  // ---- combat and menu depth: damage numbers, queue, search ----------
+  await run('damage numbers: pooled and capped, headshot and kill variants', `
+    g.input.locked = true;
+    g.input.yaw = 0; g.input.pitch = 0;
+    steps(1);
+    for (let i = 0; i < 40; i++) g.hud.damageNumber(100 + i, 100, 10, i % 3 === 0 ? 'head' : 'body');
+    const nodes = document.querySelectorAll('.dmg-num').length;
+    const active = g.hud.dmgActive.length;
+    const pooled = nodes <= 32 && active <= 32;
+    g.hud.damageNumber(200, 200, 25, 'head');
+    const head = g.hud.dmgActive[g.hud.dmgActive.length - 1];
+    const headOk = head.classList.contains('head') && head.textContent === '-25';
+    g.hud.damageNumber(210, 210, 99, 'head-kill');
+    const kill = g.hud.dmgActive[g.hud.dmgActive.length - 1];
+    const killOk = kill.classList.contains('kill') && kill.classList.contains('head');
+    // The combat path projects a world hit point onto the screen.
+    g.camera.updateMatrixWorld(true);
+    g.camera.matrixWorldInverse.copy(g.camera.matrixWorld).invert();
+    g.showDamageNumber(g.player.pos.x, g.player.pos.y + 1, g.player.pos.z - 5, 7, 'body');
+    const projected = [...document.querySelectorAll('.dmg-num')].some((el) => el.textContent === '-7');
+    return { ok: pooled && headOk && killOk && projected, nodes, active, headOk, killOk, projected };
+  `);
+
+  await run('craft queue: jobs run in order with a live progress bar', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 300);
+    g.menus.close(); g.menus.toggle('craft');
+    const qbtn = () => document.querySelector('#menu-craft button[data-queue="campfire"]');
+    const hasBtn = !!qbtn();
+    qbtn().click(); qbtn().click();
+    const queued = g.craftQueue.length === 2;
+    const strip = !!document.querySelector('.craft-queue .cq-active');
+    steps(30);
+    const mid = parseInt(document.querySelector('.cq-active .cq-fill').style.width, 10);
+    steps(24);
+    const one = g.inventory.count('campfire') === 1;
+    const left = g.craftQueue.length === 1;
+    // The queue drains while the menu is closed.
+    g.menus.close();
+    steps(50);
+    const two = g.inventory.count('campfire') === 2 && g.craftQueue.length === 0;
+    return { ok: hasBtn && queued && strip && mid > 40 && mid < 80 && one && left && two,
+      hasBtn, queued, strip, mid, one, left, two };
+  `);
+
+  await run('craft queue: cancel a waiting job, clear the rest', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 300);
+    g.menus.close(); g.menus.toggle('craft');
+    const add = () => document.querySelector('#menu-craft button[data-queue="campfire"]').click();
+    add(); add(); add();
+    const three = g.craftQueue.length === 3;
+    document.querySelector('button[data-queue-cancel="2"]').click();
+    const afterCancel = g.craftQueue.length === 2;
+    document.querySelector('button[data-queue-clear]').click();
+    const afterClear = g.craftQueue.length === 0 && !document.querySelector('.craft-queue');
+    const wood = g.inventory.count('wood');
+    g.menus.close();
+    return { ok: three && afterCancel && afterClear && wood === 300, three, afterCancel, afterClear, wood };
+  `);
+
+  await run('search: filters inventory and recipes, Escape clears first', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0);
+    g.inventory.add('wood', 3); g.inventory.add('stone', 2); g.inventory.add('pistol', 1);
+    g.menus.close(); g.menus.toggle('inv');
+    const input = document.querySelector('#inv-search');
+    input.value = 'wood';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const slots = [...document.querySelectorAll('#menu-inv .inv-slot')];
+    const woodIdx = g.inventory.slots.indexOf('wood');
+    const dimmed = slots.filter((s) => s.classList.contains('filtered')).length;
+    const woodShown = !slots[woodIdx].classList.contains('filtered');
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
+    const cleared = input.value === '' && document.querySelectorAll('#menu-inv .inv-slot.filtered').length === 0;
+    const stillOpen = g.menus.open === 'inv';
+    g.menus.close(); g.menus.toggle('craft');
+    const csearch = document.querySelector('#craft-search');
+    csearch.value = 'campfire';
+    csearch.dispatchEvent(new Event('input', { bubbles: true }));
+    const visible = [...document.querySelectorAll('#menu-craft .recipe[data-search]')].filter((r) => !r.classList.contains('filtered'));
+    const only = visible.length > 0 && visible.every((r) => r.dataset.search.includes('campfire'));
+    const campfireShown = visible.some((r) => r.dataset.item === 'campfire');
+    csearch.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }));
+    const craftCleared = csearch.value === '' && document.querySelectorAll('#menu-craft .recipe.filtered').length === 0;
+    g.menus.close();
+    return { ok: dimmed === 23 && woodShown && cleared && stillOpen && only && campfireShown && craftCleared,
+      dimmed, woodShown, cleared, stillOpen, only, campfireShown, craftCleared };
   `);
 
   const failed = results.filter((r) => !r.ok);

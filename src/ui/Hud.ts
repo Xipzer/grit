@@ -297,6 +297,71 @@ export class Hud {
   private hitRing: HTMLElement | null = null;
   private hitDot: HTMLElement | null = null;
 
+  /** Reusable damage-number elements and the ones currently animating. */
+  private dmgPool: HTMLElement[] = [];
+  private dmgActive: HTMLElement[] = [];
+  private static readonly DMG_POOL_MAX = 32;
+
+  /**
+   * Floating damage number at a screen position (CSS px): pooled elements,
+   * one CSS animation per hit, a bigger orange variant for headshots and a
+   * white/red one for kills. Elements recycle on animationend, so a long
+   * fight allocates nothing after the pool warms.
+   */
+  damageNumber(x: number, y: number, dmg: number, kind: HitKind = 'body'): void {
+    this.ensureDamageStyles();
+    const head = kind === 'head' || kind === 'head-kill';
+    const kill = kind === 'kill' || kind === 'head-kill';
+    let el = this.dmgPool.pop();
+    if (!el) {
+      // Pool empty: recycle the oldest number once the cap is reached, so a
+      // chaotic fight stays bounded.
+      if (this.dmgActive.length >= Hud.DMG_POOL_MAX) {
+        el = this.dmgActive.shift()!;
+        el.onanimationend = null;
+      } else {
+        el = document.createElement('div');
+        document.body.appendChild(el);
+      }
+    }
+    el.className = `dmg-num${head ? ' head' : ''}${kill ? ' kill' : ''}`;
+    el.textContent = `-${Math.max(1, Math.round(dmg))}`;
+    // A little scatter so overlapping hits stay readable.
+    el.style.left = `${x + (Math.random() * 24 - 12)}px`;
+    el.style.top = `${y + (Math.random() * 12 - 6)}px`;
+    void el.offsetWidth; // restart the animation on reuse
+    el.classList.add('pop');
+    this.dmgActive.push(el);
+    el.onanimationend = () => {
+      el!.classList.remove('pop');
+      const i = this.dmgActive.indexOf(el!);
+      if (i >= 0) this.dmgActive.splice(i, 1);
+      if (this.dmgPool.length < Hud.DMG_POOL_MAX) this.dmgPool.push(el!);
+    };
+  }
+
+  /** The damage-number stylesheet, injected once. */
+  private ensureDamageStyles(): void {
+    if (document.getElementById('damage-number-css')) return;
+    const st = document.createElement('style');
+    st.id = 'damage-number-css';
+    st.textContent = `
+.dmg-num{position:absolute;pointer-events:none;z-index:6;transform:translate(-50%,-50%);
+  font-weight:800;font-size:15px;line-height:1;color:#ffd7a0;opacity:0;
+  text-shadow:0 1px 2px #000,0 0 6px rgba(0,0,0,.65);font-variant-numeric:tabular-nums}
+.dmg-num.head{font-size:20px;color:#ff8a2a}
+.dmg-num.kill{color:#fff}
+.dmg-num.head.kill{color:#ff5c33}
+.dmg-num.pop{animation:dmg-float .8s cubic-bezier(.15,.6,.3,1) forwards}
+@keyframes dmg-float{
+  0%{opacity:0;transform:translate(-50%,-50%) scale(.6)}
+  12%{opacity:1;transform:translate(-50%,-62%) scale(1.15)}
+  30%{transform:translate(-50%,-72%) scale(1)}
+  100%{opacity:0;transform:translate(-50%,-150%) scale(.92)}
+}`;
+    document.head.appendChild(st);
+  }
+
   /**
    * Hit marker: a short pop (scale + fade) of an X around the crosshair on a
    * confirmed creature hit. White for body hits, orange-red and bigger for a

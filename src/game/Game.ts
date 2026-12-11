@@ -40,7 +40,7 @@ import { VehicleInput, SKIFF_TANK, SKIFF_SERVICE_SPEED } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
-import { Hud, hitKind } from '../ui/Hud';
+import { Hud, hitKind, HitKind } from '../ui/Hud';
 import { Menus } from '../ui/Menus';
 import {
   GraphicsSettings, GRAPHICS_PRESETS, defaultGraphicsSettings, loadGraphicsSettings,
@@ -111,6 +111,16 @@ interface SaveData {
   /** Power grid wire links (roadmap 1.3). Battery charge rides on the
    *  placed structures' extra state. */
   power?: { links: [string, string][] };
+}
+
+/**
+ * One queued craft: the recipe, whether it is the furnace batch, and how
+ * long the job takes. The queue is session state, not saved.
+ */
+interface CraftJob {
+  recipe: Recipe;
+  batch: boolean;
+  duration: number;
 }
 
 /**
@@ -231,6 +241,10 @@ export class Game {
   readonly keybinds: Keybinds;
   /** Volume options for this device. */
   audioSettings: AudioSettings;
+  /** Craft jobs waiting to run, oldest first; the first one is in progress. */
+  private craftQueue: CraftJob[] = [];
+  /** Seconds spent on the first queued job. */
+  private craftProgress = 0;
   private frameEma = 1 / 60;
   private adaptTimer = 0;
   private eye = new THREE.Vector3();
@@ -504,6 +518,10 @@ export class Game {
       nearFurnace: () => this.multiplayer ? this.multiplayer.net.nearFurnace() : furnaceAt(this.world.placedList(), this.player.pos.x, this.player.pos.z),
       smeltCounts: () => this.multiplayer?.net.inventory,
       onCraft: (r, batch) => this.craft(r, batch),
+      craftQueue: () => this.craftQueueView(),
+      onQueueCraft: (r, batch) => this.queueCraft(r, batch),
+      onQueueCancel: (i) => this.cancelCraft(i),
+      onQueueClear: () => this.clearCraftQueue(),
       research: this.research,
       nearWorkbench: () =>
         (this.multiplayer ? this.multiplayer.net.workbenchLevel() : workbenchLevelAt(this.world.placedList(), this.player.pos.x, this.player.pos.z)) >= 1,
@@ -776,6 +794,7 @@ export class Game {
           const kind = hitKind(headshot, res === 'kill');
           this.hud.hitmarker(kind);
           this.audio.hitmarker(kind);
+          this.showDamageNumber(hit.x, hit.y + 0.35, hit.z, dmg, kind);
           if (headshot) this.particles.burst(hit.x, hit.y, hit.z, 'blood');
         }
         return;
@@ -801,6 +820,7 @@ export class Game {
       const kind = hitKind(false, res === 'kill');
       this.hud.hitmarker(kind);
       this.audio.hitmarker(kind);
+      this.showDamageNumber(x, y + 0.35, z, dmg, kind);
       if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
@@ -1223,17 +1243,20 @@ export class Game {
     return true;
   }
 
-  private craft(r: Recipe, batch = false): void {
+  private craft(r: Recipe, batch = false): boolean {
     if (this.multiplayer && r.id === 'handcart_kit') {
-      this.hud.toast('Handcarts are available in solo worlds'); return;
+      this.hud.toast('Handcarts are available in solo worlds'); return false;
     }
     if (r.smelt && this.multiplayer) {
-      if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
-      return;
+      if (!this.multiplayer.net.smelt(r.id, batch ? SMELT_BATCH_LIMIT : 1)) {
+        this.hud.toast('Not connected');
+        return false;
+      }
+      return true;
     }
     if (this.multiplayer && (r.id === 'skiff_kit' || r.id === 'buggy_kit')) {
       this.hud.toast(`${item(r.id).name.replace(' Kit', '')}s are available in solo worlds`);
-      return;
+      return false;
     }
     const placed = this.world.placedList();
     const x = this.player.pos.x;
@@ -1245,11 +1268,11 @@ export class Game {
       : workbenchLevelAt(placed, x, z);
     if (craftLevel < r.level) {
       this.hud.toast(`Needs Workbench ${r.level}`);
-      return;
+      return false;
     }
     if (r.smelt && !furnaceAt(placed, x, z)) {
       this.hud.toast('Stand next to a furnace');
-      return;
+      return false;
     }
     // Blueprint books (roadmap 1.1): assembling a full page set also grants
     // the permanent unlock, so route through Research rather than a plain
@@ -1262,50 +1285,126 @@ export class Game {
       const gate = blueprintForTier(r.level);
       if (gate && !this.research.hasBook(gate.id)) {
         this.hud.toast(`Requires the ${gate.name} (research or loot)`);
-        return;
+        return false;
       }
     }
     if (bp) {
       if (this.research.hasBook(bp.id)) {
         this.hud.toast('Book already researched');
-        return;
+        return false;
       }
       if (!this.research.craftBook(bp, this.inventory)) {
         this.hud.toast('Not enough pages');
-        return;
+        return false;
       }
       this.hud.toast(`Assembled ${item(r.id).name} — tier unlocked`, { item: r.id });
-      return;
+      return true;
     }
     if (r.smelt) {
       const yieldPerUnit = this.poweredStationNear(['furnace'], x, z) ? 2 : 1;
       const plan = planSmelt(this.inventory.serialize(), r, batch ? SMELT_BATCH_LIMIT : 1, yieldPerUnit);
-      if (plan.reason !== null) { this.hud.toast(plan.reason); return; }
+      if (plan.reason !== null) { this.hud.toast(plan.reason); return false; }
       this.inventory.load(plan.nextBag);
       const name = item(r.id).name;
       const text = batch ? `Smelted ${plan.produced} ${name}` : `Crafted ${name}`;
       this.hud.toast(text + (yieldPerUnit === 2 ? (batch ? ' (powered furnace)' : ' ×2 (powered furnace)') : ''));
-      return;
+      return true;
     }
     // Dedicated sessions: the server validates the gate, cost and space and
     // commits the bag itself. The local bag updates only from its receipt.
     if (this.multiplayer) {
-      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) this.hud.toast('Not connected');
-      return;
+      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) {
+        this.hud.toast('Not connected');
+        return false;
+      }
+      return true;
     }
     // Payment can free the last slot. If the result still doesn't fit,
     // restore the inputs rather than spending cloth on a missing bandage.
     const before = this.inventory.serialize();
     if (!this.inventory.pay(r.cost)) {
       this.hud.toast('Not enough materials');
-      return;
+      return false;
     }
     if (this.inventory.add(r.id, 1) > 0) {
       this.inventory.load(before);
       this.hud.toast('Inventory full');
-      return;
+      return false;
     }
     this.hud.toast(`Crafted ${item(r.id).name}`);
+    return true;
+  }
+
+  /**
+   * Project a world hit point to screen pixels and pop a floating damage
+   * number there. Behind-camera hits are skipped.
+   */
+  private showDamageNumber(x: number, y: number, z: number, dmg: number, kind: HitKind): void {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    if (v.z > 1) return;
+    this.hud.damageNumber(
+      (v.x * 0.5 + 0.5) * window.innerWidth,
+      (-v.y * 0.5 + 0.5) * window.innerHeight,
+      dmg,
+      kind,
+    );
+  }
+
+  /**
+   * Queue one craft (solo only): the Q menu shows the queue and its bar,
+   * and jobs run while the menu is closed. Each job re-validates when it
+   * runs, so a stack spent elsewhere fails with the usual toast.
+   */
+  queueCraft(r: Recipe, batch = false): void {
+    if (this.multiplayer) return;
+    if (this.craftQueue.length >= 12) {
+      this.hud.toast('Queue full');
+      return;
+    }
+    this.craftQueue.push({ recipe: r, batch, duration: batch ? 2 : 0.8 });
+    this.hud.toast(`Queued ${item(r.id).name}`);
+    if (this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** Queue view for the craft panel; null in dedicated sessions. */
+  craftQueueView(): { jobs: CraftJob[]; progress: number; duration: number } | null {
+    if (this.multiplayer) return null;
+    const job = this.craftQueue[0];
+    return { jobs: this.craftQueue, progress: this.craftProgress, duration: job?.duration ?? 0 };
+  }
+
+  /** Drop one queued job (the running one loses its progress). */
+  cancelCraft(i: number): void {
+    if (i < 0 || i >= this.craftQueue.length) return;
+    const [job] = this.craftQueue.splice(i, 1);
+    if (i === 0) this.craftProgress = 0;
+    this.hud.toast(`Cancelled ${item(job.recipe.id).name}`);
+    if (this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** Drop every queued job. */
+  clearCraftQueue(): void {
+    if (!this.craftQueue.length) return;
+    this.craftQueue.length = 0;
+    this.craftProgress = 0;
+    if (this.menus.open === 'craft') this.menus.refresh();
+  }
+
+  /** Advance the queue by dt; the first job crafts when its bar fills. */
+  private updateCraftQueue(dt: number): void {
+    const job = this.craftQueue[0];
+    if (!job) return;
+    this.craftProgress += dt;
+    if (this.craftProgress < job.duration) {
+      if (this.menus.open === 'craft') this.menus.updateQueueProgress(this.craftProgress / job.duration);
+      return;
+    }
+    this.craftQueue.shift();
+    this.craftProgress = 0;
+    const ok = this.craft(job.recipe, job.batch);
+    // A success refreshes the menu through inventory.onChange; a failure
+    // (materials gone, bag full) leaves the bag untouched, so refresh here.
+    if (!ok && this.menus.open === 'craft') this.menus.refresh();
   }
 
   /** True when the nearest station of one of `types` within reach is powered. */
@@ -1784,6 +1883,10 @@ export class Game {
         this.hud.toast(`Research complete: ${item(done.page).name}`, { item: done.page });
       }
     }
+
+    // Craft queue: runs whether or not the Q menu is open (that is the
+    // point of queuing), solo only.
+    if (!this.multiplayer) this.updateCraftQueue(dt);
 
     // Airdrops (roadmap 1.5): periodic supply drops + beacon pulse.
     this.airdrop.update(dt, this.player.pos.x, this.player.pos.z);

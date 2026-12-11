@@ -677,6 +677,37 @@
         letter-spacing: 0.16em; text-transform: uppercase;
       }
       .inv-sort:hover { color: var(--amber); border-color: var(--amber); }
+      /* Search rows (inventory + crafting) and filtered-out entries. */
+      .menu-search-row { padding: 8px 18px 0; }
+      .menu-search {
+        width: 100%; padding: 7px 10px; box-sizing: border-box;
+        background: rgba(0, 0, 0, 0.3); border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #fff; font: 600 11px/1.4 var(--font); letter-spacing: 0.12em;
+        text-transform: uppercase; outline: none;
+      }
+      .menu-search:focus { border-color: var(--amber); }
+      .menu-search::placeholder { color: rgba(255, 255, 255, 0.3); }
+      .inv-slot.filtered { opacity: 0.22; pointer-events: none; }
+      .recipe.filtered, .tier.filtered { display: none; }
+      /* Craft queue strip above the recipe list. */
+      .craft-queue {
+        margin: 8px 18px 0; padding: 8px 10px;
+        background: rgba(0, 0, 0, 0.3); box-shadow: inset 0 0 0 1px rgba(232, 163, 61, 0.28);
+        clip-path: var(--cut-sm);
+      }
+      .cq-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+      .cq-title { font-size: 9px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); }
+      .cq-count { font-size: 9px; color: var(--muted); }
+      .cq-head button { margin-left: auto; padding: 2px 8px; font-size: 9px; }
+      .cq-job { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 10px; letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.75); }
+      .cq-job em { font-style: normal; color: var(--muted); font-size: 8px; text-transform: uppercase; }
+      .cq-name { min-width: 110px; text-transform: uppercase; font-weight: 600; }
+      .cq-bar { flex: 1; height: 6px; background: rgba(255, 255, 255, 0.1); position: relative; overflow: hidden; }
+      .cq-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--cyan), var(--green)); }
+      .cq-job button { padding: 1px 6px; font-size: 10px; line-height: 1; }
+      .cq-more { font-size: 9px; color: var(--muted); padding-top: 2px; }
+      .q-btn { background: rgba(255, 255, 255, 0.06) !important; color: rgba(255, 255, 255, 0.75) !important; }
+      .q-btn:hover:not([disabled]) { color: var(--amber) !important; }
       .inv-slot.hot { box-shadow: inset 0 -2px 0 rgba(232, 163, 61, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
       .inv-slot.sel { box-shadow: inset 0 0 0 2px var(--amber), 0 0 14px rgba(232, 163, 61, 0.25); }
       .inv-slot.cur { box-shadow: inset 0 0 0 2px var(--blue), 0 0 14px rgba(74, 144, 217, 0.2); }
