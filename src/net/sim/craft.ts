@@ -8,12 +8,10 @@
  */
 import { Inventory } from '../../game/Inventory.ts';
 import { ITEMS } from '../../game/items.ts';
-import { recipeById, workbenchLevelAt } from '../../game/recipes.ts';
+import { CRAFT_BATCH_LIMIT, recipeById, workbenchLevelAt } from '../../game/recipes.ts';
 import { packBag, unpackBag } from './bag.ts';
 import type { SimPlayer } from './SimPlayer.ts';
 import type { SimWorld } from './SimWorld.ts';
-
-const CRAFT_BATCH_LIMIT = 10;
 
 export interface CraftResult {
   reason: string | null;

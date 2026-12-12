@@ -369,6 +369,9 @@ export class Simulation {
       for (const id of burnCampfires(this.world, dt)) {
         this.events.push({ type: 'campfireOut', payload: { id }, to: 'all' });
       }
+      for (const id of this.world.tickContainerRespawns(dt, this.playerPoints())) {
+        this.events.push({ type: 'containerRespawn', payload: { id }, to: 'all' });
+      }
       const fires = litFires(this.world);
       for (const p of this.players.values()) {
         if (p.dead) continue;
@@ -606,6 +609,7 @@ export class Simulation {
           ...result, inventory: { ...p.inventory },
         };
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastContainer });
+        if (result.depleted) this.announceDepleted(result.containerId);
         break;
       }
       case 'boardRaft': ok(this.rafts.board(p, cmd.payload?.raftId)); break;
@@ -1104,6 +1108,14 @@ export class Simulation {
     return undefined;
   }
 
+  /**
+   * Tell every client an emptied container is gone. Only the id: what was
+   * inside stays in the looter's private receipt.
+   */
+  private announceDepleted(id: string): void {
+    this.events.push({ type: 'depleted', payload: { id }, to: 'all' });
+  }
+
   /** The item a depleted world object pays, same table for swings and shots. */
   private resourceDrop(type: string): string {
     return type.startsWith('tree') ? 'wood'
@@ -1130,6 +1142,7 @@ export class Simulation {
         ...result, inventory: { ...p.inventory },
       };
       this.events.push({ type: 'action', to: p.id, recipient: p, payload: p.lastContainer });
+      if (result.depleted) this.announceDepleted(o.id);
       return;
     }
     o.hp -= dmg;

@@ -55,6 +55,14 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
         g.menus.toggle('craft'); const btn=document.querySelector(`button[data-${attr}="${id}"]`);
         check(btn && btn.disabled===!enabled, `${attr}:${id} expected enabled=${enabled}`); btn.click(); g.menus.close();
       };
+      // Batch-smelt until the ore is gone or a press makes no progress. The
+      // per-press cap is SMELT_BATCH_LIMIT, so the press count is never fixed.
+      const smeltAll = () => {
+        for (let k = 0; k < 1000 && i.count('metal_ore') > 0; ++k) {
+          const before = i.count('metal_ore'); click('smelt-batch','metal_fragment');
+          if (i.count('metal_ore') === before) break;
+        }
+      };
       const place = (type,off) => {
         click('recipe',type); select(type);
         const x=Math.floor(g.player.pos.x)+off,z=Math.floor(g.player.pos.z)+2;
@@ -68,7 +76,7 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
       open('milcrate',[0,0,0.9,0.9,0,0.9,0.9,0.9]); // page_2, no book
       g.save(); check(i.count('page_2')===1 && !books() && JSON.parse(localStorage.getItem(g.saveKey)).research.books.length===0,'gear/page learned a book');
       harvest('tree_oak','wood',100); harvest('stone','stone',200); place('furnace',2);
-      harvest('metal','metal_ore',140); for(let k=0;k<14;++k) click('smelt-batch','metal_fragment');
+      harvest('metal','metal_ore',140); smeltAll();
       harvest('tree_oak','wood',500); place('workbench1',3); harvest('tree_oak','wood',500);
       check(i.count('metal_fragment')===40,'WB debit'); click('recipe','machete',false);
       // Bypass only the disabled button; dispatch its actual recipe to Game.craft.
@@ -124,7 +132,7 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
       let metalG = { reached: 0, blocked: null };
       for (let mined = 0; mined < 1000 && !metalG.blocked; mined += 100) {
         const ore = harvestCapped('metal','metal_ore',100);
-        for (let k = 0; k < 10 && ore.reached > 0; ++k) click('smelt-batch','metal_fragment');
+        if (ore.reached > 0) smeltAll();
         metalG = ore.blocked ? { reached: i.count('metal_fragment'), blocked: ore.blocked } : { reached: i.count('metal_fragment'), blocked: null };
       }
       const wb2Slots = i.slots.filter(Boolean).length;
@@ -176,7 +184,7 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
         lootUntil(() => i.count('fragment') >= frag0 + 80 && i.count('scrap') >= scrap0 + 40);
         const lootForPages = containers - lootForScrap;
         harvestCapped('metal','metal_ore',520);
-        for (let k = 0; k < 52; ++k) click('smelt-batch','metal_fragment');
+        smeltAll();
         const researchFail = [];
         for (let page = 1; page <= 3; ++page) {
           g.menus.toggle('craft');
@@ -193,7 +201,7 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
         if (tier2Book) {
           harvestCapped('tree_oak','wood',400);
           harvestCapped('metal','metal_ore',250);
-          for (let k = 0; k < 25; ++k) click('smelt-batch','metal_fragment');
+          smeltAll();
           if (i.count('wood') >= 400 && i.count('metal_fragment') >= 250) {
             click('recipe','fireaxe');
             tier2Craft = i.count('fireaxe') > 0;

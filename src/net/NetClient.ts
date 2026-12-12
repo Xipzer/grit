@@ -85,6 +85,8 @@ export class NetClient {
   private inputSeq = 0;
   private actionSeq = 0;
   private pendingActions = new Map<number, PendingAction>();
+  /** Smelt requests by action id, for the older-server limit fallback. */
+  private smeltRequests = new Map<number, { recipeId: string; batches: number }>();
   private sendAccum = 0;
   private pingT = 0;
   private pingSentAt = 0;
@@ -208,7 +210,27 @@ export class NetClient {
   }
 
   smelt(recipeId: string, batches = 1): number {
-    return this.sendAction('smelt', { recipeId, batches });
+    const id = this.sendAction('smelt', { recipeId, batches });
+    if (id) this.smeltRequests.set(id, { recipeId, batches });
+    if (this.smeltRequests.size > 16) this.smeltRequests.delete(this.smeltRequests.keys().next().value!);
+    return id;
+  }
+
+  /**
+   * An older server refuses a batch above its own limit with
+   * `Choose 1 to N batches`. Resend once at N so a client with a larger
+   * SMELT_BATCH_LIMIT keeps working during a rollout. True when handled.
+   */
+  private retrySmeltAtServerLimit(p: Record<string, unknown>): boolean {
+    const req = this.smeltRequests.get(Number(p.actionId));
+    if (!req) return false;
+    this.smeltRequests.delete(Number(p.actionId));
+    if (p.ok || p.recovered) return false;
+    const m = /^Choose 1 to (\d+) batches$/.exec(String(p.reason ?? ''));
+    const limit = m ? Number(m[1]) : 0;
+    if (!limit || limit >= req.batches) return false;
+    this.sendAction('smelt', { recipeId: req.recipeId, batches: limit });
+    return true;
   }
 
   /** Ask the server to craft a recipe (it validates gate, cost and space). */
@@ -385,6 +407,8 @@ export class NetClient {
           }
           const actionId = Number(e.payload.actionId ?? 0);
           if (actionId) this.pendingActions.delete(actionId);
+          // Swallow the refusal the client resolves itself by resending.
+          if (e.payload.action === 'smelt' && this.retrySmeltAtServerLimit(e.payload)) break;
         }
         this.options.onEvent?.(e);
         break;

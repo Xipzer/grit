@@ -250,8 +250,14 @@ node tools/net-load.cjs --raft --bots 128 --duration 15
 
 **Furnace transactions.** `ACTION smelt {recipeId, batches}` selects the nearest
 live furnace within 8 horizontal metres of the server player, using placed cell
-coordinates. `batches` is the requested number of complete input units, from 1
-to `SMELT_BATCH_LIMIT` (10). Metal ore makes fragments and sulfur ore makes sulfur.
+coordinates. `batches` is the requested number of complete input units, a
+positive integer; the server smelts at most `SMELT_BATCH_LIMIT` (100, one ore
+stack) per request and clamps a bigger request to that instead of refusing it,
+so a newer client with a larger limit still works. The reverse rollout is
+handled by the client: an older server answers an over-limit request with
+`Choose 1 to N batches`, and `NetClient` resends once at N and hides that
+refusal. Tests read the limit from `SMELT_BATCH_LIMIT` or the button label, never
+a literal. Crafting has its own `CRAFT_BATCH_LIMIT` (10). Metal ore makes fragments and sulfur ore makes sulfur.
 Each unit pays its cost before checking whether the full yield fits the 24-slot
 bag. The server commits the longest successful prefix; zero leaves the bag unchanged.
 A furnace marked powered by the server yields two output items per unit; ordinary
@@ -274,7 +280,41 @@ only when nothing remains. The private receipt carries
 to the client's research unlock instead of the bag, as in solo. The browser
 uses the same `planContainerLoot` locally, so one ledger serves both paths,
 and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
-the archive manifest and the in-water salvage gate. A projectile or melee hit
+the archive manifest and the in-water salvage gate.
+
+**Shared depletion.** Every client sees the same felled, mined and emptied
+world objects. An emptied container is broadcast as `depleted {id}` (only the
+id; the loot stays in the looter's private receipt), from both the E-open and
+the hit path; a felled tree or mined node is the existing broadcast
+`harvested {id, ...}`. Clients hide the object (`World.depleteById`, hp 0 and
+`objHp` 0, so a chunk reload keeps it gone). On every join and resume the
+server sends its whole depleted set as `depletedSync {part, parts, ids}`,
+1000 ids per part (`DEPLETED_SYNC_PART`) to stay inside the u16 payload
+length; part 0 always goes, also for an empty set. When all parts are in,
+the client makes its set match (`World.syncDepleted`): it hides what the
+server lists and draws again what its own network save still hides, so a
+stale save cannot keep a refilled container invisible. Partial damage is not
+synced. The set grows with a wipe (no node regrowth), about 30 bytes per id.
+`hideObject` keeps the drawn matrices, so a refill or sync redraws the exact
+instance (tree variants are not a plain position, rotation and scale).
+`tools/net-depletion-test.cjs` covers this with two browser clients.
+
+**Container refill (policy).** A dedicated world refills its loot containers;
+solo worlds keep one-time loot. Island scrap is finite (about 1670) and one
+player's tiers 1-3 use about 274, so a shared 128-player world would run dry
+within the first players' progress. Per-player instancing was rejected (it
+removes the contest over loot that makes raiding and roaming matter) and so
+was keeping it scarce (the economy would stop for late joiners). When a
+container is emptied the server starts a deterministic timer
+(`respawnDelay`: 30 minutes plus 0-10 minutes of per-id spread, so a street
+does not refill in one tick). A due container waits another minute while a
+player is within 24 m, so loot never appears in front of someone. On refill
+the server clears the depletion and any remainder and broadcasts
+`containerRespawn {id}`; clients draw it again (`World.restoreObject`).
+Timers are saved as seconds left; an older save without them schedules every
+looted container fresh. The salvage cache and harvested nodes do not refill.
+At the stated totals this is roughly 2,500 to 3,300 scrap per hour island-wide
+(the full table per 30 to 40 minutes), which a full server still contests. A projectile or melee hit
 on a container (raid damage) runs the same transaction with `openedWithE`
 false, so the shooter gets the private receipt and the server still owns the
 roll; the shot ray tests world objects within 32 m and only the nearest hit
@@ -346,7 +386,7 @@ player stands within 8 m of a workbench of the recipe's level or higher
 (computed over the server's own placed structures), and that every unit's
 cost is affordable and its output fits the 24-slot bag. Units are staged on
 detached bags and committed together; a refused unit leaves neither cost nor
-output behind (up to 10 per request). The private receipt
+output behind (up to `CRAFT_BATCH_LIMIT`, 10, per request). The private receipt
 (`action: craft, ok, reason, recipeId, produced, inventory`) goes only to the
 requester, and the client's item bag mirrors `inventory` from it. The
 blueprint-book gate is client research state and stays client-side; the

@@ -12,7 +12,9 @@ export interface Recipe {
   count?: number;
 }
 
-export const SMELT_BATCH_LIMIT = 10; // input units per button press on the current 1-ore recipes
+export const SMELT_BATCH_LIMIT = 100; // input units per batch press: one full ore stack
+/** Recipe executions per craft request (dedicated server validator too). */
+export const CRAFT_BATCH_LIMIT = 10;
 
 export const RECIPES: Recipe[] = [
   // ---- tier 0 (hands) ----
