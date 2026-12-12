@@ -87,6 +87,10 @@ import {
 
 const RENDER_DIST_MAX = 4; // chunks (64 m each)
 const RENDER_DIST_MIN = 2;
+// The water shader's mirror weight is zero beyond 210 m (water.ts, `near`);
+// the swell moves the surface at most 0.66 m either way (seaSwell).
+const REFLECTION_RANGE = 212;
+const SWELL_MAX = 0.7;
 /** Coarse sea-floor field: 256 m square, 16 m texels, one row per frame. */
 const WATER_FLOOR_N = 16;
 const WATER_FLOOR_SIZE = 256;
@@ -2360,11 +2364,30 @@ export class Game {
     if (!on) atmosphereUniforms.uCloudShadow.value = 0;
   }
 
+  /** Whether the last frame drew the reflection pass (profilers, tests). */
+  reflectionRendered = false;
+  private reflectionFrustum = new THREE.Frustum();
+  private reflectionViewProj = new THREE.Matrix4();
   /** Render the world mirrored across the sea surface for the water shader.
    *  Quarter resolution, no grass detail, no shadow-map update: a cheap
    *  planar reflection rather than a second full-quality frame. */
   private renderReflection(): void {
+    this.reflectionRendered = false;
     if (!this.waterReflection) return;
+    // The water shader blends the mirror in only within REFLECTION_RANGE of
+    // the camera and not at all from below the surface. When no water within
+    // that range is in view (inland, facing away from the shore) or the eye
+    // is underwater, no reflected pixel can reach the screen and the second
+    // scene pass is skipped. The frame water comes into view draws it
+    // again, so the mirror is never stale on screen.
+    if (this.waterUniforms.uSubmerged.value) return;
+    this.camera.updateMatrixWorld();
+    this.reflectionViewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.reflectionFrustum.setFromProjectionMatrix(this.reflectionViewProj);
+    const sea = this.water.position.y, eye = this.camera.position;
+    if (!this.world.waterMayShow(this.reflectionFrustum, eye.x, eye.z, REFLECTION_RANGE,
+      sea - SWELL_MAX, sea + SWELL_MAX)) return;
+    this.reflectionRendered = true;
     const w = Math.max(192, Math.floor(window.innerWidth * this.renderer.getPixelRatio() * 0.4));
     const h = Math.max(128, Math.floor(window.innerHeight * this.renderer.getPixelRatio() * 0.4));
     if (!this.reflectionTarget || this.reflectionTarget.width !== w || this.reflectionTarget.height !== h) {
@@ -2429,7 +2452,6 @@ export class Game {
   }
 
   render(): void {
-    this.renderReflection();
     // The sky writes linear colour into the post target and sRGB directly.
     (this.sky.material as THREE.ShaderMaterial).uniforms.uLinear.value =
       this.post.available && this.post.enabled ? 1 : 0;
@@ -2439,6 +2461,20 @@ export class Game {
     }
     const warm = this.warmDraw;
     if (warm) this.scene.add(warm);
+    // The scene is drawn up to three times a frame (mirror, world,
+    // viewmodel) and nothing moves in between, so its ~2000 world matrices
+    // are updated once here instead of once per pass.
+    this.scene.updateMatrixWorld();
+    this.scene.matrixWorldAutoUpdate = false;
+    try {
+      this.renderScenePasses(warm);
+    } finally {
+      this.scene.matrixWorldAutoUpdate = true;
+    }
+  }
+
+  private renderScenePasses(warm: THREE.Group | null): void {
+    this.renderReflection();
     // Post draws the world; unsupported contexts keep the direct path.
     if (!this.post.render(this.scene, this.camera)) this.renderer.render(this.scene, this.camera);
     if (warm) {
