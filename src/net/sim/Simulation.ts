@@ -43,6 +43,9 @@ import { ITEMS } from '../../game/items.ts';
 import { SPECIES_INDEX } from '../../game/creatures.ts';
 import { recipeById } from '../../game/recipes.ts';
 
+/** Owned-hull map updates: every 2 s at 20 Hz. */
+export const OWNED_HULLS_TICKS = 40;
+
 export interface SimEvent {
   /** Prevent delivery of private transactions to a reused numeric player ID. */
   recipient?: SimPlayer;
@@ -282,8 +285,13 @@ export class Simulation {
           p.ackedSeq = cmd.seq;
           p.yaw = cmd.yaw;
           p.pitch = cmd.pitch;
+          if (cmd.renderTick) p.renderTick = cmd.renderTick;
           this.rafts.paddle(p, cmd, this.tick);
         }
+        // The passenger seat is the shooter seat: the held weapon fires
+        // from it (drivers keep their hands on the controls).
+        p.fireCooldown = Math.max(0, p.fireCooldown - 1 / TICK_RATE);
+        if (cmd && cmd.buttons & BUTTON.FIRE) this.tryShoot(p);
         continue;
       }
       let steps = 0;
@@ -307,6 +315,7 @@ export class Simulation {
       // Idle timeout is enforced by the server transport layer.
     }
     for (const hit of this.rafts.step(this.world, this.players, this.tick)) this.vehicleHit(hit, 0);
+    if (this.tick % OWNED_HULLS_TICKS === 0) this.sendOwnedHulls();
     for (const p of this.players.values()) {
       if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       recordHistory(p, this.tick);
@@ -669,11 +678,25 @@ export class Simulation {
 
   // ---------------------------------------------------------------- combat
 
+  /** Owners' map markers: each player who deployed hulls gets a private
+   *  list of them, wherever they are, every OWNED_HULLS_TICKS (and one
+   *  empty list once the last is gone). */
+  private sendOwnedHulls(): void {
+    for (const p of this.players.values()) {
+      const hulls = this.rafts.ownedBy(p.name);
+      if (!hulls.length && !this.ownedSent.has(p)) continue;
+      if (hulls.length) this.ownedSent.add(p); else this.ownedSent.delete(p);
+      this.events.push({ type: 'ownedVehicles', to: p.id, recipient: p, payload: { hulls } });
+    }
+  }
+  private readonly ownedSent = new WeakSet<SimPlayer>();
+
   private tryShoot(p: SimPlayer): void {
     if (p.dead) return;
     // Clamp a forged render tick to a real past tick the shooter could know.
     if (p.renderTick < 0 || p.renderTick > this.tick) p.renderTick = this.tick;
     if (p.fireCooldown > 0) return;
+    if (p.raftId && !this.rafts.isPassenger(p)) return; // a driver cannot fire
     // Best owned firearm, else pistol, else melee.
     const weapon = this.heldWeapon(p);
     const def = ITEMS[weapon];
@@ -709,6 +732,7 @@ export class Simulation {
     for (const id of this.nearPlayers) {
       const other = this.players.get(id);
       if (!other || other.id === p.id || other.dead) continue;
+      if (p.raftId && other.raftId === p.raftId) continue; // never your own crew
       if (rewindTick >= this.tick || !positionAt(other, rewindTick, pos)) {
         pos.x = other.ms.x; pos.y = other.ms.y; pos.z = other.ms.z;
       }

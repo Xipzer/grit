@@ -62,21 +62,42 @@ export class Hud {
   private helmLand?: string;
   private helmHull?: string;
   private helmBoat?: string;
+  private helmBurn?: string;
   private helmAir?: string;
   setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string, boatName = 'Steam Skiff',
-    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean }): void {
+    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean },
+    passengerOf?: { name: string; speed: number }, burn?: number): void {
+    // Fuel readout: tank seconds, the draw right now and a low warning when
+    // under 20 s remain at that draw.
+    const fuelLine = (f: number): string => {
+      if (f <= 0) return 'Tank empty';
+      if (!burn) return `Fuel ${Math.ceil(f)}s`;
+      return `Fuel ${Math.ceil(f)}s · ${burn.toFixed(1)}/s${f / burn < 20 ? ' · LOW' : ''}`;
+    };
     if (this.raftHelm.hidden === visible) this.raftHelm.hidden = !visible;
-    if (air) {
-      const key = `${Math.ceil(air.fuel)}|${Math.round(air.altitude)}|${Math.round(air.speed * 3.6)}|${hull ?? ''}|${air.passenger}`;
+    if (passengerOf) {
+      // A passenger (shooter) seat on a boat: no controls but the weapon.
+      const key = `p|${passengerOf.name}|${Math.round(passengerOf.speed * 3.6)}|${hull ?? ''}`;
       if (this.helmAir !== key) {
         this.helmAir = key;
         this.helmKmh = -1;
         this.helmLand = undefined;
         this.helmFuel = -1;
-        const fuelText = air.fuel > 0 ? `Fuel ${Math.ceil(air.fuel)}s`
+        this.raftHelm.innerHTML = `<strong>${passengerOf.name} · Passenger</strong><span>${Math.round(passengerOf.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>LMB</kbd> Fire weapon</span><span><kbd>E</kbd> Exit</span>`;
+      }
+      return;
+    }
+    if (air) {
+      const key = `${Math.ceil(air.fuel)}|${Math.round(air.altitude)}|${Math.round(air.speed * 3.6)}|${hull ?? ''}|${air.passenger}|${burn?.toFixed(1)}`;
+      if (this.helmAir !== key) {
+        this.helmAir = key;
+        this.helmKmh = -1;
+        this.helmLand = undefined;
+        this.helmFuel = -1;
+        const fuelText = air.fuel > 0 ? fuelLine(air.fuel)
           : air.altitude > 0.5 ? 'Tank empty · Autorotating · Space flares' : 'Tank empty';
         this.raftHelm.innerHTML = air.passenger
-          ? `<strong>Minicopter · Passenger</strong><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>E</kbd> Exit</span>`
+          ? `<strong>Minicopter · Passenger</strong><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>LMB</kbd> Fire weapon</span><span><kbd>E</kbd> Exit</span>`
           : `<strong>Minicopter</strong><span>${fuelText}</span><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>Space</kbd>/<kbd>Ctrl</kbd> Climb · Sink</span><span><kbd>W/S</kbd> Pitch</span><span><kbd>A/D</kbd> Roll</span><span>Look / <kbd>←→</kbd> Yaw</span><span><kbd>G</kbd> Wood</span><span><kbd>E</kbd> Exit</span>`;
       }
       return;
@@ -100,14 +121,16 @@ export class Hud {
       this.helmFuel = -1;
     }
     const seconds = fuel === undefined ? undefined : Math.ceil(fuel);
-    if (this.helmFuel !== seconds || this.helmHold !== hold || this.helmHull !== hull || this.helmBoat !== boatName) {
+    const burnKey = burn?.toFixed(1);
+    if (this.helmFuel !== seconds || this.helmHold !== hold || this.helmHull !== hull || this.helmBoat !== boatName || this.helmBurn !== burnKey) {
       this.helmFuel = seconds;
+      this.helmBurn = burnKey;
       this.helmHold = hold;
       this.helmHull = hull;
       this.helmBoat = boatName;
       this.raftHelm.innerHTML = seconds === undefined
         ? (hull ? `<strong>Raft</strong><span>${hull}</span><span><kbd>W/S</kbd> Paddle</span><span><kbd>A/D</kbd> Steer</span><span><kbd>E</kbd> Exit</span>` : this.raftControls)
-        : `<strong>${boatName}</strong><span>${seconds ? `Fuel ${seconds}s` : 'Tank empty'}</span>${hull ? `<span>${hull}</span>` : ''}${hold ? `<span>${hold}</span>` : ''}<span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Wood</span>${hold ? `<span><kbd>T</kbd> Stow · <kbd>⇧T</kbd> Take</span>` : ''}<span><kbd>E</kbd> Exit</span>`;
+        : `<strong>${boatName}</strong><span>${fuelLine(fuel ?? 0)}</span>${hull ? `<span>${hull}</span>` : ''}${hold ? `<span>${hold}</span>` : ''}<span><kbd>W/S</kbd> Drive</span><span><kbd>A/D</kbd> Steer</span><span><kbd>G</kbd> Wood</span>${hold ? `<span><kbd>T</kbd> Stow · <kbd>⇧T</kbd> Take</span>` : ''}<span><kbd>E</kbd> Exit</span>`;
     }
   }
   private ring: HTMLElement;

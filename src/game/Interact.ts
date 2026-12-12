@@ -29,6 +29,7 @@ import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
 import { SPECIES_BY_ID } from './creatures';
 import { COOK_BY_ID } from './cooking';
+import { hullHint } from './vehicles';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -208,12 +209,8 @@ export class Interact {
         const hull = this.vehicles.nearestHull(x, z, y);
         if (hull) {
           const { hp, max } = this.vehicles.hullHp(hull);
-          const free = !hull.state.occupants.length;
-          const fix = this.inventory.selectedId() === 'repair_kit' && hp > 0 && hp < max;
-          return {
-            name: hull.name, hp, maxHp: max, kind: 'vehicle',
-            hint: [free ? 'E · Board' : 'Occupied', fix ? 'E · Repair' : ''].filter(Boolean).join(' · '),
-          };
+          return { name: hull.name, hp, maxHp: max, kind: 'vehicle',
+            hint: hullHint(hp, max, { free: !hull.state.occupants.length, kit: this.inventory.selectedId() === 'repair_kit' }) };
         }
       }
     }
@@ -465,6 +462,9 @@ export class Interact {
     if (this.onHit) this.onHit(o, x, y, z);
     if (o.hp <= 0) {
       o.hp = 0;
+      // A hull at zero is a wreck, not gone: Vehicles turns it into one
+      // (it stays in the world and the save until repaired).
+      if (this.world.vehicles.has(o.id)) return;
       this.world.deplete(o);
       this.world.objHp[o.id] = 0;
     }

@@ -169,6 +169,48 @@ disc dry, within 0.9 m of relief and clear of tree canopies, structures and
 other hulls. The client estimates rotor speed for rendering (pilot and fuel:
 running; pilot, dry, airborne: windmilling).
 
+Passenger seats (`hasPassengerSeat`): the minicopter's bench and the
+motorboat's stern bench (`seatPoint`, 0.62 m behind the helm) take a second
+player's E. The passenger's movement INPUT never drives, and a boat passenger
+exits over the far gunwale. The passenger seat is the shooter seat: a
+seated player's INPUT FIRE (or `shoot` action) fires the held weapon only
+from a passenger seat, never from a driver's or pilot's seat, and never hits
+a player in the same hull. The client sends no FIRE from a driver's seat
+either. Seated players' fire cooldown runs on the tick and their render tick
+still feeds lag compensation.
+
+Damage states (`hullCondition`, shared): intact (75 %+ of 40), worn (50 %+),
+damaged (25 %+), critical (above 0) and wrecked (0). The fleet passes the
+hull fraction to the shared sim each tick (`VehicleInput.hull`): damaged
+costs 15 % of thrust, acceleration, top speed and climb and draws 15 % more
+fuel; critical 40 % and 35 %. The wire needs nothing new: `hp` is already on
+the record, so clients derive the state (helm, target, engine smoke and
+fire, map). Solo follows the same rules, wrecks included: a solo hull at 0 is
+a wreck that stays in the world and the save until a repair kit patches it,
+and solo crashes cost hull like the server's.
+
+Fuel (`fuelBurnRate`, fuel-seconds per second, shared): the skiff burns 1 at
+full throttle and the motorboat 1.5, in proportion to the throttle and
+nothing at idle; the minicopter idles at 0.4 on the skids, 1 in a hover, up
+to 1.5 at full collective and 0.8 descending, and nothing unpiloted. A
+passenger adds 15 %, damage as above. The helm shows the draw and warns
+below 20 s left at it.
+
+Owners: a kit deploy records the deployer's name on the hull (`owner`,
+persisted in the fleet save; seed rafts have none). The name is the only
+identity a HELLO carries, and ownership grants nothing but the map marker.
+Every 2 s (`OWNED_HULLS_TICKS`) each owner gets a private `ownedVehicles`
+event, `{ hulls: [{ id, kind, x, z, heading, hp, inUse }] }`, listing every
+hull they deployed wherever it is (one empty list after the last is gone).
+It is a JSON event: no protocol change.
+
+The world map draws a parking indicator per hull (`MapPanelHooks.vehicles`):
+every hull in the snapshot (parked, in use, wreck) plus the hulls this client
+deployed or rode, kept at their last seen pose once they leave the interest
+radius ("last seen"; session memory, dropped if the spot is in view and the
+hull is gone). Owned hulls are drawn from the owner list wherever they are,
+ringed and tagged YOURS, with their damage state.
+
 A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
 (`buggy_kit`, `motorcycle_kit`, `motorboat_kit`, `minicopter_kit`): the server applies the solo
 park/launch site rules (`landParkSite`, `waterLaunchSite`), clears structures
