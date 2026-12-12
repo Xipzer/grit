@@ -2,14 +2,19 @@ import * as THREE from 'three';
 import { radTown, panelHit, overlapsPanel } from '../world/radTown';
 import { WATER_LEVEL, terrainHeight } from '../world/terrain';
 import { Species } from './creatures';
+import {
+  Brain, Mode, Noise, Senses, Steer, ThinkCtx,
+  createBrain, hurt as brainHurt, perceive, sensesOf, setMode, steer, think,
+} from './creatureBrain';
 
 /**
- * One live creature: cloned GLB proto + AnimationMixer + a small
- * state machine (idle/wander -> alert -> pursue/attack or flee -> dead).
+ * One live creature: cloned GLB proto + AnimationMixer, driven by the shared
+ * decision layer in creatureBrain.ts (awareness meter -> idle/patrol, alert,
+ * stalk, pursue, telegraphed attack, search, return; passives flee).
  *
  * Ground types walk the heightfield; flyers orbit at altitude and dive;
- * water types swim in a circle at depth. Sight is a cone (distance +
- * facing dot), hearing is a radius (gunshots, ...).
+ * water types swim in a circle at depth. This class owns perception input
+ * (facing, line of sight through the host), locomotion and presentation.
  */
 
 /** Hit flinch length (s). */
@@ -48,19 +53,30 @@ export interface PlayerInfo {
   pos: THREE.Vector3;
   sprinting: boolean;
   inWater: boolean;
+  /** 0 still, 1 walking, 2 sprinting. */
+  motion: number;
+  /** No one to hunt (dead, sandbox spectator). */
+  absent?: boolean;
 }
 
-export interface NoiseEvent {
-  x: number;
-  y: number;
-  z: number;
-  r: number;
+/** What the world offers a creature's senses this frame. */
+export interface CreatureEnv {
+  night: boolean;
+  noises: readonly Noise[];
+  /** Clear sight line between two points (terrain, trees, structures). */
+  los: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
 }
 
-export type CreatureState =
-  | 'idle' | 'wander' | 'alert' | 'pursue' | 'attack' | 'flee' | 'dead';
+export type CreatureState = Mode;
 
-const V = new THREE.Vector3();
+const STEER: Steer = { x: 0, z: 0, speed: 0, face: false };
+const CTX: ThinkCtx = { x: 0, z: 0, dist: 0, tx: 0, tz: 0, hpFrac: 1, fly: false, rand: Math.random };
+
+function wrapAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
 
 export class Creature {
   readonly id: string;
@@ -68,27 +84,41 @@ export class Creature {
   readonly group: THREE.Group;
   readonly hp0: number;
   hp: number;
-  state: CreatureState = 'idle';
   /** Horse breed (coat) this instance spawned with; null for other species. */
   variant: string | null = null;
+  /** Decision state (awareness, mode, memory): see creatureBrain.ts. */
+  readonly brain: Brain;
+  readonly senses: Senses;
   /** Set when a hostile creature first notices the player; the manager
    *  consumes it (audio caption cue). */
   alerted = false;
 
+  /** Current mode (tests and captures may force it directly). */
+  get state(): CreatureState { return this.brain.mode; }
+  set state(m: CreatureState) { this.brain.mode = m; }
+  /** Seconds in the current mode. */
+  get t(): number { return this.brain.t; }
+  set t(v: number) { this.brain.t = v; }
+  get attackT(): number { return this.brain.attackT; }
+  set attackT(v: number) { this.brain.attackT = v; }
+  get hitDealt(): boolean { return this.brain.hitDealt; }
+  set hitDealt(v: boolean) { this.brain.hitDealt = v; }
+
   private mixer: THREE.AnimationMixer | null = null;
   private actions: Record<string, THREE.AnimationAction> = {};
   private current: string | null = null;
+  private currentState: string | null = null;
   private proto: CreatureProto;
   private seed: number;
-  private t = 0; // time in current state
-  private moveDir = new THREE.Vector3(0, 0, 1);
   private orbitA: number;
   private orbitR: number;
   private homeX: number; // flyers circle their spawn point, not the player
   private homeZ: number;
   private y: number; // feet y (ground) or body y (flyers/water)
-  private attackT = 0;
-  private hitDealt = false;
+  /** Ground speed this frame (drives the stride rate and the gallop bob). */
+  private speedNow = 0;
+  private gait = 0;
+  private dtNow = 1 / 60;
   /** 0..1 windup toward the next strike on the player (0 when not attacking). */
   get windup(): number {
     if (this.state !== 'attack' || this.hitDealt) return 0;
@@ -122,6 +152,8 @@ export class Creature {
     this.onHit = onHit;
     this.hp0 = species.hp;
     this.hp = species.hp;
+    this.brain = createBrain(x, z, Math.abs(Math.sin(x * 12.9898 + z * 78.233)));
+    this.senses = sensesOf(species);
 
     const g = proto.group.clone(true);
     g.scale.setScalar(proto.scale);
@@ -201,7 +233,7 @@ export class Creature {
     this.mixer.addEventListener('finished', () => {
       // One-shot attack clips (bat/dragon) clamp on their last frame while
       // the pull-away plays out; the held idle pose is only for real idling.
-      if (this.state === 'idle' && this.species.attackOnce) this.playStateClip('idle');
+      if ((this.state === 'idle' || this.state === 'alert') && this.species.attackOnce) this.playStateClip(this.state);
     });
   }
 
@@ -218,14 +250,36 @@ export class Creature {
    * Drive this creature purely from an authoritative snapshot: the server
    * owns position, hp and death, so no local AI runs here.
    */
-  presentRemote(dt: number, x: number, y: number, z: number, yaw: number, hp: number): void {
+  presentRemote(dt: number, x: number, y: number, z: number, yaw: number, hp: number, mode?: Mode): void {
     this.hp = hp;
     if (hp <= 0 && this.state !== 'dead') this.kill();
     const g = this.group;
+    this.dtNow = dt;
+    if (dt > 0 && this.state !== 'dead') {
+      const v = Math.hypot(x - g.position.x, z - g.position.z) / dt;
+      this.speedNow += (Math.min(v, 20) - this.speedNow) * Math.min(1, dt * 8);
+    }
+    if (this.state !== 'dead') {
+      // Server mode drives the clip; a missing mode (old server) falls back
+      // to moving vs standing.
+      let m: Mode = mode ?? (this.speedNow > 0.5 ? 'pursue' : 'idle');
+      // Wander and return travel as idle: walking means patrolling.
+      if (m === 'idle' && this.speedNow > 0.5) m = 'wander';
+      if (m !== this.brain.mode) {
+        setMode(this.brain, m);
+        this.brain.events.length = 0;
+        this.playStateClip(m);
+      }
+      this.brain.t += dt;
+      if (this.brain.mode === 'attack') this.brain.attackT += dt;
+    }
     if (this.species.fly || this.species.water) g.position.set(x, y - this.proto.centerOff, z);
     else g.position.set(x, y - this.proto.feetOff, z);
     g.rotation.y = yaw;
+    this.paceClip();
     this.mixer?.update(dt);
+    if (this.state === 'dead') this.deadT += dt;
+    this.present();
   }
 
   /**
@@ -268,8 +322,13 @@ export class Creature {
   private clipFor(state: string): string | null {
     const c = this.species.clips;
     switch (state) {
-      case 'idle': return c.idle ?? c.move ?? c.swim ?? c.fly ?? null;
+      case 'idle':
+      case 'alert':
+        return c.idle ?? c.move ?? c.swim ?? c.fly ?? null;
       case 'wander':
+      case 'stalk':
+      case 'search':
+      case 'return':
       case 'pursue':
         if (this.species.fly) return c.fly ?? c.idle ?? null;
         if (this.species.water) return c.swim ?? c.idle ?? null;
@@ -291,8 +350,9 @@ export class Creature {
     if (s.mod) {
       // Single-clip species: pace the one clip per state.
       switch (state) {
-        case 'idle': return 0.25;
-        case 'wander': return 0.5;
+        case 'idle': case 'alert': return 0.25;
+        case 'wander': case 'return': case 'search': return 0.5;
+        case 'stalk': return 0.7;
         case 'pursue': case 'flee': return 1.0;
         case 'attack': return 1.3;
         case 'dead': return 0.8;
@@ -301,7 +361,9 @@ export class Creature {
     }
     switch (state) {
       case 'idle': return 1;
-      case 'wander': return 0.7;
+      case 'alert': return 0.6;
+      case 'wander': case 'return': case 'search': return 0.7;
+      case 'stalk': return 0.8;
       case 'pursue': case 'flee': return 1.15;
       case 'attack': return 1.2;
       case 'dead': return 1;
@@ -309,14 +371,34 @@ export class Creature {
     }
   }
 
+  /** Is this state's clip a ground locomotion cycle (stride follows speed)? */
+  private strides(state: string): boolean {
+    const s = this.species;
+    if (s.fly || s.water || s.mod) return false;
+    return state === 'wander' || state === 'stalk' || state === 'pursue' || state === 'flee' ||
+      state === 'search' || state === 'return';
+  }
+
+  /** Match a walk cycle to the ground speed, so a chase reads as a run and
+   *  a stalk as a slow prowl, not a walk clip sliding at sprint speed. */
+  private paceClip(): void {
+    const st = this.brain.mode;
+    if (!this.current || !this.strides(st)) return;
+    const a = this.actions[this.current];
+    // One cycle covers about two body heights at time scale 1.
+    const ts = Math.max(0.45, Math.min(2.8, this.speedNow / Math.max(0.6, this.species.size * 2)));
+    a.setEffectiveTimeScale(ts);
+  }
+
   private playStateClip(state: string): void {
+    this.currentState = state;
     const name = this.clipFor(state);
     if (!name || !this.actions[name]) return;
     const a = this.actions[name];
     const prev = this.current ? this.actions[this.current] : null;
 
     // Attack-only species (bat/dragon) hold the first frame when idle.
-    if (this.species.attackOnce && state === 'idle') {
+    if (this.species.attackOnce && (state === 'idle' || state === 'alert')) {
       a.reset().play();
       a.paused = true;
       a.time = 0;
@@ -362,148 +444,139 @@ export class Creature {
 
   // ----------------------------------------------------------------- AI
 
-  /** Sight radius: nocturnal species hunt at night, sleep by day. */
-  private sightRadius(night: boolean): number {
-    const s = this.species;
-    if (s.passive && s.aggro <= 0) return 0;
-    if (night) return s.aggro * (s.nocturnal ? 1.5 : 0.45);
-    return s.aggro * (s.nocturnal ? 0.4 : 1);
-  }
-
-  private canSee(p: PlayerInfo, night: boolean): boolean {
-    const r = this.sightRadius(night);
-    if (r <= 0) return false;
-    const dx = p.pos.x - this.group.position.x;
-    const dy = p.pos.y - this.group.position.y;
-    const dz = p.pos.z - this.group.position.z;
-    const dist = Math.hypot(dx, dy, dz);
-    if (dist > r) return false;
-    if (this.species.fly) return true; // flyers see all around
-    // Facing cone: within ~108 deg of the direction the body faces.
-    const fx = Math.sin(this.group.rotation.y);
-    const fz = Math.cos(this.group.rotation.y);
-    const inv = 1 / (dist || 1);
-    return dx * fx * inv + dz * fz * inv > -0.3;
-  }
-
-  private heard(noise: NoiseEvent | null): boolean {
-    if (!noise) return false;
-    const dx = noise.x - this.group.position.x;
-    const dz = noise.z - this.group.position.z;
-    return Math.hypot(dx, dz) < noise.r;
-  }
-
-  private setState(state: CreatureState): void {
+  /** Force a mode (tests, captures, flyer checks): clip follows. */
+  setState(state: CreatureState): void {
     if (state === this.state) return;
-    // A hostile creature noticing the player: an alert edge for captions.
-    if (state === 'alert' && !this.species.passive && (this.state === 'idle' || this.state === 'wander')) {
-      this.alerted = true;
-    }
-    this.state = state;
-    this.t = 0;
-    this.attackT = 0;
-    this.hitDealt = false;
-    if (state === 'wander' || state === 'flee') {
-      const a = Math.random() * Math.PI * 2;
-      this.moveDir.set(Math.sin(a), 0, Math.cos(a));
-    }
+    setMode(this.brain, state);
     this.playStateClip(state);
   }
 
-  update(dt: number, player: PlayerInfo, night: boolean, noise: NoiseEvent | null): void {
+  /** A hit came from (x, z): hostile species turn on the attacker, prey and
+   *  badly hurt predators run. */
+  hurt(x: number, z: number): void {
+    brainHurt(this.brain, this.species, this.senses, x, z, this.hp / this.hp0);
+  }
+
+  update(dt: number, player: PlayerInfo, env: CreatureEnv): void {
     this.hitT += dt;
+    this.dtNow = dt;
     if (this.state === 'dead') {
       this.deadT += dt;
       this.mixer?.update(dt);
       this.present();
       return;
     }
-    this.t += dt;
     const s = this.species;
+    const b = this.brain;
     const gp = this.group.position;
+    // A mode forced from outside (tests, captures) still gets its clip.
+    if (b.mode !== this.currentState) this.playStateClip(b.mode);
 
     // ---- perception ------------------------------------------------------
-    const sees = this.canSee(player, night);
-    const hears = this.heard(noise);
     const dx = player.pos.x - gp.x;
     const dz = player.pos.z - gp.z;
     const dist = Math.hypot(dx, dz);
+    const eyeY = this.eyeY();
+    const yaw = this.group.rotation.y;
+    perceive(b, s, this.senses, {
+      dx, dy: player.pos.y + 1.2 - eyeY, dz,
+      fx: Math.sin(yaw), fz: Math.cos(yaw),
+      night: env.night,
+      motion: player.motion,
+      los: () => env.los(gp.x, eyeY, gp.z, player.pos.x, player.pos.y + 1.2, player.pos.z),
+      noises: env.noises,
+      x: gp.x, z: gp.z,
+      none: !!player.absent,
+    }, dt);
 
-    if (this.state === 'idle' || this.state === 'wander') {
-      if (sees || hears) {
-        this.setState(s.passive ? 'flee' : 'alert');
-      } else if (this.state === 'idle' && this.t > 2 + Math.random() * 4) {
-        this.setState('wander');
-      } else if (this.state === 'wander' && this.t > 3 + Math.random() * 5) {
-        this.setState('idle');
-      }
-    } else if (this.state === 'alert') {
-      // Face the player, then commit.
-      this.group.rotation.y = Math.atan2(dx, dz);
-      if (this.t > 0.35) this.setState(s.passive ? 'flee' : 'pursue');
-      if (!sees && !hears && this.t > 2) this.setState('idle');
-    } else if (this.state === 'pursue') {
-      if (!sees && this.t > 3) {
-        this.setState('idle');
-      } else if (dist < s.attackRange) {
-        this.setState('attack');
-      } else if (dist > s.aggro * 2.5) {
-        this.setState('idle');
-      }
-    } else if (this.state === 'attack') {
-      this.attackT += dt;
-      // The hit lands at the midpoint of the attack interval.
-      if (!this.hitDealt && this.attackT >= s.attackInterval * 0.5) {
-        this.hitDealt = true;
-        const annex = radTown(this.seed);
-        const screened = dist < s.attackRange * 1.4 && annex && Math.abs(gp.x - annex.x) < 35 && Math.abs(gp.z - annex.z) < 35 &&
-          annex.panels.some(p => panelHit(p, gp.x, this.y + 0.8, gp.z, dx, player.pos.y - this.y, dz, 1));
-        if (dist < s.attackRange * 1.4 && !screened) {
-          this.onHit(s.damage, gp.x, gp.y + 1, gp.z);
-        }
-      }
-      if (s.fly) {
-        // Fliers stay in attack through the pull-away (hard timeout after).
-        if (dist > s.attackRange * 2.5 || this.attackT >= s.attackInterval * 3) {
-          this.setState(dist < s.aggro ? 'pursue' : 'idle');
-        }
-      } else if (this.attackT >= s.attackInterval) {
-        this.setState(dist < s.aggro ? 'pursue' : 'idle');
-      }
-    } else if (this.state === 'flee') {
-      if (this.t > 4 + Math.random() * 3) this.setState('idle');
-      if (dist < 1.2) this.setState('idle'); // cornered
+    CTX.x = gp.x; CTX.z = gp.z;
+    CTX.dist = player.absent ? Infinity : dist;
+    CTX.tx = player.pos.x; CTX.tz = player.pos.z;
+    CTX.hpFrac = this.hp / this.hp0;
+    CTX.fly = !!s.fly;
+    const before = b.mode;
+    think(b, s, this.senses, CTX, dt);
+    if (b.mode !== before) this.playStateClip(b.mode);
+
+    for (const e of b.events) {
+      if (e === 'alert') this.alerted = true;
+      else if (e === 'strike') this.strike(player, dx, dz, dist);
     }
 
     // ---- movement ---------------------------------------------------------
     this.move(dt, player, dist);
+    this.paceClip();
     this.mixer?.update(dt);
     this.present();
   }
 
+  /** Sight origin: roughly head height for the body plan. */
+  private eyeY(): number {
+    const gp = this.group.position;
+    if (this.species.fly || this.species.water) return gp.y + this.proto.centerOff;
+    return this.y + this.species.size * 0.8;
+  }
+
+  /** The attack's strike beat: lands if the player is still in reach and no
+   *  rad-town panel screens it. */
+  private strike(player: PlayerInfo, dx: number, dz: number, dist: number): void {
+    const s = this.species;
+    const gp = this.group.position;
+    if (player.absent) return;
+    const annex = radTown(this.seed);
+    const screened = dist < s.attackRange * 1.4 && annex && Math.abs(gp.x - annex.x) < 35 && Math.abs(gp.z - annex.z) < 35 &&
+      annex.panels.some(p => panelHit(p, gp.x, this.y + 0.8, gp.z, dx, player.pos.y - this.y, dz, 1));
+    if (dist < s.attackRange * 1.4 && !screened) {
+      this.onHit(s.damage, gp.x, gp.y + 1, gp.z);
+    }
+  }
+
   /**
-   * Visual-only telegraph: a breathing idle, an attack windup squash and a
-   * strike stretch. Presentation only - positions, hit timing and AI state
-   * are unchanged.
+   * Visual-only body language: a breathing idle, an alerted creature
+   * standing tall, a stalker crouched low, a bounding chase, an attack
+   * windup squash and a strike stretch. Presentation only - positions, hit
+   * timing and AI state are unchanged.
    */
   private present(): void {
     const p = this.proto.scale;
+    const ground = !this.species.fly && !this.species.water;
     let sy = 1;
     let sxz = 1;
-    if (this.state === 'idle') {
+    let pitch = 0;
+    let bob = 0;
+    const st = this.state;
+    if (st === 'idle') {
       const b = Math.sin(this.t * 2.2);
       sy = 1 + 0.012 * b;
       sxz = 1 - 0.006 * b;
-    } else if (this.state === 'attack') {
+    } else if (st === 'alert') {
+      // Head up, weight forward: the creature has seen something.
+      const k = Math.min(1, this.t / 0.2);
+      sy = 1 + 0.04 * k;
+      pitch = -0.1 * k;
+    } else if (st === 'stalk') {
+      sy = 0.86;
+      sxz = 1.05;
+      pitch = 0.1;
+    } else if (st === 'attack') {
       const half = Math.max(0.2, this.species.attackInterval * 0.5);
       if (!this.hitDealt) {
         const k = Math.min(1, this.attackT / half);
         sy = 1 - 0.12 * k;
         sxz = 1 + 0.08 * k;
+        pitch = 0.12 * k; // coil down before the lunge
       } else {
         sy = 1.1;
         sxz = 0.95;
+        pitch = -0.18 * Math.max(0, 1 - (this.attackT - half) / 0.25);
       }
+    }
+    if (ground && this.speedNow > 3.5 && (st === 'pursue' || st === 'flee')) {
+      // Bounding gait: a body pitch and lift per stride on top of the cycle.
+      this.gait += this.speedNow / Math.max(0.6, this.species.size * 1.6) * this.dtNow * Math.PI * 2;
+      const k = Math.min(1, (this.speedNow - 3.5) / 4);
+      pitch += 0.09 * k * Math.sin(this.gait);
+      bob = this.species.size * 0.06 * k * Math.abs(Math.sin(this.gait));
     }
     // Hit reaction: a short rear-back and squash, presentation only.
     const f = this.hitT < FLINCH ? Math.sin(Math.PI * this.hitT / FLINCH) : 0;
@@ -512,8 +585,9 @@ export class Creature {
       this.presentDeath(f);
       return;
     }
-    g.rotation.x = -0.2 * f;
+    g.rotation.x = -0.2 * f + (ground ? pitch : 0);
     g.rotation.z = 0;
+    if (bob) g.position.y += bob;
     sy *= 1 - 0.08 * f;
     sxz *= 1 + 0.05 * f;
     g.scale.set(p * sxz, p * sy, p * sxz);
@@ -616,39 +690,25 @@ export class Creature {
   private move(dt: number, player: PlayerInfo, dist: number): void {
     const s = this.species;
     const gp = this.group.position;
-
-    if (this.state === 'idle' || this.state === 'dead') {
-      if (this.state === 'idle' && !s.fly && !s.water) {
-        // Idle animals slowly turn toward the player when it is close.
-        if (dist < 6) {
-          const want = Math.atan2(player.pos.x - gp.x, player.pos.z - gp.z);
-          let dRot = want - this.group.rotation.y;
-          while (dRot > Math.PI) dRot -= Math.PI * 2;
-          while (dRot < -Math.PI) dRot += Math.PI * 2;
-          this.group.rotation.y += dRot * Math.min(1, dt * 2);
-        }
-      }
-      return;
-    }
-
-    let speed = 0;
-    if (this.state === 'wander') speed = s.speed * 0.4;
-    else if (this.state === 'pursue' || this.state === 'flee') speed = s.speed * (this.state === 'flee' ? 1.15 : 1);
-    else if (this.state === 'alert') speed = 0;
-    else if (this.state === 'attack') speed = s.speed * 0.3; // lunge in place
+    const st = this.state;
+    if (st === 'dead') return;
 
     if (s.fly) {
-      // Raptor stoop: idle/wander = lazy circle around the HOME point at
+      // Raptor stoop: patrol = lazy circle around the HOME point at
       // terrain-relative altitude (circling the player made them permanently
       // inside their own sight radius); pursue = dive at the player; attack =
       // lunge, then pull away on a personal arc so a pack doesn't stack on
       // the player; flee = climb.
       const [lo, hi] = s.altitude ?? [15, 25];
       const ground = terrainHeight(gp.x, gp.z, this.seed);
-      if (this.state === 'pursue' || this.state === 'attack') {
-        let tx = player.pos.x, ty = player.pos.y, tz = player.pos.z;
+      if (st === 'pursue' || st === 'attack' || st === 'stalk') {
+        // Dive at the player while it is in sight, else at where it was.
+        const lost = this.brain.sinceSeen > 0.5;
+        let tx = lost ? this.brain.lastX : player.pos.x;
+        let ty = lost ? ground + lo : player.pos.y;
+        let tz = lost ? this.brain.lastZ : player.pos.z;
         let sp = s.speed * 2;
-        if (this.state === 'attack' && this.hitDealt) {
+        if (st === 'attack' && this.hitDealt) {
           // Pull away: away from the player, offset on a personal lateral
           // arc, climbing back toward hover altitude.
           sp = s.speed * 1.2;
@@ -657,7 +717,7 @@ export class Creature {
           tx = gp.x + ax * 12 + Math.cos(this.orbitA) * 6;
           tz = gp.z + az * 12 + Math.sin(this.orbitA) * 6;
           ty = Math.max(ground + hi, gp.y + 4);
-        } else if (this.state === 'attack') {
+        } else if (st === 'attack') {
           sp = s.speed * 1.6;
           if (dist < s.attackRange * 0.7) {
             // Hover at strike range: lunging through the player parked the
@@ -674,9 +734,10 @@ export class Creature {
         gp.y += (tdy / td) * sp * dt;
         gp.z += (tdz / td) * sp * dt;
         this.group.rotation.y = Math.atan2(tdx, tdz);
+        this.speedNow = sp;
         return;
       }
-      if (this.state === 'flee') {
+      if (st === 'flee') {
         this.orbitA += dt * 1.2;
         gp.x = player.pos.x + Math.sin(this.orbitA) * (this.orbitR + 10);
         gp.z = player.pos.z + Math.cos(this.orbitA) * (this.orbitR + 10);
@@ -684,9 +745,10 @@ export class Creature {
         this.group.rotation.y = Math.atan2(Math.cos(this.orbitA), -Math.sin(this.orbitA));
         return;
       }
-      // idle/wander: lazy circle around the home point.
-      this.orbitA += dt * (this.state === 'wander' ? 0.5 : 0.25);
-      const r = this.state === 'wander' ? this.orbitR : this.orbitR * 0.5;
+      // Patrol, alert, search and return: lazy circle around the home point.
+      const busy = st !== 'idle';
+      this.orbitA += dt * (busy ? 0.5 : 0.25);
+      const r = busy ? this.orbitR : this.orbitR * 0.5;
       gp.x = this.homeX + Math.sin(this.orbitA) * r;
       gp.z = this.homeZ + Math.cos(this.orbitA) * r;
       gp.y += (ground + lo + (hi - lo) * 0.5 - gp.y) * Math.min(1, dt * 0.4);
@@ -696,12 +758,14 @@ export class Creature {
 
     if (s.water) {
       // Swim a circle at fixed depth; pursue closes in on the player.
-      if (this.state === 'pursue' || this.state === 'attack') {
+      if (st === 'pursue' || st === 'attack' || st === 'stalk') {
+        const speed = st === 'attack' ? s.speed * 0.3 : s.speed;
         const d = dist || 1;
         gp.x += ((player.pos.x - gp.x) / d) * speed * dt;
         gp.z += ((player.pos.z - gp.z) / d) * speed * dt;
         this.group.rotation.y = Math.atan2(player.pos.x - gp.x, player.pos.z - gp.z);
-      } else {
+      } else if (st !== 'idle' && st !== 'alert') {
+        const speed = s.speed * (st === 'flee' ? 1.15 : 0.4);
         this.orbitA += dt * 0.4;
         gp.x += Math.cos(this.orbitA) * speed * dt;
         gp.z += -Math.sin(this.orbitA) * speed * dt;
@@ -713,30 +777,41 @@ export class Creature {
       return;
     }
 
-    // Ground: walk the heightfield.
-    let dir = this.moveDir;
-    if (this.state === 'pursue' || this.state === 'attack') {
-      const d = dist || 1;
-      V.set((player.pos.x - gp.x) / d, 0, (player.pos.z - gp.z) / d);
-      dir = V;
-    } else if (this.state === 'flee') {
-      const d = dist || 1;
-      V.set(-(player.pos.x - gp.x) / d, 0, -(player.pos.z - gp.z) / d);
-      dir = V;
+    // Ground: the brain says where and how fast; this walks the heightfield.
+    CTX.x = gp.x; CTX.z = gp.z;
+    CTX.dist = player.absent ? Infinity : dist;
+    CTX.tx = player.pos.x; CTX.tz = player.pos.z;
+    const w = steer(this.brain, s, this.senses, CTX, STEER);
+    const wx = w.x - gp.x, wz = w.z - gp.z;
+    const wd = Math.hypot(wx, wz);
+    let moved = 0;
+    if (w.speed > 0 && wd > 0.05) {
+      const step = Math.min(wd, w.speed * dt);
+      const nx = gp.x + (wx / wd) * step, nz = gp.z + (wz / wd) * step;
+      // Land animals stop at deep water (a swimmer escapes, as in Rust).
+      if (terrainHeight(nx, nz, this.seed) >= WATER_LEVEL - 0.5) {
+        const ox = gp.x, oz = gp.z;
+        const annex = radTown(this.seed);
+        if (annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35) {
+          if (!annex.panels.some(p => overlapsPanel(p, nx, this.y, gp.z, 0.3, s.size))) gp.x = nx;
+          if (!annex.panels.some(p => overlapsPanel(p, gp.x, this.y, nz, 0.3, s.size))) gp.z = nz;
+        } else { gp.x = nx; gp.z = nz; }
+        moved = Math.hypot(gp.x - ox, gp.z - oz);
+      }
     }
-    if (speed > 0) {
-      const nx = gp.x + dir.x * speed * dt, nz = gp.z + dir.z * speed * dt;
-      const annex = radTown(this.seed);
-      if (annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35) {
-        if (!annex.panels.some(p => overlapsPanel(p, nx, this.y, gp.z, 0.3, s.size))) gp.x = nx;
-        if (!annex.panels.some(p => overlapsPanel(p, gp.x, this.y, nz, 0.3, s.size))) gp.z = nz;
-      } else { gp.x = nx; gp.z = nz; }
-      const targetRot = Math.atan2(dir.x, dir.z);
-      let dRot = targetRot - this.group.rotation.y;
-      while (dRot > Math.PI) dRot -= Math.PI * 2;
-      while (dRot < -Math.PI) dRot += Math.PI * 2;
-      this.group.rotation.y += dRot * Math.min(1, dt * 8);
+    // Face the way it moves; a creature standing its ground faces its focus.
+    // A hunter turns fast enough that a chase reads as a straight line.
+    const look = moved > 0 || w.face || (st === 'idle' && this.brain.known && this.brain.awareness > 0.1);
+    if (look) {
+      const fx = moved > 0 ? wx : (st === 'idle' ? this.brain.lastX - gp.x : wx);
+      const fz = moved > 0 ? wz : (st === 'idle' ? this.brain.lastZ - gp.z : wz);
+      if (Math.abs(fx) + Math.abs(fz) > 1e-4) {
+        const rate = st === 'pursue' || st === 'attack' || st === 'alert' ? 12 : st === 'idle' ? 2 : 6;
+        const dRot = wrapAngle(Math.atan2(fx, fz) - this.group.rotation.y);
+        this.group.rotation.y += dRot * Math.min(1, dt * rate);
+      }
     }
+    this.speedNow += (moved / Math.max(dt, 1e-4) - this.speedNow) * Math.min(1, dt * 10);
     const ty = terrainHeight(gp.x, gp.z, this.seed);
     this.y += (ty - this.y) * Math.min(1, dt * 10);
     gp.y = this.y - this.proto.feetOff;

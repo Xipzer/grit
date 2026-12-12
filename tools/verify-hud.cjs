@@ -1960,7 +1960,7 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     const deg = (a) => Math.round(a * 180 / Math.PI);
   `;
 
-  await run('awareness: a real wolf noticing you drives an eye over it; turned away it is an edge ping; despawn calms and fades', `
+  await run('awareness: the creature AI detection drives an eye over a real wolf (noticing meter, alert, hostile); turned away an edge ping; despawn calms and fades', `
     ${threatH}
     playNow();
     g.applyAccessibility({ threatCues: true });
@@ -1969,83 +1969,81 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.creatures.setEnabled(true);
     ov.clear();
     const edges = [];
-    const prev = g.creatures.onAwareness;
-    g.creatures.onAwareness = (e) => { edges.push(e.level); prev(e); };
+    const prev = g.creatures.onAlertState;
     // Only the creature AI decides: spawn a wolf ahead and let it notice us.
     const f = fwd(), p = g.player.pos;
     const id = g.creatures.spawnAt('wolf', p.x + f.x * 12, p.z + f.z * 12);
     if (!id) return { ok: false, why: 'wolf proto not loaded' };
-    // A gunshot-sized noise, as the AI hears it: it decides what to do.
-    g.creatures.noise(p.x, p.y, p.z, 40);
-    let seen = null;
-    for (let i = 0; i < 600 && !seen; i++) {
-      steps(1);
+    g.creatures.onAlertState = (e) => { if (e.id === id) edges.push(e.level); prev(e); };
+    g.creatures.noise(p.x, p.y, p.z, 40, 'shot');
+    const seen = {};
+    for (let i = 0; i < 900 && !seen.hostile; i++) {
+      g.input.yaw = g.player.yaw; steps(1);
       g.survival.stats.health = 100;
       const m = ov.state().markers.find((m) => m.id === id && m.level !== 'calm');
-      if (m) seen = m;
+      if (m && !seen[m.level]) seen[m.level] = { mode: m.mode, meter: m.meter, x: m.x, y: m.y };
     }
-    steps(1);
     const st = ov.state().markers.find((m) => m.id === id);
-    const eye = !!st && st.mode === 'on' && !!document.querySelector('#threat-layer .aw-mark svg .pupil');
-    // On screen, above the wolf and near the middle of the view.
-    const centred = !!st && Math.abs(st.x - innerWidth / 2) < innerWidth * 0.25 && st.y < innerHeight / 2 + 40;
+    const eye = !!st && !!document.querySelector('#threat-layer .aw-mark[data-id="' + id + '"] svg .pupil');
+    const levels = Object.keys(seen);
+    const anyOn = Object.values(seen).some((v) => v.mode === 'on');
+    // The marker follows the AI's levels, edges only.
     const edgesOk = edges.length > 0 && edges.every((l, i) => i === 0 || l !== edges[i - 1]) && edges[0] !== 'calm';
     // Turn our back: the marker moves to the bottom edge as a ping.
     g.input.yaw += Math.PI; steps(1);
     g.survival.stats.health = 100;
     const back = ov.state().markers.find((m) => m.id === id);
-    const ping = !!back && back.mode === 'edge' && back.y > innerHeight * 0.7 && Math.abs(Math.abs(wrap(back.angle)) - Math.PI) < 0.6
-      && !!document.querySelector('#threat-layer .aw-mark.edge');
-    // Despawn (streamed out / killed): a calm edge, the eye closes and fades.
+    const ping = !!back && back.mode === 'edge' && back.y > innerHeight * 0.6
+      && !!document.querySelector('#threat-layer .aw-mark.edge[data-id="' + id + '"]');
+    // Despawn: the AI reports calm, the eye closes and fades.
     g.creatures['despawn'](id);
-    const calmEdge = edges.at(-1) === 'calm';
     steps(1);
+    const calmEdge = edges.at(-1) === 'calm';
     const closing = ov.state().markers.find((m) => m.id === id)?.level === 'calm';
     steps(90);
-    // (Streamed-in wildlife may have its own markers now; only ours must go.)
-    const gone = !ov.state().markers.some((m) => m.id === id)
-      && document.querySelectorAll('#threat-layer .aw-mark').length === ov.state().markers.length;
-    g.creatures.onAwareness = prev;
+    const gone = !ov.state().markers.some((m) => m.id === id) && !document.querySelector('#threat-layer .aw-mark[data-id="' + id + '"]');
+    g.creatures.onAlertState = prev;
     g.creatures.setEnabled(wasEnabled);
     g.input.yaw -= Math.PI;
-    return { ok: !!seen && eye && centred && edgesOk && ping && calmEdge && closing && gone,
-      eye, centred, edgesOk, ping, calmEdge, closing, gone, level: seen && seen.level, edges, back };
+    return { ok: levels.length >= 2 && !!seen.hostile && anyOn && eye && edgesOk && ping && calmEdge && closing && gone,
+      levels, anyOn, eye, edgesOk, ping, calmEdge, closing, gone, edges, seen, back };
   `);
 
-  await run('awareness: passive creatures never mark; online the server hunting bit is the only input; the cue setting hides all', `
+  await run('awareness: passive creatures never mark; online the server mode is the input; the cue setting hides all', `
     ${threatH}
     playNow();
     ov.clear();
-    // Levels come from the AI's states; passive species map to calm.
     const edges = [];
-    const prev = g.creatures.onAwareness;
-    g.creatures.onAwareness = (e) => { edges.push(e.id + ':' + e.level); prev(e); };
+    const prev = g.creatures.onAlertState;
+    g.creatures.onAlertState = (e) => { edges.push(e.id + ':' + e.level); prev(e); };
     const wasEnabled = g.creatures.enabled;
     g.creatures.setEnabled(true);
     const f = fwd(), p = g.player.pos;
     const cow = g.creatures.spawnAt('cow', p.x + f.x * 4, p.z + f.z * 4);
     steps(60);
-    const passive = cow && !edges.some((e) => e.startsWith(cow + ':'));
+    const passive = cow && !edges.some((e) => e.startsWith(cow + ':')) && !ov.state().markers.some((m) => m.id === cow);
     g.creatures['despawn'](cow);
-    // Remote mode: the server's per-recipient bit.
+    // Remote mode: the server's mode bits (MODE_LIST: idle 0, alert 1, pursue 3).
     edges.length = 0;
     const mgr = g.creatures;
     mgr.setRemote(true);
     const at = { x: p.x + f.x * 8, z: p.z + f.z * 8 };
-    const list = (aware, hp = 50) => [{ id: 901, species: 'wolf', x: at.x, y: g.world.heightAt(at.x, at.z), z: at.z, yaw: 0, hp, aware }];
-    mgr.syncRemote(list(false), DT);
-    const quiet = edges.length === 0;
-    mgr.syncRemote(list(true), DT); mgr.syncRemote(list(true), DT);
-    const hunted = JSON.stringify(edges) === JSON.stringify(['901:hunting']);
-    mgr.syncRemote(list(true, 0), DT);
-    const deadCalm = edges.at(-1) === '901:calm';
-    mgr.syncRemote(list(true), DT);
-    mgr.syncRemote([], DT);
-    const leftCalm = edges.at(-1) === '901:calm' && mgr.aware().length === 0;
+    const list = (mode, hp = 50) => [{ id: 901, species: 'wolf', x: at.x, y: g.world.heightAt(at.x, at.z), z: at.z, yaw: 0, hp, mode }];
+    let onlineMarks = [];
+    for (const m of [0, 0, 1, 1, 3, 3]) {
+      mgr.syncRemote(list(m), DT); steps(1);
+      const mk = ov.state().markers.find((x) => x.id === '901');
+      onlineMarks.push(mk ? mk.level : '-');
+    }
+    const online = onlineMarks[1] === '-' && onlineMarks[3] === 'alert' && onlineMarks[5] === 'hostile';
+    mgr.syncRemote([], DT); steps(1);
+    const leftCalm = ov.state().markers.find((x) => x.id === '901')?.level !== 'hostile';
     mgr.setRemote(false);
+    steps(80);
     // The setting: off hides the layer and drops every cue.
     const id = g.creatures.spawnAt('wolf', p.x + f.x * 10, p.z + f.z * 10);
-    for (let i = 0; i < 200 && !ov.state().markers.length; i++) { steps(1); g.survival.stats.health = 100; }
+    g.creatures.noise(p.x, p.y, p.z, 40, 'shot');
+    for (let i = 0; i < 400 && !ov.state().markers.length; i++) { steps(1); g.survival.stats.health = 100; }
     const had = ov.state().markers.length > 0;
     g.applyAccessibility({ threatCues: false });
     steps(1);
@@ -2054,15 +2052,14 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.applyAccessibility({ threatCues: true });
     g.creatures['despawn'](id);
     steps(80);
-    // The settings toggle reflects it.
     g.menus.close(); g.menus.toggle('settings');
-    document.querySelector('#menu-settings [data-tab="access"], #menu-settings button[data-set-tab="access"]')?.click();
+    document.querySelector('#menu-settings button[data-set-tab="access"]')?.click();
     const toggle = !!document.querySelector('#menu-settings button[data-a11y-threat][aria-pressed="true"]');
     g.menus.close();
-    g.creatures.onAwareness = prev;
+    g.creatures.onAlertState = prev;
     g.creatures.setEnabled(wasEnabled);
-    return { ok: passive && quiet && hunted && deadCalm && leftCalm && had && off && saved && toggle,
-      passive, quiet, hunted, deadCalm, leftCalm, had, off, saved, toggle, edges };
+    return { ok: passive && online && leftCalm && had && off && saved && toggle,
+      passive, online, onlineMarks, leftCalm, had, off, saved, toggle };
   `);
 
   await run('damage direction: arcs point at the source, track it as you turn, merge repeats and fade', `

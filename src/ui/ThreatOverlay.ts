@@ -2,10 +2,11 @@
  * Threat cues drawn over the world:
  *
  *  - Awareness: a small eye above each creature that has noticed the
- *    player (hollow = suspicious, amber = alerted, red = hunting), or a
- *    chevron ping on the screen edge pointing at it when it is off-screen
- *    or behind. A creature that loses interest closes its eye and fades.
- *    Driven only by the creature AI's awareness events/levels.
+ *    player (noticing: hollow, its iris filling with the AI's awareness
+ *    meter; alert: amber; hostile: red), or a chevron ping on the screen
+ *    edge pointing at it when it is off-screen or behind. A creature that
+ *    loses interest closes its eye and fades. Driven only by the creature
+ *    AI: `CreatureManager.detection()` each frame and `onAlertState` edges.
  *  - Damage direction: an arc on a ring around the crosshair pointing at
  *    where a hit came from. It tracks the source as the player turns and
  *    fades out over 1.6 s; repeated hits from one place refresh one arc.
@@ -13,7 +14,10 @@
  * It lives on <body> (not the zoomed #hud) because it positions in screen
  * pixels; sizes scale with --ui-scale in CSS.
  */
-import type { AwarenessEvent, AwarenessLevel, AwareCreature } from '../game/awareness';
+import type { AlertStateEvent, Detection } from '../game/CreatureManager';
+import type { AlertLevel } from '../game/creatureBrain';
+
+type Level = AlertLevel;
 
 /** Camera-space projection of a world point, supplied by the Game. */
 export interface Projected {
@@ -31,7 +35,9 @@ export type ProjectFn = (x: number, y: number, z: number) => Projected;
 interface Marker {
   id: string;
   name: string;
-  level: AwarenessLevel;
+  level: Level;
+  /** The AI's awareness meter, 0..1. */
+  meter: number;
   x: number; y: number; z: number;
   /** Calm markers fade out over this many seconds. */
   fade: number;
@@ -55,7 +61,10 @@ const CALM_FADE = 1.2;
 const ARC_LIFE = 1.6;
 const ARC_MERGE = 2;
 const MAX_ARCS = 6;
-const LEVEL_RANK: Record<AwarenessLevel, number> = { calm: 0, suspicious: 1, alerted: 2, hunting: 3 };
+const LEVEL_RANK: Record<Level, number> = { calm: 0, noticing: 1, alert: 2, hostile: 3 };
+
+/** Where a creature is: its live world ref, when the renderer has one. */
+export type LocateFn = (id: string) => { x: number; y: number; z: number; headY: number } | undefined;
 
 const EYE_SVG = '<svg viewBox="0 0 24 14" aria-hidden="true"><path class="lid" d="M1 7C5 1.5 19 1.5 23 7C19 12.5 5 12.5 1 7Z"/>'
   + '<circle class="pupil" cx="12" cy="7" r="3.2"/></svg>';
@@ -78,26 +87,26 @@ export class ThreatOverlay {
     document.body.appendChild(this.root);
   }
 
-  /** An awareness edge from the creature AI. */
-  edge(e: AwarenessEvent): void {
+  /** A level edge from the creature AI (`onAlertState`). */
+  edge(e: Pick<AlertStateEvent, 'id' | 'name' | 'level'>): void {
     let m = this.markers.get(e.id);
     if (e.level === 'calm') {
-      if (m) { m.level = 'calm'; m.fade = CALM_FADE; m.el.dataset.level = 'calm'; }
+      if (m && m.level !== 'calm') { m.level = 'calm'; m.fade = CALM_FADE; m.el.dataset.level = 'calm'; }
       return;
     }
     if (!m) {
       const el = document.createElement('div');
       el.className = 'aw-mark';
+      el.dataset.id = e.id;
       this.root.appendChild(el);
-      m = { id: e.id, name: e.name, level: e.level, x: e.x, y: e.y, z: e.z, fade: 0, el, mode: 'hidden', angle: 0 };
+      m = { id: e.id, name: e.name, level: 'calm', meter: 0, x: 0, y: 0, z: 0, fade: 0, el, mode: 'hidden', angle: 0 };
       this.markers.set(e.id, m);
     }
-    const rising = LEVEL_RANK[e.level] > LEVEL_RANK[m.level] || m.level === 'calm';
+    const rising = LEVEL_RANK[e.level] > LEVEL_RANK[m.level];
     m.level = e.level;
     m.fade = 0;
-    m.x = e.x; m.y = e.y; m.z = e.z;
     m.el.dataset.level = e.level;
-    m.el.title = `${e.name}: ${e.level}`;
+    m.el.title = `${e.name || m.name}: ${e.level}`;
     // A rising level pings once (the CSS animation), never a falling one.
     if (rising) {
       m.el.classList.remove('ping');
@@ -124,31 +133,47 @@ export class ThreatOverlay {
     this.arcs.push({ x, z, life: ARC_LIFE, strength, el, angle: 0 });
   }
 
-  /** Draw for this frame. `aware` carries live positions of aware creatures. */
+  /**
+   * Draw for this frame. `list` is the creature AI's `detection()` (bearing
+   * and distance from the player's view); `locate` gives a creature's live
+   * position for the over-creature eye, else the bearing places it.
+   */
   update(
     dt: number,
-    aware: AwareCreature[],
+    list: readonly Detection[],
     project: ProjectFn,
     view: { w: number; h: number },
     pos: { x: number; y: number; z: number },
     yaw: number,
-    headY: (id: string) => number | undefined = () => undefined,
+    locate: LocateFn = () => undefined,
   ): void {
     this.root.classList.toggle('off', !this.enabled);
     if (!this.enabled) { this.clear(); return; }
-    // Live positions for markers whose creature is still aware.
-    const live = new Map(aware.map((a) => [a.id, a]));
-    for (const m of this.markers.values()) {
-      const a = live.get(m.id);
-      if (a) {
-        m.x = a.x; m.y = a.y; m.z = a.z; m.name = a.name;
-        if (m.level === 'calm' || a.level !== m.level) this.edge(a);
-      } else if (m.level !== 'calm') {
-        // The creature vanished without an edge (streamed out): calm it.
-        m.level = 'calm'; m.fade = CALM_FADE; m.el.dataset.level = 'calm';
+    const live = new Set<string>();
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    for (const d of list) {
+      live.add(d.id);
+      let m = this.markers.get(d.id);
+      if (!m || m.level !== d.level) { this.edge(d); m = this.markers.get(d.id)!; }
+      m.name = d.name;
+      m.meter = Math.max(0, Math.min(1, d.awareness));
+      const at = locate(d.id);
+      if (at) { m.x = at.x; m.z = at.z; m.y = at.headY; }
+      else {
+        // No render ref (still loading): place it by the AI's bearing.
+        const sb = Math.sin(d.bearing), cb = Math.cos(d.bearing);
+        m.x = pos.x + (fx * cb + rx * sb) * d.dist;
+        m.z = pos.z + (fz * cb + rz * sb) * d.dist;
+        m.y = pos.y + 1.2;
       }
+      m.el.style.setProperty('--aw-meter', m.meter.toFixed(2));
     }
-    for (const a of aware) if (!this.markers.has(a.id)) this.edge(a);
+    // Dropped from the list without a calm edge (out of the top few or out
+    // of range): calm it here so nothing lingers.
+    for (const m of this.markers.values()) {
+      if (m.level !== 'calm' && !live.has(m.id)) { m.level = 'calm'; m.fade = CALM_FADE; m.el.dataset.level = 'calm'; }
+    }
     // Calm ones fade, then go.
     for (const m of [...this.markers.values()]) {
       if (m.level !== 'calm') continue;
@@ -159,16 +184,16 @@ export class ThreatOverlay {
     const ranked = [...this.markers.values()].sort((a, b) =>
       LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || dist(a, pos) - dist(b, pos));
     const shown = new Set(ranked.filter((m) => dist(m, pos) <= MARKER_RANGE).slice(0, MAX_MARKERS));
-    for (const m of this.markers.values()) this.place(m, shown.has(m), project, view, pos, headY(m.id));
+    for (const m of this.markers.values()) this.place(m, shown.has(m), project, view, pos);
     this.updateArcs(dt, pos, yaw);
   }
 
   private place(m: Marker, show: boolean, project: ProjectFn, view: { w: number; h: number },
-    pos: { x: number; y: number; z: number }, head: number | undefined): void {
+    pos: { x: number; y: number; z: number }): void {
     const el = m.el;
     if (!show) { m.mode = 'hidden'; el.style.display = 'none'; return; }
     el.style.display = '';
-    const p = project(m.x, (head ?? m.y + 1.2) + 0.45, m.z);
+    const p = project(m.x, m.y + 0.45, m.z);
     const d = dist(m, pos);
     // Subtle with distance: full at 12 m, faint at the range edge.
     const near = 1 - Math.max(0, Math.min(1, (d - 12) / (MARKER_RANGE - 12)));
@@ -230,12 +255,12 @@ export class ThreatOverlay {
 
   /** What is drawn now (tests and debugging). */
   state(): {
-    markers: { id: string; level: AwarenessLevel; mode: string; x: number; y: number; angle: number; opacity: number }[];
+    markers: { id: string; level: Level; meter: number; mode: string; x: number; y: number; angle: number; opacity: number }[];
     arcs: { angle: number; opacity: number }[];
   } {
     return {
       markers: [...this.markers.values()].map((m) => ({
-        id: m.id, level: m.level, mode: m.mode,
+        id: m.id, level: m.level, meter: m.meter, mode: m.mode,
         x: parseFloat(m.el.style.left) || 0, y: parseFloat(m.el.style.top) || 0,
         angle: m.angle, opacity: parseFloat(m.el.style.opacity || '1'),
       })),

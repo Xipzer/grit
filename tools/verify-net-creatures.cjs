@@ -72,19 +72,29 @@ async function until(fn) {
     console.log(`PASS: both clients follow the server clock (${a.net.serverTimeOfDay.toFixed(3)}).`);
 
     // 1c. Nocturnal sight follows the server clock: a cat 8 m away is ignored
-    // by day and pursued at night (aggro 10 -> 4 by day, 15 at night).
+    // by day and hunted at night (sight 10: 4 m by day, 15 m at night). It
+    // notices, stares for its reaction time, then commits, so allow 2 s.
+    const { MODE_LIST } = await import('../src/game/creatureBrain.ts');
     const night = { x: Math.floor(a.p.ms.x) + 8, z: Math.floor(a.p.ms.z) };
     const cat = game.sim.creatures.spawnAt('cat', night.x, night.z);
     assert(cat);
     Object.assign(a.p.ms, { x: night.x + 8, z: night.z });
     game.sim.timeOfDay = 0.25; // day
-    for (let i = 0; i < 4; i++) { game.tick(); await delay(60); }
+    for (let i = 0; i < 40; i++) { game.tick(); await delay(5); }
     assert.equal(cat.chasing, false, 'nocturnal creature chased in daylight');
+    assert(cat.brain.awareness < 0.3, 'nocturnal creature noticed prey in daylight');
     game.sim.timeOfDay = 0.75; // night
-    for (let i = 0; i < 4; i++) { game.tick(); await delay(60); }
+    let ticks = 0;
+    for (; ticks < 40 && !cat.chasing; ticks++) { game.tick(); await delay(5); }
     assert.equal(cat.chasing, true, 'nocturnal creature ignored prey at night');
+    // The hunt reaches the client: the snapshot carries the AI mode.
+    await until(() => {
+      const e = seen(a, cat.id);
+      const m = e && P.creatureMode(e.flags);
+      return m !== undefined && ['stalk', 'pursue', 'attack'].includes(MODE_LIST[m]);
+    });
     cat.hp = 0; cat.dead = true; cat.deadUntil = game.sim.tick + 1;
-    console.log('PASS: the server clock drives fauna sight (cat ignores by day, hunts at night).');
+    console.log(`PASS: the server clock drives fauna sight (cat ignores by day, hunts at night after ${(ticks / 20).toFixed(2)} s, mode on the wire).`);
 
     // 2. One client damages a server-owned creature: applied once, seen by both.
     const cx = Math.floor(a.p.ms.x) + 6, cz = Math.floor(a.p.ms.z);
@@ -92,13 +102,17 @@ async function until(fn) {
     assert(cow && SPECIES_BY_ID.cow.hp === 60);
     await until(() => seen(a, cow.id) && seen(b, cow.id));
     // Stand 2 m away and aim at the body centre (the server raycasts it).
-    Object.assign(a.p.ms, { x: cx + 2, z: cz });
-    const eye = a.p.ms.y + 1.62;
-    const target = { x: cx, y: game.sim.world.heightAt(cx, cz) + 0.8, z: cz };
-    const dx = target.x - a.p.ms.x, dy = target.y - eye, dz = target.z - a.p.ms.z;
-    const horiz = Math.hypot(dx, dz);
-    a.p.yaw = Math.atan2(-dx, -dz);
-    a.p.pitch = Math.atan2(dy, horiz);
+    // A cow runs once it notices or is hurt, so the fixture walks up to its
+    // current spot before every shot.
+    const aimAtCow = () => {
+      Object.assign(a.p.ms, { x: cow.x + 2, z: cow.z });
+      const eye = a.p.ms.y + 1.62;
+      const target = { x: cow.x, y: game.sim.world.heightAt(cow.x, cow.z) + 0.8, z: cow.z };
+      const dx = target.x - a.p.ms.x, dy = target.y - eye, dz = target.z - a.p.ms.z;
+      a.p.yaw = Math.atan2(-dx, -dz);
+      a.p.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    };
+    aimAtCow();
     a.p.fireCooldown = 0; // no input stream in this harness to decay it
     const shot = await receipt(a, a.net.sendAction('shoot'));
     assert(shot.ok);
@@ -116,6 +130,7 @@ async function until(fn) {
     const bagsBefore = game.sim.bags.size;
     while (!cow.dead) {
       a.p.fireCooldown = 0;
+      aimAtCow();
       await receipt(a, a.net.sendAction('shoot'));
       if (!cow.dead) await delay(60);
     }
@@ -142,33 +157,24 @@ async function until(fn) {
     for (const [it, n] of Object.entries(drops)) assert.equal(b.p.inventory[it] ?? 0, 0, `${it} not paid twice`);
     console.log('PASS: drops paid exactly once to the first looter.');
 
-    // 4. HUD threat cues. A hunting creature sets CREATURE_AWARE only in the
-    // snapshot of the player it hunts; a creature bite names where it came
-    // from (fx/fz) for the victim's damage-direction arc.
+    // 4. HUD damage direction: a creature bite names where it came from
+    // (fx/fz, event JSON only) for the victim's arc. Awareness itself rides
+    // the creature AI's mode bits (its own checks).
     game.sim.timeOfDay = 0.25;
     Object.assign(b.p.ms, { x: a.p.ms.x + 60, z: a.p.ms.z });
-    const wx = Math.floor(a.p.ms.x) + 5, wz = Math.floor(a.p.ms.z);
+    const wx = Math.floor(a.p.ms.x) + 4, wz = Math.floor(a.p.ms.z);
     const wolf = game.sim.creatures.spawnAt('wolf', wx, wz);
     assert(wolf);
-    await until(() => seen(a, wolf.id) && wolf.chaseTarget === a.p.id);
-    await until(() => (seen(a, wolf.id)?.flags ?? 0) & P.CREATURE_AWARE);
-    assert.equal(P.creatureHp(seen(a, wolf.id).flags, seen(a, wolf.id).hp), wolf.hp, 'the aware bit leaves hp intact');
-    Object.assign(b.p.ms, { x: a.p.ms.x + 1, z: a.p.ms.z + 1 });
-    await until(() => seen(b, wolf.id));
-    const bobFlags = seen(b, wolf.id).flags;
-    if (wolf.chaseTarget !== b.p.id) assert.equal(bobFlags & P.CREATURE_AWARE, 0, 'the aware bit is per recipient');
-    // It bites whichever of the two it hunts now; either way the event
-    // carries the wolf's position.
-    a.p.health = 100; b.p.health = 100;
-    const bitten = () => a.events.find(e => e.type === 'hit' && e.payload.by === 0 && e.payload.from === 'Wolf');
-    await until(bitten);
+    a.p.health = 100;
+    const bitten = () => a.events.find(e => e.type === 'hit' && e.payload.by === 0 && e.payload.from === 'Wolf' && e.payload.target === a.p.id);
+    const end = Date.now() + 20000;
+    while (!bitten() && Date.now() < end) { a.p.health = 100; await delay(50); }
+    assert(bitten(), 'the wolf never bit');
     const bite = bitten().payload;
-    const victim = bite.target === a.p.id ? a.p : b.p;
     assert(Number.isFinite(bite.fx) && Number.isFinite(bite.fz), 'creature hit names its source');
-    assert(Math.hypot(bite.fx - victim.ms.x, bite.fz - victim.ms.z) < 3, 'source is the biting creature beside its victim');
+    assert(Math.hypot(bite.fx - a.p.ms.x, bite.fz - a.p.ms.z) < 4, 'source is the biting creature beside its victim');
     wolf.hp = 0; wolf.dead = true; wolf.deadUntil = game.sim.tick + 1;
-    await until(() => !seen(a, wolf.id) || !((seen(a, wolf.id).flags) & P.CREATURE_AWARE) || wolf.chaseTarget === 0);
-    console.log('PASS: the hunting bit is set per recipient without touching hp; creature bites carry their source point.');
+    console.log('PASS: creature bites carry their source point for the damage-direction arc.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

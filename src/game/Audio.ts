@@ -1,5 +1,6 @@
 import type { Biome } from '../world/terrain';
 import { defaultAudioSettings, type AudioSettings } from './audioSettings';
+import { SPECIES_VOICES, VOICE_GAIN, hasVoice, renderVoice } from './creatureVoices';
 
 /**
  * GRIT audio engine (Web Audio) over CC0 Mixkit samples
@@ -75,6 +76,70 @@ const GUN_FALLBACK = ['gun_rifle', 'gun_pistol', 'gun_shotgun', 'gun_sniper'];
 export type HarvestSound =
   | 'wood' | 'stone' | 'metal' | 'sulfur' | 'cloth' | 'berry' | 'dust';
 
+/** The listener (camera) pose: position plus the world matrix it looks along. */
+export interface ListenerPose {
+  position: { x: number; y: number; z: number };
+  matrixWorld: { elements: ArrayLike<number> };
+}
+
+/** One positional creature voice still playing. */
+interface LiveVoice {
+  panner: PannerNode;
+  air: BiquadFilterNode;
+  end: number;
+}
+
+/** Air absorption: far voices lose their top end (Hz at distance d m). */
+function airCutoff(d: number): number {
+  return Math.max(1200, 18000 * Math.exp(-d / 38));
+}
+
+/**
+ * Build the positional chain for one voice: source -> gain -> air lowpass ->
+ * HRTF panner (inverse distance) -> dest. Shared by live play and the
+ * offline render the tests measure, so the measured chain is the real one.
+ */
+function voiceChain(
+  ctx: BaseAudioContext, dest: AudioNode, buf: AudioBuffer, rate: number, gain: number,
+  x: number, y: number, z: number, dist: number,
+): { src: AudioBufferSourceNode; panner: PannerNode; air: BiquadFilterNode; out: GainNode } {
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.value = rate;
+  const out = ctx.createGain();
+  out.gain.value = gain;
+  const air = ctx.createBiquadFilter();
+  air.type = 'lowpass';
+  air.frequency.value = airCutoff(dist);
+  const panner = ctx.createPanner();
+  panner.panningModel = 'HRTF';
+  panner.distanceModel = 'inverse';
+  panner.refDistance = 3;
+  panner.maxDistance = 150;
+  panner.rolloffFactor = 1.1;
+  panner.positionX.value = x;
+  panner.positionY.value = y;
+  panner.positionZ.value = z;
+  src.connect(out);
+  out.connect(air);
+  air.connect(panner);
+  panner.connect(dest);
+  return { src, panner, air, out };
+}
+
+function placeListener(ctx: BaseAudioContext, px: number, py: number, pz: number,
+  fx: number, fy: number, fz: number, ux: number, uy: number, uz: number): void {
+  const l = ctx.listener;
+  if (l.positionX) {
+    l.positionX.value = px; l.positionY.value = py; l.positionZ.value = pz;
+    l.forwardX.value = fx; l.forwardY.value = fy; l.forwardZ.value = fz;
+    l.upX.value = ux; l.upY.value = uy; l.upZ.value = uz;
+  } else {
+    l.setPosition(px, py, pz);
+    l.setOrientation(fx, fy, fz, ux, uy, uz);
+  }
+}
+
 interface Loop {
   src: AudioBufferSourceNode;
   gain: GainNode;
@@ -96,6 +161,11 @@ export class Audio {
   private loops: Record<string, Loop> = {};
   private fireOn = false;
   private stepAlt = 0;
+  private voiceBufs: Record<string, AudioBuffer> = {};
+  private liveVoices = new Map<string, LiveVoice>();
+  private listener = { x: 0, y: 0, z: 0 };
+  /** Last creature voices played (headless verification hook). */
+  readonly voiceLog: { cue: string; species: string; sound: string; x: number; y: number; z: number; gain: number }[] = [];
   ready = false;
 
   /** Create the context, decode every sample, start the ambient loops. */
@@ -638,6 +708,111 @@ export class Audio {
     pan.connect(this.sfxBus!);
     src.start(ctx.currentTime, off, 0.35);
     src.onended = () => gain.disconnect();
+  }
+
+  // ------------------------------------------------------------ creatures
+
+  /** Rendered voice buffer, built the first time it is needed. */
+  private voiceBuffer(ctx: BaseAudioContext, sound: string): AudioBuffer {
+    const key = `${sound}@${ctx.sampleRate}`;
+    let buf = this.voiceBufs[key];
+    if (!buf) {
+      const data = renderVoice(sound, ctx.sampleRate);
+      buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
+      buf.getChannelData(0).set(data);
+      this.voiceBufs[key] = buf;
+    }
+    return buf;
+  }
+
+  /** The sound a species makes for a cue, or null when it is silent. */
+  voiceFor(cue: string, species: string): string | null {
+    const v = SPECIES_VOICES[species];
+    const sound = v ? (v as unknown as Record<string, string | undefined>)[cue] : undefined;
+    return sound && hasVoice(sound) ? sound : null;
+  }
+
+  /** Move the listener to the camera, every frame. */
+  setListener(cam: ListenerPose): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const e = cam.matrixWorld.elements;
+    const p = cam.position;
+    this.listener.x = p.x; this.listener.y = p.y; this.listener.z = p.z;
+    // Camera looks down its local -Z; local +Y is up.
+    placeListener(ctx, p.x, p.y, p.z, -e[8], -e[9], -e[10], e[4], e[5], e[6]);
+  }
+
+  /**
+   * A creature growls, barks, howls, snarls or yelps at (x, y, z): an HRTF
+   * panner places it, distance attenuates it and air absorption darkens it,
+   * so a howl across the valley reads far and a snarl behind you reads
+   * behind. `id` lets trackVoices keep the sound on the moving body.
+   */
+  creatureVoice(cue: string, species: string, id: string, x: number, y: number, z: number): void {
+    const ctx = this.ctx;
+    const bus = this.sfxBus;
+    const sound = this.voiceFor(cue, species);
+    if (!ctx || !bus || !sound) return;
+    const rate = (SPECIES_VOICES[species]?.rate ?? 1) * (0.94 + Math.random() * 0.12);
+    const gain = VOICE_GAIN[sound] ?? 0.7;
+    const d = Math.hypot(x - this.listener.x, y - this.listener.y, z - this.listener.z);
+    const buf = this.voiceBuffer(ctx, sound);
+    const v = voiceChain(ctx, bus, buf, rate, gain, x, y, z, d);
+    v.src.start();
+    v.src.onended = () => {
+      v.panner.disconnect();
+      if (this.liveVoices.get(id)?.panner === v.panner) this.liveVoices.delete(id);
+    };
+    this.liveVoices.set(id, { panner: v.panner, air: v.air, end: ctx.currentTime + buf.duration / rate });
+    this.voiceLog.push({ cue, species, sound, x, y, z, gain });
+    if (this.voiceLog.length > 32) this.voiceLog.shift();
+  }
+
+  /** Keep playing voices on their creatures as they move. */
+  trackVoices(pos: (id: string) => { x: number; y: number; z: number } | null): void {
+    const ctx = this.ctx;
+    if (!ctx || this.liveVoices.size === 0) return;
+    const t = ctx.currentTime;
+    for (const [id, v] of this.liveVoices) {
+      if (t > v.end) { this.liveVoices.delete(id); continue; }
+      const p = pos(id);
+      if (!p) continue;
+      v.panner.positionX.setTargetAtTime(p.x, t, 0.03);
+      v.panner.positionY.setTargetAtTime(p.y, t, 0.03);
+      v.panner.positionZ.setTargetAtTime(p.z, t, 0.03);
+      const d = Math.hypot(p.x - this.listener.x, p.y - this.listener.y, p.z - this.listener.z);
+      v.air.frequency.setTargetAtTime(airCutoff(d), t, 0.05);
+    }
+  }
+
+  /**
+   * Render one creature sound through the real positional chain offline and
+   * measure it (headless verification hook): the listener stands at `at`
+   * looking along `fwd` with +Y up.
+   */
+  async measureVoice(
+    sound: string, src: { x: number; y: number; z: number },
+    at: { x: number; y: number; z: number }, fwd: { x: number; y: number; z: number },
+  ): Promise<{ left: number; right: number; peak: number }> {
+    const sr = 44100;
+    const data = renderVoice(sound, sr);
+    const ctx = new OfflineAudioContext(2, data.length + sr / 4, sr);
+    placeListener(ctx, at.x, at.y, at.z, fwd.x, fwd.y, fwd.z, 0, 1, 0);
+    const buf = ctx.createBuffer(1, data.length, sr);
+    buf.getChannelData(0).set(data);
+    const d = Math.hypot(src.x - at.x, src.y - at.y, src.z - at.z);
+    voiceChain(ctx, ctx.destination, buf, 1, 1, src.x, src.y, src.z, d).src.start();
+    const out = await ctx.startRendering();
+    const rms = (ch: Float32Array): number => {
+      let e = 0;
+      for (let i = 0; i < ch.length; i++) e += ch[i] * ch[i];
+      return Math.sqrt(e / ch.length);
+    };
+    const l = out.getChannelData(0), r = out.getChannelData(1);
+    let peak = 0;
+    for (let i = 0; i < l.length; i++) peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
+    return { left: rms(l), right: rms(r), peak };
   }
 
   /** True once the context exists (headless verification hook). */

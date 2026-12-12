@@ -518,6 +518,43 @@ export class Hud {
     };
   }
 
+  // ------------------------------------------------------------ detection
+
+  private detectBanner: HTMLElement | null = null;
+
+  // Who has noticed the player is drawn by ThreatOverlay (an eye over the
+  // creature, an edge ping off-screen); the HUD keeps the call-out.
+
+  /** A creature's attitude changed: a short "DETECTED" call-out when one
+   *  starts hunting the player. */
+  creatureAlert(id: string, level: string, prev: string): void {
+    if (level !== 'hostile' || prev === 'hostile') return;
+    this.ensureDetectStyles();
+    if (!this.detectBanner) {
+      const el = document.createElement('div');
+      el.id = 'detect-banner';
+      el.setAttribute('role', 'status');
+      (document.getElementById('hud') ?? document.body).appendChild(el);
+      this.detectBanner = el;
+    }
+    this.detectBanner.textContent = 'DETECTED';
+    this.detectBanner.dataset.id = id;
+    this.replay(this.detectBanner, 'on', 1800);
+  }
+
+  private ensureDetectStyles(): void {
+    if (document.getElementById('detect-css')) return;
+    const st = document.createElement('style');
+    st.id = 'detect-css';
+    st.textContent = `
+#detect-banner{position:absolute;left:50%;top:calc(50% - 128px);transform:translateX(-50%);pointer-events:none;
+  font:800 13px/1 var(--font);letter-spacing:.32em;padding:5px 10px 5px 14px;color:var(--threat-soft,#ffb0a8);
+  background:rgba(20,8,6,.55);box-shadow:inset 3px 0 0 var(--threat,#e06050);opacity:0}
+#detect-banner.on{animation:det-banner 1.8s ease-out forwards}
+@keyframes det-banner{0%{opacity:0;transform:translateX(-50%) scale(1.25)}10%{opacity:1;transform:translateX(-50%) scale(1)}75%{opacity:1}100%{opacity:0}}`;
+    document.head.appendChild(st);
+  }
+
   /** The damage-number stylesheet, injected once. */
   private ensureDamageStyles(): void {
     if (document.getElementById('damage-number-css')) return;

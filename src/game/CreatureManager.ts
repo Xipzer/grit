@@ -5,8 +5,11 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
 import { SPECIES, SPECIES_BY_ID, Species, Spawn, spawnForChunk, headKind } from './creatures';
-import { Creature, CreatureProto, NoiseEvent } from './Creature';
-import { AwarenessTracker, levelFromState, type AwarenessEvent, type AwareCreature } from './awareness';
+import { Creature, CreatureEnv, CreatureProto } from './Creature';
+import {
+  AlertLevel, BrainEvent, MODE_LIST, Mode, NOISE_R, Noise,
+  alertLevel, callIn, isHostile,
+} from './creatureBrain';
 import {
   HORSE_FED_DRAIN, HORSE_FED_MAX, HORSE_FEED, HORSE_FEED_HP, HORSE_TAME_FEEDS,
   GALLOP_RESUME, MOUNT_STAMINA_MAX, HorseBreed, breedAt, breedOf, mountSpec,
@@ -26,8 +29,42 @@ import {
  */
 
 const STREAM_R = 3; // chunks around the player (RENDER_DIST - 1)
-const MAX_ACTIVE = 48;const SPAWN_PER_FRAME = 2;
-const NOISE_TTL = 0.6; // s a gunshot stays audible
+const MAX_ACTIVE = 48;
+const SPAWN_PER_FRAME = 2;
+/** Pack mates within this range answer a call (m). */
+const PACK_R = 40;
+/** Detection indicator range: further creatures never reach the HUD (m). */
+const DETECT_R = 60;
+/** A creature voices at most this often (s). */
+const VOICE_GAP = 0.7;
+
+/** A creature's voice cue, for positional audio. */
+export type VoiceCue = 'alert' | 'hostile' | 'howl' | 'windup' | 'hurt' | 'death';
+
+/** One creature the HUD detection indicator shows. */
+export interface Detection {
+  id: string;
+  name: string;
+  level: AlertLevel;
+  /** 0..1 meter fill. */
+  awareness: number;
+  /** Relative bearing from the view direction (rad, + = right). */
+  bearing: number;
+  dist: number;
+}
+
+/** A creature's attitude to the player changed (HUD, captions, tests). */
+export interface AlertStateEvent {
+  id: string;
+  species: string;
+  name: string;
+  level: AlertLevel;
+  prev: AlertLevel;
+  x: number;
+  z: number;
+}
+
+const LEVEL_RANK: Record<AlertLevel, number> = { calm: 0, noticing: 1, alert: 2, hostile: 3 };
 
 /**
  * Presentation pass for high-traffic species: a lit, readable silhouette
@@ -125,9 +162,15 @@ export class CreatureManager {
    *  raycast target). Game sets it while mounted. */
   riding: string | null = null;
 
-  private noiseEv: NoiseEvent | null = null;
-  private noiseT = 0;
-  private player = { pos: new THREE.Vector3(), sprinting: false, inWater: false };
+  /** Noises made since the last update: every creature hears each once. */
+  private noiseQ: Noise[] = [];
+  private noiseNow: Noise[] = [];
+  private player = { pos: new THREE.Vector3(), sprinting: false, inWater: false, motion: 1, absent: false };
+  private env: CreatureEnv;
+  private levels = new Map<string, AlertLevel>();
+  private voiceT = new Map<string, number>();
+  private clock = 0;
+  private remoteMode0 = new Map<string, Mode>();
   private refV = new THREE.Vector3();
   private fwdV = { x: 0, z: 0 };
 
@@ -137,7 +180,7 @@ export class CreatureManager {
   /** Dedicated session: creatures come from the server, never local AI. */
   private remoteMode = false;
   /** Remote creature pose as the renderer consumes it. */
-  private remoteSeen = new Map<string, { species: string; x: number; y: number; z: number; yaw: number; hp: number }>();
+  private remoteSeen = new Map<string, { species: string; x: number; y: number; z: number; yaw: number; hp: number; mode?: number }>();
 
   setEnabled(on: boolean): void {
     if (this.enabled === on) return;
@@ -172,10 +215,11 @@ export class CreatureManager {
 
   /** Render one interpolated server creature (called every frame). */
   syncRemote(
-    list: Iterable<{ id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number; aware?: boolean }>,
+    list: Iterable<{ id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number; mode?: number }>,
     dt: number,
   ): void {
     if (!this.remoteMode) return;
+    this.clock += dt;
     this.remoteSeen.clear();
     for (const e of list) {
       this.remoteSeen.set(String(e.id), e);
@@ -192,13 +236,21 @@ export class CreatureManager {
         l = { c, chunk: 'remote' };
         this.live.set(id, l);
       }
-      l.c.presentRemote(dt, e.x, e.y, e.z, e.yaw, e.hp);
-      // Online the server decides: its hunting bit is the only input.
-      this.awareness.observe(id, sp.name, e.aware && e.hp > 0 ? 'hunting' : 'calm', e.x, e.y, e.z, dt);
+      const mode = e.mode === undefined ? undefined : MODE_LIST[e.mode];
+      l.c.presentRemote(dt, e.x, e.y, e.z, e.yaw, e.hp, mode);
+      // Server mode edges voice the creature like solo events do.
+      const was = this.remoteMode0.get(id);
+      if (mode && was !== undefined && mode !== was && !sp.passive) {
+        if (mode === 'alert' && (was === 'idle' || was === 'return')) this.voice(l.c, 'alert');
+        else if (isHostile(mode) && !isHostile(was)) this.voice(l.c, mode === 'stalk' && sp.pack ? 'howl' : 'hostile');
+        else if (mode === 'attack') this.voice(l.c, 'windup');
+      }
+      if (mode) this.remoteMode0.set(id, mode);
     }
     for (const [id, l] of this.live) {
-      if (l.chunk === 'remote' && !this.remoteSeen.has(id)) this.despawn(id);
+      if (l.chunk === 'remote' && !this.remoteSeen.has(id)) { this.despawn(id); this.remoteMode0.delete(id); }
     }
+    this.emitLevels();
   }
 
   /** Drops on kill: [[itemId, count], ...] at the kill point. */
@@ -209,21 +261,33 @@ export class CreatureManager {
   onCreatureHit: (x: number, y: number, z: number) => void = () => {};
   /** A hostile creature noticed the player (caption cue). */
   onAlert: (name: string, x: number, z: number) => void = () => {};
-  /** A creature's awareness of the player changed level (HUD marker).
-   *  Fired on edges only, `calm` included; see src/game/awareness.ts. */
-  onAwareness: (e: AwarenessEvent) => void = () => {};
-  private awareness = new AwarenessTracker((e) => this.onAwareness(e));
-
-  /** Creatures aware of the player now, with live positions. */
-  aware(): AwareCreature[] {
-    return this.awareness.aware();
-  }
+  /** A creature's attitude to the player changed: calm, noticing, alert,
+   *  hostile. Fires on every edge, solo and remote. */
+  onAlertState: (e: AlertStateEvent) => void = () => {};
+  /** A creature made a sound (positional audio). */
+  onVoice: (cue: VoiceCue, species: string, id: string, x: number, y: number, z: number) => void = () => {};
 
   constructor(scene: THREE.Scene, world: World, seed: number) {
     this.scene = scene;
     this.world = world;
     this.seed = seed;
+    this.env = {
+      night: false,
+      noises: this.noiseNow,
+      los: (ax, ay, az, bx, by, bz) => this.lineOfSight(ax, ay, az, bx, by, bz),
+    };
     this.loadProtos();
+  }
+
+  /** Clear sight line: terrain, trees, rocks, structures and rad-town panels
+   *  block it; creatures do not. */
+  private lineOfSight(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const d = Math.hypot(dx, dy, dz);
+    if (d < 0.5) return true;
+    // Bodies never block: a pack mate does not hide the player.
+    const h = this.world.raycast(ax, ay, az, dx / d, dy / d, dz / d, d, { ignoreCreatures: true });
+    return !h || h.dist >= d - 0.6;
   }
 
   // ------------------------------------------------------------ protos
@@ -320,10 +384,10 @@ export class CreatureManager {
     return this.protos.size;
   }
 
-  /** A noise event (gunshot): creatures within r hear it. */
-  noise(x: number, y: number, z: number, r: number): void {
-    this.noiseEv = { x, y, z, r };
-    this.noiseT = NOISE_TTL;
+  /** A noise the player made: creatures within r (scaled by their hearing)
+   *  hear it once, on the next update. */
+  noise(x: number, _y: number, z: number, r: number = NOISE_R.shot, kind: Noise['kind'] = 'shot'): void {
+    if (this.noiseQ.length < 32) this.noiseQ.push({ x, z, r, kind });
   }
 
   // ------------------------------------------------------------ streaming
@@ -403,7 +467,7 @@ export class CreatureManager {
     if (!l) return;
     this.scene.remove(l.c.group);
     this.live.delete(id);
-    this.awareness.forget(id);
+    this.voiceT.delete(id);
     // Geometry is shared with the proto — no dispose.
   }
 
@@ -415,10 +479,14 @@ export class CreatureManager {
     night: boolean,
     sprinting: boolean,
     inWater: boolean,
+    moving = true,
+    absent = false,
   ): void {
     this.player.pos.set(px, py, pz);
     this.player.sprinting = sprinting;
     this.player.inWater = inWater;
+    this.player.motion = sprinting ? 2 : moving ? 1 : 0;
+    this.player.absent = absent;
 
     // Remote mode: Multiplayer.update drives rendering from snapshots.
     if (this.remoteMode) return;
@@ -436,29 +504,35 @@ export class CreatureManager {
         t.c.presentMount(dt, t.x, t.y, t.z, t.heading, false);
       }
     }
-    if (!this.enabled) return;
-
-    if (this.noiseEv) {
-      this.noiseT -= dt;
-      if (this.noiseT <= 0) this.noiseEv = null;
+    if (!this.enabled) {
+      this.noiseQ.length = 0;
+      return;
     }
+    this.clock += dt;
+
+    // This frame's noises, heard once by every creature.
+    this.noiseNow.length = 0;
+    for (const n of this.noiseQ) this.noiseNow.push(n);
+    this.noiseQ.length = 0;
+    this.env.night = night;
 
     this.streamChunks(px, pz);
     this.spawnPending();
 
     for (const l of this.live.values()) {
-      l.c.update(dt, this.player, night, this.noiseEv);
-      if (l.c.alerted) {
-        l.c.alerted = false;
-        const p = l.c.group.position;
-        this.onAlert(l.c.species.name, p.x, p.z);
+      const c = l.c;
+      c.update(dt, this.player, this.env);
+      if (c.alerted) {
+        c.alerted = false;
+        const p = c.group.position;
+        this.onAlert(c.species.name, p.x, p.z);
       }
-      {
-        const p = l.c.group.position;
-        this.awareness.observe(l.c.id, l.c.species.name, levelFromState(l.c.state, !!l.c.species.passive), p.x, p.y, p.z, dt);
-      }
-      if (l.c.deadDone) this.despawn(l.c.id);
+      if (c.brain.events.length) this.handleEvents(c, c.brain.events);
+      c.brain.events.length = 0;
+      if (c.deadDone) this.despawn(c.id);
     }
+    this.separate();
+    this.emitLevels();
 
     // Raycast refs for the world.
     this.world.creatures.clear();
@@ -530,7 +604,17 @@ export class CreatureManager {
     if (!l || l.c.state === 'dead') return null;
     l.c.react(x, z);
     l.c.hp -= dmg;
-    if (l.c.hp > 0) return 'hit';
+    if (l.c.hp > 0) {
+      // The player is the only attacker in solo: the creature turns on (or
+      // runs from) where the player stands, not the wound.
+      if (!this.remoteMode) {
+        l.c.hurt(this.player.pos.x, this.player.pos.z);
+        this.handleEvents(l.c, l.c.brain.events);
+        l.c.brain.events.length = 0;
+      }
+      return 'hit';
+    }
+    this.voice(l.c, 'death');
     l.c.kill();
     const items = this.rollDrops(l.c.species);
     if (items.length) this.onDrops(items, x, y, z);
@@ -586,6 +670,143 @@ export class CreatureManager {
     // Owned by its chunk like a streamed spawn, so it leaves with that chunk.
     this.live.set(id, { c, chunk: `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}` });
     return id;
+  }
+
+  /** Keep ground bodies from stacking: a pack closing on the player spreads
+   *  around it instead of merging into one wolf. */
+  private separate(): void {
+    const list: Creature[] = [];
+    for (const l of this.live.values()) {
+      const c = l.c;
+      if (c.state !== 'dead' && !c.species.fly && !c.species.water) list.push(c);
+    }
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i].group.position;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j].group.position;
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const min = (list[i].hitRadius() + list[j].hitRadius()) * 1.3;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= min * min) continue;
+        const d = Math.sqrt(d2) || 1e-3;
+        const push = (min - d) * 0.5;
+        const ux = d2 > 1e-6 ? dx / d : 1, uz = d2 > 1e-6 ? dz / d : 0;
+        a.x -= ux * push; a.z -= uz * push;
+        b.x += ux * push; b.z += uz * push;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ senses, voice
+
+  /** Route one creature's brain events: voices and pack calls. */
+  private handleEvents(c: Creature, events: readonly BrainEvent[]): void {
+    const sp = c.species;
+    let howled = false;
+    if (sp.pack && !sp.passive && events.includes('call')) {
+      const p = c.group.position;
+      let called = 0;
+      for (const l of this.live.values()) {
+        const o = l.c;
+        if (o === c || o.species.id !== sp.id || o.state === 'dead') continue;
+        if (Math.hypot(o.group.position.x - p.x, o.group.position.z - p.z) > PACK_R) continue;
+        callIn(o.brain, c.brain.lastX, c.brain.lastZ, 0.25 + Math.random() * 0.4);
+        called++;
+      }
+      // The pack is howled in from range; up close the caller just snarls.
+      if (called > 0 && Math.hypot(this.player.pos.x - p.x, this.player.pos.z - p.z) > 10) {
+        this.voice(c, 'howl', true);
+        howled = true;
+      }
+    }
+    for (const e of events) {
+      if (e === 'call') continue;
+      if (sp.passive) {
+        if (e === 'hurt') this.voice(c, 'hurt');
+      } else if (e === 'alert') this.voice(c, 'alert');
+      else if (e === 'hostile') { if (!howled) this.voice(c, 'hostile'); }
+      else if (e === 'windup') this.voice(c, 'windup', true); // the telegraph always sounds
+      else if (e === 'hurt') this.voice(c, 'hurt', true);
+    }
+  }
+
+  private voice(c: Creature, cue: VoiceCue, force = false): void {
+    const last = this.voiceT.get(c.id) ?? -99;
+    if (!force && this.clock - last < VOICE_GAP) return;
+    this.voiceT.set(c.id, this.clock);
+    const p = c.group.position;
+    this.onVoice(cue, c.species.id, c.id, p.x, p.y + c.species.size * 0.7, p.z);
+  }
+
+  /** Mouth position of a live creature (a voice follows its body). */
+  voicePos(id: string): { x: number; y: number; z: number } | null {
+    const l = this.live.get(id);
+    if (!l) return null;
+    const p = l.c.group.position;
+    return { x: p.x, y: p.y + l.c.species.size * 0.7, z: p.z };
+  }
+
+  /** Level of one live creature toward the local player. */
+  private levelOf(c: Creature): AlertLevel {
+    if (this.remoteMode) {
+      const m = c.state;
+      if (c.species.passive || m === 'dead') return 'calm';
+      if (isHostile(m)) return 'hostile';
+      return m === 'alert' || m === 'search' ? 'alert' : 'calm';
+    }
+    return alertLevel(c.brain, c.species);
+  }
+
+  /** Fire onAlertState for every level edge since the last frame. */
+  private emitLevels(): void {
+    const p = this.player.pos;
+    for (const l of this.live.values()) {
+      const c = l.c;
+      const gp = c.group.position;
+      const far = Math.hypot(gp.x - p.x, gp.z - p.z) > DETECT_R;
+      const level = far ? 'calm' : this.levelOf(c);
+      const prev = this.levels.get(c.id) ?? 'calm';
+      if (level === prev) continue;
+      if (level === 'calm') this.levels.delete(c.id);
+      else this.levels.set(c.id, level);
+      this.onAlertState({ id: c.id, species: c.species.id, name: c.species.name, level, prev, x: gp.x, z: gp.z });
+    }
+    for (const [id, prev] of this.levels) {
+      const l = this.live.get(id);
+      if (l) continue;
+      this.levels.delete(id);
+      this.onAlertState({ id, species: '', name: '', level: 'calm', prev, x: p.x, z: p.z });
+    }
+  }
+
+  /**
+   * Creatures aware of the player, for the HUD detection indicator: the
+   * most serious first, at most `max`. Bearing is relative to the view yaw
+   * (yaw 0 looks toward -z; + bearing is to the right).
+   */
+  detection(px: number, pz: number, yaw: number, max = 4): Detection[] {
+    const out: Detection[] = [];
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    for (const l of this.live.values()) {
+      const c = l.c;
+      const gp = c.group.position;
+      const dx = gp.x - px, dz = gp.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > DETECT_R) continue;
+      const level = this.levelOf(c);
+      if (level === 'calm') continue;
+      const awareness = this.remoteMode ? 1 : Math.min(1, c.brain.awareness);
+      out.push({
+        id: c.id, name: c.species.name, level,
+        awareness: level === 'hostile' ? 1 : awareness,
+        bearing: Math.atan2(dx * rx + dz * rz, dx * fx + dz * fz),
+        dist,
+      });
+    }
+    out.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || a.dist - b.dist);
+    if (out.length > max) out.length = max;
+    return out;
   }
 
   /** Strongest windup of a creature about to strike the player within
@@ -833,8 +1054,8 @@ export class CreatureManager {
   }
 
   /** Live creature summary (test hook). */
-  list(): { id: string; species: string; state: string; hp: number; maxHp: number }[] {
-    const out: { id: string; species: string; state: string; hp: number; maxHp: number }[] = [];
+  list(): { id: string; species: string; state: string; hp: number; maxHp: number; awareness: number }[] {
+    const out: { id: string; species: string; state: string; hp: number; maxHp: number; awareness: number }[] = [];
     for (const l of this.live.values()) {
       out.push({
         id: l.c.id,
@@ -842,6 +1063,7 @@ export class CreatureManager {
         state: l.c.state,
         hp: Math.round(l.c.hp),
         maxHp: l.c.hp0,
+        awareness: +l.c.brain.awareness.toFixed(2),
       });
     }
     return out;

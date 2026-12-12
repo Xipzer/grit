@@ -109,16 +109,21 @@ export function doorStateFromFlags(flags: number): { open: boolean; locked: bool
 
 /**
  * CREATURE entities pack the high bits of hp into flags (hp is an 11-bit
- * value: flags bits 0-2 + the u8 hp). Creature flags are their own namespace,
- * so old clients ignore them and keep decoding the rest of the record.
+ * value: flags bits 0-2 + the u8 hp). Bits 3-5 carry the AI mode as
+ * 1 + its index in creatureBrain MODE_LIST; 0 means no mode (an older
+ * server). Creature flags are their own namespace, so old clients ignore
+ * them and keep decoding the rest of the record.
  */
-export function creatureFlags(hp: number): number {
-  return (Math.max(0, Math.min(2047, Math.round(hp))) >> 8) & 0x07;
+export function creatureFlags(hp: number, mode = -1): number {
+  const hi = (Math.max(0, Math.min(2047, Math.round(hp))) >> 8) & 0x07;
+  return mode < 0 || mode > 6 ? hi : hi | ((mode + 1) << 3);
 }
 
-/** Creature flag bit 3: this creature is hunting the snapshot's recipient
- *  (set per player; the HUD's awareness marker). Old clients ignore it. */
-export const CREATURE_AWARE = 0x08;
+/** AI mode index from creature flags, or undefined from an older server. */
+export function creatureMode(flags: number): number | undefined {
+  const m = (flags >> 3) & 0x07;
+  return m ? m - 1 : undefined;
+}
 
 export function creatureHp(flags: number, hpByte: number): number {
   return ((flags & 0x07) << 8) | (hpByte & 0xff);

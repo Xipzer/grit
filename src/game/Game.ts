@@ -35,6 +35,7 @@ import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
+import { NOISE_R } from './creatureBrain';
 import { Airdrop } from './Airdrop';
 import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
@@ -804,6 +805,8 @@ export class Game {
       // Particle kinds 'leaf'/'spark' have no sound of their own: leaf reads
       // as wood, spark as metal.
       this.audio.harvest(kind === 'leaf' ? 'wood' : kind === 'spark' ? 'metal' : kind as HarvestSound);
+      // Chopping and mining carry: nearby fauna hear the work.
+      this.creatures.noise(x, y, z, NOISE_R.harvest, 'harvest');
       if (o.type === 'tree_oak' || o.type === 'tree_pine') {
         this.particles.burst(x, y + 0.5, z, 'leaf');
       }
@@ -945,10 +948,13 @@ export class Game {
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
       if (this.weapon.kind === 'gun') this.character.playMuzzleFlash();
-      // Gunshots are loud: creatures within 40 m hear it. The blowpipe is
-      // silent (roadmap 1.7), so it never spooks the jungle.
+      // Gunshots are loud: fauna hear them across NOISE_R.shot (scaled by
+      // each species' hearing). A bow string only carries a few metres and
+      // the blowpipe is silent, so it never spooks the jungle (roadmap 1.7).
       if (this.weapon.id !== 'blowpipe') {
-        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+        const gun = this.weapon.kind === 'gun';
+        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z,
+          gun ? NOISE_R.shot : NOISE_R.melee, gun ? 'shot' : 'other');
       }
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
@@ -1043,14 +1049,22 @@ export class Game {
       this.showDamageNumber(x, y + 0.35, z, dmg, kind);
       // Melee contact also lands a wet thump under the marker tick.
       this.audio.meleeImpact(res === 'kill');
+      this.creatures.noise(x, y, z, NOISE_R.melee, 'melee');
       if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
       this.particles.burst(x, y, z, 'blood');
     };
     // Caption cue: a hostile creature noticed the player.
-    this.creatures.onAwareness = (e) => this.threats.edge(e);
     this.creatures.onAlert = (name, x, z) => this.captionAt(`alert:${name}`, `${name} alerted`, x, z, 80);
+    // Detection indicator: every change in how a creature regards the
+    // player (noticing, alerted, hunting, calm again).
+    this.creatures.onAlertState = (e) => {
+      this.threats.edge(e);
+      if (this.accessibility.threatCues) this.hud.creatureAlert(e.id, e.level, e.prev);
+    };
+    // Growls, barks, howls and snarls, placed where the creature is.
+    this.creatures.onVoice = (cue, species, id, x, y, z) => this.audio.creatureVoice(cue, species, id, x, y, z);
     this.creatures.onDrops = (items, x, y, z) => {
       for (const [it, n] of items) {
         const left = this.inventory.add(it, n);
@@ -2643,8 +2657,10 @@ export class Game {
         dt,
         this.player.pos.x, this.player.pos.y, this.player.pos.z,
         this.timeOfDay > 0.5,
-        sprinting,
+        sprinting && this.player.sprinting,
         this.player.inWater,
+        moving,
+        this.survival.dead,
       );
       // A ridden horse follows the rider; a dead one drops the mount.
       if (this.mountedId) {
@@ -2661,6 +2677,8 @@ export class Game {
           );
         }
       }
+      this.audio.setListener(this.camera);
+      this.audio.trackVoices((id) => this.creatures.voicePos(id));
 
       // Footsteps: accumulate ground distance, fire a biome-appropriate
       // slice every ~2.2 m (louder when sprinting, quiet on snow).
@@ -2673,6 +2691,11 @@ export class Game {
           const surface: 'grass' | 'dirt' | 'stone' =
             biome === 'forest' || biome === 'jungle' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
           this.audio.footstep(surface, (biome === 'snow' ? 0.45 : 1) * (hSpeed > 7 ? 1.3 : 1));
+          // Footfalls carry: a sprint is heard three times as far as a walk,
+          // snow muffles both.
+          const loud = hSpeed > 7 ? NOISE_R.sprint : NOISE_R.step;
+          this.creatures.noise(this.player.pos.x, this.player.pos.y, this.player.pos.z,
+            loud * (biome === 'snow' ? 0.6 : 1), hSpeed > 7 ? 'sprint' : 'step');
         }
       } else {
         this.stepAcc = 0;
@@ -3253,11 +3276,15 @@ export class Game {
       v.applyMatrix4(cam.projectionMatrix);
       return { sx: (v.x * 0.5 + 0.5) * w, sy: (-v.y * 0.5 + 0.5) * h, cx, cy, behind };
     };
-    const headY = (id: string): number | undefined => {
+    // Who has noticed the player, from the creature AI (most serious first).
+    const list = this.threats.enabled
+      ? this.creatures.detection(this.player.pos.x, this.player.pos.z, this.input.yaw, 6)
+      : [];
+    const locate = (id: string) => {
       const ref = this.world.creatures.get(id);
-      return ref ? ref.y + ref.height / 2 : undefined;
+      return ref ? { x: ref.x, y: ref.y, z: ref.z, headY: ref.y + ref.height / 2 } : undefined;
     };
-    this.threats.update(dt, this.creatures.aware(), project, { w, h }, this.player.pos, this.player.yaw, headY);
+    this.threats.update(dt, list, project, { w, h }, this.player.pos, this.input.yaw, locate);
   }
 
   /** Apply an accessibility change live and persist it for this device. */
