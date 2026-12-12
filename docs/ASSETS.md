@@ -84,6 +84,8 @@ The fur texture is fetched by `tools/fetch-creature-textures.py`.
 | `chick.glb`, `bird.glb` | Animals Pack (5 low-poly animals), `Chick`, `bird` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `piranha.glb` | Animated Animals Vol. 2, `Piranha` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `whale.glb`, `fish.glb` | Animals Pack (5 low-poly animals), `Whale`, `Fish` (fish colours from the pack's `FishTexture.png`) | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `skeleton.glb`, `dragon.glb`, `bat.glb` | Animated Monsters, same names | Quaternius | CC0 1.0 | https://opengameart.org/content/lowpoly-animated-monsters |
+| grain baked into the monsters above | `Plaster001` (skeleton bone), `Leather030` (dragon and bat hide) | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Plaster001, https://ambientcg.com/view?id=Leather030 |
 
 The eagle, chick, bird, piranha, whale, fish and cat sources ship every
 material as the default grey
@@ -95,7 +97,13 @@ feet, the bird a brown songbird with a yellow beak. The piranha follows the
 same preview (rose body, cream belly), the whale is slate blue over a pale
 belly, and the cat is black and white with pink ears as in the preview. The
 fish keeps the pack's own palette: `basemap` samples `FishTexture.png`
-through the source UVs before the fresh unwrap. The bake runs on the GPU
+through the source UVs before the fresh unwrap. The monsters' source materials ship
+with alpha 0 (the game forced them opaque) and colours so dark that the
+dragon and bat read black in game; they are re-authored from the pack's
+preview render (maroon dragon and violet bat with yellow bellies, ivory
+skeleton), with a per-species grain texture (`texture` in
+`tools/creature-materials.json`). Every creature gets a fresh UV unwrap
+before the bake: some sources ship all-zero UV layers. The bake runs on the GPU
 (Cycles on CUDA, `tools/blender_gpu.py`).
 
 Fur grain: Poly Haven `Faux Fur Geometric` diffuse (1K), photography by
