@@ -86,7 +86,7 @@ silently.
 | R4 | First loot | Nowhere to store it | No storage item exists in solo (`__iconList` has no box). Online, the clan box is the only storage and the player's bag lives only in a 5-minute in-memory reconnect window (`ReconnectCache`) keyed to the browser tab: close the tab or wait 5 minutes and the bag is gone; a server restart drops every bag and clan box (`Simulation.save()` keeps structures, nodes, trade posts and the fleet only). The base survives; the progress carried in it does not. | Multiplayer / design |
 | R5 | First death online | No way back to the base | Online death drops the bag as loot and respawns at the world spawn with a rock; sleeping bags are refused by the server (open D). Solo now wakes at the bag with the inventory. | Multiplayer |
 | R6 | Workbench 2 and 3 | Promised items with no source | The shotgun ("Workbench 2") and sniper ("Workbench 3") have no recipe and no loot entry, and shotgun shells have no source: only the sandbox kit holds them. | Weapons |
-| R7 | First furnace | Outputs with no use | The furnace smelts sulfur ore into sulfur that no recipe consumes. Wool ("cloth and bedding"), eggs and slime gel are dropped or produced and also unused. | Content |
+| R7 | First furnace | Outputs with no use | The furnace smelts sulfur ore into sulfur that no recipe consumes. Wool ("cloth and bedding"), eggs and slime gel are dropped or produced and also unused. **Addressed on the content lane:** sulfur makes gunpowder for pistol rounds and shotgun shells, wool spins into cloth, slime gel makes a gel salve, eggs fry at the campfire (`verify-byproducts`). Shells now have a source; the shotgun and sniper in R6 still have none. | Content |
 
 ## Chains that held
 

@@ -8,7 +8,9 @@ const OUT = process.argv[2] || '/tmp/opencode/creature-shots';
 const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 'skeleton', 'cow'];
 
 (async () => {
-  const browser = await pp.launch({ executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
+  const browser = await pp.launch({
+    headless: true, // never open a window (house rule)
+    executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
   try {
     fs.mkdirSync(OUT, { recursive: true });
     const page = await browser.newPage();
@@ -21,8 +23,10 @@ const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 
     // while shaders compile.
     await page.evaluate(() => { window.__game.render(); window.__game.render(); });
     await (await page.$('canvas')).screenshot({ path: `${OUT}/.warmup.png` });
-    for (const species of SPECIES) {
-      for (const state of ['idle', 'attack']) {
+    // The first staged shot can still come out black, so the first species
+    // is staged once as a throwaway warm-up before the real captures.
+    for (const [warm, species] of [[true, SPECIES[0]], ...SPECIES.map((s) => [false, s])]) {
+      for (const state of warm ? ['idle'] : ['idle', 'attack']) {
         const ok = await page.evaluate(({ species, state }) => {
           const g = window.__game;
           g.input.locked = true;
@@ -75,6 +79,7 @@ const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 
         }, { species, state });
         if (!ok) throw new Error(`could not stage ${species} ${state}`);
         const canvas = await page.$('canvas');
+        if (warm) { await canvas.screenshot({ path: `${OUT}/.warmup.png` }); continue; }
         await canvas.screenshot({ path: `${OUT}/${species}-${state}.png` });
         console.log(`${species}-${state} -> ${OUT}/${species}-${state}.png`);
       }

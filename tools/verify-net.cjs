@@ -620,6 +620,81 @@ function near(a, b, eps = 1e-6) {
     check('the burn state is saved', sim2.world.placedById(fire.id)?.extra?.lit > 0);
   }
 
+  console.log('loot container refill');
+  {
+    const SW = await import(path.join(ROOT, 'src/net/sim/SimWorld.ts'));
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const p = sim.addPlayer('looter');
+    const cx = Math.floor(p.ms.x / 64), cz = Math.floor(p.ms.z / 64);
+    let box = null;
+    for (let i = -2; i <= 2 && !box; i++) {
+      for (let j = -2; j <= 2 && !box; j++) {
+        box = sim.world.chunkObjects(cx + i, cz + j).find((o) => SW.containerTypeOf(o.id)) ?? null;
+      }
+    }
+    check('a loot container is found near spawn', !!box);
+    Object.assign(p.ms, { x: box.x + 1, y: box.y, z: box.z });
+    const open = (actionId) => {
+      sim.applyAction(p.id, { actionId, type: 'openContainer', payload: { id: box.id, openedWithE: true } });
+      return sim.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+    };
+    const first = open(1);
+    const delay = SW.respawnDelay(box.id);
+    check('opening a container starts its refill timer', first.ok && first.depleted
+      && sim.world.containerRespawns.get(box.id) === delay
+      && delay >= SW.CONTAINER_RESPAWN_SECONDS && delay <= SW.CONTAINER_RESPAWN_SECONDS + SW.CONTAINER_RESPAWN_JITTER);
+    const told = sim.events.filter((e) => e.type === 'depleted');
+    check('an emptied container is announced to everyone by id only', told.length === 1 && told[0].to === 'all'
+      && JSON.stringify(told[0].payload) === JSON.stringify({ id: box.id }), JSON.stringify(told));
+    const bagAfter = JSON.stringify(p.inventory);
+    const second = open(2);
+    check('a refused reopen announces nothing', sim.events.filter((e) => e.type === 'depleted').length === 1);
+    check('a looted container stays empty until then', second.ok === false && JSON.stringify(p.inventory) === bagAfter,
+      String(second.reason));
+    // Due while the looter stands next to it: it waits a minute instead.
+    sim.world.containerRespawns.set(box.id, 0.1);
+    for (let i = 0; i < 5; i++) sim.step();
+    check('it never refills in front of a player', sim.world.isDepleted(box.id)
+      && sim.world.containerRespawns.get(box.id) === 60);
+    // Walk away; the next due tick refills it for everyone.
+    Object.assign(p.ms, { x: box.x + SW.CONTAINER_RESPAWN_CLEARANCE + 5, z: box.z });
+    sim.world.containerRespawns.set(box.id, 0.1);
+    sim.events.length = 0;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('a due container refills and is announced', !sim.world.isDepleted(box.id)
+      && !sim.world.containerRespawns.has(box.id)
+      && sim.events.some((e) => e.type === 'containerRespawn' && e.payload.id === box.id && e.to === 'all'));
+    Object.assign(p.ms, { x: box.x + 1, y: box.y, z: box.z });
+    const again = open(3);
+    check('a refilled container rolls fresh loot', again.ok && again.loot.length > 0);
+    // Smashing it empty (the swing and shot path) is announced the same way.
+    sim.world.containerRespawns.delete(box.id);
+    sim.world.depleted.delete(box.id);
+    sim.world.clearContainerRemainder(box.id);
+    p.inventory = {}; p.inventoryRevision++;
+    sim.events.length = 0;
+    const live = sim.world.chunkObjects(Math.floor(box.x / 64), Math.floor(box.z / 64)).find((o) => o.id === box.id);
+    sim.damageObject(p, live, 50, 4);
+    check('a smashed-empty container is announced too', sim.events.some((e) => e.type === 'depleted'
+      && e.payload.id === box.id && e.to === 'all'));
+
+    // Timers survive a save; an older save without timers gets fresh ones.
+    sim.world.containerRespawns.set(box.id, 123);
+    const saved = JSON.parse(JSON.stringify(sim.save()));
+    const sim2 = new Simulation(12345, {});
+    sim2.load(saved);
+    check('refill timers are saved', sim2.world.containerRespawns.get(box.id) === 123);
+    delete saved.world.containerRespawns;
+    const sim3 = new Simulation(12345, {});
+    sim3.load(saved);
+    check('an older save schedules its looted containers', sim3.world.containerRespawns.get(box.id) === delay);
+    // The salvage cache and harvested nodes never refill.
+    sim.world.depleteResource('0:0:dive-cache:1:1');
+    sim.world.depleteResource('0:0:stone:2:2');
+    check('only loot containers refill', !sim.world.containerRespawns.has('0:0:dive-cache:1:1')
+      && !sim.world.containerRespawns.has('0:0:stone:2:2'));
+  }
+
   console.log('server sessions');
   {
     const { raftSites } = await import('../src/game/vehicles.ts');
@@ -662,6 +737,33 @@ function near(a, b, eps = 1e-6) {
     check('between-tick action is acked', events.some((e) => e.type === 'action' && e.payload.actionId === 77 && e.payload.ok));
     check('between-tick chat is delivered', events.some((e) => e.type === 'chat' && e.payload.text === 'hi'));
     check('garbage frame rejected, not thrown', gs.handleMessage(c.id, new Uint8Array([P.OP.INPUT, 1])) === false);
+  }
+  {
+    // A joining client gets the whole depleted set, split under the u16
+    // payload limit; an empty set still sends one part.
+    const { DEPLETED_SYNC_PART } = await import(path.join(ROOT, 'src/net/server/GameServer.ts'));
+    const join = (gs, name) => {
+      const sent = [];
+      const c = gs.addClient({ send: (b) => sent.push(new Uint8Array(b)), close: () => {} });
+      gs.handleMessage(c.id, P.encodeHello(name, gs.sim.world));
+      return sent.filter((b) => b[0] === P.OP.EVENT).map((b) => ({ bytes: b.length, e: P.decodeEvent(rd(b)) }))
+        .filter((x) => x.e.type === 'depletedSync');
+    };
+    const fresh = join(new GameServer({ seed: 12345 }), 'early');
+    check('an empty depleted set still syncs once', fresh.length === 1 && fresh[0].e.payload.parts === 1
+      && fresh[0].e.payload.ids.length === 0);
+    const gs = new GameServer({ seed: 12345 });
+    const want = new Set();
+    for (let i = 0; i < DEPLETED_SYNC_PART * 2 + 17; i++) {
+      const id = `-${100 + i % 50}:-${100 + i}:tree_pine:-${6400 + i}:-${6400 + i}`;
+      gs.sim.world.depleteResource(id); want.add(id);
+    }
+    const parts = join(gs, 'late');
+    const got = new Set(parts.flatMap((x) => x.e.payload.ids));
+    check('a late joiner gets every depleted id in parts', parts.length === 3
+      && parts.every((x, k) => x.e.payload.part === k && x.e.payload.parts === 3)
+      && got.size === want.size && [...want].every((id) => got.has(id)));
+    check('each part fits the u16 payload', parts.every((x) => x.bytes < 65535), String(Math.max(...parts.map((x) => x.bytes))));
   }
   {
     // A shot is heard by everyone else (caption cue), never echoed to the shooter.

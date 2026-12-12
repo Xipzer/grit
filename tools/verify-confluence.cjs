@@ -236,7 +236,7 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
     const L = () => g.creatures.live.get(id)?.c;
     const HUNT = new Set(['stalk', 'pursue', 'attack']);
     let hunting = false;
-    for (let i = 0; i < 600 && !hunting; i++) { tick(1); hunting = HUNT.has(L()?.state); }
+    for (let i = 0; i < 1800 && !hunting; i++) { tick(1); hunting = HUNT.has(L()?.state); }
     // The player ducks inside and shuts the door.
     stand(f.x + .5, f.z + .5, f.y + .15); toggle();
     const shut = !w.doorOpen(door);

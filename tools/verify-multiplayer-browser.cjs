@@ -89,6 +89,7 @@ async function waitFor(port, route, label) {
 
     const browser = await puppeteer.launch({
       executablePath: CHROME_PATH,
+      headless: true, // house rule: never a visible window on this machine
       args: [
         '--no-sandbox', '--enable-unsafe-swiftshader', '--mute-audio',
         '--disable-background-timer-throttling',

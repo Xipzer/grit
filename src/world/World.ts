@@ -65,6 +65,8 @@ export interface WorldObject {
   inst: number;
   /** Instanced meshes that must be zeroed to hide this object. */
   hide?: THREE.InstancedMesh[];
+  /** Matrices from before hideObject, one per `hide` mesh. */
+  shown?: THREE.Matrix4[];
 }
 
 export interface Placed {
@@ -794,6 +796,13 @@ export class World {
   /** Hide a depleted instanced object (zero-scale its instances). */
   hideObject(o: WorldObject): void {
     if (!o.hide || o.inst < 0) return;
+    // Keep the drawn transforms so a server refill can put back exactly
+    // what was there (tree variants are not a plain position/rot/scale).
+    o.shown ??= o.hide.map((im) => {
+      const m = new THREE.Matrix4();
+      if (o.inst < im.count) im.getMatrixAt(o.inst, m);
+      return m;
+    });
     const m = new THREE.Matrix4().makeScale(0, 0, 0);
     for (const im of o.hide) {
       if (o.inst >= im.count) continue;
@@ -824,6 +833,53 @@ export class World {
   deplete(o: WorldObject): void {
     if (o.inst >= 0) this.hideObject(o);
     else this.removeObject(o.id);
+  }
+
+  /**
+   * Undo a depletion (a dedicated server refilled a loot container): the
+   * instance is drawn again and a later chunk reload regenerates it with full
+   * hp. Unknown or unloaded ids only drop their saved hp override.
+   */
+  restoreObject(id: string): void {
+    delete this.objHp[id];
+    delete this.containerRemainders[id];
+    const o = this.objectById(id);
+    if (!o) return;
+    o.hp = o.maxHp;
+    if (!o.hide || o.inst < 0) return;
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(o.x, o.y, o.z),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), o.rot),
+      new THREE.Vector3(o.scale, o.scale, o.scale),
+    );
+    o.hide.forEach((im, k) => {
+      if (o.inst >= im.count) return;
+      im.setMatrixAt(o.inst, o.shown?.[k] ?? m);
+      im.instanceMatrix.needsUpdate = true;
+    });
+    o.shown = undefined;
+    this.chunkVersion++;
+  }
+
+  /** A server says this object is gone (someone else felled or emptied it). */
+  depleteById(id: string): void {
+    this.objHp[id] = 0;
+    delete this.containerRemainders[id];
+    const o = this.objectById(id);
+    if (!o || (o.hp <= 0 && o.shown)) return;
+    o.hp = 0;
+    this.deplete(o);
+  }
+
+  /**
+   * Make the depleted set match a server's: hide what it lists and draw
+   * again what a stale local save still hides. Partial damage is left alone.
+   */
+  syncDepleted(ids: ReadonlySet<string>): void {
+    for (const [id, hp] of Object.entries(this.objHp)) {
+      if (hp <= 0 && !ids.has(id)) this.restoreObject(id);
+    }
+    for (const id of ids) if (this.objHp[id] !== 0) this.depleteById(id);
   }
 
   // ---------------------------------------------------------------- objects

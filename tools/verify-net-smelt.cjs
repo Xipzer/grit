@@ -81,11 +81,45 @@ async function until(fn) {
     const partial = await result(a,a.net.smelt('sulfur',10));
     assert.equal(partial.produced,2);
     assert.deepEqual(a.net.inventory,{rock:22,sulfur_ore:6,sulfur:100});
+    const { SMELT_BATCH_LIMIT } = await import('../src/game/recipes.ts');
     a.p.inventory = { metal_ore:3 }; a.p.inventoryRevision++;
-    assert.equal((await result(a,a.net.smelt('metal_fragment',11))).ok,false);
-    assert.equal((await result(a,a.net.smelt('metal_fragment',10))).produced,3);
+    assert.equal((await result(a,a.net.smelt('metal_fragment',SMELT_BATCH_LIMIT))).produced,3);
     assert.deepEqual(a.net.inventory,{metal_fragment:3});
-    console.log('PASS: up-to-ten stops at capacity or available ore; an oversized request is rejected.');
+    // One ore stack (100) fits in one press, and an oversized request is
+    // clamped to the server's own limit: it never smelts more than that.
+    a.p.inventory = { metal_ore:SMELT_BATCH_LIMIT + 40 }; a.p.inventoryRevision++;
+    const big = await result(a,a.net.smelt('metal_fragment',SMELT_BATCH_LIMIT + 500));
+    assert.equal(big.ok,true); assert.equal(big.produced,SMELT_BATCH_LIMIT);
+    assert.equal(a.p.inventory.metal_ore,40);
+    for (const bad of [0,-1,1.5,'10']) {
+      assert.equal((await result(a,a.net.sendAction('smelt',{recipeId:'metal_fragment',batches:bad}))).ok,false);
+    }
+    assert.equal(a.p.inventory.metal_ore,40);
+    console.log(`PASS: up-to-${SMELT_BATCH_LIMIT} stops at capacity or available ore; an oversized request is clamped; malformed counts are rejected.`);
+
+    // Rollout: a client with this limit against an older server that refuses
+    // anything above 10 steps down once and still smelts, with no error toast.
+    const realApply = game.sim.applyAction.bind(game.sim);
+    game.sim.applyAction = (pid, cmd) => {
+      if (cmd.type === 'smelt' && cmd.payload?.batches > 10) {
+        const p = game.sim.players.get(pid); p.ackedAction = cmd.actionId;
+        game.sim.events.push({type:'action',to:pid,recipient:p,payload:{action:'smelt',actionId:cmd.actionId,
+          ok:false,reason:'Choose 1 to 10 batches',produced:0,inventory:{...p.inventory}}});
+        return;
+      }
+      realApply(pid, cmd);
+    };
+    try {
+      a.p.inventory = { metal_ore:30 }; a.p.inventoryRevision++;
+      const asked = a.net.smelt('metal_fragment',SMELT_BATCH_LIMIT);
+      await until(() => a.p.inventory.metal_fragment === 10);
+      await delay(200);
+      assert.equal(a.p.inventory.metal_ore,20);
+      assert(!a.events.some(e => e.type === 'action' && e.payload.actionId === asked),
+        'the refusal the client resolved itself reached the HUD');
+      assert(a.events.some(e => e.type === 'action' && e.payload.action === 'smelt' && e.payload.ok && e.payload.produced === 10));
+    } finally { game.sim.applyAction = realApply; }
+    console.log('PASS: against an older 10-unit server the client resends once at the server limit.');
     // Only the nearest station's server-owned state decides yield. Provision
     // a powered station in the fixture; a payload cannot set station power.
     const powered = game.sim.world.addPlaced('furnace',x+4,z,a.p.id);

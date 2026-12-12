@@ -24,6 +24,15 @@
                  "colors": { "Brown": "#c87868", "LightYellow": "#f2dfb4", "Black": "#1c1a1a", "White": "#f4f2ea" } },
     "whale": { "detail": 0.2, "tile": 6, "shade": ["#ffffff", "#c8d0d8"],
                "colors": { "Material.001": "#3e5068", "Material.002": "#c8ccd0" } },
+    "skeleton": { "texture": "tools/staging/ambientcg/Plaster001/Plaster001_1K-PNG_Color.png",
+                  "detail": 0.6, "tile": 2, "shade": ["#b8a890", "#ffffff"],
+                  "colors": { "Skeleton": "#f0e8d4" } },
+    "dragon": { "texture": "tools/staging/ambientcg/Leather030/Leather030_1K-PNG_Color.png",
+                "detail": 0.7, "tile": 3, "shade": ["#ffffff", "#ffffff"],
+                "colors": { "Main": "#82242a", "Wings": "#2c2024", "Belly": "#e2b444", "Claws": "#1c1a1a", "Eyes": "#0c0c0c" } },
+    "bat": { "texture": "tools/staging/ambientcg/Leather030/Leather030_1K-PNG_Color.png",
+             "detail": 0.6, "tile": 3, "shade": ["#ffffff", "#ffffff"],
+             "colors": { "Main": "#4e2c86", "Black": "#16141a", "Belly": "#e8b444", "Nose": "#e07aa8", "Eyes": "#0c0c0c" } },
     "fish": { "detail": 0.25, "shade": ["#ffffff", "#d8dce8"],
               "basemap": "tools/staging/textures/creatures/FishTexture.png" }
   }

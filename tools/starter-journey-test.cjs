@@ -142,12 +142,15 @@ async function replay(beachStart) {
   tap('KeyQ'); progress.smeltClicks=1;
   while(inv.count('metal_fragment')<100) {
     const ore=inv.count('metal_ore'), fragments=inv.count('metal_fragment');
-    const n=Math.min(10,ore), b=document.querySelector('button[data-smelt-batch="metal_fragment"]');
+    const b=document.querySelector('button[data-smelt-batch="metal_fragment"]');
+    // The per-press cap comes from the button label, never a literal.
+    const limit=Number(/Smelt up to (\d+)/.exec(b?.textContent ?? '')?.[1] ?? 0), n=Math.min(limit,ore);
     check(n>0 && b && !b.disabled,'batch smelt unavailable at crafted furnace');
     b.click(); progress.smeltClicks++; progress.crafts++;
     check(inv.count('metal_ore')===ore-n && inv.count('metal_fragment')===fragments+n,'batch ore/fragment balance');
   }
-  tap('KeyQ'); check(progress.smeltClicks===11,'unexpected click count for first bench');craft('workbench1');
+  const benchLimit=Number(/Smelt up to (\d+)/.exec(document.querySelector('button[data-smelt-batch="metal_fragment"]')?.textContent ?? '')?.[1] ?? 0);
+  tap('KeyQ'); check(progress.smeltClicks===1+Math.ceil(99/benchLimit),'unexpected click count for first bench');craft('workbench1');
   const ws=clearCell(), bench=build('workbench1',ws.x,ground(ws.x,ws.z),ws.z);mark('workbench');
   aim(bench.x+.5,bench.y+.6,bench.z+.5);tick();tap('KeyE');
   check(g.menus.open==='craft' && /Level 1.*at workbench/.test(document.querySelector('#menu-craft .menu-sub')?.textContent),'E on built bench did not expose tier 1');
@@ -156,7 +159,7 @@ async function replay(beachStart) {
 }
 
 (async()=>{
-  const browser=await puppeteer.launch({executablePath:process.env.CHROME_PATH||`${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader']});
+  const browser=await puppeteer.launch({headless:true,executablePath:process.env.CHROME_PATH||`${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader']});
   try {
     const page=await browser.newPage();
     await page.evaluateOnNewDocument(()=>{window.requestAnimationFrame=()=>1;});

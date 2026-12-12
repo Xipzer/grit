@@ -7,9 +7,12 @@ const preview = require('./preview-url.cjs');
 const until = (p, fn, ...args) => p.waitForFunction(fn, { polling:50, timeout:12000 }, ...args);
 
 (async () => {
-  const browser = await puppeteer.launch({executablePath:process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+  const browser = await puppeteer.launch({headless:true,executablePath:process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
   const {game,server,tick} = await listen(123);
   const {addItem} = await import('../src/net/sim/SimPlayer.ts');
+  const {SMELT_BATCH_LIMIT} = await import('../src/game/recipes.ts');
+  // One single press, one full batch press, then 2 ore for the 8 m boundary.
+  const ORE=1+SMELT_BATCH_LIMIT+2;
   let clock = setInterval(tick,50);
   const row = '.recipe[data-item="metal_fragment"]';
   const problems=[];
@@ -43,7 +46,7 @@ const until = (p, fn, ...args) => p.waitForFunction(fn, { polling:50, timeout:12
   };
   try {
     const a=await join('Alice'), b=await join('Bob');
-    addItem(a.player,'furnace',1); addItem(a.player,'metal_ore',13);
+    addItem(a.player,'furnace',1); addItem(a.player,'metal_ore',ORE);
     const x=Math.floor(a.player.ms.x)+2, z=Math.floor(a.player.ms.z);
     await a.p.evaluate(({x,z})=>window.__game.multiplayer.net.sendAction('place',{type:'furnace',x,z}),{x,z});
     for(const c of [a,b]) {
@@ -60,10 +63,13 @@ const until = (p, fn, ...args) => p.waitForFunction(fn, { polling:50, timeout:12
       await until(a.p,k=>window.receipts.length===k,n);
       return a.p.evaluate(()=>({receipt:window.receipts.at(-1),toasts:document.querySelector('#toasts').textContent}));
     };
-    for(const [attr,n,yieldN,total] of [['data-recipe',1,1,1],['data-smelt-batch',2,10,11]]) {
+    // One single press, then one full batch press at the shared per-press
+    // limit; 2 ore stay for the boundary checks below.
+    const batchYield=SMELT_BATCH_LIMIT;
+    for(const [attr,n,yieldN,total] of [['data-recipe',1,1,1],['data-smelt-batch',2,batchYield,1+batchYield]]) {
       const evidence=await act(attr,n);assert.equal(evidence.receipt.produced,yieldN);
       await until(a.p,(s,k)=>document.querySelector(s+' .r-name').textContent.includes('own '+k),row,total);
-      assert.equal(a.player.inventory.metal_ore,13-total);assert.equal(a.player.inventory.metal_fragment,total);
+      assert.equal(a.player.inventory.metal_ore ?? 0,ORE-total);assert.equal(a.player.inventory.metal_fragment,total);
       console.log('Alice', (await read(a.p)).name,evidence.toasts);
     }
     async function move(d,near) {
@@ -82,7 +88,7 @@ const until = (p, fn, ...args) => p.waitForFunction(fn, { polling:50, timeout:12
     const outside=await read(a.p);assert.ok(!outside.single&&!outside.batch);assert.match(outside.guide,/Stand near a placed Furnace/);
     await move(8,true);await reopen();
     const boundary=await act('data-recipe',3);assert.equal(boundary.receipt.produced,1);
-    assert.equal(a.player.inventory.metal_ore,1);assert.equal(a.player.inventory.metal_fragment,12);
+    assert.equal(a.player.inventory.metal_ore,1);assert.equal(a.player.inventory.metal_fragment,ORE-1);
     // Last delivered snapshot says exactly 8 m; move the authority before
     // the next broadcast. This is a normal UI click racing a range change.
     clearInterval(clock);a.player.ms.x=x+8.125;

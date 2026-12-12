@@ -8,9 +8,13 @@ export interface Recipe {
   level: number;
   cost: Record<string, number>;
   smelt?: boolean;
+  /** Units produced per craft (default 1): ammo and cloth come in batches. */
+  count?: number;
 }
 
-export const SMELT_BATCH_LIMIT = 10; // input units per button press on the current 1-ore recipes
+export const SMELT_BATCH_LIMIT = 100; // input units per batch press: one full ore stack
+/** Recipe executions per craft request (dedicated server validator too). */
+export const CRAFT_BATCH_LIMIT = 10;
 
 export const RECIPES: Recipe[] = [
   // ---- tier 0 (hands) ----
@@ -31,6 +35,12 @@ export const RECIPES: Recipe[] = [
   { id: 'spear', level: 0, cost: { wood: 300 } },
   { id: 'arrow', level: 0, cost: { wood: 2, stone: 1 } },
   { id: 'fishing_rod', level: 0, cost: { wood: 6, cloth: 2 } },
+  // ---- by-product uses (confluence R7): wool, slime gel, sulfur, eggs ----
+  { id: 'cloth', level: 0, cost: { wool: 2 }, count: 3 },
+  { id: 'gel_salve', level: 0, cost: { slime_gel: 3, cloth: 2 } },
+  { id: 'gunpowder', level: 1, cost: { sulfur: 2, wood: 3 }, count: 2 },
+  { id: 'ammo_9', level: 1, cost: { gunpowder: 5, metal_fragment: 5 }, count: 10 },
+  { id: 'ammo_12', level: 2, cost: { gunpowder: 6, metal_fragment: 4 }, count: 5 },
   // ---- jungle tools (roadmap 1.7) ----
   { id: 'dart', level: 0, cost: { wood: 1, feather: 1 } },
   { id: 'boomerang', level: 1, cost: { wood: 200, cloth: 20, bone: 5 } },

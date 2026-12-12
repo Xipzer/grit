@@ -60,6 +60,8 @@ export interface TickStats {
 }
 
 const MAX_MSG_PER_SEC = 400;
+/** Ids per depletedSync event: about 30 bytes each, well inside 64 KB. */
+export const DEPLETED_SYNC_PART = 1000;
 
 export class GameServer {
   readonly sim: Simulation;
@@ -230,6 +232,7 @@ export class GameServer {
     this.send(c, encodeEvent({ type: 'session', eventId: this.eventSeq++, payload: {
       resumeKey: c.resumeKey, ackedAction: p.ackedAction, resumed: !!restored,
     } }));
+    this.sendDepletedSync(c);
     if (restored && p.lastSmelt) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
       payload:{...p.lastSmelt, recovered:true, inventory:{...p.inventory}}}));
     if (restored && p.lastContainer) this.send(c, encodeEvent({type:'action',eventId:this.eventSeq++,
@@ -311,6 +314,22 @@ export class GameServer {
         this.send(c, msg);
         return;
       }
+    }
+  }
+
+  /**
+   * The full depleted set, so a joining client hides what others felled or
+   * emptied and redraws what its own stale save still hides. Event payloads
+   * are u16-length strings, so the ids go out in parts; part 0 always goes,
+   * also when nothing is depleted.
+   */
+  private sendDepletedSync(c: ClientConn): void {
+    const ids = this.sim.world.depletedIds();
+    const parts = Math.max(1, Math.ceil(ids.length / DEPLETED_SYNC_PART));
+    for (let part = 0; part < parts; part++) {
+      this.send(c, encodeEvent({ type: 'depletedSync', eventId: this.eventSeq++, payload: {
+        part, parts, ids: ids.slice(part * DEPLETED_SYNC_PART, (part + 1) * DEPLETED_SYNC_PART),
+      } }));
     }
   }
 

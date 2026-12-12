@@ -28,7 +28,7 @@ import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
-import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT } from './recipes';
+import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT, CRAFT_BATCH_LIMIT } from './recipes';
 import { item, ITEMS } from './items';
 import { isConsumable } from './consumables';
 import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
@@ -1432,6 +1432,9 @@ export class Game {
           onDeath: (name, byName) => this.reportDeath(name, byName),
           onRespawn: () => this.onNetRespawn(),
           onLocalDeath: (d) => this.onNetDeath(d),
+          onContainerRespawn: (id) => this.world.restoreObject(id),
+          onObjectDepleted: (id) => this.world.depleteById(id),
+          onDepletedSync: (ids) => this.world.syncDepleted(ids),
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
@@ -2182,7 +2185,7 @@ export class Game {
     // Dedicated sessions: the server validates the gate, cost and space and
     // commits the bag itself. The local bag updates only from its receipt.
     if (this.multiplayer) {
-      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) {
+      if (!this.multiplayer.net.craft(r.id, batch ? CRAFT_BATCH_LIMIT : 1)) {
         this.hud.toast('Not connected');
         return false;
       }
@@ -2195,12 +2198,13 @@ export class Game {
       this.hud.toast('Not enough materials');
       return false;
     }
-    if (this.inventory.add(r.id, 1) > 0) {
+    const made = r.count ?? 1;
+    if (this.inventory.add(r.id, made) > 0) {
       this.inventory.load(before);
       this.hud.toast('Inventory full');
       return false;
     }
-    this.hud.toast(`Crafted ${item(r.id).name}`);
+    this.hud.toast(made > 1 ? `Crafted ${made} ${item(r.id).name}` : `Crafted ${item(r.id).name}`);
     this.hud.onboarding.event('craft');
     return true;
   }
