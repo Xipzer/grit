@@ -31,7 +31,7 @@ for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
     if (want.size) {
       const species = config.species?.[name] ?? {};
       entry.material = {
-        texture: config.texture,
+        texture: species.texture ?? config.texture,
         detail: species.detail ?? config.detail,
         tint: species.tint,
         shade: species.shade,

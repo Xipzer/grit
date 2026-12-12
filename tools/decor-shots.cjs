@@ -10,6 +10,7 @@ const MODELS = process.argv.slice(3).length ? process.argv.slice(3) : ['bush_1',
 
 (async () => {
   const browser = await pp.launch({
+    headless: true, // never open a window (house rule)
     executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,
     args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--mute-audio'],
   });

@@ -102,8 +102,10 @@ def wedge_colors(obj, colors=None):
 
 
 def uv_unwrap(obj):
-    if obj.data.uv_layers:
-        return
+    # Always a fresh unwrap: some packs ship degenerate (all-zero) or
+    # out-of-range UV layers, which would bake the whole atlas to one texel.
+    for layer in list(obj.data.uv_layers):
+        obj.data.uv_layers.remove(layer)
     bpy.ops.object.select_all(action='DESELECT')
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj

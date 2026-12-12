@@ -39,6 +39,8 @@ ACG_MATERIALS = {
     'Rock058': ['Color'],              # grey stone for the decor rocks
     'Moss002': ['Color'],              # moss patches on rocks, stumps, logs
     'Bark014': ['Color'],              # bark for logs and stumps
+    'Plaster001': ['Color'],           # bone grain for the skeleton
+    'Leather030': ['Color'],           # pebbled hide for the dragon and bat
 }
 
 
