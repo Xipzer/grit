@@ -30,6 +30,7 @@ import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from '
 import { SPECIES_BY_ID } from './creatures';
 import { COOK_BY_ID } from './cooking';
 import { hullHint } from './vehicles';
+import { HORSE_TAME_FEEDS } from './horses';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -97,6 +98,23 @@ export interface MountsApi {
   /** Feed wheat to a wild horse: feed count and whether it tamed. */
   feed(id: string): { fed: number; tamed: boolean } | null;
   /** Mount a tamed horse, or dismount the current one. */
+  toggle(id: string): boolean;
+}
+
+/** Mount actions Interact needs: Game owns the riding state. */
+export interface MountsApi {
+  /** Id of the mount being ridden, or null. */
+  mounted(): string | null;
+  isTamed(id: string): boolean;
+  /** The feed item for a tameable species, or null when it is not one. */
+  tameable(species: string): { feed: string } | null;
+  /** Species, breed, saddle and upkeep state of a tamed mount. */
+  state(id: string): { species: string; breed: string; saddle: boolean; fed: number; stamina: number } | null;
+  /** Feed a wild animal: feed count and whether it tamed. */
+  feedWild(id: string): { fed: number; tamed: boolean } | null;
+  /** Feed a tamed mount: upkeep fed and health restored. */
+  feedTamed(id: string): { fed: number; healed: number } | null;
+  /** Mount a tamed animal, or dismount the current one. */
   toggle(id: string): boolean;
 }
 
@@ -218,9 +236,15 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      const hint = c.species !== 'horse' || !this.mounts ? undefined
-        : this.mounts.isTamed(c.id) ? 'Press E to ride'
-        : this.inventory.selectedId() === 'wheat' ? 'Press E to feed (taming)' : 'Feed wheat to tame';
+      const tame = this.mounts?.tameable(c.species);
+      const st = tame ? this.mounts?.state(c.id) : undefined;
+      const holding = tame ? this.inventory.selectedId() === tame.feed : false;
+      const feedName = tame ? item(tame.feed).name : '';
+      const hint = !tame ? undefined
+        : st ? (st.fed <= 0 ? `Too weak · feed ${feedName}`
+          : holding ? 'Press E to feed'
+          : st.saddle || st.species !== 'horse' ? 'Press E to ride' : 'Needs a saddle · E to ride')
+        : holding ? 'Press E to feed (taming)' : `Feed ${feedName} to tame`;
       return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature', hint };
     }
     if (h.kind === 'object' && h.obj) {
@@ -1082,22 +1106,34 @@ export class Interact {
       return;
     }
     const h = this.hit;
-    // Horses: a tamed one is ridden, a wild one is tamed with wheat.
+    // Tameable animals: their feed item tames a wild one and tops up a
+    // tamed one's upkeep; otherwise a tamed animal is ridden.
     const cr = h?.kind === 'creature' ? h.creature : undefined;
-    if (cr && cr.species === 'horse' && this.mounts) {
+    const tame = cr && this.mounts ? this.mounts.tameable(cr.species) : null;
+    if (cr && tame && this.mounts) {
+      const feedName = item(tame.feed).name;
+      const holding = this.inventory.selectedId() === tame.feed;
       if (this.mounts.isTamed(cr.id)) {
+        if (holding) {
+          const r = this.mounts.feedTamed(cr.id);
+          if (r) {
+            this.inventory.remove(tame.feed, 1);
+            this.toast(`${cr.name} fed (+${r.fed} fed${r.healed ? `, +${r.healed} HP` : ''})`, { kind: 'good' });
+            return;
+          }
+        }
         this.mounts.toggle(cr.id);
         return;
       }
-      if (this.inventory.selectedId() === 'wheat') {
-        const r = this.mounts.feed(cr.id);
+      if (holding) {
+        const r = this.mounts.feedWild(cr.id);
         if (r) {
-          this.inventory.remove('wheat', 1);
-          this.toast(r.tamed ? 'Horse tamed · press E to ride' : `Horse calms (${r.fed}/3)`, r.tamed ? { kind: 'good' } : undefined);
+          this.inventory.remove(tame.feed, 1);
+          this.toast(r.tamed ? `${cr.name} tamed · press E to ride` : `${cr.name} calms (${r.fed}/${HORSE_TAME_FEEDS})`, r.tamed ? { kind: 'good' } : undefined);
           return;
         }
       } else {
-        this.toast('Feed the horse wheat to tame it');
+        this.toast(`Feed ${feedName} to tame it`);
         return;
       }
     }

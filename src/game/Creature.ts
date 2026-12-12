@@ -69,6 +69,8 @@ export class Creature {
   readonly hp0: number;
   hp: number;
   state: CreatureState = 'idle';
+  /** Horse breed (coat) this instance spawned with; null for other species. */
+  variant: string | null = null;
   /** Set when a hostile creature first notices the player; the manager
    *  consumes it (audio caption cue). */
   alerted = false;
@@ -110,6 +112,8 @@ export class Creature {
     onHit: (dmg: number, x: number, y: number, z: number) => void,
     /** Explicit spawn height (dive-site guard); defaults to the depth band. */
     spawnY?: number,
+    /** Presentation options: per-instance coat tint (horse breeds). */
+    opts?: { tint?: number },
   ) {
     this.id = id;
     this.species = species;
@@ -133,6 +137,28 @@ export class Creature {
         o.frustumCulled = false;
       }
     });
+    // A per-instance coat: clone this instance's materials so the tint
+    // never leaks into the shared proto (other horses keep their breed).
+    if (opts?.tint !== undefined) {
+      const tint = new THREE.Color(opts.tint);
+      const swapped = new Map<THREE.Material, THREE.Material>();
+      g.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const mats = (Array.isArray(o.material) ? o.material : [o.material]) as THREE.Material[];
+        const out = mats.map((m: THREE.Material) => {
+          let c = swapped.get(m);
+          if (!c) {
+            c = m.clone();
+            if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+              (c as THREE.MeshStandardMaterial).color.lerp(tint, 0.5);
+            }
+            swapped.set(m, c);
+          }
+          return c;
+        });
+        o.material = Array.isArray(o.material) ? out : out[0]!;
+      });
+    }
     g.traverse((o) => {
       if (o instanceof THREE.Mesh) o.castShadow = true;
     });

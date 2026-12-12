@@ -21,6 +21,8 @@ import { ThreatOverlay } from '../ui/ThreatOverlay';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
+import { breedOf, mountSpec } from './horses';
+import { SPECIES_BY_ID } from './creatures';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
@@ -1023,7 +1025,10 @@ export class Game {
     this.interact.mounts = {
       mounted: () => this.mountedId,
       isTamed: (id) => this.creatures.isTamed(id),
-      feed: (id) => (this.multiplayer ? null : this.creatures.feedHorse(id)),
+      tameable: (species) => { const spec = mountSpec(species); return spec ? { feed: spec.feed } : null; },
+      state: (id) => this.creatures.mountState(id),
+      feedWild: (id) => (this.multiplayer ? null : this.creatures.feedWild(id)),
+      feedTamed: (id) => (this.multiplayer ? null : this.creatures.feedTamed(id)),
       toggle: (id) => this.toggleMount(id),
     };
     this.interact.onDoor = () => this.character.playDoor();
@@ -2482,7 +2487,16 @@ export class Game {
         this.player.pitch = this.input.pitch;
       } else {
         if (this.carts.pushing) this.carts.walk(dt,this.player,this.input,this.survival.stats.stamina);
-        else this.player.update(dt, this.input, this.survival.stats.stamina, false, this.mountedId ? MOUNT_SPEED : 1);
+        else {
+          const mount = this.mountedId ? this.creatures.mountState(this.mountedId) : null;
+          const spec = mount ? mountSpec(mount.species) : null;
+          const gallop = !!spec && sprinting && this.creatures.canGallop(this.mountedId!);
+          // A blown mount cannot gallop until its meter recovers.
+          if (spec && sprinting && !gallop) this.player.noSprint = true;
+          this.player.update(dt, this.input, this.survival.stats.stamina, false,
+            spec ? spec.speed * breedOf(this.creatures.breedOf(this.mountedId!)).speed : 1,
+            spec?.slopeWall);
+        }
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
@@ -2600,10 +2614,11 @@ export class Game {
           this.creatures.riding = null;
         } else {
           const canter = Math.hypot(this.player.vel.x, this.player.vel.z) > 0.5;
+          const gallop = canter && (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight'));
           this.creatures.presentTamed(
             this.mountedId, dt,
             this.player.pos.x, this.player.pos.y, this.player.pos.z,
-            this.player.yaw + Math.PI, canter,
+            this.player.yaw + Math.PI, canter, gallop,
           );
         }
       }
@@ -2850,7 +2865,10 @@ export class Game {
       this.player.yaw,
       this.timeOfDay,
       this.seed,
-      this.survival.stats,
+      // Riding shows the mount's gallop meter in the stamina row.
+      this.mountedId
+        ? { ...this.survival.stats, stamina: this.creatures.mountStamina(this.mountedId) }
+        : this.survival.stats,
       !playing || (helm && target?.hint?.startsWith('Press E')) ? null : target,
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
@@ -3472,6 +3490,25 @@ export class Game {
       return true;
     }
     if (!this.creatures.isTamed(id)) return false;
+    const st = this.creatures.mountState(id);
+    const spec = st ? mountSpec(st.species) : null;
+    if (!st || !spec) return false;
+    // Upkeep: a starving animal will not carry a rider.
+    if (st.fed <= 0) {
+      const name = (SPECIES_BY_ID[st.species]?.name ?? 'animal').toLowerCase();
+      this.hud.toast(`The ${name} is too weak · feed it ${item(spec.feed).name.toLowerCase()}`, { kind: 'warn' });
+      return false;
+    }
+    // A saddle is fitted once, from the bag, and stays on that animal.
+    if (spec.saddle && !st.saddle) {
+      if (!this.inventory.has('saddle', 1)) {
+        this.hud.toast('Craft a saddle to ride', { kind: 'warn' });
+        return false;
+      }
+      this.inventory.remove('saddle', 1);
+      this.creatures.setSaddle(id);
+      this.hud.toast('Saddled the horse');
+    }
     this.mountedId = id;
     this.creatures.riding = id;
     this.hud.toast('Mounted · Shift to gallop');

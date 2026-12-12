@@ -161,12 +161,26 @@ export const SPECIES: Species[] = [
     clips: { idle: 'Idle', move: 'Walk', attack: 'Run', death: 'Death' },
   },
   {
+    // Herds of two on gentle ground: a wild horse is a find, not a cliff
+    // fixture, and a pair reads as a herd you can tame from.
     id: 'horse', name: 'Horse', biome: ['grass', 'snow'], tier: 1,
+    pack: 1, maxSlope: 0.5,
     hp: 60, damage: 8, speed: 5, aggro: 10, attackRange: 2.2, attackInterval: 1.4,
     passive: true,
     drops: [{ id: 'meat', min: 3, max: 4 }, { id: 'hide', min: 1, max: 1 }, { id: 'bone', min: 1, max: 1 }],
     dnaChance: 0.05, size: 1.8,
     clips: { idle: 'Idle', move: 'Walk', attack: 'Run', death: 'Death' },
+  },
+  {
+    // Sure-footed mountain goat: the second tameable mount. Slower than a
+    // horse on the flat but it climbs what a horse cannot (see horses.ts).
+    id: 'goat', name: 'Mountain Goat', model: 'sheep', tint: 0xd6cdbd, biome: ['rock', 'snow', 'grass'], tier: 1,
+    maxSlope: 1.5, pack: 1,
+    hp: 30, damage: 3, speed: 3.2, aggro: 7, attackRange: 1.6, attackInterval: 1.2,
+    passive: true,
+    drops: [{ id: 'meat', min: 1, max: 2 }, { id: 'hide', min: 1, max: 2 }],
+    dnaChance: 0.05, size: 1.0,
+    clips: { idle: 'Idle', move: 'Jump' },
   },
   {
     id: 'dog', name: 'Dog', biome: ['grass'], tier: 1,
