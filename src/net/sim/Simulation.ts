@@ -30,6 +30,7 @@ import { craft, inventoryIntent } from './craft.ts';
 import { decayPlaced, repairPlaced } from './raid.ts';
 import { guardMovement } from './anticheat.ts';
 import { consume, resetStats, stepStats } from './consume.ts';
+import { burnCampfires, campfireAction, isLit, litFires, nearLit, WARMTH_REACH } from './campfire.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -339,14 +340,16 @@ export class Simulation {
         });
       }
     }
-    // Survival: the shared model at 4 Hz over the server's own placed fires.
+    // Survival: the shared model at 4 Hz over the server's own lit fires.
     if (this.tick % 5 === 0) {
       const dt = 5 / TICK_RATE;
-      const fires: [number, number][] = [];
-      for (const s of this.world.allPlaced()) if (s.type === 'campfire') fires.push([s.x + 0.5, s.z + 0.5]);
+      for (const id of burnCampfires(this.world, dt)) {
+        this.events.push({ type: 'campfireOut', payload: { id }, to: 'all' });
+      }
+      const fires = litFires(this.world);
       for (const p of this.players.values()) {
         if (p.dead) continue;
-        const nearFire = fires.some(([fx, fz]) => Math.hypot(fx - p.ms.x, fz - p.ms.z) <= 5);
+        const nearFire = nearLit(fires, p.ms.x, p.ms.z, WARMTH_REACH);
         const ctx = {
           inWater: p.ms.inWater,
           nearFire,
@@ -424,7 +427,7 @@ export class Simulation {
   /** Snapshot flags for a structure: material, plus door open/locked state. */
   private placedFlagsFor(s: SimPlaced): number {
     const door = s.type === 'door' ? { open: !!s.extra?.open, locked: !!s.extra?.code } : undefined;
-    return placedFlags(materialOf(s.extra), door);
+    return placedFlags(materialOf(s.extra), door, isLit(s));
   }
 
   /**
@@ -622,6 +625,15 @@ export class Simulation {
         const result = repairPlaced(p, this.world, cmd.payload?.placedId);
         p.lastInventoryAction = {
           action: 'repair', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
+      case 'campfire': {
+        const result = campfireAction(p, this.world, cmd.payload ?? {});
+        p.lastInventoryAction = {
+          action: 'campfire', actionId: cmd.actionId, ok: result.reason === null,
           ...result, inventory: { ...p.inventory },
         };
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
@@ -871,6 +883,8 @@ export class Simulation {
     if (cost) for (const [item, n] of Object.entries(cost)) removeItem(p, item, n);
     else removeItem(p, type, 1);
     const s = this.world.addPlaced(type, cx, cz, p.id, undefined, mat);
+    // A new fire starts lit, as in solo.
+    if (type === 'campfire') s.extra = { ...s.extra, lit: 1 };
     this.placedGrid.set(s.id, cx + 0.5, cz + 0.5);
     this.events.push({
       type: 'placed',

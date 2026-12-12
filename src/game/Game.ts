@@ -625,7 +625,9 @@ export class Game {
       audio: () => this.audioSettings,
       onAudio: (patch) => this.applyAudio(patch),
       onCook: (id) => this.cook(id),
-      fireLit: () => this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3),
+      fireLit: () => this.multiplayer
+        ? !!this.multiplayer.net.nearCampfire(3)?.lit
+        : this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3),
       accessibility: () => this.accessibility,
       onAccessibility: (patch) => this.applyAccessibility(patch),
       gamepad: () => ({ settings: this.gamepadSettings, connected: this.pad.connected }),
@@ -1228,7 +1230,8 @@ export class Game {
             else if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
             else if (!this.consumeRemote() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
-              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
+              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()
+                && !this.openRemoteCampfire()) {
                 // A door within reach opens/closes with E; the O panel keeps
                 // the lock code. Nothing under the crosshair takes priority.
                 const doorId = this.interact.target ? null : this.multiplayer.nearDoor(this.player.yaw);
@@ -1566,6 +1569,19 @@ export class Game {
   }
 
   /**
+   * E next to a server campfire opens the cooking panel (the server checks
+   * the fire again on every cook).
+   */
+  private openRemoteCampfire(): boolean {
+    if (!this.multiplayer?.net.nearCampfire(3)) return false;
+    this.menus.toggle('cook');
+    this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+    this.overlay.classList.toggle('hidden', !!this.menus.open);
+    this.syncPointer();
+    return true;
+  }
+
+  /**
    * E with a consumable selected in a dedicated session: the server checks the
    * bag, the wound and the water, applies the effect and sends the receipt.
    */
@@ -1584,8 +1600,12 @@ export class Game {
     const r = COOK_BY_ID.get(id);
     if (!r) return false;
     if (this.multiplayer) {
-      this.hud.toast('Cooking is available in solo worlds');
-      return false;
+      // The server checks the fire, pays the ingredients and sends the meal.
+      if (!this.multiplayer.net.campfire('cook', { recipeId: id })) {
+        this.hud.toast('Not connected');
+        return false;
+      }
+      return true;
     }
     if (!this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
       this.hud.toast('Stand near a lit campfire');
@@ -2127,6 +2147,9 @@ export class Game {
           if (kit && type) {
             // Vehicle kits deploy a server-owned hull ahead of the player.
             this.multiplayer.net.deployVehicle(type, this.input.yaw);
+          } else if (target?.type === 'campfire') {
+            // Right-click a fire with wood: relight it (the server pays 5 wood).
+            this.multiplayer.net.campfire('relight', { placedId: target.id });
           } else if (target) {
             this.multiplayer.net.sendAction('repair', { placedId: target.id });
           } else if (type) {

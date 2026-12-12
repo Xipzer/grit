@@ -343,7 +343,21 @@ medical kit (a bandage cannot close a heavy wound) or, with `item: 'water'`,
 drinks while standing in water. The server checks the bag, the need and the
 wound, charges one item and answers with a private receipt
 (`action: consume, ok, reason, item, effect, stats, inventory`) kept as the
-last inventory action for reconnect replay. Cooking stays solo-only.
+last inventory action for reconnect replay.
+
+**Campfires and cooking.** A placed `campfire` starts lit (`extra.lit` = 1)
+and burns down over 10 minutes on the server at 4 Hz, as in solo; a fire that
+goes out is announced as `campfireOut {id}` and the lit state rides in the
+placed flags (`PLACED_FLAG.CAMPFIRE_LIT`, bit 2, which campfires reuse because
+placed flags are per type). Only a lit fire warms the survival model.
+`ACTION campfire {op: 'relight', placedId}` pays 5 wood within 6 m;
+`{op: 'cook', recipeId}` pays one campfire meal (`COOK_BY_ID`) next to a lit
+fire within 3 m, staged on a detached bag so a missing ingredient or a full
+bag changes nothing. Both answer with a private receipt
+(`action: campfire, ok, reason, op, placedId, recipeId, lit, produced,
+inventory`) kept for reconnect replay. In a dedicated session E next to a
+fire opens the cooking panel (its lit state comes from the snapshot) and
+right-click relights it. The burn state is saved with the world.
 
 **Raiding upkeep.** The server decays placed structures at 4 Hz with the
 browser's own rate (`decayPerSecond`, scaled by base size) and material

@@ -44,8 +44,9 @@ export interface SimPlaced {
   /** Authoritative station state. Absent on ordinary/unpowered placements. */
   powered?: boolean;
   /** Door lock: key code (server-only, never in a snapshot), open state,
-   *  structure material and the failed-code throttle. */
-  extra?: { code?: string; open?: boolean; material?: string; fails?: number; retryTick?: number };
+   *  structure material, the failed-code throttle and a campfire's burn
+   *  fraction (`lit`, 1 = fresh, 0 = out). */
+  extra?: { code?: string; open?: boolean; material?: string; fails?: number; retryTick?: number; lit?: number };
 }
 
 /**

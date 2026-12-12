@@ -17,7 +17,7 @@ import { Predictor } from './prediction';
 import { Interpolator } from './interpolation';
 import { withinBoardReach } from '../game/vehicles';
 import { placedTypeAt } from './placedTypes';
-import { ENTITY_KIND } from './protocol';
+import { ENTITY_KIND, PLACED_FLAG } from './protocol';
 import type { Stats } from '../game/Survival';
 
 export interface ClientInput {
@@ -158,6 +158,25 @@ export class NetClient {
     const snap = this.lastSnapshot;
     return !!snap?.entities.some(e => e.kind === ENTITY_KIND.PLACED && placedTypeAt(e.aux) === 'furnace'
       && Math.hypot(e.x - 0.5 - snap.self.x, e.z - 0.5 - snap.self.z) <= 8);
+  }
+
+  /** Nearest server campfire within `maxDistance`, with its lit state. */
+  nearCampfire(maxDistance = 3): { id: number; lit: boolean } | null {
+    const snap = this.lastSnapshot;
+    if (!snap) return null;
+    let best: { id: number; lit: boolean } | null = null;
+    let bestD = maxDistance;
+    for (const e of snap.entities) {
+      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== 'campfire') continue;
+      const d = Math.hypot(e.x - snap.self.x, e.z - snap.self.z);
+      if (d <= bestD) { bestD = d; best = { id: e.id, lit: (e.flags & PLACED_FLAG.CAMPFIRE_LIT) !== 0 }; }
+    }
+    return best;
+  }
+
+  /** Relight or cook at a server campfire (private receipt). */
+  campfire(op: 'relight' | 'cook', payload: Record<string, unknown>): number {
+    return this.sendAction('campfire', { op, ...payload });
   }
 
   /** Nearest server placed structure within reach, for repair targeting. */
@@ -359,7 +378,8 @@ export class NetClient {
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
             || e.payload.action === 'craft' || e.payload.action === 'inventory'
             || e.payload.action === 'repair' || e.payload.action === 'vehicle'
-            || e.payload.action === 'loot' || e.payload.action === 'consume')
+            || e.payload.action === 'loot' || e.payload.action === 'consume'
+            || e.payload.action === 'campfire')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }

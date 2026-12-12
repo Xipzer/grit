@@ -645,7 +645,8 @@ export class Multiplayer {
         else if (e.payload.action === 'shop') this.shopReceipt(e.payload);
         else if (e.payload.action === 'door') this.doorReceipt(e.payload);
         else if (e.payload.action === 'craft' || e.payload.action === 'inventory' || e.payload.action === 'vehicle'
-          || e.payload.action === 'consume' || e.payload.action === 'repair') this.bagReceipt(e.payload);
+          || e.payload.action === 'consume' || e.payload.action === 'repair'
+          || e.payload.action === 'campfire') this.bagReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast(this.boardHint());
@@ -809,6 +810,8 @@ export class Multiplayer {
       this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
     } else if (p.action === 'repair') {
       this.hooks.toast(`Repaired: ${Math.round(Number(p.hp))}/${Math.round(Number(p.maxHp))}`, { kind: 'good' });
+    } else if (p.action === 'campfire') {
+      this.hooks.toast(p.op === 'relight' ? 'Campfire relit' : `Cooked ${String(p.recipeId)}`, { kind: 'good' });
     } else if (p.action === 'consume') {
       const eff = (p.effect ?? {}) as Record<string, number>;
       const parts = Object.entries(eff).filter(([, n]) => n > 0).map(([k, n]) => `+${Math.round(n)} ${k}`);

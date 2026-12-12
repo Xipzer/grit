@@ -562,6 +562,64 @@ function near(a, b, eps = 1e-6) {
       `${p.stats.hunger}/${p.stats.thirst}/${p.health}`);
   }
 
+  console.log('campfires and cooking');
+  {
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const p = sim.addPlayer('cook');
+    const act = (actionId, payload) => {
+      sim.applyAction(p.id, { actionId, type: 'campfire', payload });
+      return sim.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+    };
+    p.inventory = { wood: 200, meat: 3 }; p.inventoryRevision++;
+    const fx = Math.floor(p.ms.x) + 1, fz = Math.floor(p.ms.z);
+    sim.applyAction(p.id, { actionId: 1, type: 'place', payload: { type: 'campfire', x: fx, z: fz } });
+    const fire = [...sim.world.allPlaced()].find((s) => s.type === 'campfire');
+    check('a placed campfire starts lit', fire && fire.extra?.lit === 1);
+    const flags = sim.buildSnapshot(p).entities.find((e) => e.id === fire.id)?.flags ?? 0;
+    check('the lit state rides in the placed flags', (flags & P.PLACED_FLAG.CAMPFIRE_LIT) !== 0
+      && P.materialFromFlags(flags) === 'wood');
+
+    const cooked = act(2, { op: 'cook', recipeId: 'cooked_meat' });
+    check('cooking next to a lit fire pays and adds the meal', cooked.ok && p.inventory.meat === 2
+      && p.inventory.cooked_meat === 1 && cooked.inventory.cooked_meat === 1);
+    const short = act(3, { op: 'cook', recipeId: 'hearty_stew' });
+    check('a meal without ingredients is refused and pays nothing', !short.ok
+      && short.reason === 'Not enough ingredients' && p.inventory.meat === 2);
+    const unknown = act(4, { op: 'cook', recipeId: 'ak47' });
+    check('a non-meal recipe is refused', !unknown.ok && unknown.reason === 'Unknown meal');
+
+    // The fire burns out with server time (10 min), and an out fire cooks nothing.
+    fire.extra.lit = 0.0001;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('a fire burns out on the server', fire.extra.lit === 0
+      && sim.events.some((e) => e.type === 'campfireOut' && e.payload.id === fire.id));
+    const cold = act(5, { op: 'cook', recipeId: 'cooked_meat' });
+    check('an out fire cannot cook', !cold.ok && cold.reason === 'Stand near a lit campfire' && p.inventory.meat === 2);
+
+    // Relight pays 5 wood; without wood it is refused.
+    const wood = p.inventory.wood;
+    const relit = act(6, { op: 'relight', placedId: fire.id });
+    check('relighting pays 5 wood', relit.ok && fire.extra.lit === 1 && p.inventory.wood === wood - 5);
+    fire.extra.lit = 0;
+    p.inventory.wood = 4; p.inventoryRevision++;
+    const broke = act(7, { op: 'relight', placedId: fire.id });
+    check('relighting without wood is refused', !broke.ok && fire.extra.lit === 0 && p.inventory.wood === 4);
+
+    // Warmth follows the lit state, not the structure.
+    p.stats.temp = 10;
+    for (let i = 0; i < 5; i++) sim.step();
+    const coldTemp = p.stats.temp;
+    fire.extra.lit = 1;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('only a lit fire warms the player', p.stats.temp > coldTemp + 1, `${coldTemp} -> ${p.stats.temp}`);
+
+    // The burn state survives a save.
+    const saved = JSON.parse(JSON.stringify(sim.save()));
+    const sim2 = new Simulation(12345, {});
+    sim2.load(saved);
+    check('the burn state is saved', sim2.world.placedById(fire.id)?.extra?.lit > 0);
+  }
+
   console.log('server sessions');
   {
     const { raftSites } = await import('../src/game/vehicles.ts');
