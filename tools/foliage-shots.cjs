@@ -7,8 +7,8 @@ const fs = require('fs');
 const OUT = process.argv[2] || '/tmp/opencode/grit-foliage';
 const SWIFT = process.argv.includes('--swift');
 (async () => {
-  const b = await p.launch({headless: SWIFT, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
-    args:['--no-sandbox', ...(SWIFT ? ['--enable-unsafe-swiftshader'] : ['--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer'])], protocolTimeout:600000});
+  const b = await p.launch({headless: true, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args:['--no-sandbox', ...(SWIFT ? ['--enable-unsafe-swiftshader'] : ['--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer','--window-position=-3200,-200','--window-size=1280,800','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding'])], protocolTimeout:600000});
   try {
     const page = await b.newPage(); await page.setViewport({width:1280,height:720});
     await page.evaluateOnNewDocument((swift) => { window.requestAnimationFrame = () => 0; window.__swift = swift; }, SWIFT);

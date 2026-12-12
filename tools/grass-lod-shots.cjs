@@ -28,8 +28,8 @@ const STEPS = Number((process.argv.find(a => a.startsWith('--steps=')) || '--ste
 const LAYER = (process.argv.find(a => a.startsWith('--layer=')) || '--layer=grass').split('=')[1];
 const BIOME = (process.argv.find(a => a.startsWith('--biome=')) || '--biome=').split('=')[1] || null;
 (async () => {
-  const b = await p.launch({headless:SWIFT, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
-    args:['--no-sandbox', ...(SWIFT?['--enable-unsafe-swiftshader']:['--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer'])],
+  const b = await p.launch({headless:true, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+    args:['--no-sandbox', ...(SWIFT?['--enable-unsafe-swiftshader']:['--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer','--window-position=-3200,-200','--window-size=1280,800','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding'])],
     protocolTimeout:900000});
   try {
     const page = await b.newPage(); await page.setViewport({width:1280,height:720});
