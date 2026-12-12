@@ -2297,6 +2297,29 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
       harvestRetired, craftShown, craftRetired, neverShown, seen: ob.tipsSeen };
   `);
 
+  await run('shop panel: a server push patches rows in place (the Buy under the pointer stays), a different listing rebuilds its row', `
+    g.menus.close();
+    const realMp = g.multiplayer;
+    let view = { postId: 7, status: '', pendingScrap: 0, listings: [{ id: 11, item: 'wood', count: 100, price: 5 }, { id: 12, item: 'stone', count: 50, price: 3 }] };
+    g.multiplayer = { shop: () => view, nearTradePost: () => 7, net: { inventory: { scrap: 20, wood: 10 } }, shopAction() {} };
+    g.menus.toggle('shop');
+    const buy = (id) => document.querySelector('#menu-shop button[data-shop="buy"][data-listing="' + id + '"]');
+    const b11 = buy(11), b12 = buy(12), refresh = document.querySelector('#menu-shop button[data-shop="browse"]');
+    // A push that only changes counts and the wallet: every node stays.
+    view = { ...view, pendingScrap: 4, listings: [{ id: 11, item: 'wood', count: 90, price: 5 }, { id: 12, item: 'stone', count: 50, price: 3 }] };
+    g.menus.refresh();
+    const kept = buy(11) === b11 && b11.isConnected && buy(12) === b12 && document.querySelector('#menu-shop button[data-shop="browse"]') === refresh
+      && document.querySelector('#menu-shop').textContent.includes('×90') && !document.querySelector('#menu-shop button[data-shop="collect"]').disabled;
+    // Listing 11 sold out: row 1 is now listing 12. The old Buy for 11 is
+    // gone, never relabelled to 12.
+    view = { ...view, listings: [{ id: 12, item: 'stone', count: 50, price: 3 }] };
+    g.menus.refresh();
+    const noRelabel = !b11.isConnected && !!buy(12) && b11.dataset.listing === '11' && !buy(11);
+    g.menus.close();
+    g.multiplayer = realMp;
+    return { ok: kept && noRelabel, kept, noRelabel };
+  `);
+
   // Reload last: a fresh page must restore this device's waypoints (junk
   // entries dropped, duplicate ids made unique, coordinates clamped).
   await page.evaluate(() => localStorage.setItem('grit-waypoints-v1', JSON.stringify([
