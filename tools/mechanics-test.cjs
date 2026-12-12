@@ -634,7 +634,9 @@ const dist = (a, b, c, d) => Math.hypot(a - c, b - d);
   `);
 
   await run('interact: placement into own cell rejected (Too close)', `
-    teleport(FX, FZ);
+    // Walls are a slab on the nearest cell edge: stand on that edge so the
+    // wall would close over the player's body.
+    teleport(FX, FZ - 0.4);
     steps(1);
     g.input.yaw = 0;
     g.input.pitch = -(Math.PI / 2 - 0.01);

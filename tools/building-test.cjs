@@ -239,7 +239,8 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
     try {
       clearPlaced(); clearInv(); select('wall');
       const hit = terrainHit(2154,0); g.interact.hit = hit;
-      g.player.pos.set(hit.x,hit.y,hit.z);
+      // Stand on the north edge slab the wall would occupy.
+      g.player.pos.set(hit.x,hit.y,hit.z-0.4);
       const count = g.inventory.count('wall');
       g.interact.updateGhost(); g.interact.place();
       const blocked = g.interact.ghost.visible && g.interact.ghostMat.color.getHex() === 0xff5040 &&

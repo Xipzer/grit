@@ -197,8 +197,11 @@ const wheelGaps = (v) => {
         clear = Math.min(clear, Math.hypot(v.state.x - px, v.state.z - pz));
       }
       for (const [x, z] of window.__wallCells) g.world.removePlaced('wall-test:' + x + ':' + z);
-      return { ok: Math.hypot(v.state.x - x0, v.state.z - z0) > 1 && clear >= 1.1 - 1e-6,
-        moved: r3(Math.hypot(v.state.x - x0, v.state.z - z0)), clearanceToWall: r3(clear), hull: 1.1 };
+      // Solo crashes cost hull like the server's (collisionDamage); patch it
+      // back so the later checks drive a whole buggy.
+      const o = g.world.objectById(v.id), lost = o.maxHp - o.hp; o.hp = o.maxHp;
+      return { ok: Math.hypot(v.state.x - x0, v.state.z - z0) > 1 && clear >= 1.1 - 1e-6 && lost > 0,
+        moved: r3(Math.hypot(v.state.x - x0, v.state.z - z0)), clearanceToWall: r3(clear), hull: 1.1, crashCost: lost };
     `);
 
     await run('collision: a tree trunk stops the buggy without penetration', `
@@ -227,7 +230,8 @@ const wheelGaps = (v) => {
           g.input.keys.delete('KeyW');
           const d = Math.hypot(v.state.x - t.x, v.state.z - t.z);
           const need = 0.45 * t.scale + 1.1;
-          return { ok: d >= need - 1e-6 && d < 9 - 1, tree: t.type, distToTrunk: r3(d), minimum: r3(need) };
+          const o = g.world.objectById(v.id), lost = o.maxHp - o.hp; o.hp = o.maxHp;
+          return { ok: d >= need - 1e-6 && d < 9 - 1 && lost > 0, tree: t.type, distToTrunk: r3(d), minimum: r3(need), crashCost: lost };
         }
       }
       return { ok: false, detail: 'no tree with a clear run-up' };
@@ -420,6 +424,7 @@ const wheelGaps = (v) => {
       g.input.locked = true;
       const v = g.vehicles.list.find((h) => h.kind === 'buggy');
       const o = g.world.objectById(v.id);
+      o.hp = o.maxHp; // earlier runs may have scraped it (solo crash damage)
       // Stand beside it and shoot 25 off the hull.
       g.player.pos.set(v.state.x + 2.4, g.world.heightAt(v.state.x + 2.4, v.state.z), v.state.z);
       g.player.vel.set(0, 0, 0);

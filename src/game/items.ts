@@ -131,7 +131,7 @@ export const ITEMS: Record<string, ItemDef> = {
   slime_gel: I({ id: 'slime_gel', name: 'Slime Gel', icon: '🟢', max: 50, kind: 'resource', rarity: 'uncommon', desc: 'From slimes. Sticky and strange.' }),
   feather: I({ id: 'feather', name: 'Feather', icon: '🪶', max: 50, kind: 'resource', rarity: 'common', desc: 'From birds and chicks.' }),
   egg: I({ id: 'egg', name: 'Egg', icon: '🥚', max: 20, kind: 'resource', rarity: 'uncommon', desc: 'From chicks and birds.' }),
-  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare. The key to the fauna layer.' }),
+  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare drop from hunted creatures. Tier 3 research needs it.' }),
 
   // ---- livestock & farming (roadmap 1.4) ----
   milk: I({ id: 'milk', name: 'Milk', icon: '🥛', max: 20, kind: 'consumable', rarity: 'uncommon', desc: 'From cows. Drink (E): +25 thirst, +10 hunger, +5 health.' }),
@@ -294,6 +294,7 @@ export const ITEMS: Record<string, ItemDef> = {
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', rarity: 'common', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),
+  saddle: I({ id: 'saddle', name: 'Horse Saddle', icon: '🐎', max: 5, kind: 'tool', rarity: 'uncommon', desc: 'Fit to a tamed horse: stand close and press E to ride. One saddle per horse.' }),
   snare_trap: I({ id: 'snare_trap', name: 'Snare Trap', icon: '🪤', max: 5, kind: 'building', rarity: 'common', placeable: 'snare_trap', desc: 'Right-click on open ground. Catches small animals that wander onto it. E collects the catch or packs it up.' }),
   workbench1: I({ id: 'workbench1', name: 'Workbench 1', icon: '🛠️', max: 3, kind: 'building', rarity: 'uncommon', placeable: 'workbench1', desc: '500 wood + 100 metal. Unlocks tier 1 crafting.' }),
   workbench2: I({ id: 'workbench2', name: 'Workbench 2', icon: '🛠️', max: 3, kind: 'building', rarity: 'rare', placeable: 'workbench2', desc: '1000 wood + 1000 metal + 50 scrap. Unlocks tier 2.' }),
@@ -307,12 +308,13 @@ export const ITEMS: Record<string, ItemDef> = {
   wall: I({ id: 'wall', name: 'Wood Wall', icon: '🧱', max: 50, kind: 'building', rarity: 'common', placeable: 'wall', desc: '100 wood. Base building.' }),
   roof: I({ id: 'roof', name: 'Wood Roof', icon: '📐', max: 50, kind: 'building', rarity: 'common', placeable: 'roof', desc: '100 wood. Base building.' }),
   door: I({ id: 'door', name: 'Wood Door', icon: '🚪', max: 10, kind: 'building', rarity: 'common', placeable: 'door', desc: '300 wood. Base building.' }),
+  storage_box: I({ id: 'storage_box', name: 'Wood Storage Box', icon: '📦', max: 10, kind: 'building', rarity: 'common', placeable: 'storage_box', desc: '100 wood. 18 slots of storage. E to open; shift-click moves stacks, Loot all / Deposit all.' }),
   sapling: I({ id: 'sapling', name: 'Sapling', icon: '🌱', max: 20, kind: 'building', rarity: 'common', placeable: 'sapling', desc: '10 wood + 1 cloth. Grows into a tree in 3 min.' }),
   crop_plot: I({ id: 'crop_plot', name: 'Crop Plot', icon: '🪴', max: 10, kind: 'building', rarity: 'common', placeable: 'crop_plot', desc: '50 wood + 20 stone. Plant seeds, harvest repeatedly.' }),
   cow_pen: I({ id: 'cow_pen', name: 'Cow Pen', icon: '🐄', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'cow_pen', desc: '300 wood + 30 cloth. Feed for milk; breeds.' }),
   sheep_pen: I({ id: 'sheep_pen', name: 'Sheep Pen', icon: '🐑', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'sheep_pen', desc: '300 wood + 30 cloth. Feed for wool; breeds.' }),
   torch: I({ id: 'torch', name: 'Torch', icon: '🕯️', max: 10, kind: 'tool', rarity: 'common', desc: '25 wood + 5 cloth. Light in the dark.' }),
-  sleeping_bag: I({ id: 'sleeping_bag', name: 'Sleeping Bag', icon: '🛏️', max: 1, kind: 'building', rarity: 'rare', desc: '30 cloth. (Skip to next morning — coming soon.)' }),
+  sleeping_bag: I({ id: 'sleeping_bag', name: 'Sleeping Bag', icon: '🛏️', max: 1, kind: 'building', rarity: 'rare', placeable: 'sleeping_bag', desc: '30 cloth. Right-click on open ground or a foundation. After a death you wake at your newest bag.' }),
 };
 
 export const item = (id: string): ItemDef => ITEMS[id];

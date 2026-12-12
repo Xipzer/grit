@@ -83,6 +83,29 @@ const EQUIP_DUR = 0.32;
 const HOLSTER_DUR = 0.16;
 const HURT_DUR = 0.3;
 const VAULT_DUR = 0.42;
+const LAND_DUR = 0.55;
+
+/** Held-carry family for idle/walk/run feel (presentation only). */
+type LocoFamily = 'pistol' | 'smg' | 'rifle' | 'long' | 'bow' | 'slash' | 'stab' | 'smash' | 'chop' | 'item';
+/** bob scales x/y/z/roll, stride lag (rad), idle breathe and fidget, and a
+ *  sprint carry accent (pos xyz, rot xyz) laid over the shared sprint pose. */
+interface LocoProfile { bx: number; by: number; bz: number; br: number; lag: number; idle: number; fidget: number; run: [number, number, number, number, number, number] }
+const LOCO: Record<LocoFamily, LocoProfile> = {
+  // Compact one-hander: small, quick bob; tucked to the chest at a run.
+  pistol: { bx: 0.75, by: 0.7, bz: 0, br: 0.7, lag: 0, idle: 0.8, fidget: 0.4, run: [-0.02, 0.025, 0.03, 0.1, 0, 0] },
+  smg: { bx: 0.9, by: 0.85, bz: 0, br: 0.85, lag: 0.1, idle: 0.9, fidget: 0.3, run: [-0.01, 0.01, 0.02, 0.05, 0, 0] },
+  rifle: { bx: 1, by: 1, bz: 0, br: 1, lag: 0.2, idle: 1, fidget: 0.2, run: [0, 0, 0, 0, 0, 0] },
+  // Shotgun / sniper: heavier, lagging, muzzle hangs lower at a run.
+  long: { bx: 1.1, by: 1.25, bz: 0.3, br: 1.15, lag: 0.4, idle: 1.25, fidget: 0.2, run: [0, -0.015, 0, -0.12, 0, 0] },
+  bow: { bx: 1.2, by: 0.8, bz: 0, br: 1.45, lag: 0.25, idle: 1.1, fidget: 0.5, run: [0, -0.03, 0, 0, 0, 0.2] },
+  // Blades trail back along the forearm; thrusts point down and pump.
+  slash: { bx: 1.3, by: 0.9, bz: 0.2, br: 1.25, lag: 0.15, idle: 0.9, fidget: 0.8, run: [0, -0.02, 0, 0.25, 0, 0] },
+  stab: { bx: 0.9, by: 1.05, bz: 1, br: 0.8, lag: 0.05, idle: 0.85, fidget: 1, run: [0, 0, 0.01, -0.25, 0, 0] },
+  // Heavy heads ride the shoulder at a run and sag at rest.
+  smash: { bx: 0.85, by: 1.6, bz: 0.4, br: 0.9, lag: 0.55, idle: 1.5, fidget: 0.15, run: [0.02, 0.06, 0.06, 0.5, 0, 0] },
+  chop: { bx: 1, by: 1, bz: 0, br: 1, lag: 0.2, idle: 1, fidget: 0.3, run: [0, 0, 0, 0, 0, 0] },
+  item: { bx: 0.8, by: 0.8, bz: 0, br: 0.8, lag: 0, idle: 0.9, fidget: 0.6, run: [0, 0, 0, 0, 0, 0] },
+};
 const DOOR_DUR = 0.5;
 
 /** Damped spring, 3 channels. */
@@ -213,6 +236,21 @@ export class Character {
   /** Creature windup brace (0..1) and its side. */
   private braceK = 0;
   private braceSide = 1;
+  /** Telegraph shape: lateral bearing (-1..1), frontness (-1..1), weight (0..1). */
+  private braceBearing = 0;
+  private braceAhead = 0;
+  private braceHeavy = 0;
+  /** Hard landing tuck-and-roll (0 -> 1) and its strength. */
+  private landT = 1;
+  private landK = 0;
+  /** Free-hand swim stroke weight (0..1). */
+  private strokeK = 0;
+  /** Free-hand treading scull weight (0..1) when swimming in place. */
+  private treadK = 0;
+  /** Water carry for guns and bows (held clear of the water). */
+  private wetCarry = 0;
+  /** Vault height class: 0 low hand plant, 1 high ledge pull-up. */
+  private vaultHigh = 0;
   /** Bow string snap after a release (1 -> 0). */
   private bowSnapT = 0;
   /** Reach-and-push door action (0..1 progress, 1 = finished). */
@@ -329,8 +367,16 @@ export class Character {
   }
 
   /** Both hands plant and push over a step the body just climbed. */
-  playVault(): void {
+  playVault(rise = 0.5): void {
     this.vaultT = 0;
+    this.vaultHigh = smooth(0.7, 1.1, rise);
+  }
+
+  /** Hard landing: the item tucks low and rolls through, harder for
+   *  bigger drops (k 0..1). Viewmodel only; the camera is untouched. */
+  playLand(k: number): void {
+    this.landK = Math.max(0, Math.min(1, k));
+    this.landT = 0;
   }
 
   /** Bow released: string and bow hand snap forward. */
@@ -664,7 +710,7 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; climbReach?: number; threat?: number; threatSide?: number; raftThrottle?: number; usingItem?: boolean; aspect?: number },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; climbReach?: number; threat?: number; threatSide?: number; threatBearing?: number; threatAhead?: number; threatHeavy?: number; raftThrottle?: number; usingItem?: boolean; aspect?: number },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
@@ -672,6 +718,13 @@ export class Character {
     this.climbK += ((vm?.climbReach ?? 0) - this.climbK) * Math.min(1, dt * 10);
     this.braceK += ((vm?.threat ?? 0) - this.braceK) * Math.min(1, dt * 12);
     if (vm?.threatSide) this.braceSide = vm.threatSide;
+    if ((vm?.threat ?? 0) > 0) {
+      const e = Math.min(1, dt * 12);
+      this.braceBearing += ((vm?.threatBearing ?? this.braceSide) - this.braceBearing) * e;
+      this.braceAhead += ((vm?.threatAhead ?? 0) - this.braceAhead) * e;
+      this.braceHeavy += ((vm?.threatHeavy ?? 0) - this.braceHeavy) * e;
+    }
+    this.landT = Math.min(1, this.landT + dt / LAND_DUR);
     this.vaultT = Math.min(1, this.vaultT + dt / VAULT_DUR);
     this.bowSnapT = Math.max(0, this.bowSnapT - dt / 0.22);
     if (this.holsterT >= 1) this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
@@ -707,14 +760,29 @@ export class Character {
     this.swimDrive += (Math.min(1, spd / 2.4) - this.swimDrive) * blend;
     const swim = this.tool ? this.swimCarry : 0;
     const sweep = swim * this.swimDrive * Math.sin(this.time * 3.4);
-    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT) * (1 - swim);
-    const bobX = 0.011 * bw * Math.sin(this.bobPhase);
-    const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
-    const bobRx = 0.006 * bw * Math.cos(this.bobPhase * 2);
-    const bobRz = 0.014 * bw * Math.sin(this.bobPhase);
-    const breathe = (1 - 0.7 * adsE) * (moving ? 0.3 : 1);
+    // Guns and bows are held clear of the water while not in use; the free
+    // hand strokes (or treads) whenever it is not needed on the item.
+    const wetWant = vm?.swimming && (this.kind === 'gun' || this.kind === 'bow') && !vm.usingItem &&
+      !(w && (w.reloading || w.drawing || w.drawT > 0.02)) && !this.cycle ? 1 : 0;
+    this.wetCarry += (wetWant - this.wetCarry) * blend;
+    const freeWet = this.kind === 'gun' ? this.wetCarry : swim;
+    this.strokeK = freeWet * this.swimDrive;
+    this.treadK = freeWet * (1 - this.swimDrive);
+    const lp = LOCO[this.locoFamily()];
+    const wet = Math.max(swim, this.wetCarry);
+    const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT) * (1 - wet);
+    const ph = this.bobPhase - lp.lag;
+    const bobX = 0.011 * bw * lp.bx * Math.sin(ph);
+    const bobY = 0.008 * bw * lp.by * Math.cos(ph * 2);
+    const bobZ = 0.006 * bw * lp.bz * Math.sin(ph * 2);
+    const bobRx = 0.006 * bw * lp.by * Math.cos(ph * 2);
+    const bobRz = 0.014 * bw * lp.br * Math.sin(ph);
+    const breathe = (1 - 0.7 * adsE) * (moving ? 0.3 : 1) * lp.idle;
     const brY = Math.sin(this.time * 1.4) * 0.0022 * breathe;
     const brRx = Math.sin(this.time * 1.4 + 0.6) * 0.004 * breathe;
+    // Idle fidget: a slow roll of the wrist, gone once walking or aiming.
+    const fid = (1 - 0.9 * adsE) * (1 - Math.min(1, spd / 1.5)) * lp.fidget;
+    const fidRz = fid * 0.02 * Math.sin(this.time * 0.55) * Math.sin(this.time * 0.23 + 1.1);
 
     this.kickPos.step(dt);
     this.kickRot.step(dt);
@@ -791,13 +859,45 @@ export class Character {
     const swayPos = new THREE.Vector3(
       this.swayX * 0.022 + bobX + raise * 0.04,
       this.swayY * 0.022 + bobY + brY - raise * 0.16,
-      -raise * 0.10,
+      -raise * 0.10 + bobZ,
     );
     const swayRot = new THREE.Euler(
       this.swayY * 0.22 + bobRx + brRx - raise * 0.55,
       this.swayX * 0.28,
-      this.swayX * 0.32 + bobRz + raise * 0.2,
+      this.swayX * 0.32 + bobRz + fidRz + raise * 0.2,
     );
+    if (this.sprintT > 0.001) {
+      const r = lp.run, s = this.sprintT;
+      swayPos.x += r[0] * s; swayPos.y += r[1] * s; swayPos.z += r[2] * s;
+      swayRot.x += r[3] * s; swayRot.y += r[4] * s; swayRot.z += r[5] * s;
+    }
+    if (this.wetCarry > 0.001) {
+      // Out of the water: guns muzzle-up at the shoulder, bows lifted flat.
+      const k = this.wetCarry, b = 0.012 * Math.sin(this.time * 3.4) * k;
+      if (this.kind === 'gun') {
+        swayPos.x += 0.02 * k; swayPos.y += 0.07 * k + b; swayPos.z += 0.05 * k;
+        swayRot.x += 0.45 * k; swayRot.z -= 0.25 * k;
+      } else {
+        swayPos.y += 0.05 * k + b; swayPos.z += 0.03 * k;
+        swayRot.z += 0.6 * k;
+      }
+    }
+    if (this.climbK > 0.03) {
+      // Climbing frees the left hand: each class gets its item out of the
+      // way so the reach reads clearly.
+      const k = this.climbK;
+      const fam = this.locoFamily();
+      if (this.kind === 'gun') {
+        swayPos.x += 0.03 * k; swayPos.y -= 0.05 * k;
+        swayRot.x -= 0.4 * k; swayRot.y -= 0.2 * k;
+      } else if (this.kind === 'bow') {
+        swayPos.y -= 0.06 * k; swayRot.z += 0.4 * k;
+      } else if (fam === 'smash' || this.tool?.twoHanded) {
+        swayPos.x += 0.03 * k; swayPos.y += 0.04 * k; swayRot.x += 0.4 * k;
+      } else {
+        swayPos.y -= 0.03 * k; swayRot.x -= 0.15 * k;
+      }
+    }
     swayPos.x += 0.018 * sweep;
     swayPos.y -= 0.060 * swim;
     swayPos.z += 0.032 * swim;
@@ -820,10 +920,37 @@ export class Character {
     // ready to block, before the hit (or the miss) arrives.
     if (this.braceK > 0.01) {
       const bk = this.braceK * this.braceK * (3 - 2 * this.braceK);
-      swayPos.x += -0.025 * bk * this.braceSide;
-      swayPos.y -= 0.02 * bk;
-      swayPos.z += 0.03 * bk;
-      swayRot.y += 0.18 * bk * this.braceSide;
+      // Heavier attackers get a bigger brace. A frontal threat raises the
+      // item across the body as a guard; a flank threat turns it toward
+      // the attacker. Late in the windup the grip tightens into a tremor.
+      const amp = 0.75 + 0.6 * this.braceHeavy;
+      const front = Math.max(0, this.braceAhead) * (1 - Math.abs(this.braceBearing));
+      const lat = this.braceBearing;
+      swayPos.x += -0.025 * bk * amp * lat;
+      swayPos.y += (-0.02 + 0.045 * front) * bk * amp;
+      swayPos.z += 0.03 * bk * amp;
+      swayRot.y += 0.18 * bk * amp * lat;
+      swayRot.z += 0.35 * bk * front;
+      swayRot.x += 0.12 * bk * front;
+      const late = smooth(0.75, 1, this.braceK);
+      if (late > 0) {
+        const tr = late * (0.0022 * Math.sin(this.time * 53) + 0.0014 * Math.sin(this.time * 71));
+        swayPos.x += tr; swayPos.y += tr * 0.8;
+      }
+    }
+    if (this.landT < 1 && this.landK > 0) {
+      // Tuck low, roll the item over the shoulder line, come back up.
+      const t = this.landT;
+      const tuck = Math.sin(Math.min(1, t / 0.7) * Math.PI);
+      const roll = smooth(0.08, 0.75, t);
+      const lk = this.landK;
+      swayPos.y -= 0.11 * tuck * lk;
+      swayPos.z += 0.05 * tuck * lk;
+      swayPos.x -= 0.03 * tuck * lk;
+      swayRot.x -= 0.35 * tuck * lk;
+      // A full turn of roll reads as tumbling over the item; fade it with
+      // the tuck so the pose arrives back at rest exactly.
+      swayRot.z += Math.sin(roll * Math.PI * 2) * 0.55 * lk * (1 - smooth(0.75, 1, t));
     }
 
     if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
@@ -831,6 +958,7 @@ export class Character {
     else this.updateTool(dt, harvesting, w, swayPos, swayRot);
 
     this.applyClimbReach(w, harvesting);
+    this.applySwimStroke();
     this.updateScope(dt, w);
   }
 
@@ -1425,6 +1553,17 @@ export class Character {
     return 'chop';
   }
 
+  /** Locomotion carry family of the held item (presentation only). */
+  locoFamily(): LocoFamily {
+    if (this.kind === 'gun') {
+      const c = this.gun?.cls;
+      return c === 'pistol' ? 'pistol' : c === 'smg' ? 'smg' : c === 'rifle' ? 'rifle' : 'long';
+    }
+    if (this.kind === 'bow') return 'bow';
+    if (this.kind === 'tool') return this.toolFamily();
+    return 'item';
+  }
+
   /** Airborne left-hand reach toward a ledge. Runs after the item pose so
    *  the right hand and the selected item keep their state. */
   private applyClimbReach(w: Weapon | null, harvesting: boolean): void {
@@ -1433,9 +1572,13 @@ export class Character {
       const t = this.vaultT;
       const plant = smooth(0, 0.3, t) * (1 - smooth(0.65, 1, t));
       const push = smooth(0.25, 0.7, t);
-      this.body.setFingers('l', 'flat', plant);
+      // A high ledge is grabbed above the eyes and pulled down to the chest
+      // before the push; a low one is planted straight away.
+      const hi = this.vaultHigh;
+      const grab = hi * (1 - smooth(0.15, 0.5, t));
+      this.body.setFingers('l', grab > 0.3 ? 'wrap' : 'flat', plant);
       this.body.solve('l',
-        new THREE.Vector3(-0.2, -0.34 + 0.1 * plant - 0.14 * push, -0.42 + 0.16 * push).applyMatrix4(this.camToWorld),
+        new THREE.Vector3(-0.2 + 0.04 * grab, -0.34 + 0.1 * plant - 0.14 * push + 0.5 * grab, -0.42 + 0.16 * push - 0.08 * grab).applyMatrix4(this.camToWorld),
         new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
         new THREE.Vector3(0, -1, 0).transformDirection(this.camToWorld),
         new THREE.Vector3(-0.7, -0.2, 0.3).applyMatrix4(this.camToWorld));
@@ -1451,6 +1594,47 @@ export class Character {
       new THREE.Vector3(1, 0, 0).transformDirection(this.camToWorld),
       new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
       new THREE.Vector3(-0.6, -0.4, 0.3).applyMatrix4(this.camToWorld));
+  }
+
+  /** Breaststroke with the free hand while the other keeps the tool. The
+   *  stroke shares the scull phase so the item's sweep and the hand pull
+   *  together. Two-handed tools drop to a one-hand carry in the water. */
+  private applySwimStroke(): void {
+    if (!this.body || this.kind === 'bow') return;
+    const kt = this.treadK;
+    if (kt > 0.05 && this.strokeK < 0.05) {
+      // Treading in place: a slow sculling figure-eight at chest height.
+      const a = this.time * 2.2;
+      const from = this.body.gripWorld('l', new THREE.Vector3());
+      const tgt = new THREE.Vector3(-0.2 + 0.07 * Math.sin(a), -0.3 + 0.025 * Math.sin(2 * a), -0.32)
+        .applyMatrix4(this.camToWorld);
+      this.body.setFingers('l', 'flat', kt);
+      this.body.solve('l', from.lerp(tgt, kt),
+        new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
+        new THREE.Vector3(0.4 * Math.cos(a), -1, 0).normalize().transformDirection(this.camToWorld),
+        new THREE.Vector3(-0.7, -0.3, 0.3).applyMatrix4(this.camToWorld));
+      return;
+    }
+    const k = this.strokeK;
+    if (k < 0.05 || this.kind !== 'tool' && this.kind !== 'item' && this.kind !== 'gun') return;
+    const ph = (this.time * 3.4) / (Math.PI * 2);
+    const c = ph - Math.floor(ph);
+    // 0..0.45 pull out and back, 0.45..0.7 sweep in under the chest,
+    // 0.7..1 glide forward to full reach.
+    const pull = smooth(0, 0.45, c);
+    const tuck = smooth(0.45, 0.7, c);
+    const glide = smooth(0.7, 1, c);
+    const reach = (1 - pull) * (1 - tuck) + glide;
+    const x = -0.14 - 0.22 * pull * (1 - tuck);
+    const y = -0.16 - 0.06 * pull + 0.06 * glide;
+    const z = -0.24 - 0.3 * reach + 0.08 * pull * (1 - tuck);
+    const rest = this.body.gripWorld('l', new THREE.Vector3());
+    const tgt = rest.lerp(new THREE.Vector3(x, y, z).applyMatrix4(this.camToWorld), k);
+    this.body.setFingers('l', 'flat', k);
+    this.body.solve('l', tgt,
+      new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
+      new THREE.Vector3(0.3 * (1 - pull), -1, 0).normalize().transformDirection(this.camToWorld),
+      new THREE.Vector3(-0.7, -0.3, 0.3).applyMatrix4(this.camToWorld));
   }
 
   // ---------------------------------------------------------------- scope

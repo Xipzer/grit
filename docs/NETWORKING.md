@@ -118,7 +118,9 @@ type index and an old client still renders the right structure in wood.
 For **creature** entities (kind 3) `aux` is the species index
 (`SPECIES_INDEX`) and the flag byte holds the high bits of hp
 (`creatureFlags`/`creatureHp`: (flags & 7) << 8 | hp), because hp is a u8
-and apex species exceed 255. Creature ids live in 20000..39999, between
+and apex species exceed 255. Flag bits 3-5 carry the AI mode as 1 + its
+index in `MODE_LIST` (`creatureMode`; 0 = none, an older server), so
+clients play the right clip, voice and detection indicator. Creature ids live in 20000..39999, between
 placed structures (1000+) and loot bags (40000+).
 
 ### Vehicles (rafts, buggies, motorcycles, motorboats)
@@ -168,6 +170,48 @@ Kit deploys apply the landing pad rule (`heliPadProblem`): the whole rotor
 disc dry, within 0.9 m of relief and clear of tree canopies, structures and
 other hulls. The client estimates rotor speed for rendering (pilot and fuel:
 running; pilot, dry, airborne: windmilling).
+
+Passenger seats (`hasPassengerSeat`): the minicopter's bench and the
+motorboat's stern bench (`seatPoint`, 0.62 m behind the helm) take a second
+player's E. The passenger's movement INPUT never drives, and a boat passenger
+exits over the far gunwale. The passenger seat is the shooter seat: a
+seated player's INPUT FIRE (or `shoot` action) fires the held weapon only
+from a passenger seat, never from a driver's or pilot's seat, and never hits
+a player in the same hull. The client sends no FIRE from a driver's seat
+either. Seated players' fire cooldown runs on the tick and their render tick
+still feeds lag compensation.
+
+Damage states (`hullCondition`, shared): intact (75 %+ of 40), worn (50 %+),
+damaged (25 %+), critical (above 0) and wrecked (0). The fleet passes the
+hull fraction to the shared sim each tick (`VehicleInput.hull`): damaged
+costs 15 % of thrust, acceleration, top speed and climb and draws 15 % more
+fuel; critical 40 % and 35 %. The wire needs nothing new: `hp` is already on
+the record, so clients derive the state (helm, target, engine smoke and
+fire, map). Solo follows the same rules, wrecks included: a solo hull at 0 is
+a wreck that stays in the world and the save until a repair kit patches it,
+and solo crashes cost hull like the server's.
+
+Fuel (`fuelBurnRate`, fuel-seconds per second, shared): the skiff burns 1 at
+full throttle and the motorboat 1.5, in proportion to the throttle and
+nothing at idle; the minicopter idles at 0.4 on the skids, 1 in a hover, up
+to 1.5 at full collective and 0.8 descending, and nothing unpiloted. A
+passenger adds 15 %, damage as above. The helm shows the draw and warns
+below 20 s left at it.
+
+Owners: a kit deploy records the deployer's name on the hull (`owner`,
+persisted in the fleet save; seed rafts have none). The name is the only
+identity a HELLO carries, and ownership grants nothing but the map marker.
+Every 2 s (`OWNED_HULLS_TICKS`) each owner gets a private `ownedVehicles`
+event, `{ hulls: [{ id, kind, x, z, heading, hp, inUse }] }`, listing every
+hull they deployed wherever it is (one empty list after the last is gone).
+It is a JSON event: no protocol change.
+
+The world map draws a parking indicator per hull (`MapPanelHooks.vehicles`):
+every hull in the snapshot (parked, in use, wreck) plus the hulls this client
+deployed or rode, kept at their last seen pose once they leave the interest
+radius ("last seen"; session memory, dropped if the spot is in view and the
+hull is gone). Owned hulls are drawn from the owner list wherever they are,
+ringed and tagged YOURS, with their damage state.
 
 A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
 (`buggy_kit`, `motorcycle_kit`, `motorboat_kit`, `minicopter_kit`): the server applies the solo
@@ -339,17 +383,57 @@ counts, tracks the worn armour, and acks with the same counts plus
 `equippedArmour`. A client may rearrange its view, but only the server can
 create, consume or transfer an item. Consumables go through `ACTION consume`
 (see Survival below).
+
+later authority slice and stays local for now.
+
+The same action carries the ops that do move items (`src/net/sim/storage.ts`):
+`drop {item, count}` takes the items out of the bag into a loot bag 1.1 m in
+front of the player (a later drop joins the player's own bag within 1.5 m;
+`harvest`/E loots it back), and the storage-box ops `boxView`, `boxPut`,
+`boxTake {box, item, count}`, `boxPutAll {box, items?}` ("Deposit all": the
+client names its backpack stacks, so the hotbar stays) and `boxTakeAll`
+("Loot all"). The server checks reach (3.5 m), that the player or box really
+holds the count, and capacity by packing both sides into slots (bag 24, box
+18); a partial fit moves what fits and reports it in `moved`. Box contents
+live in the placed structure's `extra.items`, persist with the world save, are
+returned to the requester in the receipt's `box` (never in snapshots), and
+spill as a loot bag when the box is shot apart. `boxLabel {box, label}` names
+a box: only its owner may, the server cleans the text (no markup characters,
+spaces collapsed, 24 characters; empty clears it) and keeps it in
+`extra.label`, and every box receipt carries it as `box.label`. The crosshair
+preview asks with a quiet `boxView` at most every 1.5 s per box while the
+crosshair rests on one (`BoxPeeks`, src/game/storageBox.ts): its refusals do
+not toast, it never replaces `lastInventoryAction` (so reconnect recovery
+still replays the last real action), and an answer older than 4 s shows as
+"last seen".
+
+**Threat cues.** Awareness comes from the creature AI only: solo its
+brain, online the creature mode the server packs into snapshot flag bits
+3-5 (see above), read through `CreatureManager.detection()` and
+`onAlertState`. The HUD (src/ui/ThreatOverlay.ts) draws, never decides.
+`hit` events carry `fx/fz`, the attacker's position (creature or player),
+so the victim's HUD can draw a damage-direction arc; when absent the client
+falls back to the attacker it sees. `tools/verify-net-creatures.cjs` checks
+that a creature bite names its source.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
-duplicate suppression, validated intents and reconnect recovery.
+duplicate suppression, validated intents, reconnect recovery, drop (merge,
+forged drops refused, loot back) and the storage box (forged stacks, reach per
+player, slot capacity, exact partial Loot all, conservation, persistence).
 
-The browser's inventory and crafting panels follow the same split: in a
-dedicated session they render the authoritative counts, a two-click swap
-sends `move` and only applies after the receipt, the armour button sends
-`equip`, and a craft button sends `craft`. The local bag is reconciled from
-each receipt (`Inventory.applyCounts`); it is never mirrored eagerly from a
-snapshot, because replacing it mid-frame would change the held item and start
-a holster the player did not ask for.
+The browser's inventory and crafting panels follow the same split. In a
+dedicated session the inventory panel shows the local slot layout after
+reconciling it with the authoritative counts (`Inventory.applyCounts`, which
+keeps stacks in their slots) on open, on every count push while open and on
+every receipt. Layout changes (drag, merge, right-drag or control split,
+shift-click hotbar/backpack) send `move`/`merge`/`split` and apply only on an
+ok receipt; drops and box moves send their op and the receipt decides how
+much left which slot (so a drop from slot 7 empties slot 7, not the first
+matching stack). Loot from a box opens new stacks in the backpack first. The
+armour button sends `equip`, and a craft button sends `craft`. The local bag
+is never mirrored eagerly from a snapshot while the panel is closed, because
+replacing it mid-frame would change the held item and start a holster the
+player did not ask for.
 
 **Survival and consumables.** The server owns hunger, thirst, temperature,
 wounds and radiation. `Simulation` runs the browser's own `advanceStats`
@@ -399,9 +483,11 @@ paid repair, the private receipt, a refused repair and server decay.
 **Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
 dedicated server. Chunk populations come from the browser's own deterministic
 `spawnForChunk` table, spawned for the two-chunk ring around each player and
-capped at 256. Each tick the server moves them (wander near home, chase a
-player inside the species' aggro radius, attack in range with the species'
-damage), applies them to players through the same death path as PvP
+capped at 256. Each tick the server runs the same decision layer as solo
+(`src/game/creatureBrain.ts`: awareness, alert, stalk, pursue, telegraphed
+attack, search, return; sight uses a heightfield line of sight, hearing uses
+this tick's shots, harvests and footfalls; a pack call rallies mates; a hit
+turns the creature on the shooter), applies bites to players through the same death path as PvP
 (`by: 0`, no kill credit) and expires corpses 30 ticks after death. Players
 damage creatures only through the validated `shoot`/fire path: the shot ray
 tests server creature spheres alongside players and structures, nearest hit
@@ -411,7 +497,8 @@ loot is paid exactly once. Clients render creature entities from snapshots
 through the same interest grid and interpolator as players; a dedicated
 client runs no local fauna AI and its local bag never gains creature drops.
 `tools/verify-net-creatures.cjs` covers shared visibility, one applied shot,
-death seen by both clients, one bag and one loot payout.
+death seen by both clients, one bag and one loot payout, and the AI mode
+reaching the client.
 
 **Day/night clock.** `Simulation.timeOfDay` (0..1 over a 600 s cycle,
 `src/world/dayCycle.ts`) is the one clock for every player. The server
@@ -422,7 +509,7 @@ sight uses the same phase, so nocturnal species hunt at night and diurnal
 ones sleep. The clock is session state, not saved: a restart begins at
 morning (0.25). `verify-net` checks the tick math and the one-per-second
 broadcast; `verify-net-creatures` checks both clients follow it and that a
-nocturnal creature ignores prey by day and chases at night.
+nocturnal creature ignores prey by day and hunts at night.
 
 **Structure materials.** `ACTION place {type, x, z, material?}` accepts
 `wood` (default), `stone` or `metal`. A carried crafted wood item is spent

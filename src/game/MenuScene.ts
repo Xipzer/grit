@@ -116,7 +116,10 @@ export class MenuScene {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // three r187 removed PCFSoftShadowMap and swaps in PCFShadowMap on the
+    // first shadow render. Ask for it directly: same image, and shaders
+    // compiled before that first render (the load warm-up) get the right key.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
 

@@ -3,7 +3,8 @@
 // Game.update: take off (Space), hover hold, pitch forward (W, the rotor disc
 // leading), yaw with the view (arrow keys), land (Ctrl), refuel rules,
 // save/reload in the air, autorotation on a dry tank (with and without a
-// flare), and a crash (bailing out at altitude) that destroys the hull.
+// flare), and a crash (bailing out at altitude) that wrecks the hull, which
+// stays in the save and a repair kit patches.
 const assert = require('node:assert/strict');
 const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
@@ -74,6 +75,29 @@ const url = require('./preview-url.cjs');
     assert.deepEqual({ ...deployed, id: undefined }, { id: undefined, kits: 0, fuel: 0, grounded: true, onGround: true, hp: 40, padOk: true });
     console.log(`PASS deploy: ${deployed.id} set down on the ground, kit spent, empty tank, 40 hull`);
 
+    // Parking indicator: the world map draws the parked minicopter as a
+    // vehicle marker at its pose, with name, distance and state.
+    const mapped = await ev(`const v = heli();
+      g.player.pos.set(v.state.x + 30, g.world.heightAt(v.state.x + 30, v.state.z), v.state.z); steps(1);
+      g.worldMap.draw();
+      const m = g.worldMap.drawnVehicles.find((d) => d.id === v.id);
+      return m && { kind: m.kind, state: m.state, label: m.label, dx: r3(m.x - v.state.x), dz: r3(m.z - v.state.z),
+        legend: document.querySelector('.map-legend .lg-veh')?.textContent };`);
+    assert(mapped && mapped.kind === 'minicopter' && mapped.state === 'parked' && mapped.dx === 0 && mapped.dz === 0 &&
+      /^MINICOPTER · 30 m · YOURS · PARKED$/.test(mapped.label) && mapped.legend === 'Vehicle', JSON.stringify(mapped));
+    console.log(`PASS map parking indicator: "${mapped.label}" at the hull's pose; legend "${mapped.legend}"`);
+
+    // The trigger on foot: the held pistol fires (aimed at the sky).
+    const trigger = (n) => `let shots = 0; const prev = g.weapon.onShot; g.weapon.onShot = (s) => { shots++; prev?.(s); };
+      const ammo0 = g.inventory.count('ammo_9');
+      // Repeated pulls (the pistol is semi-auto) through the real trigger path.
+      g.input.pitch = 1.2;
+      for (let k = 0; k < ${n} / 10; k++) { g.input.touchPrimary(true); steps(5); g.input.touchPrimary(false); steps(5); }
+      g.weapon.onShot = prev; g.input.pitch = 0; return { shots, mag: g.weapon.mag };`;
+    const onFoot = await ev(`g.inventory.add('pistol', 1); g.inventory.add('ammo_9', 24);
+      g.inventory.setSelected(g.inventory.slots.indexOf('pistol')); steps(60); g.weapon.startReload(); steps(150); ` + trigger(60));
+    assert(onFoot.shots > 0, JSON.stringify(onFoot));
+
     // Board with E, fuel with G (3 wood), read the helm.
     await ev(`const v = heli(); g.player.pos.set(v.state.x + 2, g.world.heightAt(v.state.x + 2, v.state.z), v.state.z); g.inventory.add('wood', 3); g.inventory.setSelected(0); steps(2);`);
     await page.keyboard.press('e'); await ev(`steps(30);`);
@@ -83,6 +107,11 @@ const url = require('./preview-url.cjs');
     assert(fuelled.boarded && fuelled.fuel > 149.5 && fuelled.fuel <= 150, JSON.stringify(fuelled)); // the engine idles while piloted
     assert.match(fuelled.helm, /^Minicopter.*Fuel 150s.*Alt 0 m/);
     console.log(`PASS board + G x3: tank 150 s; helm "${fuelled.helm}"`);
+    // The pilot's hands are on the controls: the same trigger fires nothing.
+    const aboard = await ev(`g.inventory.setSelected(g.inventory.slots.indexOf('pistol')); steps(60); const r = (() => { ` + trigger(60) + ` })();
+      g.inventory.setSelected(0); steps(2); return { ...r, boarded: g.vehicles.boarded === heli() };`);
+    assert(aboard.boarded && aboard.shots === 0, JSON.stringify(aboard));
+    console.log(`PASS pilot seat fires nothing: 6 trigger pulls with a loaded pistol fire ${onFoot.shots} shots on foot, ${aboard.shots} from the pilot's seat (mag ${aboard.mag})`);
 
     // Rotor visuals on the ground: the engine spools the rotor up (no lift
     // before flight RPM), the blades cone and blur into a disc at speed.
@@ -191,18 +220,37 @@ const url = require('./preview-url.cjs');
     console.log(`PASS autorotation without a flare: lands at ~6 m/s, -${scuff.lost} hull, still flyable (${noFlare})`);
 
     // Crash: refuel, climb, then bail out (E) at altitude: no pilot, no
-    // rotor, a fall, and the hull is destroyed.
+    // rotor, a fall. The hull is a wreck (the server rule): it stays in the
+    // world and the save, cannot be boarded, and a repair kit patches it.
     await ev(`g.inventory.add('wood', 3); steps(1);`);
     for (let i = 0; i < 3; i++) { await page.keyboard.press('g'); await ev(`steps(1);`); }
     await ev(`g.input.keys.add('Space'); steps(360); g.input.keys.delete('Space'); steps(30);`);
     const high = await ev(`return r3(alt(heli()));`);
     await page.keyboard.press('e');
-    const crash = await ev(`const id = heli().id;
-      let t = 0; while (g.vehicles.list.some((h) => h.id === id) && t < 900) { g.update(DT); t++; }
-      return { gone: !g.vehicles.list.some((h) => h.id === id), aboard: !!g.vehicles.boarded, seconds: r3(t / 60),
-        saved: (g.save(), JSON.parse(localStorage.getItem('grit-save-v1')).vehicles.hulls.some((h) => h.id === id)) };`);
-    assert(high > 20 && crash.gone && !crash.aboard && !crash.saved, JSON.stringify({ high, ...crash }));
-    console.log(`PASS crash: bailed out at ${high} m -> the empty minicopter falls and is destroyed in ${crash.seconds} s; not in the save`);
+    const crash = await ev(`const v = heli(), id = v.id;
+      let t = 0; while (!v.wrecked && t < 900) { g.update(DT); t++; }
+      steps(30);
+      g.player.pos.set(v.state.x + 2, g.world.heightAt(v.state.x + 2, v.state.z), v.state.z); g.player.vel.set(0, 0, 0); steps(2);
+      const offered = g.vehicles.nearestBoardable(g.player.pos.x, g.player.pos.z, g.player.pos.y) === v;
+      const hint = document.querySelector('#target').textContent;
+      g.save();
+      const saved = JSON.parse(localStorage.getItem('grit-save-v1')).vehicles.hulls.find((h) => h.id === id);
+      g.worldMap.draw();
+      const mark = g.worldMap.drawnVehicles.find((m) => m.id === id);
+      return { wrecked: v.wrecked, hp: g.world.objectById(id).hp, aboard: !!g.vehicles.boarded, seconds: r3(t / 60),
+        savedHp: saved ? saved.hp : null, offered, hint, map: mark ? mark.label : null };`);
+    assert(high > 20 && crash.wrecked && crash.hp === 0 && !crash.aboard && crash.savedHp === 0 && !crash.offered &&
+      /Wrecked · Needs a Repair Kit/.test(crash.hint) && /WRECK$/.test(crash.map ?? ''), JSON.stringify({ high, ...crash }));
+    console.log(`PASS crash: bailed out at ${high} m -> the empty minicopter falls and is wrecked in ${crash.seconds} s; target "${crash.hint.trim()}", map "${crash.map}", saved with hp 0, not boardable`);
+    const fix = await ev(`const v = heli();
+      g.inventory.add('repair_kit', 1); g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit')); steps(2);
+      const hint = document.querySelector('#target').textContent;
+      const ok = g.interact.useRepairKit(); steps(2);
+      const offered = g.vehicles.nearestBoardable(g.player.pos.x, g.player.pos.z, g.player.pos.y) === v;
+      return { ok, hint, hp: g.world.objectById(v.id).hp, wrecked: v.wrecked, condition: v.condition, offered, kits: g.inventory.count('repair_kit') };`);
+    assert(fix.ok && /Wrecked · E · Repair → 20\/40/.test(fix.hint) && fix.hp === 20 && !fix.wrecked && fix.condition === 'worn' && fix.offered && fix.kits === 0,
+      JSON.stringify(fix));
+    console.log(`PASS wreck repair: "${fix.hint.trim()}" -> hull ${fix.hp}/40 (${fix.condition}), boardable again, kit spent`);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

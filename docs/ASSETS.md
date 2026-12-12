@@ -80,6 +80,23 @@ The fur texture is fetched by `tools/fetch-creature-textures.py`.
 | `redfox.glb` | Low Poly Animals, `Red Fox` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `dog.glb`, `cat.glb` | Animated Animals Vol. 2, `Dog`, `Cat` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `pug.glb` | Farm Animals, `Pug` | Quaternius | CC0 1.0 | https://quaternius.com/packs/farmanimal.html |
+| `eagle.glb` | Animated Animals Vol. 2, `Eagle` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `chick.glb`, `bird.glb` | Animals Pack (5 low-poly animals), `Chick`, `bird` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `piranha.glb` | Animated Animals Vol. 2, `Piranha` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `whale.glb`, `fish.glb` | Animals Pack (5 low-poly animals), `Whale`, `Fish` (fish colours from the pack's `FishTexture.png`) | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+
+The eagle, chick, bird, piranha, whale, fish and cat sources ship every
+material as the default grey
+(FBX, OBJ and .blend alike), so their colours are authored in
+`tools/creature-materials.json` (`colors`, by source material name): the
+eagle follows the pack's own preview render (brown wings, white head and
+tail, yellow beak and claws), the chick is yellow with an orange beak and
+feet, the bird a brown songbird with a yellow beak. The piranha follows the
+same preview (rose body, cream belly), the whale is slate blue over a pale
+belly, and the cat is black and white with pink ears as in the preview. The
+fish keeps the pack's own palette: `basemap` samples `FishTexture.png`
+through the source UVs before the fresh unwrap. The bake runs on the GPU
+(Cycles on CUDA, `tools/blender_gpu.py`).
 
 Fur grain: Poly Haven `Faux Fur Geometric` diffuse (1K), photography by
 colormass, processing by Rico Cilliers, CC0 1.0,
@@ -112,6 +129,23 @@ Blender, and the bushes share `bush-atlas.png` (leaf spray, berries, bark).
 The old Kenney campfire, workbench, tent and fence GLBs are removed;
 `src/world/assets.ts` no longer overrides their paths or scale, and the
 bush scale (0.75) is baked into the new bush GLBs.
+
+## Textured nature decor (`public/assets/models/`)
+
+The flat-coloured Quaternius Ultimate Nature decor the world scatters most
+(mossy rocks, fallen logs, mossy stump) is re-textured by
+`tools/texture-decor.py` in headless Blender. Each model keeps its original
+geometry, size and colours; the script smart-UV-projects a 512 px atlas and
+bakes, with Cycles on the GPU (CUDA, `tools/blender_gpu.py`), each material's
+own colour times the luminance grain of a CC0 ambientCG map, ambient
+occlusion and a darker ground line. Originals and maps are staged by
+`tools/fetch-art-sources.py`; the originals are byte-identical to the files
+`tools/download-assets-v2.py` shipped. Captures: `docs/captures/decor/`.
+
+| File | Source asset | Author | Licence | Source URL |
+|---|---|---|---|---|
+| `rock_moss_1.glb` to `rock_moss_4.glb`, `woodlog.glb`, `woodlog_moss.glb`, `treestump_moss.glb` | Ultimate Nature pack, same names (HydeCo CC0 GLB mirror) | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimatenature.html (mirror: https://hydecogames.com/art/models/data/glb/quaternius-ultimate-nature/) |
+| grain maps baked into the above | `Rock058` (rock), `Moss002` (moss), `Bark014` (bark) | ambientCG | CC0 1.0 | https://ambientcg.com/view?id=Rock058, https://ambientcg.com/view?id=Moss002, https://ambientcg.com/view?id=Bark014 |
 
 ## Vehicles (`public/assets/models/`)
 

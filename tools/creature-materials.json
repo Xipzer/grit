@@ -11,7 +11,20 @@
     "horse": { "shade": ["#ffffff", "#c9a184"] },
     "redfox": { "shade": ["#ffffff", "#c0561c"] },
     "dog": { "shade": ["#ffffff", "#b98a5e"] },
-    "cat": { "shade": ["#ffffff", "#a8a29a"] },
-    "pug": { "shade": ["#ffffff", "#8a6a4a"] }
+    "cat": { "shade": ["#ffffff", "#d8d4cc"],
+             "colors": { "Grey": "#38383a", "White": "#f2f0ea", "Pink": "#e8a0b4" } },
+    "pug": { "shade": ["#ffffff", "#8a6a4a"] },
+    "eagle": { "detail": 0.3, "shade": ["#ffffff", "#c8c0b8"],
+               "colors": { "Wings": "#4a2818", "Head": "#f2efe8", "Beak": "#f0b428", "Claws": "#e8a830" } },
+    "chick": { "detail": 0.3, "shade": ["#fff4d8", "#ffffff"],
+               "colors": { "Material.001": "#f4d03c", "Material.002": "#f08a1e" } },
+    "bird": { "detail": 0.3, "shade": ["#f0e0c8", "#ffffff"],
+              "colors": { "Material.002": "#7a5a3c", "Material.006": "#e0a030" } },
+    "piranha": { "detail": 0.25, "shade": ["#fff0e0", "#e0c8c0"],
+                 "colors": { "Brown": "#c87868", "LightYellow": "#f2dfb4", "Black": "#1c1a1a", "White": "#f4f2ea" } },
+    "whale": { "detail": 0.2, "tile": 6, "shade": ["#ffffff", "#c8d0d8"],
+               "colors": { "Material.001": "#3e5068", "Material.002": "#c8ccd0" } },
+    "fish": { "detail": 0.25, "shade": ["#ffffff", "#d8dce8"],
+              "basemap": "tools/staging/textures/creatures/FishTexture.png" }
   }
 }

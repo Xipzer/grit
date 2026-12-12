@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Server-owned vehicles (headless, no browser): kit deploy, one driver per
 // seat, authoritative driving for buggy / motorcycle / motorboat, boat
-// refuel, the wire pose, server persistence and wipe.
+// refuel, the wire pose, passenger (shooter) seats on the minicopter and
+// motorboat, server persistence and wipe.
 //
 //   node tools/verify-net-vehicles.cjs
 const path = require('node:path');
@@ -41,6 +42,17 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
     }
   };
   const place = (who, x, z) => Object.assign(who.ms, { x, y: sim.world.heightAt(x, z), z, vx: 0, vy: 0, vz: 0 });
+  // Hold fire (the real INPUT FIRE bit) aimed at another player's chest.
+  const fireAt = (who, target, ticks) => {
+    const ex = who.ms.x, ey = who.ms.y + 1.62, ez = who.ms.z;
+    const tx = target.ms.x, ty = target.ms.y + 0.9, tz = target.ms.z;
+    const yaw = Math.atan2(-(tx - ex), -(tz - ez)), pitch = Math.atan2(ty - ey, Math.hypot(tx - ex, tz - ez));
+    for (let i = 0; i < ticks; i++) {
+      sim.queueInput(who.id, { seq: ++seq, dtMs: 50, forward: 0, strafe: 0, yaw, pitch, buttons: P.BUTTON.FIRE, raftId: who.raftId });
+      sim.step();
+    }
+  };
+  const target = sim.addPlayer('dave');
 
   // A dry, level, clear spot: try spawn-ring points until a buggy deploys.
   const tryDeploy = (who, kit, points, yFor, on = sim) => {
@@ -177,6 +189,56 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       Math.abs(boat.state.fuel - (60 - 3 * V.MOTORBOAT_BURN)) < 0.06, `${r3(out)} m, fuel ${r3(boat.state.fuel)}`);
     const moving = act(a, 'vehicle', { op: 'fuel' });
     check('no refuel under way', !moving.ok || Math.hypot(boat.state.vx, boat.state.vz) <= V.SKIFF_SERVICE_SPEED);
+    // Passenger seat: Bob takes the stern bench of Alice's motorboat.
+    for (let i = 0; i < 40 && Math.hypot(boat.state.vx, boat.state.vz) > 0.2; i++) drive(a, 0, 0, 1);
+    Object.assign(b.ms, { x: boat.state.x - 2, y: WATER_LEVEL, z: boat.state.z });
+    const pb = act(b, 'boardRaft', { raftId: boat.id });
+    const bpose = hullsOf(b).find((h) => h.id === boat.id);
+    const stern = V.seatPoint(boat.state, true);
+    check('a second player boards the motorboat as the passenger', pb.ok && b.raftId === boat.id &&
+      boat.state.passenger === String(b.id) && bpose.driver === a.id && bpose.passenger === b.id, pb.reason);
+    const back = -(b.ms.x - a.ms.x) * Math.sin(boat.state.heading) - (b.ms.z - a.ms.z) * Math.cos(boat.state.heading);
+    check('the passenger sits on the stern bench behind the helm', Math.hypot(b.ms.x - stern.x, b.ms.z - stern.z) < 1e-9 &&
+      Math.abs(b.ms.y - (boat.state.y + V.RAFT_SEAT)) < 1e-9 && Math.abs(back + V.BOAT_PASSENGER_BACK) < 1e-6,
+      `${r3(-back)} m behind the helm`);
+    const third = sim.addPlayer('erin');
+    Object.assign(third.ms, { x: boat.state.x + 1.5, y: WATER_LEVEL, z: boat.state.z });
+    check('a third player finds no seat on the motorboat', !act(third, 'boardRaft', { raftId: boat.id }).ok);
+    sim.removePlayer(third.id);
+    const m0 = { x: boat.state.x, z: boat.state.z }, f0 = boat.state.fuel;
+    for (let i = 0; i < 20; i++) {
+      sim.queueInput(b.id, { seq: ++seq, dtMs: 50, forward: 1, strafe: 1, yaw: 0, pitch: 0, buttons: 0, raftId: boat.id });
+      sim.step();
+    }
+    // (It may still coast; what matters is no throttle, no helm, no burn.)
+    check("the boat passenger's W/A/D drive nothing", boat.intent.throttle === 0 && boat.intent.steer === 0 && boat.state.fuel === f0,
+      `coasted ${r3(Math.hypot(boat.state.x - m0.x, boat.state.z - m0.z))} m, fuel ${r3(f0)} -> ${r3(boat.state.fuel)}`);
+    const fBefore = boat.state.fuel, rate = V.fuelBurnRate(boat.state, { throttle: 1, steer: 0, hull: boat.hp / 40 });
+    drive(a, 1, 0, 30);
+    check('a passenger costs the motorboat 15 % more fuel on the server', Math.abs(rate - 1.5 * 1.15 * (boat.hp >= 20 ? 1 : boat.hp >= 10 ? 1.15 : 1.35)) < 1e-9 &&
+      Math.abs((fBefore - boat.state.fuel) - rate * 1.5) < 1e-6, `${r3(fBefore - boat.state.fuel)} fuel in 1.5 s at ${r3(rate)}/s`);
+    const stern2 = V.seatPoint(boat.state, true);
+    check('the boat passenger rides along at the stern', Math.hypot(boat.state.x - m0.x, boat.state.z - m0.z) > 3 &&
+      Math.hypot(b.ms.x - stern2.x, b.ms.z - stern2.z) < 1e-9);
+    for (let i = 0; i < 60 && Math.hypot(boat.state.vx, boat.state.vz) > 0.2; i++) drive(a, 0, 0, 1);
+    // The shooter seat: Bob's held pistol hits Dave from the stern; Alice's
+    // trigger at the helm does nothing.
+    const side = { x: -Math.cos(boat.state.heading), z: Math.sin(boat.state.heading) };
+    Object.assign(target.ms, { x: boat.state.x + side.x * 9, y: WATER_LEVEL - 0.6, z: boat.state.z + side.z * 9, vx: 0, vy: 0, vz: 0 });
+    target.health = 100;
+    for (const w of [a, b]) { w.inventory.pistol = 1; w.inventory.ammo_9 = 10; w.fireCooldown = 0; }
+    fireAt(a, target, 4);
+    check("the driver's trigger fires nothing", target.health === 100 && a.inventory.ammo_9 === 10, `health ${target.health}, ammo ${a.inventory.ammo_9}`);
+    sim.events.length = 0;
+    fireAt(b, target, 4);
+    const shots = 10 - b.inventory.ammo_9;
+    check('the boat passenger fires the held weapon and hits', target.health < 100 && shots >= 1 && shots <= 2 && a.health === 100,
+      `${shots} shot(s) in 0.2 s (pistol cooldown), Dave ${target.health}/100, driver ${a.health}/100`);
+    // Exits: the passenger over the far gunwale from the helm's exit.
+    const helmExit = V.raftExit(boat.state);
+    act(b, 'exitRaft', { raftId: boat.id });
+    check('the passenger exits over the other side', !b.raftId && !boat.state.passenger && a.raftId === boat.id &&
+      Math.hypot(b.ms.x - helmExit.x, b.ms.z - helmExit.z) > 2, `${r3(Math.hypot(b.ms.x - helmExit.x, b.ms.z - helmExit.z))} m from the helm exit`);
     act(a, 'exitRaft', { raftId: boat.id });
   }
 
@@ -386,8 +448,14 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       a.inventory.wood = 3;
       const loads = []; for (let i = 0; i < 3; i++) loads.push(act(a, 'vehicle', { op: 'fuel' }).message);
       check('G loads the tank on the ground', heli.state.fuel === V.HELI_TANK && (a.inventory.wood ?? 0) === 0, `${heli.state.fuel} s, wood ${a.inventory.wood ?? 0}: ${loads.join(' / ')}`);
+      fly(a, 20);
+      check('on the skids the engine idles at 0.4 fuel/s', Math.abs(heli.state.fuel - (V.HELI_TANK - V.HELI_BURN_IDLE)) < 1e-6,
+        `${r3(V.HELI_TANK - heli.state.fuel)} in 1 s`);
       const y0 = heli.state.y;
+      const fClimb = heli.state.fuel;
       fly(a, 100, { up: true });
+      check('a climb draws up to 1.5 fuel/s', fClimb - heli.state.fuel > 5 * V.HELI_BURN && fClimb - heli.state.fuel <= 5 * V.HELI_BURN_CLIMB + 1e-6,
+        `${r3(fClimb - heli.state.fuel)} in 5 s`);
       check('take off: Space (JUMP) climbs on the server', heli.state.y - y0 > 18 && !heli.state.grounded, `+${r3(heli.state.y - y0)} m in 5 s`);
       a.inventory.wood = 1;
       const airFuel = act(a, 'vehicle', { op: 'fuel' });
@@ -436,6 +504,19 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       // (A few mm is the skids settling on the slope after the landing.)
       check("the passenger's controls do nothing", Math.abs(heli.state.y - g0) < 0.05 && heli.state.grounded,
         `dy ${r3(heli.state.y - g0)} m, still on the skids`);
+      // The shooter seat: Dave stands 8 m off the pilot's side; the
+      // passenger fires across the cabin past the pilot (never hits crew),
+      // the pilot's own trigger does nothing.
+      const left = { x: -Math.cos(heli.state.heading), z: Math.sin(heli.state.heading) };
+      place(target, heli.state.x + left.x * 8, heli.state.z + left.z * 8);
+      target.health = 100; a.health = 100;
+      for (const w of [a, b]) { w.inventory.pistol = 1; w.inventory.ammo_9 = 10; w.fireCooldown = 0; }
+      fireAt(a, target, 4);
+      check("the pilot's trigger fires nothing", target.health === 100 && a.inventory.ammo_9 === 10);
+      fireAt(b, target, 8);
+      check('the minicopter passenger fires the held weapon past the pilot', target.health < 100 && a.health === 100 &&
+        b.inventory.ammo_9 < 10, `${10 - b.inventory.ammo_9} shots, Dave ${target.health}/100, pilot ${a.health}/100`);
+      place(target, sp.x + 40, sp.z + 40); target.health = 100;
       fly(a, 100, { up: true });
       check('the passenger rides along', heli.state.y - g0 > 15 && Math.abs(b.ms.y - (heli.state.y + V.HELI_SEAT)) < 1e-9);
       // Autorotation: the tank runs dry with the pilot aboard: the rotor
@@ -476,6 +557,61 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       place(a, heli.state.x + 2, heli.state.z);
       check('a wrecked minicopter cannot be boarded', !act(a, 'boardRaft', { raftId: heli.id }).ok);
     }
+  }
+
+  console.log('damage states and owners');
+  {
+    // The server's step feeds the hull fraction to the shared sim: a
+    // critical buggy pulls weaker than a whole one over the same run.
+    const run = clearRun(40);
+    const runFor = (hp) => {
+      Object.assign(buggy.state, { x: run.x, z: run.z, y: sim.world.heightAt(run.x, run.z), heading: run.heading, vx: 0, vz: 0, yawRate: 0 });
+      buggy.hp = hp;
+      place(a, run.x + 2, run.z); act(a, 'boardRaft', { raftId: buggy.id });
+      drive(a, 1, 0, 40);
+      const d = Math.hypot(buggy.state.x - run.x, buggy.state.z - run.z), h = buggy.intent.hull;
+      act(a, 'exitRaft', { raftId: buggy.id });
+      return { d, h };
+    };
+    if (run) {
+      const whole = runFor(40), critical = runFor(8);
+      check('a critical hull loses power on the server (60 %)', whole.h === 1 && critical.h === 0.2 && Math.abs(critical.d / whole.d - 0.6) < 0.06,
+        `2 s from rest: ${r3(whole.d)} m whole, ${r3(critical.d)} m critical`);
+      buggy.hp = 40;
+    } else check('found a clear 40 m run', false);
+    check('damage states', ['intact', 'worn', 'damaged', 'critical', 'wrecked'].join() === [40, 25, 15, 5, 0].map((h) => V.hullCondition(h)).join());
+    // Owners: every hull a player deployed, anywhere, in a private event.
+    const mine = sim.rafts.ownedBy('alice'), bobs = sim.rafts.ownedBy('bob');
+    check('deploys record their owner; the seed rafts have none', mine.length >= 3 && mine.every((h) => h.id > 4) &&
+      !sim.rafts.ownedBy('').length && !mine.some((h) => bobs.some((q) => q.id === h.id)),
+      `alice ${mine.map((h) => h.kind + '#' + h.id).join(', ')}; bob ${bobs.map((h) => h.kind + '#' + h.id).join(', ') || 'none'}`);
+    // Alice sails 900 m off: her hulls leave her snapshot, not her list.
+    const far = ring(sp.x, sp.z, 1200, 50).find(([x, z]) => Math.hypot(x - sp.x, z - sp.z) > 900);
+    if (a.raftId) act(a, 'exitRaft', { raftId: a.raftId });
+    Object.assign(a.ms, { x: far[0], y: Math.max(WATER_LEVEL, sim.world.heightAt(far[0], far[1])), z: far[1], vx: 0, vy: 0, vz: 0 });
+    let got = null, other = null;
+    const sends = [];
+    for (let i = 0; i < 4 * P.TICK_RATE + 1; i++) {
+      sim.events.length = 0;
+      sim.step();
+      for (const e of sim.events) {
+        if (e.type !== 'ownedVehicles') continue;
+        if (e.to === a.id) { got = e.payload.hulls; sends.push(sim.tick); }
+        if (e.to === b.id) other = e.payload.hulls;
+      }
+    }
+    const inSnap = hullsOf(a).map((h) => h.id);
+    const exact = got && got.every((h) => { const q = sim.rafts.list.find((r) => r.id === h.id);
+      return q && Math.abs(q.state.x - h.x) <= 0.05 && Math.abs(q.state.z - h.z) <= 0.05 && q.hp === h.hp && q.state.kind === h.kind; });
+    check('the owner gets every hull she deployed, out of view too, every 2 s', !!got && got.length === mine.length &&
+      sends.length === 2 && sends[1] - sends[0] === 2 * P.TICK_RATE && exact && got.some((h) => !inSnap.includes(h.id)), got ? `${got.length} hulls, ${got.filter((h) => !inSnap.includes(h.id)).length} out of view, ${got.filter((h) => h.hp === 0).length} wreck(s)` : 'none');
+    check("another player never gets alice's list", !other || !other.some((h) => mine.some((m) => m.id === h.id)));
+    const ev = P.decodeEvent ? P.decodeEvent(rd(P.encodeEvent({ type: 'ownedVehicles', payload: { hulls: got } }))) : null;
+    check('the owner list rides a plain event (no protocol change)', P.PROTOCOL_VERSION === 7 && (!ev || ev.payload.hulls.length === got.length));
+    place(a, sp.x, sp.z);
+    const savedOwners = JSON.parse(JSON.stringify(sim.save())).vehicles.hulls.filter((h) => h.owner === 'alice').length;
+    const sim5 = new Simulation(12345); sim5.load(JSON.parse(JSON.stringify(sim.save())));
+    check('owners persist through a server restart', savedOwners === mine.length && sim5.rafts.ownedBy('alice').length === mine.length);
   }
 
   console.log('wire');

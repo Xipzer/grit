@@ -29,7 +29,9 @@ const DT = 1 / 60;
 const ground = (x, z) => g.world.heightAt(x, z);
 const waterLevel = () => g.water.position.y - 0.35;
 const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
-const playerAt = (x, y, z) => ({ pos: { x, y, z }, sprinting: false, inWater: false });
+const playerAt = (x, y, z) => ({ pos: { x, y, z }, sprinting: false, inWater: false, motion: 1 });
+// Daylight, no noises, open sky: what Creature.update needs from the world.
+const ENV = { night: false, noises: [], los: () => true, fire: () => null, targetFire: false, solid: () => false };
 const donor = () => { for (const l of g.creatures.live.values()) return l.c; return null; };
 const make = (speciesId, x, z) => {
   const sp = window.__species.find((s) => s.id === speciesId);
@@ -41,7 +43,7 @@ const make = (speciesId, x, z) => {
   return c;
 };
 const bodyY = (c) => c.group.position.y + c.proto.centerOff;
-const run = (c, player, n) => { for (let i = 0; i < n; i++) c.update(DT, player, false, null); };
+const run = (c, player, n) => { for (let i = 0; i < n; i++) c.update(DT, player, ENV); };
 const findGround = (minH) => {
   for (let r = 0; r <= 3000; r += 16) {
     for (let a = 0; a < 12; a++) {
@@ -162,16 +164,20 @@ const findWater = (depth) => {
     c.setState('attack');
     let minD = 1e9, maxD = 0, maxHome = 0, attackFrames = 0;
     for (let i = 0; i < 600; i++) {
-      c.update(DT, player, false, null);
+      c.update(DT, player, ENV);
       const d = Math.hypot(c.group.position.x - player.pos.x, c.group.position.z - player.pos.z);
       minD = Math.min(minD, d); maxD = Math.max(maxD, d);
       maxHome = Math.max(maxHome, Math.hypot(c.group.position.x - c.homeX, c.group.position.z - c.homeZ));
       if (c.state === 'attack') attackFrames++;
     }
-    // With the player far away it must settle out of the stoop cycle.
+    // With the player far away it must settle out of the stoop cycle (it
+    // may still be searching or heading home, but no longer hunting).
     const far = playerAt(spot.x + 400, ground(spot.x + 400, spot.z) + 1.7, spot.z);
-    run(c, far, 600);
-    const settled = c.state === 'idle' || c.state === 'wander';
+    for (let i = 0; i < 1200; i++) {
+      run(c, far, 1);
+      maxHome = Math.max(maxHome, Math.hypot(c.group.position.x - c.homeX, c.group.position.z - c.homeZ));
+    }
+    const settled = !['attack', 'pursue', 'stalk'].includes(c.state);
     // It may re-engage after the pull-away (home is next to the player), but it
     // must never sit on top of the player and must stay inside streaming range.
     return { ok: minD > 0.5 && maxD > 5 && maxHome < 150 && attackFrames > 0 && settled,

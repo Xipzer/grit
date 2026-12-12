@@ -315,6 +315,30 @@ const until = async (f, what = 'server') => {
     assert(Math.abs(flyer.ms.y - (heli.state.y + V.HELI_SEAT)) < 1e-9, 'the passenger rides along');
     console.log(`PASS minicopter: right-click deploy #${heli.id}, E + G x3; #${otherId} takes the passenger seat ("${seatHint.trim()}"); Space climbs ${climbed.toFixed(1)} m with both aboard; both clients agree; pilot helm "${pilotHelm.slice(0, 40)}...", passenger helm "${passHelm}"`);
 
+    // The shooter seat, through the real trigger (Input.harvestHeld ->
+    // Game.update -> NetClient FIRE -> WebSocket): the pilot's trigger sends
+    // no fire and spends nothing; the passenger's fires the held pistol.
+    for (const w of [pilot, flyer]) { w.inventory.pistol = 1; w.inventory.ammo_9 = 10; w.fireCooldown = 0; }
+    const pull = async (tab, who) => {
+      let fired = 0;
+      await tab.evaluate(() => { const g = window.__game; g.input.harvestHeld = true; g.update(0.05); });
+      for (let i = 0; i < 6; i++) {
+        await tab.evaluate(() => window.__game.multiplayer.net.update(0.05));
+        await until(() => who.inputQueue.length > 0, 'trigger input');
+        if (who.inputQueue.some((c) => c.buttons & 4)) fired++;
+        sim.events.length = 0;
+        fixture.tick();
+      }
+      await tab.evaluate(() => { const g = window.__game; g.input.harvestHeld = false; g.update(0.05); });
+      return fired;
+    };
+    const pilotFire = await pull(pilotTab, pilot);
+    assert.equal(pilotFire, 0, 'the pilot client sent FIRE');
+    assert.equal(pilot.inventory.ammo_9, 10);
+    const passFire = await pull(riderTab, flyer);
+    assert(passFire >= 4 && flyer.inventory.ammo_9 < 10, `passenger fire ${passFire}, ammo ${flyer.inventory.ammo_9}`);
+    console.log(`PASS shooter seat: the pilot's held trigger sends no FIRE (ammo 10/10); the passenger's sends ${passFire}/6 FIRE inputs and the server fires the held pistol (ammo ${flyer.inventory.ammo_9}/10)`);
+
     // Crash: the pilot bails out (E) at altitude; with no pilot the rotor
     // has no control and it falls with the passenger into a wreck.
     // Climb higher first (a fall from ~15 m only scuffs it).
@@ -334,8 +358,56 @@ const until = async (f, what = 'server') => {
     assert.equal(heli.hp, 0);
     assert.equal(flyer.raftId, 0, 'the passenger is thrown out');
     for (const v of after2) assert.deepEqual([v.r.hp, v.r.driver, v.r.passenger, v.wrecked, v.seat === heli.id], [0, 0, 0, true, false]);
+    console.log(`PASS minicopter crash: pilot bails out at ${bailHeight.toFixed(1)} m -> falls -> wreck on both clients, passenger thrown out`);
+
+    // Parking indicator on the world map: in view, the pilot's map draws
+    // the parked buggy and the minicopter wreck at their server poses.
+    const markers = (tab) => tab.evaluate(() => { const g = window.__game; g.update(0); g.worldMap.draw();
+      return g.worldMap.drawnVehicles.map((m) => ({ id: m.id, kind: m.kind, state: m.state, x: m.x, z: m.z, label: m.label })); });
+    const buggy = sim.rafts.list.find((h) => h.state.kind === 'buggy' && h.id > 4);
+    const near = await markers(pilotTab);
+    const mHeli = near.find((m) => m.id === `net:${heli.id}`), mBuggy = near.find((m) => m.id === `net:${buggy.id}`);
+    assert(mHeli && mHeli.state === 'wreck' && /WRECK$/.test(mHeli.label), JSON.stringify(near));
+    assert(mBuggy && mBuggy.state === 'parked' && Math.hypot(mBuggy.x - buggy.state.x, mBuggy.z - buggy.state.z) < 0.1, JSON.stringify(near));
+    // Out of view: the passenger walks (is moved) 700 m away; the hulls
+    // leave his snapshots but the map keeps the ones he rode, dimmed.
+    const dir = Math.hypot(heli.state.x, heli.state.z) > 700 ? -1 : 1;
+    const len = Math.hypot(heli.state.x, heli.state.z) || 1;
+    const far = { x: heli.state.x + dir * (heli.state.x || 1) / len * 700, z: heli.state.z + dir * (heli.state.z || 0) / len * 700 };
+    Object.assign(flyer.ms, { x: far.x, y: sim.world.heightAt(far.x, far.z) + 1, z: far.z, vx: 0, vy: 0, vz: 0 });
+    flyer.inputQueue.length = 0;
+    await sync(); await sync(); await sync();
+    const away = await markers(riderTab);
+    const gone = await riderTab.evaluate((ids) => ids.every((id) => !window.__game.multiplayer.hulls.has(id)), [heli.id, buggy.id]);
+    const rBuggy = away.find((m) => m.id === `net:${buggy.id}`), rHeli = away.find((m) => m.id === `net:${heli.id}`);
+    assert(gone, 'the hulls are still in the far snapshot');
+    // Every owned vehicle, live: both players stand 700 m off, the parked
+    // buggy is moved 30 m on the server, and after the 2 s owner update each
+    // map shows exactly that player's deployed hulls, YOURS, at the server
+    // pose (the wreck as a wreck); a hull rode but not owned stays LAST SEEN.
+    Object.assign(buggy.state, { x: buggy.state.x + 30, z: buggy.state.z + 4 });
+    buggy.state.y = sim.world.heightAt(buggy.state.x, buggy.state.z);
+    for (const pl of players) {
+      Object.assign(pl.ms, { x: far.x, y: sim.world.heightAt(far.x, far.z) + 1, z: far.z, vx: 0, vy: 0, vz: 0 });
+      pl.inputQueue.length = 0;
+    }
+    for (let i = 0; i < 41; i++) fixture.tick();
+    await sync();
+    const owners = [];
+    for (const [i, tab] of tabs.entries()) {
+      const pl = players[i], owned = sim.rafts.ownedBy(pl.name);
+      const view = await markers(tab);
+      for (const h of owned) {
+        const m = view.find((q) => q.id === `net:${h.id}`), live = sim.rafts.list.find((q) => q.id === h.id);
+        assert(m && /YOURS/.test(m.label) && Math.hypot(m.x - live.state.x, m.z - live.state.z) < 1 && // the last 2 s update
+          (live.hp > 0 || m.state === 'wreck'), JSON.stringify({ h, m }));
+      }
+      for (const m of view) if (/YOURS/.test(m.label)) assert(owned.some((h) => `net:${h.id}` === m.id), JSON.stringify(m));
+      owners.push(`#${pl.id}: ${view.filter((m) => /YOURS/.test(m.label)).map((m) => `"${m.label}"`).join(', ') || 'none'}`);
+    }
+    assert(rBuggy && rHeli, JSON.stringify(away));
     assert.deepEqual(errors, []);
-    console.log(`PASS minicopter crash: pilot bails out at ${bailHeight.toFixed(1)} m -> falls -> wreck on both clients, passenger thrown out; no page errors`);
+    console.log(`PASS map parking: in view "${mBuggy.label}" and "${mHeli.label}"; 700 m away "${rBuggy.label}" / "${rHeli.label}"; owned vehicles live after the buggy moved 30 m: ${owners.join('; ')}; no page errors`);
   } finally {
     await browser?.close(); server?.close(); await web.close();
   }

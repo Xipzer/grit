@@ -1,4 +1,5 @@
 import { World, WorldObject, ObjType, Placed } from '../world/World';
+import { boxPreview, type BoxPreview } from './storageBox';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
@@ -28,6 +29,8 @@ import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
 import { SPECIES_BY_ID } from './creatures';
 import { COOK_BY_ID } from './cooking';
+import { hullHint } from './vehicles';
+import { HORSE_TAME_FEEDS } from './horses';
 
 export { LOOT, RARE, monumentLootTable } from './containers';
 
@@ -82,6 +85,27 @@ export interface TargetInfo {
   kind: 'creature' | 'object' | 'station' | 'vehicle';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
+  /** Storage box contents summary, drawn as a second line. `stale`: the
+   *  last server answer, not live. */
+  preview?: BoxPreview & { stale?: boolean };
+}
+
+
+/** Mount actions Interact needs: Game owns the riding state. */
+export interface MountsApi {
+  /** Id of the mount being ridden, or null. */
+  mounted(): string | null;
+  isTamed(id: string): boolean;
+  /** The feed item for a tameable species, or null when it is not one. */
+  tameable(species: string): { feed: string } | null;
+  /** Species, breed, saddle and upkeep state of a tamed mount. */
+  state(id: string): { species: string; breed: string; saddle: boolean; fed: number; stamina: number } | null;
+  /** Feed a wild animal: feed count and whether it tamed. */
+  feedWild(id: string): { fed: number; tamed: boolean } | null;
+  /** Feed a tamed mount: upkeep fed and health restored. */
+  feedTamed(id: string): { fed: number; healed: number } | null;
+  /** Mount a tamed animal, or dismount the current one. */
+  toggle(id: string): boolean;
 }
 
 /**
@@ -111,6 +135,8 @@ export class Interact {
   onCraftStation: ((type: string) => void) | null = null;
   /** E on a campfire: Game opens the campfire cooking panel. */
   onCookFire: ((id: string) => void) | null = null;
+  /** E on a storage box (solo): the game opens it beside the bag. */
+  onStorage: ((p: Placed) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
   /** A melee swing landed on a creature: Game routes it to the creature manager. */
@@ -131,6 +157,8 @@ export class Interact {
   farm: Farm | null = null;
   /** Vehicles (Naval Update), assigned by Game after construction. */
   vehicles: Vehicles | null = null;
+  /** Horse taming and riding, assigned by Game after construction. */
+  mounts: MountsApi | null = null;
   carts: Handcarts | null = null;
 
   /** Build mode (V): place anchor pieces straight from materials, with no
@@ -182,19 +210,15 @@ export class Interact {
     if (this.vehicles && !this.vehicles.boarded && this.input.locked && !this.survival.dead) {
       const p = h?.placed?.type;
       const otherAction = (h?.obj && h.obj.hp > 0 && LOOT_ONLY.has(h.obj.type)) ||
-        (p && (CRAFT_STATIONS.has(p) || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
+        (p && (CRAFT_STATIONS.has(p) || p === 'storage_box' || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
       // A selected medical item consumes E before any boarding attempt.
       if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
         const hull = this.vehicles.nearestHull(x, z, y);
         if (hull) {
           const { hp, max } = this.vehicles.hullHp(hull);
-          const free = !hull.state.occupants.length;
-          const fix = this.inventory.selectedId() === 'repair_kit' && hp > 0 && hp < max;
-          return {
-            name: hull.name, hp, maxHp: max, kind: 'vehicle',
-            hint: [free ? 'E · Board' : 'Occupied', fix ? 'E · Repair' : ''].filter(Boolean).join(' · '),
-          };
+          return { name: hull.name, hp, maxHp: max, kind: 'vehicle',
+            hint: hullHint(hp, max, { free: !hull.state.occupants.length, kit: this.inventory.selectedId() === 'repair_kit' }) };
         }
       }
     }
@@ -202,7 +226,16 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
+      const tame = this.mounts?.tameable(c.species);
+      const st = tame ? this.mounts?.state(c.id) : undefined;
+      const holding = tame ? this.inventory.selectedId() === tame.feed : false;
+      const feedName = tame ? item(tame.feed).name : '';
+      const hint = !tame ? undefined
+        : st ? (st.fed <= 0 ? `Too weak · feed ${feedName}`
+          : holding ? 'Press E to feed'
+          : st.saddle || st.species !== 'horse' ? 'Press E to ride' : 'Needs a saddle · E to ride')
+        : holding ? 'Press E to feed (taming)' : `Feed ${feedName} to tame`;
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature', hint };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
@@ -223,6 +256,13 @@ export class Interact {
         name: item(h.placed.type).name,
         hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
+      };
+    }
+    if (h.kind === 'placed' && h.placed?.type === 'storage_box') {
+      const p = h.placed;
+      return {
+        name: p.extra?.label || item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open',
+        preview: boxPreview(p.extra?.box ?? {}),
       };
     }
     if (h.kind === 'placed' && h.placed?.type === 'campfire') {
@@ -436,6 +476,9 @@ export class Interact {
     if (this.onHit) this.onHit(o, x, y, z);
     if (o.hp <= 0) {
       o.hp = 0;
+      // A hull at zero is a wreck, not gone: Vehicles turns it into one
+      // (it stays in the world and the save until repaired).
+      if (this.world.vehicles.has(o.id)) return;
       this.world.deplete(o);
       this.world.objHp[o.id] = 0;
     }
@@ -715,7 +758,7 @@ export class Interact {
     if (!v.ok) return v.reason ?? 'Cannot place';
     const h = this.world.placedHeight(kind);
     if (this.carts?.blocksBuild(a.x,a.y,a.z,h)) return 'Handcart in the way';
-    if (h >= 0.5 && this.player.overlapsCell(a.x, a.y, a.z, h)) return 'Too close';
+    if (h >= 0.5 && this.player.overlapsCell(a.x, a.y, a.z, h, kind, a.edge)) return 'Too close';
     return undefined;
   }
 
@@ -1046,7 +1089,44 @@ export class Interact {
     }
     if (this.useMedical()) return;
     if (this.useFishing()) return;
+    // Mounted: E steps off the horse, like exiting a vehicle.
+    const ridden = this.mounts?.mounted() ?? null;
+    if (ridden) {
+      this.mounts!.toggle(ridden);
+      return;
+    }
     const h = this.hit;
+    // Tameable animals: their feed item tames a wild one and tops up a
+    // tamed one's upkeep; otherwise a tamed animal is ridden.
+    const cr = h?.kind === 'creature' ? h.creature : undefined;
+    const tame = cr && this.mounts ? this.mounts.tameable(cr.species) : null;
+    if (cr && tame && this.mounts) {
+      const feedName = item(tame.feed).name;
+      const holding = this.inventory.selectedId() === tame.feed;
+      if (this.mounts.isTamed(cr.id)) {
+        if (holding) {
+          const r = this.mounts.feedTamed(cr.id);
+          if (r) {
+            this.inventory.remove(tame.feed, 1);
+            this.toast(`${cr.name} fed (+${r.fed} fed${r.healed ? `, +${r.healed} HP` : ''})`, { kind: 'good' });
+            return;
+          }
+        }
+        this.mounts.toggle(cr.id);
+        return;
+      }
+      if (holding) {
+        const r = this.mounts.feedWild(cr.id);
+        if (r) {
+          this.inventory.remove(tame.feed, 1);
+          this.toast(r.tamed ? `${cr.name} tamed · press E to ride` : `${cr.name} calms (${r.fed}/${HORSE_TAME_FEEDS})`, r.tamed ? { kind: 'good' } : undefined);
+          return;
+        }
+      } else {
+        this.toast(`Feed ${feedName} to tame it`);
+        return;
+      }
+    }
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
       if (this.vehicles.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
@@ -1069,6 +1149,10 @@ export class Interact {
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    if (h?.kind === 'placed' && h.placed?.type === 'storage_box' && this.onStorage) {
+      this.onStorage(h.placed);
       return;
     }
     // Campfires open the cooking panel (recipes need a lit fire).
@@ -1301,6 +1385,14 @@ export class Interact {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
         this.onConsume?.('eat');
+      }
+    } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
+      // Campfire meals share their numbers with the recipe table.
+      const r = COOK_BY_ID.get(sel)!;
+      if (ate(this.survival.eat(r.hunger, r.health))) {
+        if (r.thirst) this.survival.drink(r.thirst);
+        this.inventory.remove(sel, 1);
+        this.toast(`Ate ${item(sel).name} (+${r.hunger} hunger${r.health ? `, +${r.health} HP` : ''}${r.thirst ? `, +${r.thirst} thirst` : ''})`, { item: sel });
       }
     } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
       // Campfire meals share their numbers with the recipe table.

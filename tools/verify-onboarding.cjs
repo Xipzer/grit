@@ -218,6 +218,11 @@ const select = (id) => g.inventory.setSelected(g.inventory.slots.indexOf(id));
     let i = 0;
     for (; i < 60 * 9 && !(tip().on && /eat/i.test(tip().text)); i++) g.update(DT);
     const eatTip = tip();
+    // The campfire placed by the build check is still under the crosshair:
+    // E would service it instead of eating. Step back and look at the sky.
+    teleport(g.player.pos.x, g.player.pos.z + 3);
+    g.input.pitch = 1.4;
+    steps(1);
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', bubbles: true }));
     steps(1);
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyE', bubbles: true }));
@@ -229,18 +234,22 @@ const select = (id) => g.inventory.setSelected(g.inventory.slots.indexOf(id));
     g.survival.stats.thirst = 40;
     g.interact.drink();
     const dryNoCount = !rowDone('drink');
-    // Find shallow water and stand in it.
+    // Find shallow water and stand in it. The water surface includes the
+    // swell, so a candidate is only accepted once the body actually reports
+    // inWater - the goal is about drinking in water, not about a spot that
+    // merely looks wet from its height.
     let w = null;
     for (let r = 4; r < 900 && !w; r += 8) {
       for (let a = 0; a < 24 && !w; a++) {
         const x = Math.cos(a / 24 * Math.PI * 2) * r, z = Math.sin(a / 24 * Math.PI * 2) * r;
         const h = ground(x, z);
-        if (h < g.water.position.y - 0.4 && h > g.water.position.y - 1.2) w = { x, z };
+        if (!(h < g.water.position.y - 0.4 && h > g.water.position.y - 1.2)) continue;
+        g.player.pos.set(x, g.water.position.y - 0.3, z);
+        g.player.vel.set(0, 0, 0);
+        steps(10);
+        if (g.player.inWater) w = { x, z };
       }
     }
-    if (!w) return { ok: false, detail: 'no shallow water' };
-    g.player.pos.set(w.x, g.water.position.y - 0.3, w.z);
-    steps(10);
     const inWater = g.player.inWater;
     g.survival.stats.thirst = 40;
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', bubbles: true }));

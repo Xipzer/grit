@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { World } from '../world/World';
 import { Input } from './Input';
 import {
-  MoveState, stepMovement, PLAYER_HEIGHT, HALF_WIDTH,
+  MoveState, stepMovement, PLAYER_HEIGHT, HALF_WIDTH, placedFootprint,
 } from './movement';
 
 /**
@@ -49,19 +49,21 @@ export class Player {
     return out;
   }
 
-  /** True when the player's AABB overlaps the 1x1 cell at (x, y..y+h, z). */
-  overlapsCell(x: number, y: number, z: number, h: number): boolean {
+  /** True when the player's AABB overlaps the piece's footprint at
+   *  (x, y..y+h, z): the 1x1 cell, or the edge slab of a wall or door. */
+  overlapsCell(x: number, y: number, z: number, h: number, type = '', edge = -1): boolean {
+    const f = placedFootprint({ x, y, z, type, edge });
     return (
-      x + 1 > this.pos.x - HALF_WIDTH &&
-      x < this.pos.x + HALF_WIDTH &&
+      f.maxX > this.pos.x - HALF_WIDTH &&
+      f.minX < this.pos.x + HALF_WIDTH &&
       y + h > this.pos.y &&
       y < this.pos.y + PLAYER_HEIGHT &&
-      z + 1 > this.pos.z - HALF_WIDTH &&
-      z < this.pos.z + HALF_WIDTH
+      f.maxZ > this.pos.z - HALF_WIDTH &&
+      f.minZ < this.pos.z + HALF_WIDTH
     );
   }
 
-  update(dt: number, input: Input, stamina: number, pushing = false): void {
+  update(dt: number, input: Input, stamina: number, pushing = false, speedMul = 1, slopeWall?: number): void {
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
@@ -82,7 +84,7 @@ export class Player {
 
     stepMovement(
       ms,
-      { yaw: this.yaw, forward: f, strafe: s, jump: !pushing && input.keys.has('Space'), sprint: !pushing && sprint, noSprint: this.noSprint },
+      { yaw: this.yaw, forward: f, strafe: s, jump: !pushing && input.keys.has('Space'), sprint: !pushing && sprint, noSprint: this.noSprint, speedMul, slopeWall },
       this.world,
       dt,
       stamina,

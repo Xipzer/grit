@@ -155,6 +155,26 @@ const arm = (id) => {
   `);
   results.push({ id: 'fireaxe', kind: 'bob', ...bob });
 
+  // ---- per-family walk bob: heavy heads ride lower and swing more ------
+  for (const id of ['sledge', 'knife', 'machete']) {
+    const fb = await run('bob-' + id, `
+      arm('${id}');
+      g.input.yaw = 0; g.input.pitch = -0.05;
+      steps(30);
+      const ch = g.character;
+      let idleMin = Infinity, idleMax = -Infinity;
+      for (let i = 0; i < 60; i++) { steps(1); const y = ch.held.position.y; idleMin = Math.min(idleMin, y); idleMax = Math.max(idleMax, y); }
+      g.input.keys.add('KeyW');
+      let minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < 90; i++) { steps(1); const y = ch.held.position.y; minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+      g.input.keys.delete('KeyW');
+      steps(20);
+      // Local held bob (not world), so terrain does not count as bob.
+      return { ok: maxY - minY > (idleMax - idleMin) * 2, bobOsc: +(maxY - minY).toFixed(4), idle: +(idleMax - idleMin).toFixed(4) };
+    `);
+    results.push({ id, kind: 'bob', ...fb });
+  }
+
   const hurt = await run('hurt-fireaxe', `
     arm('fireaxe');
     steps(40);
@@ -208,6 +228,24 @@ const arm = (id) => {
       settled: +Math.hypot(end.x - base.x, end.y - base.y, end.z - base.z).toFixed(4) };
   `);
   results.push({ id: 'bow', kind: 'hurt', ...bowSnap });
+
+  const land = await run('land-fireaxe', `
+    arm('fireaxe');
+    steps(40);
+    const base = toolLocal();
+    g.character.playLand(1);
+    let maxD = 0;
+    for (let i = 0; i < 40; i++) {
+      const p = toolLocal();
+      if (p) maxD = Math.max(maxD, Math.hypot(p.x - base.x, p.y - base.y, p.z - base.z));
+      steps(1);
+    }
+    steps(30);
+    const end = toolLocal();
+    return { ok: true, hurtDisp: +maxD.toFixed(4),
+      settled: +Math.hypot(end.x - base.x, end.y - base.y, end.z - base.z).toFixed(4) };
+  `);
+  results.push({ id: 'fireaxe-land', kind: 'hurt', ...land });
 
   const combo = await run('combo-spear', `
     arm('spear');

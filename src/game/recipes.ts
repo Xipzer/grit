@@ -39,6 +39,7 @@ export const RECIPES: Recipe[] = [
   { id: 'blowpipe', level: 1, cost: { wood: 150, cloth: 60 } },
   { id: 'campfire', level: 0, cost: { wood: 100 } },
   { id: 'snare_trap', level: 0, cost: { wood: 20, cloth: 4 } },
+  { id: 'saddle', level: 1, cost: { hide: 6, cloth: 8, wood: 40 } },
   { id: 'torch', level: 0, cost: { wood: 25, cloth: 5 } },
   { id: 'sleeping_bag', level: 0, cost: { cloth: 30 } },
   { id: 'sapling', level: 0, cost: { wood: 10, cloth: 1 } },
@@ -50,6 +51,7 @@ export const RECIPES: Recipe[] = [
   { id: 'wall', level: 0, cost: { wood: 100 } },
   { id: 'roof', level: 0, cost: { wood: 100 } },
   { id: 'door', level: 0, cost: { wood: 300 } },
+  { id: 'storage_box', level: 0, cost: { wood: 100 } },
   { id: 'workbench1', level: 0, cost: { wood: 500, metal_fragment: 100 } },
   { id: 'furnace', level: 0, cost: { stone: 200, wood: 100 } },
   // ---- tier 1 (workbench 1) ----
