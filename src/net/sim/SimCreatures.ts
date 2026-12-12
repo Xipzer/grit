@@ -9,7 +9,7 @@
 import { SPECIES_BY_ID, spawnForChunk } from '../../game/creatures.ts';
 import type { Species } from '../../game/creatures.ts';
 import {
-  callIn, createBrain, hurt, isHostile, perceive, sensesOf, steer, think, wireMode,
+  callIn, createBrain, hurt, isHostile, perceive, sensesOf, steer, think, thinkCtx, wireMode,
 } from '../../game/creatureBrain.ts';
 import type { Brain, Noise, Steer, ThinkCtx } from '../../game/creatureBrain.ts';
 import { CHUNK, WATER_LEVEL, terrainHeight } from '../../world/terrain.ts';
@@ -28,7 +28,10 @@ const TICK_DT = 1 / 20;
 /** Pack mates within this range answer a call (m). */
 const PACK_R = 40;
 const STEER: Steer = { x: 0, z: 0, speed: 0, face: false };
-const CTX: ThinkCtx = { x: 0, z: 0, dist: 0, tx: 0, tz: 0, hpFrac: 1, fly: false, rand: Math.random };
+// Server fauna has no fire input yet: campfires there carry no lit state.
+const CTX: ThinkCtx = thinkCtx();
+/** At most this many pack mates answer one call. */
+const PACK_ANSWER = 2;
 const NO_NOISE: Noise[] = [];
 
 export interface CreaturePlayer {
@@ -215,7 +218,9 @@ export class SimCreatures {
       CTX.hpFrac = c.hp / c.maxHp; CTX.fly = !!sp.fly;
       think(b, sp, s, CTX, dt);
       for (const e of b.events) {
-        if (e === 'strike' && target && dist < sp.attackRange * 1.4) {
+        // A bite needs reach and a clear line (no biting through a hill).
+        if (e === 'strike' && target && dist < sp.attackRange * 1.4 &&
+            this.los(c.x, eye, c.z, tx, target.ms.y + 1, tz)) {
           host.attackPlayer(target.id, sp.damage, sp.name);
         } else if (e === 'call' && sp.pack) {
           this.callPack(c, sp.id);
@@ -243,11 +248,13 @@ export class SimCreatures {
   }
 
   private callPack(c: SimCreature, species: string): void {
+    let answered = 0;
     for (const o of this.byId.values()) {
       if (o === c || o.dead || o.species !== species) continue;
       if (Math.hypot(o.x - c.x, o.z - c.z) > PACK_R) continue;
+      if (!callIn(o.brain, c.brain.lastX, c.brain.lastZ, 0.25 + Math.random() * 0.4)) continue;
       o.target = c.target;
-      callIn(o.brain, c.brain.lastX, c.brain.lastZ, 0.25 + Math.random() * 0.4);
+      if (++answered >= PACK_ANSWER) break;
     }
   }
 

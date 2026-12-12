@@ -2204,6 +2204,7 @@ export class Game {
         this.player.inWater,
         moving,
         this.survival.dead,
+        this.inventory.selectedId() === 'torch',
       );
       this.audio.setListener(this.camera);
       this.audio.trackVoices((id) => this.creatures.voicePos(id));

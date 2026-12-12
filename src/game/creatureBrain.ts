@@ -6,24 +6,30 @@ import type { Species } from './creatures';
  * world access. The host supplies what the creature perceives each frame
  * and applies the movement this layer asks for.
  *
- * Detection is an awareness meter (0..1) toward one target. Sight fills it
- * (range, field of view, line of sight, light and how the target moves);
- * hearing and touch fill it without line of sight; it drains when nothing
- * is perceived. The mode follows the meter:
+ * Design goal: predators are readable and escapable. A suspicion meter
+ * (0..1) fills over half a second to a second and a half while the player
+ * is in sight (range, field of view, line of sight, light, how the player
+ * moves), faster up close; hearing and a short all-round "feel" radius
+ * feed it without sight. Seeing is not the same as attacking: a creature
+ * that sees the player beyond its aggro distance only watches and growls.
  *
  *   idle / wander (patrol near home)
- *     -> alert   awareness crossed NOTICE: stop, face, growl or bark
- *     -> stalk   hostile pack hunters circle in before committing
- *     -> pursue  hostile: run straight at the target
+ *     -> alert   meter full (or a loud noise): stop, face, bark
+ *     -> stalk   pack hunters circle in, growling, before they commit
+ *     -> pursue  a straight run at the target
  *     -> attack  telegraphed: windup, strike at the midpoint, recover
- *     -> search  lost sight: go to the last known spot and sniff around
- *     -> return  gave up (search timed out, leash, chase too long): walk home
- *   passive species: alert -> flee. Badly hurt predators flee too.
+ *     -> search  lost sight for a few seconds: sniff the last known spot
+ *     -> return  gave up (target too far, search over, leash): walk home,
+ *                and stay forgiving for a while
+ *   passive species: alert -> flee. Badly hurt predators flee, and
+ *   fire-shy ones keep away from lit campfires and torches.
  *
- * Tuning references (behaviour, not code): Rust's wolf rework (vision cone
- * with a short all-round "feel" radius, crouch/sprint scaling sight, howl
- * pack calls, circling before a charge, giving up after a while) and the
- * calm -> suspicious -> alerted ladder common to survival AI.
+ * References for the behaviour (studied, not copied): sight vs aggro
+ * distances and a psyche-driven state machine as in Veloren's agents; a
+ * small timed FSM with give-up ranges, line-of-sight bites and fire-shy
+ * night wolves as in island-survival; Rust's wolf rework and the complaints
+ * about it (spotted from too far, endless packs, no escape); and the
+ * stealth-game rule of a filling suspicion meter with a window to react.
  */
 
 export type Mode =
@@ -43,29 +49,46 @@ export function wireMode(m: Mode): number {
 /** How the local player is being treated, for the HUD indicator. */
 export type AlertLevel = 'calm' | 'noticing' | 'alert' | 'hostile';
 
+/** A noise this loud (or louder) makes a calm creature stop and look. */
 export const NOTICE = 0.3;
 
+/** Fire: a creature that fears it keeps this far from a flame (m). */
+export const FIRE_FEAR_R = 6;
+/** A target this close to a flame is out of reach for fire-shy hunters. */
+export const FIRE_SAFE_R = 7;
+
 export interface Senses {
-  /** Daylight sight range (m) at full alertness. */
+  /** Daylight sight range (m): seeing, not attacking. */
   sight: number;
+  /** Commits to a hunt only when the target is this close (m). */
+  aggro: number;
   /** cos(half field of view). */
   fovCos: number;
   /** Notices anything this close, any direction, no line of sight (m). */
   touch: number;
   /** Multiplier on every noise radius. */
   hearing: number;
+  /** Sight multiplier by night (and by day for nocturnal species). */
+  nightSight: number;
+  daySight: number;
   /** Seconds an alerted creature stares before it commits. */
   reaction: number;
-  /** Seconds without seeing the target before pursuit turns into search. */
+  /** Seconds without seeing the target before the hunt turns into search. */
   memory: number;
   /** Seconds spent searching the last known spot before giving up. */
   search: number;
+  /** A hunt ends when the target gets this far away (m). */
+  giveUp: number;
   /** Furthest it follows from home before it loses interest (m). */
   leash: number;
-  /** Gives up a chase that has not drawn blood after this long (s). */
+  /** Gives up a hunt that has not drawn blood after this long (s). */
   patience: number;
+  /** Seconds of forgiveness after giving up: no new hunt unless provoked. */
+  forgive: number;
   /** Pack hunters circle before committing. */
   stalk: boolean;
+  /** Keeps away from fire and will not hunt a player standing by one. */
+  fearsFire: boolean;
   /** Flees below this hp fraction (0 = never). */
   fleeHp: number;
   /** Chase speed (m/s); species.speed when unset. */
@@ -78,19 +101,27 @@ const DEG = Math.PI / 180;
 
 /** Per-species senses. Anything not listed derives from the species row. */
 const TUNING: Record<string, Partial<Senses> & { fov?: number }> = {
-  // A player sprints at 8.4 m/s: a wolf at 9.2 wins on open ground, so the
-  // way out is breaking line of sight or fighting, as in Rust.
-  wolf: { sight: 20, fov: 200, touch: 4, hearing: 1.2, reaction: 0.55, memory: 6, search: 7, leash: 70, patience: 40, stalk: true, fleeHp: 0.2, run: 9.2 },
-  dog: { sight: 14, fov: 180, touch: 3, hearing: 1.3, reaction: 0.7, memory: 5, search: 5, leash: 50, patience: 30, fleeHp: 0.25, run: 7.6 },
-  cat: { sight: 10, fov: 200, touch: 2.5, hearing: 1.1, reaction: 0.45, memory: 4, search: 4, leash: 35, patience: 20, fleeHp: 0.3, run: 7.2 },
-  redfox: { sight: 12, fov: 200, touch: 2.5, hearing: 1.2, reaction: 0.6, memory: 4, search: 5, leash: 40, patience: 25, fleeHp: 0.35, run: 7.4 },
-  skeleton: { sight: 18, fov: 160, touch: 3, hearing: 1, reaction: 0.5, memory: 8, search: 8, leash: 45, patience: 60, run: 6 },
-  slime: { sight: 8, fov: 360, touch: 2, hearing: 0.6, reaction: 0.8, memory: 3, search: 4, leash: 25, patience: 20, run: 3.2 },
-  dartfrog: { sight: 7, fov: 360, touch: 2, hearing: 0.6, reaction: 0.5, memory: 3, search: 3, leash: 20, patience: 15, run: 4.5 },
-  bat: { fov: 360, touch: 3, memory: 4, leash: 60 },
-  eagle: { fov: 360, touch: 4, memory: 5, leash: 90 },
-  dragon: { fov: 360, touch: 6, memory: 10, leash: 120 },
-  piranha: { fov: 360, touch: 2, memory: 3, leash: 30 },
+  // Sees 30 m but only hunts inside 16 m. A player sprints at 8.4 m/s and
+  // a wolf runs 9.2, so the ways out are distance before it commits, a
+  // wall or a hill between you, a fire, or a fight.
+  wolf: {
+    sight: 30, aggro: 16, fov: 200, touch: 4, hearing: 1.2, nightSight: 1.15, reaction: 0.6,
+    memory: 4, search: 4, giveUp: 40, leash: 70, patience: 35, forgive: 15,
+    stalk: true, fearsFire: true, fleeHp: 0.2, run: 9.2,
+  },
+  dog: {
+    sight: 22, aggro: 13, fov: 180, touch: 3, hearing: 1.3, reaction: 0.7,
+    memory: 4, search: 4, giveUp: 35, leash: 50, patience: 25, forgive: 12, fleeHp: 0.25, run: 7.6,
+  },
+  cat: { sight: 10, aggro: 7, fov: 200, touch: 2.5, hearing: 1.1, reaction: 0.45, memory: 3, search: 3, giveUp: 25, leash: 35, patience: 20, fearsFire: true, fleeHp: 0.3, run: 7.2 },
+  redfox: { sight: 14, aggro: 9, fov: 200, touch: 2.5, hearing: 1.2, reaction: 0.6, memory: 3, search: 4, giveUp: 28, leash: 40, patience: 20, fearsFire: true, fleeHp: 0.35, run: 7.4 },
+  skeleton: { sight: 20, aggro: 15, fov: 160, touch: 3, hearing: 1, reaction: 0.5, memory: 6, search: 6, giveUp: 35, leash: 45, patience: 60, run: 6 },
+  slime: { sight: 8, aggro: 6, fov: 360, touch: 2, hearing: 0.6, reaction: 0.8, memory: 3, search: 3, giveUp: 18, leash: 25, patience: 20, run: 3.2 },
+  dartfrog: { sight: 7, aggro: 5, fov: 360, touch: 2, hearing: 0.6, reaction: 0.5, memory: 3, search: 3, giveUp: 15, leash: 20, patience: 15, run: 4.5 },
+  bat: { fov: 360, touch: 3, memory: 4, giveUp: 40, leash: 60, fearsFire: true },
+  eagle: { fov: 360, touch: 4, memory: 5, giveUp: 60, leash: 90 },
+  dragon: { fov: 360, touch: 6, memory: 10, giveUp: 90, leash: 120 },
+  piranha: { fov: 360, touch: 2, memory: 3, giveUp: 20, leash: 30 },
 };
 
 const cache = new Map<string, Senses>();
@@ -99,17 +130,26 @@ export function sensesOf(sp: Species): Senses {
   let s = cache.get(sp.id);
   if (s) return s;
   const t = TUNING[sp.id] ?? {};
+  const sight = t.sight ?? sp.aggro;
   s = {
-    sight: t.sight ?? sp.aggro,
+    sight,
+    aggro: t.aggro ?? sight * 0.65,
     fovCos: Math.cos(((t.fov ?? (sp.passive ? 300 : 200)) / 2) * DEG),
     touch: t.touch ?? (sp.passive ? 2 : 2.5),
     hearing: t.hearing ?? 1,
+    // Nocturnal species see far by night and poorly by day; the rest the
+    // other way round (wolves are the exception: keener at night).
+    nightSight: t.nightSight ?? (sp.nocturnal ? 1.5 : 0.45),
+    daySight: t.daySight ?? (sp.nocturnal ? 0.4 : 1),
     reaction: t.reaction ?? (sp.passive ? 0.5 : 0.35),
     memory: t.memory ?? 4,
-    search: t.search ?? 5,
+    search: t.search ?? 4,
+    giveUp: t.giveUp ?? Math.max(20, sight * 1.6),
     leash: t.leash ?? 50,
     patience: t.patience ?? 30,
+    forgive: t.forgive ?? 10,
     stalk: t.stalk ?? false,
+    fearsFire: t.fearsFire ?? false,
     fleeHp: t.fleeHp ?? 0,
     run: t.run ?? sp.speed,
     walk: t.walk ?? Math.min(sp.speed * 0.4, 2.4),
@@ -126,8 +166,8 @@ export interface Noise {
   kind: 'step' | 'sprint' | 'harvest' | 'melee' | 'shot' | 'other';
 }
 
-/** Standard noise radii (m). */
-export const NOISE_R = { step: 4, sprint: 12, harvest: 22, melee: 10, shot: 60 } as const;
+/** Standard noise radii (m): running, chopping and shooting carry. */
+export const NOISE_R = { step: 4, sprint: 12, harvest: 22, melee: 10, shot: 50 } as const;
 
 export type BrainEvent =
   /** idle/patrol -> alert (first notice) */
@@ -136,14 +176,18 @@ export type BrainEvent =
   | 'hostile'
   /** asks the host to rally the pack */
   | 'call'
+  /** a low growl while watching or stalking (readability) */
+  | 'growl'
   /** attack windup started (telegraph) */
   | 'windup'
-  /** attack reached its strike beat: the host checks reach and applies damage */
+  /** attack reached its strike beat: the host checks reach, sight and applies damage */
   | 'strike'
   /** lost the target and gave up */
   | 'lost'
   /** back home and calm */
   | 'calm'
+  /** backed off from fire */
+  | 'deterred'
   | 'flee'
   | 'hurt';
 
@@ -152,9 +196,11 @@ export interface Brain {
   /** Seconds in the current mode. */
   t: number;
   awareness: number;
-  /** Saw the target this frame. */
+  /** Saw (or felt) the target this frame. */
   sees: boolean;
   sinceSeen: number;
+  /** Seconds since the last noise it heard. */
+  heardT: number;
   /** Last known target position (seen, heard or told by the pack). */
   lastX: number;
   lastZ: number;
@@ -163,33 +209,38 @@ export interface Brain {
   homeZ: number;
   wanderX: number;
   wanderZ: number;
+  /** What it runs from while fleeing. */
+  fleeX: number;
+  fleeZ: number;
   /** Seconds the current hunt has lasted (patience). */
   huntT: number;
   attackT: number;
   hitDealt: boolean;
   orbitDir: number;
   stalkR0: number;
+  /** Seconds to the next growl. */
+  growlT: number;
   /** Pending pack call: seconds until it lands (< 0 none). */
   callT: number;
   callX: number;
   callZ: number;
-  /** Seconds of cooldown after giving up, when the meter fills slower. */
+  /** Forgiveness left after giving up: no new hunt unless provoked. */
   calmT: number;
   /** Line-of-sight cache. */
   losT: number;
   los: boolean;
-  /** Hold time drawn for idle/wander. */
+  /** Hold time drawn for idle/wander/flee. */
   hold: number;
   events: BrainEvent[];
 }
 
 export function createBrain(x: number, z: number, seed = Math.random()): Brain {
   return {
-    mode: 'idle', t: 0, awareness: 0, sees: false, sinceSeen: 99,
+    mode: 'idle', t: 0, awareness: 0, sees: false, sinceSeen: 99, heardT: 99,
     lastX: x, lastZ: z, known: false,
-    homeX: x, homeZ: z, wanderX: x, wanderZ: z,
+    homeX: x, homeZ: z, wanderX: x, wanderZ: z, fleeX: x, fleeZ: z,
     huntT: 0, attackT: 0, hitDealt: false,
-    orbitDir: seed < 0.5 ? -1 : 1, stalkR0: 0,
+    orbitDir: seed < 0.5 ? -1 : 1, stalkR0: 0, growlT: 0,
     callT: -1, callX: 0, callZ: 0, calmT: 0,
     losT: 0, los: true,
     hold: 2 + seed * 4,
@@ -215,6 +266,7 @@ export function setMode(b: Brain, mode: Mode): void {
   b.t = 0;
   b.attackT = 0;
   b.hitDealt = false;
+  b.growlT = 0.8;
   if (mode === 'attack') b.events.push('windup');
 }
 
@@ -239,45 +291,45 @@ export interface Percept {
   none?: boolean;
 }
 
-/** Effective sight range right now. */
+/** Effective sight range right now (before how the target moves). */
 export function sightRange(sp: Species, s: Senses, night: boolean): number {
   if (sp.passive && sp.aggro <= 0) return 0;
-  const light = night ? (sp.nocturnal ? 1.5 : 0.45) : (sp.nocturnal ? 0.4 : 1);
-  return s.sight * light;
+  return s.sight * (night ? s.nightSight : s.daySight);
 }
 
-/** Update the awareness meter from sight, touch and hearing. */
+/** Update the suspicion meter from sight, touch and hearing. */
 export function perceive(b: Brain, sp: Species, s: Senses, p: Percept, dt: number): void {
   b.sees = false;
   b.sinceSeen += dt;
+  b.heardT += dt;
   b.losT -= dt;
   if (b.calmT > 0) b.calmT -= dt;
   let gain = 0;
   if (!p.none) {
     const flat = Math.hypot(p.dx, p.dz);
     const dist = Math.hypot(flat, p.dy);
-    // Sprinting is conspicuous, a still figure is not (Rust: sprint 130%).
+    // Sprinting is conspicuous, a still figure is not.
     const moveK = p.motion >= 2 ? 1.3 : p.motion >= 1 ? 1 : 0.75;
     const range = sightRange(sp, s, p.night) * moveK;
-    if (dist < s.touch && (!sp.passive || sp.aggro > 0)) {
-      // Felt: no cone and no sight line needed.
-      gain = 4;
+    const felt = dist < s.touch && (!sp.passive || sp.aggro > 0);
+    const inv = 1 / (flat || 1);
+    const dot = (p.dx * p.fx + p.dz * p.fz) * inv;
+    if ((felt || (range > 0 && dist < range && (sp.fly || dot >= s.fovCos))) && b.losT <= 0) {
+      b.los = p.los();
+      b.losT = 0.2;
+    }
+    if (felt && b.los) {
+      // Felt: any direction, but not through a wall, and still not instant.
+      gain = 3;
       b.sees = true;
     } else if (range > 0 && dist < range) {
-      const inv = 1 / (flat || 1);
-      const dot = (p.dx * p.fx + p.dz * p.fz) * inv;
       if (sp.fly || dot >= s.fovCos) {
-        if (b.losT <= 0) {
-          b.los = p.los();
-          b.losT = 0.2;
-        }
         if (b.los) {
           b.sees = true;
-          const k = 1 - dist / range;
-          // Close and centred fills in a blink; the edge of sight takes a
-          // couple of seconds. Peripheral vision is half as quick.
-          const central = dot > 0.5 ? 1 : 0.5;
-          gain = (0.45 + 6 * k * Math.sqrt(k)) * central * (p.motion >= 2 ? 1.5 : 1);
+          // Full suspicion takes 0.5 s point blank and 1.5 s at the edge of
+          // sight; the corner of the eye is slower, a sprint quicker.
+          const central = dot > 0.5 ? 1 : 0.6;
+          gain = central * (p.motion >= 2 ? 1.3 : 1) / (0.5 + dist / range);
         }
       }
     }
@@ -288,42 +340,49 @@ export function perceive(b: Brain, sp: Species, s: Senses, p: Percept, dt: numbe
     b.lastZ = p.z + p.dz;
     b.known = true;
   }
-  // Hearing: no line of sight, gives a position but only partial certainty.
+  // Hearing: no line of sight, gives a position but never full certainty.
   for (const n of p.noises) {
     const r = n.r * s.hearing * (p.night ? 1.15 : 1);
     const d = Math.hypot(n.x - p.x, n.z - p.z);
     if (d >= r) continue;
     const k = 1 - d / r;
-    const loud = n.kind === 'shot' ? 0.55 + 0.45 * k : n.kind === 'step' ? 0.1 + 0.3 * k : 0.3 + 0.5 * k;
+    const loud = n.kind === 'shot' ? 0.55 + 0.4 * k : n.kind === 'step' ? 0.1 + 0.3 * k : 0.3 + 0.45 * k;
     if (b.awareness < loud) b.awareness = loud;
+    b.heardT = 0;
     if (!b.sees) {
       b.lastX = n.x;
       b.lastZ = n.z;
       b.known = true;
     }
-    if (b.mode === 'idle' || b.mode === 'wander' || b.mode === 'return') {
-      b.awareness = Math.max(b.awareness, NOTICE);
-    }
   }
   if (gain > 0) {
     // Already suspicious creatures re-acquire faster; one that just gave up
     // is slower to get worked up again.
-    const k = (b.mode === 'search' || b.mode === 'alert' ? 1.6 : 1) * (b.calmT > 0 ? 0.5 : 1);
+    const k = (b.mode === 'search' || b.mode === 'alert' ? 1.5 : 1) * (b.calmT > 0 ? 0.5 : 1);
     b.awareness = Math.min(1, b.awareness + gain * k * dt);
   } else if (!isHostile(b.mode)) {
     // An alerted creature holds its suspicion for a moment before it fades.
-    const hold = b.mode === 'alert' ? b.t > 2 && b.sinceSeen > 1.2 : b.sinceSeen > 0.4;
-    if (hold) b.awareness = Math.max(0, b.awareness - (b.mode === 'alert' ? 0.22 : 0.35) * dt);
+    const hold = b.mode === 'alert' ? b.t > 2 && b.sinceSeen > 1.2 : b.sinceSeen > 0.4 && b.heardT > 0.4;
+    if (hold) b.awareness = Math.max(0, b.awareness - (b.mode === 'alert' ? 0.25 : 0.35) * dt);
   }
 }
 
 /** The pack (or a guard post) tells this creature where the target is. */
-export function callIn(b: Brain, x: number, z: number, delay: number): void {
-  if (b.mode === 'dead' || isHostile(b.mode) || b.mode === 'flee') return;
-  if (b.callT >= 0) return;
+export function callIn(b: Brain, x: number, z: number, delay: number): boolean {
+  if (b.mode === 'dead' || isHostile(b.mode) || b.mode === 'flee' || b.calmT > 0) return false;
+  if (b.callT >= 0) return false;
   b.callT = delay;
   b.callX = x;
   b.callZ = z;
+  return true;
+}
+
+function flee(b: Brain, x: number, z: number, secs: number): void {
+  b.fleeX = x;
+  b.fleeZ = z;
+  b.hold = secs;
+  if (b.mode !== 'flee') b.events.push('flee');
+  setMode(b, 'flee');
 }
 
 /** A hit landed on this creature from (x, z). */
@@ -336,9 +395,9 @@ export function hurt(b: Brain, sp: Species, s: Senses, x: number, z: number, hpF
   b.sinceSeen = 0;
   b.awareness = 1;
   b.huntT = 0;
+  b.calmT = 0; // provoked: forgiveness is over
   if (sp.passive || (s.fleeHp > 0 && hpFrac < s.fleeHp)) {
-    if (b.mode !== 'flee') b.events.push('flee');
-    setMode(b, 'flee');
+    flee(b, x, z, 4 + Math.random() * 3);
     return;
   }
   if (!isHostile(b.mode)) {
@@ -358,12 +417,27 @@ export interface ThinkCtx {
   hpFrac: number;
   /** Flyer: stays in attack through its pull-away. */
   fly: boolean;
+  /** Nearest flame to the creature (Infinity none) and where it is. */
+  fireD: number;
+  fireX: number;
+  fireZ: number;
+  /** The target stands by a fire or carries a lit torch. */
+  targetFire: boolean;
   rand: () => number;
 }
 
-function commit(b: Brain, s: Senses, c: ThinkCtx): void {
+/** A ThinkCtx with no target and no fire (hosts reuse one per frame). */
+export function thinkCtx(): ThinkCtx {
+  return {
+    x: 0, z: 0, dist: Infinity, tx: 0, tz: 0, hpFrac: 1, fly: false,
+    fireD: Infinity, fireX: 0, fireZ: 0, targetFire: false, rand: Math.random,
+  };
+}
+
+function commit(b: Brain, s: Senses, c: ThinkCtx, call: boolean): void {
   b.huntT = 0;
-  b.events.push('hostile', 'call');
+  b.events.push('hostile');
+  if (call) b.events.push('call');
   if (s.stalk && !c.fly && c.dist > 9 && c.dist < 40) {
     b.stalkR0 = c.dist;
     setMode(b, 'stalk');
@@ -372,12 +446,25 @@ function commit(b: Brain, s: Senses, c: ThinkCtx): void {
   }
 }
 
-function giveUp(b: Brain): void {
+function giveUp(b: Brain, s: Senses): void {
   b.events.push('lost');
   b.awareness = 0;
   b.known = false;
-  b.calmT = 6;
+  b.calmT = s.forgive;
   setMode(b, 'return');
+}
+
+/** Can this creature start (or keep) a hunt on its target right now? */
+function mayHunt(s: Senses, c: ThinkCtx): boolean {
+  return !(s.fearsFire && c.targetFire);
+}
+
+function growl(b: Brain, dt: number, every: number): void {
+  b.growlT -= dt;
+  if (b.growlT <= 0) {
+    b.growlT = every;
+    b.events.push('growl');
+  }
 }
 
 /** Advance the mode machine one step. */
@@ -387,19 +474,23 @@ export function think(b: Brain, sp: Species, s: Senses, c: ThinkCtx, dt: number)
   const passive = !!sp.passive;
   const fromHome = Math.hypot(c.x - b.homeX, c.z - b.homeZ);
 
+  // Fire-shy creatures back off from any flame close to them.
+  if (s.fearsFire && c.fireD < FIRE_FEAR_R && b.mode !== 'flee') {
+    b.events.push('deterred');
+    flee(b, c.fireX, c.fireZ, 2.5);
+    return;
+  }
+
   if (b.callT >= 0) {
     b.callT -= dt;
-    if (b.callT < 0 && !isHostile(b.mode) && b.mode !== 'flee') {
+    if (b.callT < 0 && !isHostile(b.mode) && b.mode !== 'flee' && mayHunt(s, c)) {
       b.lastX = b.callX;
       b.lastZ = b.callZ;
       b.known = true;
       // The pack's word is as good as a sighting until memory runs out.
       b.sinceSeen = 0;
       b.awareness = 1;
-      b.huntT = 0;
-      b.events.push('hostile');
-      setMode(b, s.stalk && !c.fly && c.dist > 9 && c.dist < 40 ? 'stalk' : 'pursue');
-      if (b.mode === 'stalk') b.stalkR0 = c.dist;
+      commit(b, s, c, false);
       return;
     }
   }
@@ -408,7 +499,9 @@ export function think(b: Brain, sp: Species, s: Senses, c: ThinkCtx, dt: number)
     case 'idle':
     case 'wander':
     case 'return': {
-      if (b.awareness >= NOTICE) {
+      // Seen in full, or a noise loud enough to make it look up.
+      const heard = b.heardT === 0 && b.awareness >= NOTICE;
+      if (b.awareness >= 1 || heard || (passive && b.awareness >= NOTICE)) {
         if (!passive) b.events.push('alert');
         setMode(b, 'alert');
         break;
@@ -435,18 +528,22 @@ export function think(b: Brain, sp: Species, s: Senses, c: ThinkCtx, dt: number)
     }
     case 'alert': {
       if (passive) {
-        if (b.t >= s.reaction && (b.awareness >= 0.6 || c.dist < s.touch * 3)) {
-          b.events.push('flee');
-          setMode(b, 'flee');
+        if (b.t >= s.reaction && (b.awareness >= 0.8 || c.dist < s.touch * 3 || b.heardT < 0.1)) {
+          flee(b, b.lastX, b.lastZ, 2 + c.rand() * 4);
         } else if (b.awareness <= 0.05 && b.t > 1) {
           setMode(b, 'idle');
         }
         break;
       }
-      if (b.t >= s.reaction && b.awareness >= 1) {
-        commit(b, s, c);
+      // Watching: seen in full but too far (or forgiven, or the target is
+      // by a fire). It holds its ground and growls; come closer and it goes.
+      const close = c.dist <= s.aggro || c.dist < s.touch;
+      if (b.t >= s.reaction && b.awareness >= 1 && b.sees && close && b.calmT <= 0 && mayHunt(s, c)) {
+        commit(b, s, c, true);
+      } else if (b.sees && b.awareness >= 1) {
+        growl(b, dt, 2.6);
       } else if (b.t >= s.reaction + 1 && !b.sees && b.known && b.awareness > 0.15) {
-        // Heard something it cannot see: go and look.
+        // Heard (or lost) something it cannot see: go and look.
         setMode(b, 'search');
       } else if (b.awareness <= 0.05 && b.t > 1) {
         b.known = false;
@@ -457,16 +554,22 @@ export function think(b: Brain, sp: Species, s: Senses, c: ThinkCtx, dt: number)
     }
     case 'stalk': {
       b.huntT += dt;
-      if (b.sinceSeen > s.memory) setMode(b, 'search');
-      else if (c.dist < 6.5 || b.t > 4.5) setMode(b, 'pursue');
-      else if (fromHome > s.leash) giveUp(b);
+      growl(b, dt, 1.8);
+      if (c.dist > s.giveUp || fromHome > s.leash || b.huntT > s.patience) giveUp(b, s);
+      else if (b.sinceSeen > s.memory) setMode(b, 'search');
+      else if (mayHunt(s, c) && (c.dist < 6.5 || b.t > 4.5)) setMode(b, 'pursue');
       break;
     }
     case 'pursue': {
       b.huntT += dt;
-      if (c.dist < sp.attackRange && b.sinceSeen < 0.5) setMode(b, 'attack');
+      if (c.dist > s.giveUp || fromHome > s.leash || b.huntT > s.patience) giveUp(b, s);
+      else if (!mayHunt(s, c)) {
+        // The player reached a fire: hold off and circle at a distance.
+        b.events.push('deterred');
+        b.stalkR0 = Math.max(c.dist, FIRE_SAFE_R + 4);
+        setMode(b, 'stalk');
+      } else if (c.dist < sp.attackRange && b.sinceSeen < 0.5) setMode(b, 'attack');
       else if (b.sinceSeen > s.memory) setMode(b, 'search');
-      else if (fromHome > s.leash || b.huntT > s.patience) giveUp(b);
       break;
     }
     case 'attack': {
@@ -487,15 +590,16 @@ export function think(b: Brain, sp: Species, s: Senses, c: ThinkCtx, dt: number)
       break;
     }
     case 'search': {
-      if (b.awareness >= 1 && b.sees) commit(b, s, c);
-      else if (b.t > s.search + 3 || fromHome > s.leash) giveUp(b);
+      const close = c.dist <= s.aggro || c.dist < s.touch;
+      if (b.awareness >= 1 && b.sees && close && b.calmT <= 0 && mayHunt(s, c)) commit(b, s, c, false);
+      else if (b.t > s.search + 2 || fromHome > s.leash || c.dist > s.giveUp) giveUp(b, s);
       break;
     }
     case 'flee': {
-      if (b.t > b.hold + 2) {
+      if (b.t > b.hold) {
         b.awareness = Math.min(b.awareness, 0.2);
         setMode(b, passive ? 'idle' : 'return');
-        if (!passive) b.calmT = 8;
+        if (!passive) b.calmT = Math.max(b.calmT, 4);
       } else if (passive && c.dist < 1.2) {
         setMode(b, 'idle'); // cornered
       }
@@ -530,8 +634,10 @@ export function steer(b: Brain, sp: Species, s: Senses, c: ThinkCtx, out: Steer)
     case 'stalk': {
       // Circle the target, spiralling in: tangential lope plus a steady
       // pull inward, so a pack fans out around the player before the charge.
+      // A target by a fire is circled outside the firelight.
       const k = Math.min(1, b.t / 4.5);
-      const r = Math.max(6, b.stalkR0 + (6 - b.stalkR0) * k);
+      const floor = mayHunt(s, c) ? 6 : FIRE_SAFE_R + 4;
+      const r = Math.max(floor, b.stalkR0 + (floor - b.stalkR0) * k);
       const a = Math.atan2(c.z - c.tz, c.x - c.tx) + b.orbitDir * 0.55;
       out.x = c.tx + Math.cos(a) * r;
       out.z = c.tz + Math.sin(a) * r;
@@ -539,6 +645,7 @@ export function steer(b: Brain, sp: Species, s: Senses, c: ThinkCtx, out: Steer)
       break;
     }
     case 'pursue':
+      // A straight line at the target (or where it was last seen).
       out.x = b.sinceSeen < 0.5 ? c.tx : b.lastX;
       out.z = b.sinceSeen < 0.5 ? c.tz : b.lastZ;
       out.speed = s.run;
@@ -566,7 +673,7 @@ export function steer(b: Brain, sp: Species, s: Senses, c: ThinkCtx, out: Steer)
       out.speed = Math.hypot(b.homeX - c.x, b.homeZ - c.z) > 1 ? s.walk * 1.2 : 0;
       break;
     case 'flee': {
-      const dx = c.x - b.lastX, dz = c.z - b.lastZ;
+      const dx = c.x - b.fleeX, dz = c.z - b.fleeZ;
       const d = Math.hypot(dx, dz) || 1;
       out.x = c.x + (dx / d) * 10;
       out.z = c.z + (dz / d) * 10;

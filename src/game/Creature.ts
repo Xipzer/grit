@@ -4,7 +4,7 @@ import { WATER_LEVEL, terrainHeight } from '../world/terrain';
 import { Species } from './creatures';
 import {
   Brain, Mode, Noise, Senses, Steer, ThinkCtx,
-  createBrain, hurt as brainHurt, perceive, sensesOf, setMode, steer, think,
+  createBrain, hurt as brainHurt, perceive, sensesOf, setMode, steer, think, thinkCtx,
 } from './creatureBrain';
 
 /**
@@ -65,12 +65,18 @@ export interface CreatureEnv {
   noises: readonly Noise[];
   /** Clear sight line between two points (terrain, trees, structures). */
   los: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
+  /** Nearest flame (lit campfire, or the player's lit torch) to (x, z). */
+  fire: (x: number, z: number) => { x: number; z: number; d: number } | null;
+  /** The player stands by a fire or carries a lit torch. */
+  targetFire: boolean;
+  /** A placed structure occupies (x, z) at feet height y for a body this tall. */
+  solid: (x: number, z: number, y: number, h: number) => boolean;
 }
 
 export type CreatureState = Mode;
 
 const STEER: Steer = { x: 0, z: 0, speed: 0, face: false };
-const CTX: ThinkCtx = { x: 0, z: 0, dist: 0, tx: 0, tz: 0, hpFrac: 1, fly: false, rand: Math.random };
+const CTX: ThinkCtx = thinkCtx();
 
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -451,17 +457,22 @@ export class Creature {
     CTX.tx = player.pos.x; CTX.tz = player.pos.z;
     CTX.hpFrac = this.hp / this.hp0;
     CTX.fly = !!s.fly;
+    const fire = env.fire(gp.x, gp.z);
+    CTX.fireD = fire ? fire.d : Infinity;
+    CTX.fireX = fire ? fire.x : 0;
+    CTX.fireZ = fire ? fire.z : 0;
+    CTX.targetFire = env.targetFire;
     const before = b.mode;
     think(b, s, this.senses, CTX, dt);
     if (b.mode !== before) this.playStateClip(b.mode);
 
     for (const e of b.events) {
       if (e === 'alert') this.alerted = true;
-      else if (e === 'strike') this.strike(player, dx, dz, dist);
+      else if (e === 'strike') this.strike(player, env, dx, dz, dist);
     }
 
     // ---- movement ---------------------------------------------------------
-    this.move(dt, player, dist);
+    this.move(dt, player, dist, env);
     this.paceClip();
     this.mixer?.update(dt);
     this.present();
@@ -474,12 +485,14 @@ export class Creature {
     return this.y + this.species.size * 0.8;
   }
 
-  /** The attack's strike beat: lands if the player is still in reach and no
-   *  rad-town panel screens it. */
-  private strike(player: PlayerInfo, dx: number, dz: number, dist: number): void {
+  /** The attack's strike beat: lands if the player is still in reach, in
+   *  sight (nothing bites through a wall) and no rad-town panel screens it. */
+  private strike(player: PlayerInfo, env: CreatureEnv, dx: number, dz: number, dist: number): void {
     const s = this.species;
     const gp = this.group.position;
     if (player.absent) return;
+    const eye = this.eyeY();
+    if (!env.los(gp.x, eye, gp.z, player.pos.x, player.pos.y + 1, player.pos.z)) return;
     const annex = radTown(this.seed);
     const screened = dist < s.attackRange * 1.4 && annex && Math.abs(gp.x - annex.x) < 35 && Math.abs(gp.z - annex.z) < 35 &&
       annex.panels.some(p => panelHit(p, gp.x, this.y + 0.8, gp.z, dx, player.pos.y - this.y, dz, 1));
@@ -644,7 +657,7 @@ export class Creature {
     g.scale.set(p * sxz, p * sy, p * sxz);
   }
 
-  private move(dt: number, player: PlayerInfo, dist: number): void {
+  private move(dt: number, player: PlayerInfo, dist: number, env: CreatureEnv): void {
     const s = this.species;
     const gp = this.group.position;
     const st = this.state;
@@ -745,14 +758,17 @@ export class Creature {
     if (w.speed > 0 && wd > 0.05) {
       const step = Math.min(wd, w.speed * dt);
       const nx = gp.x + (wx / wd) * step, nz = gp.z + (wz / wd) * step;
-      // Land animals stop at deep water (a swimmer escapes, as in Rust).
+      // Land animals stop at deep water (a swimmer escapes), at rad-town
+      // panels and at placed walls: they slide along, never through.
       if (terrainHeight(nx, nz, this.seed) >= WATER_LEVEL - 0.5) {
         const ox = gp.x, oz = gp.z;
         const annex = radTown(this.seed);
-        if (annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35) {
-          if (!annex.panels.some(p => overlapsPanel(p, nx, this.y, gp.z, 0.3, s.size))) gp.x = nx;
-          if (!annex.panels.some(p => overlapsPanel(p, gp.x, this.y, nz, 0.3, s.size))) gp.z = nz;
-        } else { gp.x = nx; gp.z = nz; }
+        const near = annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35;
+        const free = (x: number, z: number): boolean =>
+          !env.solid(x, z, this.y, s.size) &&
+          !(near && annex!.panels.some(p => overlapsPanel(p, x, this.y, z, 0.3, s.size)));
+        if (free(nx, gp.z)) gp.x = nx;
+        if (free(gp.x, nz)) gp.z = nz;
         moved = Math.hypot(gp.x - ox, gp.z - oz);
       }
     }
