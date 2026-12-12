@@ -9,7 +9,11 @@
 //   - breeds have different coats and ride speeds (chestnut > grey)
 //   - upkeep: the fed meter drains, wheat restores it and heals
 //   - a starving horse refuses a rider until fed
-//   - tamed horses survive the save and restore from the payload
+//   - the gallop meter drains, caps the gallop and recovers
+//   - a goat tames and rides without a saddle, slower than a horse
+//   - the goat climbs a slope the horse cannot
+//   - wild horses spawn in pairs and goats spawn in the wild
+//   - tamed mounts survive the save and restore from the payload
 //
 // Usage: node tools/verify-mounts.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -36,6 +40,7 @@ const clearBag = () => { g.inventory.slots.fill(null); g.inventory.counts.fill(0
 const select = (id, n = 1) => { clearBag(); g.inventory.add(id, n); g.inventory.setSelected(g.inventory.slots.indexOf(id)); steps(1); };
 const toasts = () => [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent);
 const lastToast = () => { const t = toasts(); return t.length ? t[t.length - 1] : ''; };
+const clearToasts = () => { const box = document.getElementById('toasts'); if (box) box.innerHTML = ''; };
 const horse = (id) => g.creatures.tamedList().find((h) => h.id === id) ?? null;
 /** Flat, clear ground near a point. */
 const flatNear = (x0, z0, rad = 12) => {
@@ -50,7 +55,7 @@ const flatNear = (x0, z0, rad = 12) => {
   return null;
 };
 /** Ref of one horse by id (other wild horses may be streamed nearby). */
-const horseRef = (id) => [...g.world.creatures.values()].find((c) => c.species === 'horse' && (!id || c.id === id));
+const horseRef = (id) => [...g.world.creatures.values()].find((c) => c.id === id);
 /** Stand around a horse until the crosshair ray actually hits it. */
 const aimHorse = (id) => {
   const r = horseRef(id);
@@ -276,16 +281,137 @@ const walkDist = (stepsN, sprint) => {
     const t = g.creatures.tamedList()[0];
     g.creatures.setFed(t.id, 0);
     clearBag(); steps(1); // no wheat in hand: E is a mount attempt
+    clearToasts();
     const aimed = !!aimHorse(t.id);
     if (aimed) { pressE(); steps(1); }
     const toastAfter = lastToast();
-    const refused = aimed && g.creatures.riding === null && /weak/i.test(toastAfter);
+    const ridingAfter = g.creatures.riding;
+    const fedState = g.creatures.mountState(t.id).fed;
+    const refused = aimed && ridingAfter === null && /weak/i.test(toastAfter);
     select('wheat', 1);
     if (aimHorse(t.id)) { pressE(); steps(1); } // feed
     const fed = horse(t.id).fed;
     const mounted = mountHorse(t.id);
     dismount();
-    return { ok: refused && fed > 0 && mounted, refused, fed, mounted, aimed, toastAfter };
+    return { ok: refused && fed > 0 && mounted, refused, fed, mounted, aimed, toastAfter, fedState, ridingAfter, allToasts: toasts().slice(-3) };
+  `);
+
+  await run('gallop: the mount meter drains, caps the gallop and recovers', `
+    const c = ctx.CELL;
+    const t = g.creatures.tamedList().find((h) => h.species === 'horse');
+    const home = { x: t.x, y: t.y, z: t.z };
+    if (!mountHorse(t.id)) return { ok: false, reason: 'could not mount' };
+    const reset = () => { g.player.pos.set(c.x, c.y, c.z); g.player.vel.set(0, 0, 0); steps(2); };
+    reset();
+    const s0 = g.creatures.mountStamina(t.id);
+    const full = walkDist(30, true); // gallop at a full meter
+    const s1 = g.creatures.mountStamina(t.id);
+    walkDist(400, true); // run it dry
+    const s2 = g.creatures.mountStamina(t.id);
+    reset();
+    const winded = walkDist(30, true); // Shift held, but no meter left
+    walkDist(90, false); // rest
+    const s3 = g.creatures.mountStamina(t.id);
+    dismount();
+    g.creatures.presentTamed(t.id, 0, home.x, home.y, home.z, 0, false);
+    return { ok: s1 < s0 && s2 < 1 && winded < full * 0.9 && s3 > s2,
+      s0: Math.round(s0), s1: Math.round(s1), s2: Math.round(s2), s3: Math.round(s3),
+      full: +full.toFixed(2), winded: +winded.toFixed(2) };
+  `);
+
+  await run('goat: tames and rides without a saddle, slower than a horse', `
+    const c = ctx.CELL;
+    const spot = flatNear(c.x + 8, c.z + 8);
+    if (!spot) return { ok: false, reason: 'no flat spot' };
+    const id = g.creatures.spawnAt('goat', spot.x, spot.z);
+    if (!id) return { ok: false, reason: 'no goat proto' };
+    steps(2);
+    select('wheat', 4);
+    for (let i = 0; i < 3; i++) {
+      if (!aimHorse(id)) return { ok: false, reason: 'goat lost at feed ' + i };
+      pressE(); steps(1);
+    }
+    const goat = g.creatures.tamedList().find((h) => h.id === id);
+    if (!goat) return { ok: false, reason: 'not tamed', toast: lastToast() };
+    const noSaddle = goat.saddle === false && goat.species === 'goat';
+    clearBag(); steps(1); // empty hand: E mounts instead of feeding
+    if (!aimHorse(id)) return { ok: false, reason: 'goat lost before mount' };
+    pressE(); steps(1);
+    const mounted = g.creatures.riding === id;
+    // Flat speed: the goat runs at its own slower pace.
+    g.player.pos.set(c.x, c.y, c.z); g.player.vel.set(0, 0, 0); steps(2);
+    const goatDist = walkDist(30, false);
+    dismount();
+    const horseMount = g.creatures.tamedList().find((h) => h.species === 'horse');
+    if (!mountHorse(horseMount.id)) return { ok: false, reason: 'horse mount failed' };
+    g.player.pos.set(c.x, c.y, c.z); g.player.vel.set(0, 0, 0); steps(2);
+    const horseDist = walkDist(30, false);
+    dismount();
+    return { ok: noSaddle && mounted && goatDist < horseDist,
+      noSaddle, mounted, goatDist: +goatDist.toFixed(2), horseDist: +horseDist.toFixed(2) };
+  `);
+
+  await run('climb: the goat ascends a slope the horse is blocked on', `
+    // Find a hillside between the two slope limits (horse 1.3, goat 2.0).
+    // Movement judges the rise over each per-frame step, so measure the
+    // grade at stride scale (0.3 m) and require it over a 1.2 m climb.
+    // Gentle spawn country tops out near 0.85, so scan the whole island.
+    const sustained = (x, z, dx, dz) => {
+      let lo = Infinity;
+      for (let k = 0; k < 8; k++) {
+        const a0 = g.world.heightAt(x + dx * k * 0.3, z + dz * k * 0.3);
+        const a1 = g.world.heightAt(x + dx * (k + 1) * 0.3, z + dz * (k + 1) * 0.3);
+        lo = Math.min(lo, (a1 - a0) / 0.3);
+      }
+      return lo;
+    };
+    let hill = null;
+    for (let x = -2000; x <= 2000 && !hill; x += 4) for (let z = -2000; z <= 2000 && !hill; z += 4) {
+      if (g.world.heightAt(x, z) < 13) continue;
+      // Movement resolves x and z separately, so a diagonal climb only sees
+      // a fraction of the grade per axis: test axis-aligned climbs.
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const lo = sustained(x, z, dx, dz);
+        if (lo > 1.45 && lo < 1.9) { hill = { x, z, dx, dz, grade: lo }; break; }
+      }
+    }
+    if (!hill) return { ok: false, reason: 'no slope in the band' };
+    const goatMount = g.creatures.tamedList().find((h) => h.species === 'goat');
+    const horseMount = g.creatures.tamedList().find((h) => h.species === 'horse');
+    const climb = (mountId) => {
+      // Mount where the animal stands, then walk the hill from its foot.
+      if (mountId && !mountHorse(mountId)) return null;
+      g.player.pos.set(hill.x, g.world.heightAt(hill.x, hill.z), hill.z);
+      g.player.vel.set(0, 0, 0);
+      g.input.yaw = Math.atan2(-hill.dx, -hill.dz);
+      steps(2);
+      const x0 = g.player.pos.x, z0 = g.player.pos.z;
+      g.input.keys.clear(); g.input.keys.add('KeyW');
+      steps(15); // short enough to stay on the 2.4 m steep run
+      g.input.keys.clear(); steps(1);
+      // Progress up the slope: a blocked rider stays at the foot.
+      const along = (g.player.pos.x - x0) * hill.dx + (g.player.pos.z - z0) * hill.dz;
+      if (g.creatures.riding) dismount();
+      return along;
+    };
+    const onFoot = climb(null);
+    const onHorse = climb(horseMount.id);
+    const onGoat = climb(goatMount.id);
+    return { ok: onFoot !== null && onHorse !== null && onGoat !== null && onHorse < 0.3 && onFoot < 0.3 && onGoat > 0.5,
+      grade: +hill.grade.toFixed(2), onFoot: onFoot && +onFoot.toFixed(2), onHorse: onHorse && +onHorse.toFixed(2), onGoat: onGoat && +onGoat.toFixed(2) };
+  `);
+
+  await run('spawn pass: wild horses come in pairs and goats spawn', `
+    const seed = g.seed;
+    let horses = 0, paired = true, goats = 0, horseChunks = 0;
+    for (let cx = -6; cx <= 6; cx++) for (let cz = -6; cz <= 6; cz++) {
+      const list = window.__spawnForChunk(cx, cz, seed);
+      const h = list.filter((s) => s.species === 'horse').length;
+      const gt = list.filter((s) => s.species === 'goat').length;
+      horses += h; goats += gt;
+      if (h > 0) { horseChunks++; if (h % 2 !== 0) paired = false; }
+    }
+    return { ok: horses > 0 && paired && goats > 0, horses, horseChunks, goats, paired };
   `);
 
   await run('save: tamed horses are in the payload and restore from it', `

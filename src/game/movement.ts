@@ -80,6 +80,9 @@ export interface MoveInput {
    *  multiplayer server never does, so authoritative movement is
    *  unchanged. Defaults to 1. */
   speedMul?: number;
+  /** Steepest climbable gradient (mounted goats climb more). Defaults to
+   *  SLOPE_WALL; the server never sets it. */
+  slopeWall?: number;
 }
 
 export function createMoveState(x: number, y: number, z: number): MoveState {
@@ -102,6 +105,7 @@ export function stepMovement(
   const f = input.forward;
   const st = input.strafe;
   const sprint = input.sprint;
+  const slopeWall = input.slopeWall ?? SLOPE_WALL;
   const moving = f !== 0 || st !== 0;
 
   // Forward = (-sin yaw, 0, -cos yaw); right = (cos yaw, 0, -sin yaw).
@@ -146,8 +150,8 @@ export function stepMovement(
   }
 
   s.onGround = false;
-  tryMoveX(s, world, s.vx * dt);
-  tryMoveZ(s, world, s.vz * dt);
+  tryMoveX(s, world, s.vx * dt, slopeWall);
+  tryMoveZ(s, world, s.vz * dt, slopeWall);
   const prevFeet = s.y;
   s.y += s.vy * dt;
   const annex = world.seed === undefined ? null : radTown(world.seed);
@@ -206,7 +210,7 @@ export function stepMovement(
 }
 
 /** Block horizontal moves into steep or too-high terrain. */
-function blocked(s: MoveState, world: MoveWorld, x: number, z: number): boolean {
+function blocked(s: MoveState, world: MoveWorld, x: number, z: number, slopeWall = SLOPE_WALL): boolean {
   if (s.flying) return false;
   const annex = world.seed === undefined ? null : radTown(world.seed);
   if (annex && Math.abs(x - annex.x) < 35 && Math.abs(z - annex.z) < 35 &&
@@ -217,25 +221,25 @@ function blocked(s: MoveState, world: MoveWorld, x: number, z: number): boolean 
   if (rise > 0) {
     // Gradient over the actual step, so the wall threshold is frame-rate independent.
     const dist = Math.hypot(x - s.x, z - s.z);
-    if (dist > 1e-6 && rise / dist > SLOPE_WALL) return true; // steep climb
+    if (dist > 1e-6 && rise / dist > slopeWall) return true; // steep climb
   }
   return false;
 }
 
-function tryMoveX(s: MoveState, world: MoveWorld, amount: number): void {
+function tryMoveX(s: MoveState, world: MoveWorld, amount: number, slopeWall = SLOPE_WALL): void {
   if (amount === 0) return;
   const nx = s.x + amount;
-  if (blocked(s, world, nx, s.z)) {
+  if (blocked(s, world, nx, s.z, slopeWall)) {
     s.vx = 0;
     return;
   }
   s.x = nx;
 }
 
-function tryMoveZ(s: MoveState, world: MoveWorld, amount: number): void {
+function tryMoveZ(s: MoveState, world: MoveWorld, amount: number, slopeWall = SLOPE_WALL): void {
   if (amount === 0) return;
   const nz = s.z + amount;
-  if (blocked(s, world, s.x, nz)) {
+  if (blocked(s, world, s.x, nz, slopeWall)) {
     s.vz = 0;
     return;
   }

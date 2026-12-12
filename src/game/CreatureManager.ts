@@ -8,7 +8,7 @@ import { SPECIES, SPECIES_BY_ID, Species, Spawn, spawnForChunk, headKind } from 
 import { Creature, CreatureProto, NoiseEvent } from './Creature';
 import {
   HORSE_FED_DRAIN, HORSE_FED_MAX, HORSE_FEED, HORSE_FEED_HP, HORSE_TAME_FEEDS,
-  HorseBreed, breedAt, breedOf,
+  GALLOP_RESUME, MOUNT_STAMINA_MAX, HorseBreed, breedAt, breedOf, mountSpec,
 } from './horses';
 
 /**
@@ -52,6 +52,8 @@ interface Pending {
 
 interface Tamed {
   c: Creature;
+  /** Species id ('horse', 'goat'). */
+  species: string;
   x: number;
   y: number;
   z: number;
@@ -59,28 +61,35 @@ interface Tamed {
   hp: number;
   maxHp: number;
   breed: string;
-  /** A saddle was fitted: riding needs one. */
+  /** A saddle was fitted: the horse needs one to ride. */
   saddle: boolean;
-  /** Upkeep meter 0..HORSE_FED_MAX: at zero the horse refuses to be ridden. */
+  /** Upkeep meter 0..HORSE_FED_MAX: at zero it refuses to be ridden. */
   fed: number;
+  /** Gallop meter 0..MOUNT_STAMINA_MAX. */
+  stamina: number;
+  /** Blown: the meter emptied and must recover to GALLOP_RESUME first. */
+  blown: boolean;
 }
 
-/** One tamed horse in a save payload (breed fields absent in older saves). */
+/** One tamed mount in a save payload (newer fields absent in older saves). */
 export interface TamedSave {
   x: number;
   y: number;
   z: number;
   heading: number;
   hp: number;
+  species?: string;
   maxHp?: number;
   breed?: string;
   saddle?: boolean;
   fed?: number;
+  stamina?: number;
 }
 
-/** A tamed horse as menus and tests see it. */
+/** A tamed mount as menus and tests see it. */
 export interface TamedView {
   id: string;
+  species: string;
   x: number;
   y: number;
   z: number;
@@ -90,6 +99,7 @@ export interface TamedView {
   breedName: string;
   saddle: boolean;
   fed: number;
+  stamina: number;
 }
 
 export class CreatureManager {
@@ -403,10 +413,15 @@ export class CreatureManager {
     // once the proto is ready, then present every one that is not ridden.
     this.flushTamed();
     for (const [id, t] of this.tamed) {
-      // Upkeep: a horse left alone gets hungry. At zero it refuses to be
+      // Upkeep: a mount left alone gets hungry. At zero it refuses to be
       // ridden until fed (feeding also happens through the E path).
       t.fed = Math.max(0, t.fed - dt * HORSE_FED_DRAIN);
-      if (id !== this.riding) t.c.presentMount(dt, t.x, t.y, t.z, t.heading, false);
+      if (id !== this.riding) {
+        // Resting mounts recover their gallop meter.
+        t.stamina = Math.min(MOUNT_STAMINA_MAX, t.stamina + dt * (mountSpec(t.species)?.staminaRegen ?? 14));
+        if (t.blown && t.stamina >= GALLOP_RESUME) t.blown = false;
+        t.c.presentMount(dt, t.x, t.y, t.z, t.heading, false);
+      }
     }
     if (!this.enabled) return;
 
@@ -591,7 +606,7 @@ export class CreatureManager {
    * (no AI, no chunk despawn) and becomes a persistent mount. Returns the
    * feed count and whether this feed tamed it, or null for a non-creature.
    */
-  feedHorse(id: string): { fed: number; tamed: boolean } | null {
+  feedWild(id: string): { fed: number; tamed: boolean } | null {
     if (this.tamed.has(id)) return null;
     const l = this.live.get(id);
     if (!l || l.c.state === 'dead') return null;
@@ -602,18 +617,22 @@ export class CreatureManager {
     }
     this.tameProgress.delete(id);
     const g = l.c.group;
-    const breed = breedOf(l.c.variant);
+    const horse = l.c.species.id === 'horse';
+    const breed = horse ? breedOf(l.c.variant) : breedOf(null);
     this.tamed.set(id, {
       c: l.c,
+      species: l.c.species.id,
       x: g.position.x,
       y: l.c.feetY(),
       z: g.position.z,
       heading: g.rotation.y,
       hp: l.c.hp,
-      maxHp: Math.round(l.c.hp0 * breed.hpMul),
-      breed: breed.id,
+      maxHp: Math.round(l.c.hp0 * (horse ? breed.hpMul : 1)),
+      breed: horse ? breed.id : '',
       saddle: false,
       fed: HORSE_FED_MAX,
+      stamina: MOUNT_STAMINA_MAX,
+      blown: false,
     });
     this.live.delete(id);
     return { fed, tamed: true };
@@ -638,11 +657,14 @@ export class CreatureManager {
     return true;
   }
 
-  /** Breed, saddle and upkeep state for hints, menus and tests. */
-  horseState(id: string): { breed: string; saddle: boolean; fed: number } | null {
+  /** Species, breed, saddle and upkeep state for hints, menus and tests. */
+  mountState(id: string): { species: string; breed: string; saddle: boolean; fed: number; stamina: number } | null {
     const t = this.tamed.get(id);
     if (!t) return null;
-    return { breed: t.breed, saddle: t.saddle, fed: Math.round(t.fed) };
+    return {
+      species: t.species, breed: t.breed, saddle: t.saddle,
+      fed: Math.round(t.fed), stamina: Math.round(t.stamina),
+    };
   }
 
   /** Breed id of a tamed horse (for the ridden speed), or null. */
@@ -659,19 +681,40 @@ export class CreatureManager {
   /** Tamed horses in the world, for menus and tests. */
   tamedList(): TamedView[] {
     return [...this.tamed].map(([id, t]) => ({
-      id, x: t.x, y: t.y, z: t.z,
+      id, species: t.species, x: t.x, y: t.y, z: t.z,
       hp: Math.round(t.hp), maxHp: t.maxHp,
-      breed: t.breed, breedName: breedOf(t.breed).name,
-      saddle: t.saddle, fed: Math.round(t.fed),
+      breed: t.breed, breedName: t.breed ? breedOf(t.breed).name : '',
+      saddle: t.saddle, fed: Math.round(t.fed), stamina: Math.round(t.stamina),
     }));
   }
 
-  /** Drive the ridden horse: follow the rider and walk while moving. */
-  presentTamed(id: string, dt: number, x: number, y: number, z: number, heading: number, moving: boolean): void {
+  /** Drive the ridden mount: follow the rider, walk while moving, and
+   *  spend or recover its gallop meter. */
+  presentTamed(id: string, dt: number, x: number, y: number, z: number, heading: number, moving: boolean, gallop = false): void {
     const t = this.tamed.get(id);
     if (!t) return;
     t.x = x; t.y = y; t.z = z; t.heading = heading;
+    const spec = mountSpec(t.species);
+    if (gallop && !t.blown && t.stamina > 0) {
+      t.stamina = Math.max(0, t.stamina - dt * (spec?.gallopDrain ?? 20));
+      if (t.stamina <= 0) t.blown = true;
+    } else if (!gallop) {
+      // Releasing the gallop lets a blown mount catch its breath.
+      t.stamina = Math.min(MOUNT_STAMINA_MAX, t.stamina + dt * (spec?.staminaRegen ?? 14));
+      if (t.blown && t.stamina >= GALLOP_RESUME) t.blown = false;
+    }
     t.c.presentMount(dt, x, y, z, heading, moving);
+  }
+
+  /** Gallop meter of a tamed mount (0 when the id is not one). */
+  mountStamina(id: string): number {
+    return this.tamed.get(id)?.stamina ?? 0;
+  }
+
+  /** True while the mount has gallop left (a blown one must recover). */
+  canGallop(id: string): boolean {
+    const t = this.tamed.get(id);
+    return !!t && t.stamina > 0 && !t.blown;
   }
 
   /** Feed a tamed horse: restores health up to its maximum. */
@@ -693,7 +736,8 @@ export class CreatureManager {
   serializeTamed(): TamedSave[] {
     return [...this.tamed.values()].map((t) => ({
       x: t.x, y: t.y, z: t.z, heading: t.heading, hp: t.hp,
-      maxHp: t.maxHp, breed: t.breed, saddle: t.saddle, fed: Math.round(t.fed),
+      species: t.species, maxHp: t.maxHp, breed: t.breed,
+      saddle: t.saddle, fed: Math.round(t.fed), stamina: Math.round(t.stamina),
     }));
   }
 
@@ -701,14 +745,18 @@ export class CreatureManager {
   restoreTamed(list: TamedSave[] | undefined): void {
     for (const s of list ?? []) {
       if (![s.x, s.y, s.z, s.heading, s.hp].every(Number.isFinite) || s.hp <= 0) continue;
-      const breed = breedOf(s.breed);
+      const species = s.species && SPECIES_BY_ID[s.species] ? s.species : 'horse';
+      const horse = species === 'horse';
+      const breed = horse ? breedOf(s.breed) : breedOf(null);
+      const maxHp = s.maxHp ?? Math.round(SPECIES_BY_ID[species].hp * (horse ? breed.hpMul : 1));
       this.tamedPending.push({
         x: s.x, y: s.y, z: s.z, heading: s.heading,
-        hp: Math.min(s.hp, s.maxHp ?? Math.round(SPECIES_BY_ID.horse.hp * breed.hpMul)),
-        maxHp: s.maxHp ?? Math.round(SPECIES_BY_ID.horse.hp * breed.hpMul),
-        breed: breed.id,
+        hp: Math.min(s.hp, maxHp),
+        species, maxHp,
+        breed: horse ? breed.id : '',
         saddle: s.saddle === true,
         fed: Number.isFinite(s.fed) ? Math.max(0, Math.min(HORSE_FED_MAX, s.fed!)) : HORSE_FED_MAX,
+        stamina: Number.isFinite(s.stamina) ? Math.max(0, Math.min(MOUNT_STAMINA_MAX, s.stamina!)) : MOUNT_STAMINA_MAX,
       });
     }
     this.flushTamed();
@@ -716,27 +764,37 @@ export class CreatureManager {
 
   private flushTamed(): void {
     if (!this.tamedPending.length) return;
-    const sp = SPECIES_BY_ID.horse;
-    const proto = this.protos.get('horse');
-    if (!sp || !proto) return;
+    const ready: TamedSave[] = [];
     for (const s of this.tamedPending) {
+      const sp = SPECIES_BY_ID[s.species ?? 'horse'];
+      if (!sp || !this.protos.get(sp.id)) continue;
+      ready.push(s);
+    }
+    for (const s of ready) {
+      const species = s.species ?? 'horse';
+      const sp = SPECIES_BY_ID[species];
+      const proto = this.protos.get(species)!;
       const id = `c${this.nextId++}`;
-      const breed = breedOf(s.breed);
+      const horse = species === 'horse';
+      const breed = horse ? breedOf(s.breed) : breedOf(null);
       const c = new Creature(id, sp, proto, s.x, s.z, this.seed,
         (dmg, hx, hy, hz) => this.onPlayerHit(dmg, hx, hy, hz), s.y,
-        breed.tint !== null ? { tint: breed.tint } : undefined);
-      c.variant = breed.id;
+        horse && breed.tint !== null ? { tint: breed.tint } : undefined);
+      if (horse) c.variant = breed.id;
       c.hp = s.hp;
-      // The species spawns on terrain; a saved horse may stand on a
+      // The species spawns on terrain; a saved mount may stand on a
       // structure top, so put the body back at its saved feet height.
       c.group.position.y = s.y - proto.feetOff;
       this.scene.add(c.group);
       this.tamed.set(id, {
-        c, x: s.x, y: s.y, z: s.z, heading: s.heading, hp: s.hp,
-        maxHp: s.maxHp ?? c.hp0, breed: breed.id, saddle: s.saddle ?? false, fed: s.fed ?? HORSE_FED_MAX,
+        c, species, x: s.x, y: s.y, z: s.z, heading: s.heading, hp: s.hp,
+        maxHp: s.maxHp ?? c.hp0, breed: horse ? breed.id : '',
+        saddle: s.saddle ?? false, fed: s.fed ?? HORSE_FED_MAX,
+        stamina: s.stamina ?? MOUNT_STAMINA_MAX,
+        blown: (s.stamina ?? MOUNT_STAMINA_MAX) < GALLOP_RESUME,
       });
+      this.tamedPending.splice(this.tamedPending.indexOf(s), 1);
     }
-    this.tamedPending.length = 0;
   }
 
   /** Live creature summary (test hook). */
