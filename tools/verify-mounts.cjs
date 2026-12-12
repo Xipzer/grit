@@ -92,6 +92,7 @@ const walkDist = (stepsN, sprint) => {
 
 (async () => {
   const browser = await puppeteer.launch({
+    headless: true, // never open a window (house rule)
     executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
   });

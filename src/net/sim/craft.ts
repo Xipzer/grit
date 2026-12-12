@@ -49,9 +49,10 @@ export function craft(p: SimPlayer, world: SimWorld, recipeId: unknown, count: u
     const trial = new Inventory(bag.size);
     trial.load(bag.serialize());
     if (!trial.pay(recipe.cost)) { reason = 'Not enough materials'; break; }
-    if (trial.add(recipe.id, 1) !== 0) { reason = 'Inventory full'; break; }
+    const made = recipe.count ?? 1;
+    if (trial.add(recipe.id, made) !== 0) { reason = 'Inventory full'; break; }
     bag = trial;
-    produced[recipe.id] = (produced[recipe.id] ?? 0) + 1;
+    produced[recipe.id] = (produced[recipe.id] ?? 0) + made;
   }
   if (!done) return fail(reason, recipe.id);
   p.inventory = unpackBag(bag.serialize());

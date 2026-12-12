@@ -7,6 +7,7 @@ import { loadAssets, Assets, DISPLAY_MODELS, PH_STATS } from './world/assets';
 import { renderItemIcon } from './game/icons';
 import { ITEMS } from './game/items';
 import { BLUEPRINTS } from './game/blueprints';
+import { COOK_RECIPES } from './game/cooking';
 import { LOOT, RARE, monumentLootTable } from './game/Interact';
 import { SPECIES, spawnForChunk } from './game/creatures';
 import {
@@ -147,6 +148,8 @@ function build(assets: Assets, seed: number): void {
   (window as unknown as Record<string, unknown>).__iconList = Object.keys(ITEMS);
   // Blueprint research (roadmap 1.1): expose the tree for headless tooling.
   (window as unknown as Record<string, unknown>).__blueprints = BLUEPRINTS;
+  // Campfire recipes, so batteries follow the table instead of a fixed count.
+  (window as unknown as Record<string, unknown>).__cookRecipes = COOK_RECIPES;
   // Loot + creature drop tables (roadmap 1.1 verification).
   (window as unknown as Record<string, unknown>).__lootTables = { LOOT, RARE };
   (window as unknown as Record<string, unknown>).__species = SPECIES;

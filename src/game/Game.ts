@@ -2179,12 +2179,13 @@ export class Game {
       this.hud.toast('Not enough materials');
       return false;
     }
-    if (this.inventory.add(r.id, 1) > 0) {
+    const made = r.count ?? 1;
+    if (this.inventory.add(r.id, made) > 0) {
       this.inventory.load(before);
       this.hud.toast('Inventory full');
       return false;
     }
-    this.hud.toast(`Crafted ${item(r.id).name}`);
+    this.hud.toast(made > 1 ? `Crafted ${made} ${item(r.id).name}` : `Crafted ${item(r.id).name}`);
     this.hud.onboarding.event('craft');
     return true;
   }

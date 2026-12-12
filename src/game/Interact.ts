@@ -29,6 +29,7 @@ import { radTown } from '../world/radTown';
 import { LOOT_ONLY, containerRolls, planContainerLoot, rollMonumentLoot } from './containers';
 import { SPECIES_BY_ID } from './creatures';
 import { COOK_BY_ID } from './cooking';
+import { MEDICAL, MEDICAL_ITEMS } from './consumables';
 import { hullHint } from './vehicles';
 import { HORSE_TAME_FEEDS } from './horses';
 
@@ -36,7 +37,6 @@ export { LOOT, RARE, monumentLootTable } from './containers';
 
 const REACH = 6;
 /** Items that treat the player instead of the crosshair target. */
-const MEDICAL = new Set(['bandage', 'medical_kit']);
 const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
 
 export const OBJ_NAMES: Record<ObjType, string> = {
@@ -212,7 +212,7 @@ export class Interact {
       const otherAction = (h?.obj && h.obj.hp > 0 && LOOT_ONLY.has(h.obj.type)) ||
         (p && (CRAFT_STATIONS.has(p) || p === 'storage_box' || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
       // A selected medical item consumes E before any boarding attempt.
-      if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
+      if (!otherAction && !MEDICAL_ITEMS.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
         const hull = this.vehicles.nearestHull(x, z, y);
         if (hull) {
@@ -1219,23 +1219,19 @@ export class Interact {
    *  restores health. */
   useMedical(): boolean {
     const sel = this.inventory.selectedId();
-    if (!sel || !MEDICAL.has(sel)) return false;
+    const med = sel ? MEDICAL[sel] : undefined;
+    if (!sel || !med) return false;
     const st = this.survival.stats;
-    if (!st.bleeding && (sel !== 'medical_kit' || st.health >= 100)) {
+    if (!st.bleeding && (!med.heal || st.health >= 100)) {
       this.toast('Not bleeding');
       return true;
     }
-    if (sel === 'bandage') {
-      if (st.bleeding >= 2) {
-        this.toast('Heavy bleeding: use a Medical Kit');
-      } else if (this.inventory.remove('bandage', 1) === 1) {
-        this.survival.stopBleeding();
-        this.toast('Bleeding stopped', { item: 'bandage' });
-      }
-    } else if (this.inventory.remove('medical_kit', 1) === 1) {
+    if (!med.heavy && st.bleeding >= 2) {
+      this.toast('Heavy bleeding: use a Medical Kit');
+    } else if (this.inventory.remove(sel, 1) === 1) {
       this.survival.stopBleeding();
-      st.health = Math.min(100, st.health + 40);
-      this.toast('Wounds treated', { item: 'medical_kit' });
+      st.health = Math.min(100, st.health + med.heal);
+      this.toast(med.heal ? 'Wounds treated' : 'Bleeding stopped', { item: sel });
     }
     return true;
   }

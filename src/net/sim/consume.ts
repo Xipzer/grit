@@ -8,7 +8,7 @@
  */
 import { advanceStats, freshStats } from '../../game/Survival.ts';
 import type { Stats, SurvivalCtx } from '../../game/Survival.ts';
-import { MEDICAL_ITEMS, consumeEffect } from '../../game/consumables.ts';
+import { MEDICAL, MEDICAL_ITEMS, consumeEffect } from '../../game/consumables.ts';
 import type { ConsumeEffect } from '../../game/consumables.ts';
 import { removeItem } from './SimPlayer.ts';
 import type { SimPlayer } from './SimPlayer.ts';
@@ -63,10 +63,11 @@ export function consume(p: SimPlayer, raw: unknown): ConsumeResult {
 
   if ((p.inventory[item] ?? 0) < 1) return fail(`No ${item}`);
   if (MEDICAL_ITEMS.has(item)) {
-    if (!s.bleeding && (item !== 'medical_kit' || p.health >= 100)) return fail('Not bleeding');
-    if (item === 'bandage' && s.bleeding >= 2) return fail('Heavy bleeding: use a Medical Kit');
+    const med = MEDICAL[item];
+    if (!s.bleeding && (!med.heal || p.health >= 100)) return fail('Not bleeding');
+    if (!med.heavy && s.bleeding >= 2) return fail('Heavy bleeding: use a Medical Kit');
     removeItem(p, item, 1);
-    const healed = item === 'bandage' ? 0 : Math.min(40, 100 - p.health);
+    const healed = Math.min(med.heal, 100 - p.health);
     s.bleeding = 0;
     p.health = Math.min(100, p.health + healed);
     s.health = p.health;

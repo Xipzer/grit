@@ -1041,7 +1041,7 @@ export class Menus {
       return (
         `<div class="recipe ${cls}" data-item="${r.id}" data-search="${this.esc(`${r.id} ${def.name}`.toLowerCase())}">` +
         `<span class="r-icon">${iconHtml(r.id)}</span>` +
-        `<span class="r-name">${def.name}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${serverCounts[r.id] ?? 0}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
+        `<span class="r-name">${def.name}${(r.count ?? 1) > 1 ? ` ×${r.count}` : ''}${tag ? ` <em>${tag}</em>` : ''}${r.smelt && serverCounts ? ` · own ${serverCounts[r.id] ?? 0}` : ''}${steps.length ? `<small class="r-guide">${steps.join(' · ')}</small>` : ''}</span>` +
         `<span class="r-cost">${costHtml(r.cost, r)}</span>` +
         `<button data-recipe="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Craft</button>` +
         (r.smelt ? `<button data-smelt-batch="${r.id}" ${unlocked && afford ? '' : 'disabled'}>Smelt up to ${SMELT_BATCH_LIMIT}</button>` : '') +

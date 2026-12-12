@@ -80,6 +80,7 @@ const BATTERIES = [
   'verify-trapping',
   'verify-cooking',
   'verify-mounts',
+  'verify-byproducts',
   'creature-test',
   'verify-creature-ai',
   'verify-armour',
