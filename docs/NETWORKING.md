@@ -282,6 +282,23 @@ uses the same `planContainerLoot` locally, so one ledger serves both paths,
 and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
 the archive manifest and the in-water salvage gate.
 
+**Shared depletion.** Every client sees the same felled, mined and emptied
+world objects. An emptied container is broadcast as `depleted {id}` (only the
+id; the loot stays in the looter's private receipt), from both the E-open and
+the hit path; a felled tree or mined node is the existing broadcast
+`harvested {id, ...}`. Clients hide the object (`World.depleteById`, hp 0 and
+`objHp` 0, so a chunk reload keeps it gone). On every join and resume the
+server sends its whole depleted set as `depletedSync {part, parts, ids}`,
+1000 ids per part (`DEPLETED_SYNC_PART`) to stay inside the u16 payload
+length; part 0 always goes, also for an empty set. When all parts are in,
+the client makes its set match (`World.syncDepleted`): it hides what the
+server lists and draws again what its own network save still hides, so a
+stale save cannot keep a refilled container invisible. Partial damage is not
+synced. The set grows with a wipe (no node regrowth), about 30 bytes per id.
+`hideObject` keeps the drawn matrices, so a refill or sync redraws the exact
+instance (tree variants are not a plain position, rotation and scale).
+`tools/net-depletion-test.cjs` covers this with two browser clients.
+
 **Container refill (policy).** A dedicated world refills its loot containers;
 solo worlds keep one-time loot. Island scrap is finite (about 1670) and one
 player's tiers 1-3 use about 274, so a shared 128-player world would run dry

@@ -1418,6 +1418,8 @@ export class Game {
           onDeath: (name, byName) => this.reportDeath(name, byName),
           onRespawn: () => this.survival.respawn(),
           onContainerRespawn: (id) => this.world.restoreObject(id),
+          onObjectDepleted: (id) => this.world.depleteById(id),
+          onDepletedSync: (ids) => this.world.syncDepleted(ids),
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),

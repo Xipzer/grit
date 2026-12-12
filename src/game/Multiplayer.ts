@@ -36,6 +36,10 @@ export interface MultiplayerHooks {
   onRespawn?(): void;
   /** The server refilled a looted container: draw it again. */
   onContainerRespawn?(id: string): void;
+  /** Someone felled, mined or emptied a world object: hide it. */
+  onObjectDepleted?(id: string): void;
+  /** The server's whole depleted set at join (the source of truth). */
+  onDepletedSync?(ids: ReadonlySet<string>): void;
   /** The online roster or its clan tags changed. */
   onRoster?(): void;
   /** Another player fired at (x, z): for the gunshot caption. */
@@ -137,6 +141,8 @@ export class Multiplayer {
   /** Clan tag per player id, from the roster and clan receipts. */
   private clans = new Map<number, string>();
   private hooks: MultiplayerHooks;
+  /** A depletedSync still arriving in parts. */
+  private depletedSync: { parts: number; got: Set<number>; ids: Set<string> } | null = null;
   private clanView: ClanView = { clan: null, members: [], storage: {}, invite: null, status: '' };
   private shopView: ShopView = { postId: null, listings: [], pendingScrap: 0, status: '' };
   private doorView: DoorView = { placedId: null, locked: null, open: null, status: '' };
@@ -702,6 +708,25 @@ export class Multiplayer {
       case 'containerRespawn':
         if (typeof e.payload.id === 'string') this.hooks.onContainerRespawn?.(e.payload.id);
         break;
+      case 'harvested':
+      case 'depleted':
+        if (typeof e.payload.id === 'string') this.hooks.onObjectDepleted?.(e.payload.id);
+        break;
+      case 'depletedSync': {
+        const part = Number(e.payload.part), parts = Number(e.payload.parts);
+        const ids = Array.isArray(e.payload.ids) ? e.payload.ids.filter((x): x is string => typeof x === 'string') : [];
+        if (!Number.isSafeInteger(parts) || parts < 1 || !Number.isSafeInteger(part) || part < 0 || part >= parts) break;
+        if (part === 0) this.depletedSync = { parts, got: new Set(), ids: new Set() };
+        const sync = this.depletedSync;
+        if (!sync || sync.parts !== parts) break;
+        sync.got.add(part);
+        for (const id of ids) sync.ids.add(id);
+        if (sync.got.size === parts) {
+          this.depletedSync = null;
+          this.hooks.onDepletedSync?.(sync.ids);
+        }
+        break;
+      }
       case 'shot':
         if (Number(e.payload.id) !== this.net.playerId) {
           this.hooks.onShot?.(Number(e.payload.x), Number(e.payload.z), String(e.payload.weapon ?? ''));

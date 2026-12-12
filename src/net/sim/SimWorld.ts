@@ -298,6 +298,11 @@ export class SimWorld implements MoveWorld {
     return this.depleted.has(id);
   }
 
+  /** Every depleted world object id, for a joining client's sync. */
+  depletedIds(): string[] {
+    return [...this.depleted];
+  }
+
   /** Loot left in a container by an earlier opening, if any. */
   containerRemainder(id: string): [string, number][] | undefined {
     return this.containerRemainders[id];
