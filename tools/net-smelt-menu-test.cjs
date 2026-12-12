@@ -7,7 +7,7 @@ const preview = require('./preview-url.cjs');
 const until = (p, fn, ...args) => p.waitForFunction(fn, { polling:50, timeout:12000 }, ...args);
 
 (async () => {
-  const browser = await puppeteer.launch({executablePath:process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+  const browser = await puppeteer.launch({headless:true,executablePath:process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,args:['--no-sandbox','--enable-unsafe-swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
   const {game,server,tick} = await listen(123);
   const {addItem} = await import('../src/net/sim/SimPlayer.ts');
   let clock = setInterval(tick,50);
