@@ -374,12 +374,67 @@ const effectsOf = (input: VehicleInput) =>
  * the solo and the network target.
  *   "Damaged · E · Board · E · Repair → 34/40", "Wrecked · Needs a Repair Kit"
  */
-export function hullHint(hp: number, max: number, o: { free: boolean; kit: boolean; passengerSeat?: boolean }): string {
+export function hullHint(hp: number, max: number, o: { free: boolean; kit: boolean; passengerSeat?: boolean; upkeep?: string }): string {
   const c = hullCondition(hp, max);
   const fix = o.kit && hp < max ? `E · Repair → ${Math.min(max, Math.max(0, hp) + REPAIR_HULL)}/${max}` : '';
-  if (c === 'wrecked') return ['Wrecked', fix || 'Needs a Repair Kit'].join(' · ');
+  if (c === 'wrecked') return ['Wrecked', fix || 'Needs a Repair Kit', o.upkeep ?? ''].filter(Boolean).join(' · ');
   const seat = o.free ? 'E · Board' : o.passengerSeat ? 'E · Passenger seat' : 'Occupied';
-  return [c === 'intact' ? '' : HULL_CONDITION_LABEL[c], seat, fix].filter(Boolean).join(' · ');
+  return [c === 'intact' ? '' : HULL_CONDITION_LABEL[c], o.upkeep ?? '', seat, fix].filter(Boolean).join(' · ');
+}
+
+/**
+ * Fleet upkeep (shared by the server and solo, in real seconds): a vehicle
+ * nobody has used for VEHICLE_DECAY_GRACE starts to decay, losing a full
+ * hull over VEHICLE_DECAY_HOURS, unless it is parked under a roof (a
+ * garage). A wreck left unrepaired for WRECK_TTL is cleared away. Riding,
+ * refuelling or repairing a vehicle resets its idle clock. The world's seed
+ * rafts never decay.
+ */
+export const VEHICLE_DECAY_GRACE = 30 * 60;
+export const VEHICLE_DECAY_HOURS = 4;
+export const VEHICLE_DECAY_RATE = HULL_MAX / (VEHICLE_DECAY_HOURS * 3600);
+export const WRECK_TTL = 60 * 60;
+/** A roof piece this close (horizontally, m) and above the hull shelters it. */
+export const GARAGE_REACH = 3;
+
+/** True when a roof covers the vehicle: a garage, where it never decays. */
+export function vehicleSheltered(s: { x: number; y: number; z: number },
+  placed: Iterable<{ type: string; x: number; y: number; z: number }>): boolean {
+  for (const p of placed) {
+    if (p.type !== 'roof' || p.y < s.y + 1) continue;
+    if (Math.hypot(p.x + 0.5 - s.x, p.z + 0.5 - s.z) <= GARAGE_REACH) return true;
+  }
+  return false;
+}
+
+/** Upkeep clocks a hull carries (seconds; saved). */
+export interface HullUpkeep { idle: number; wreckAge: number }
+
+/**
+ * Advance one hull's upkeep by dt: the idle clock runs while it stands
+ * empty, the wreck clock while it is a wreck. Returns the hull lost to
+ * decay this step and whether a wreck is due to be cleared.
+ */
+export function upkeepStep(u: HullUpkeep, o: { occupied: boolean; hp: number; sheltered: boolean; exempt: boolean }, dt: number):
+  { decay: number; clear: boolean } {
+  if (o.exempt) { u.idle = 0; u.wreckAge = 0; return { decay: 0, clear: false }; }
+  if (o.hp <= 0) {
+    u.wreckAge += dt;
+    return { decay: 0, clear: u.wreckAge >= WRECK_TTL };
+  }
+  u.wreckAge = 0;
+  if (o.occupied) { u.idle = 0; return { decay: 0, clear: false }; }
+  u.idle += dt;
+  const decaying = !o.sheltered && u.idle > VEHICLE_DECAY_GRACE;
+  return { decay: decaying ? VEHICLE_DECAY_RATE * dt : 0, clear: false };
+}
+
+/** Short upkeep status for a hull, or '' when nothing is happening:
+ *  "Decaying", "Cleared in 40 min" (a wreck), "Sheltered". */
+export function upkeepLabel(u: HullUpkeep, hp: number, sheltered: boolean): string {
+  if (hp <= 0) return `Cleared in ${Math.max(1, Math.ceil((WRECK_TTL - u.wreckAge) / 60))} min`;
+  if (sheltered) return u.idle > VEHICLE_DECAY_GRACE ? 'Sheltered' : '';
+  return u.idle > VEHICLE_DECAY_GRACE ? 'Decaying' : '';
 }
 
 /** Extra fuel a second (passenger) seat's weight costs per second. */

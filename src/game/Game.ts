@@ -737,7 +737,7 @@ export class Game {
           heading: v.state.heading,
           state: v === this.vehicles.boarded ? 'aboard' as const : v.wrecked ? 'wreck' as const : 'parked' as const,
           // Solo: every kit-built hull is yours; the world's rafts are not.
-          owned: v.kind !== 'raft', condition: v.condition === 'intact' ? undefined : v.conditionLabel })),
+          owned: v.kind !== 'raft', condition: v.condition === 'intact' ? undefined : v.conditionLabel, upkeep: v.upkeepNote || undefined })),
     }, document.getElementById('map-panel')!);
     this.hud.setWaypoints(this.waypoints);
 
@@ -932,6 +932,7 @@ export class Game {
       this.hud.toast(v.state.ditched ? `${v.name} flooded and is sinking`
         : wasAboard ? `Your ${v.name.toLowerCase()} was wrecked. A Repair Kit (E) patches it.` : `${v.name} wrecked`, { kind: 'damage' });
     };
+    this.vehicles.onCleared = (v) => this.hud.toast(`${v.name} wreck was cleared away`, { kind: 'damage' });
     this.vehicles.onDestroyed = (v, wasAboard) => {
       if (v.state.sunk) this.hud.toast(`${v.name} sank`, { kind: 'damage' });
       if (!wasAboard) return;
@@ -3050,7 +3051,8 @@ export class Game {
         target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
           hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
           hint: hullHint(networkHull.hp, RAFT_HP, { free: !networkHull.driver, kit: this.inventory.selectedId() === 'repair_kit',
-            passengerSeat: hasPassengerSeat(networkHull.kind) && !networkHull.passenger }) };
+            passengerSeat: hasPassengerSeat(networkHull.kind) && !networkHull.passenger,
+            upkeep: this.multiplayer?.ownedHulls.get(networkHull.id)?.upkeep || undefined }) };
       }
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {

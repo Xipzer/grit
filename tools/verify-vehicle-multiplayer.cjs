@@ -409,6 +409,16 @@ const until = async (f, what = 'server') => {
     assert.deepEqual(errors, []);
     console.log(`PASS map parking: in view "${mBuggy.label}" and "${mHeli.label}"; 700 m away "${rBuggy.label}" / "${rHeli.label}"; owned vehicles live after the buggy moved 30 m: ${owners.join('; ')}; no page errors`);
 
+    // Upkeep on the owner's map: the buggy idle past the grace shows
+    // DECAYING from the owner list (the wire hp shows the loss to all).
+    sim.rafts.hulls.get(buggy.id).upkeep.idle = V.VEHICLE_DECAY_GRACE + 5;
+    for (let i = 0; i < 41; i++) fixture.tick();
+    await sync();
+    const ownerIx = players.findIndex((pl) => sim.rafts.ownedBy(pl.name).some((h) => h.id === buggy.id));
+    const decayMark = (await markers(tabs[ownerIx])).find((m) => m.id === `net:${buggy.id}`);
+    assert(decayMark && /YOURS · PARKED · (WORN|DAMAGED) · DECAYING$/.test(decayMark.label), JSON.stringify(decayMark));
+    console.log(`PASS upkeep on the map: "${decayMark.label}"`);
+
     // Ditching seen by both clients: the minicopter, patched, sits on open
     // sea beside both players. Each client derives "ditched" from the pose
     // (no wire field); flooded to zero it sinks and leaves both views.

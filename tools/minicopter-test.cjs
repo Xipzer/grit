@@ -241,7 +241,7 @@ const url = require('./preview-url.cjs');
       return { wrecked: v.wrecked, hp: g.world.objectById(id).hp, aboard: !!g.vehicles.boarded, seconds: r3(t / 60),
         savedHp: saved ? saved.hp : null, offered, hint, map: mark ? mark.label : null };`);
     assert(high > 20 && crash.wrecked && crash.hp === 0 && !crash.aboard && crash.savedHp === 0 && !crash.offered &&
-      /Wrecked · Needs a Repair Kit/.test(crash.hint) && /WRECK$/.test(crash.map ?? ''), JSON.stringify({ high, ...crash }));
+      /Wrecked · Needs a Repair Kit · Cleared in 60 min/.test(crash.hint) && /YOURS · WRECK · CLEARED IN 60 MIN$/.test(crash.map ?? ''), JSON.stringify({ high, ...crash }));
     console.log(`PASS crash: bailed out at ${high} m -> the empty minicopter falls and is wrecked in ${crash.seconds} s; target "${crash.hint.trim()}", map "${crash.map}", saved with hp 0, not boardable`);
     const fix = await ev(`const v = heli();
       g.inventory.add('repair_kit', 1); g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit')); steps(2);

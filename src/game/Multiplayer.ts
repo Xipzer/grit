@@ -312,7 +312,8 @@ export class Multiplayer {
       const state = h.netHp <= 0 ? 'wreck' : this.net.raftId === id ? 'aboard'
         : h.state.occupants.length ? 'occupied' : 'parked';
       out.push({ id: `net:${id}`, kind: h.kind, name: h.name, x: h.state.x, z: h.state.z, heading: h.state.heading, state,
-        owned: this.ownedHulls.has(id), condition: h.condition === 'intact' ? undefined : h.conditionLabel });
+        owned: this.ownedHulls.has(id), condition: h.condition === 'intact' ? undefined : h.conditionLabel,
+        upkeep: this.ownedHulls.get(id)?.upkeep || undefined });
     }
     // Owned hulls out of view: live from the server's owner list.
     for (const [id, m] of this.ownedHulls) {
@@ -320,7 +321,7 @@ export class Multiplayer {
       const c = hullCondition(m.hp, 40);
       out.push({ id: `net:${id}`, kind: m.kind, name: VEHICLE_NAMES[m.kind] ?? m.kind, x: m.x, z: m.z, heading: m.heading,
         state: m.hp <= 0 ? 'wreck' : m.inUse ? 'occupied' : 'parked', owned: true,
-        condition: c === 'intact' ? undefined : HULL_CONDITION_LABEL[c] });
+        condition: c === 'intact' ? undefined : HULL_CONDITION_LABEL[c], upkeep: m.upkeep || undefined });
     }
     for (const [id, m] of this.myHulls) {
       if (this.hulls.has(id) || this.ownedHulls.has(id)) continue;
@@ -338,7 +339,7 @@ export class Multiplayer {
   }
   /** The server's list of hulls this player deployed, wherever they are
    *  (the private ownedVehicles event, every 2 s). */
-  readonly ownedHulls = new Map<number, { kind: string; x: number; z: number; heading: number; hp: number; inUse: boolean }>();
+  readonly ownedHulls = new Map<number, { kind: string; x: number; z: number; heading: number; hp: number; inUse: boolean; upkeep: string }>();
   /** Deployed hull ids whose first snapshot has not arrived yet. */
   private pendingMine = new Set<number>();
 
@@ -812,7 +813,7 @@ export class Multiplayer {
         for (const h of list) {
           if (typeof h.id !== 'number' || typeof h.kind !== 'string' || ![h.x, h.z, h.heading, h.hp].every((v) => typeof v === 'number')) continue;
           this.ownedHulls.set(h.id, { kind: h.kind, x: h.x as number, z: h.z as number, heading: h.heading as number,
-            hp: h.hp as number, inUse: !!h.inUse });
+            hp: h.hp as number, inUse: !!h.inUse, upkeep: typeof h.upkeep === 'string' ? h.upkeep.slice(0, 32) : '' });
         }
         break;
       }

@@ -749,6 +749,78 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
   sim4.load(tampered);
   check('a hull with impossible fuel is dropped on load', !sim4.rafts.list.some((h) => h.state.kind === 'motorboat') &&
     sim4.rafts.list.length === sim.rafts.list.length - 1);
+  // Runs last: its long upkeep steps age every hull in the fleet.
+  console.log('upkeep: decay, garages, wreck clearing, id reuse');
+  {
+    const F = sim.rafts;
+    // A fresh buggy for these checks (Alice's).
+    const dry2 = ring(sp.x, sp.z, 160, 6).filter(([x, z]) => sim.world.heightAt(x, z) > WATER_LEVEL + 1);
+    const res = tryDeploy(a, 'buggy_kit', dry2, (x, z) => sim.world.heightAt(x, z));
+    const car = res && F.list.find((h) => h.id === res.hullId);
+    if (!car) check('deployed an upkeep buggy', false);
+    else {
+      const seed = F.list.find((h) => h.id === 1);
+      const seedHp = seed.hp;
+      const u = () => F.upkeepOf(car.id);
+      const label = () => F.ownedBy('alice').find((h) => h.id === car.id)?.upkeep;
+      F.upkeep(V.VEHICLE_DECAY_GRACE);
+      check('no decay inside the 30 min grace', car.hp === V.HULL_MAX && label() === '', `idle ${u().idle} s`);
+      F.upkeep(3600);
+      check('then a full hull over 4 h: 10 hull in an hour, quietly; the owner list says Decaying', Math.abs(car.hp - (V.HULL_MAX - 10)) < 1e-6 && label() === 'Decaying',
+        `hull ${r3(car.hp)}/40`);
+      check('seed rafts never decay', seed.hp === seedHp && F.upkeepOf(1).idle === 0);
+      // A garage: a roof over the parked buggy.
+      const rx = Math.floor(car.state.x), rz = Math.floor(car.state.z);
+      const roof = sim.world.addPlaced('roof', rx, rz, a.id, car.state.y + 2.6);
+      sim.placedGrid.set(roof.id, roof.x + 0.5, roof.z + 0.5);
+      const hpG = car.hp;
+      F.upkeep(3600);
+      check('under a roof (a garage) it does not decay', car.hp === hpG && u().sheltered && label() === 'Sheltered');
+      sim.world.removePlaced?.(roof.id); sim.placedGrid.delete(roof.id);
+      // Riding resets the idle clock.
+      place(a, car.state.x + 2, car.state.z);
+      act(a, 'boardRaft', { raftId: car.id });
+      F.upkeep(1);
+      const idleAboard = u().idle;
+      act(a, 'exitRaft', { raftId: car.id });
+      F.upkeep(60);
+      check('riding resets the idle clock', idleAboard === 0 && u().idle === 60 && car.hp === hpG);
+      // Persistence of the clocks.
+      F.upkeep(V.VEHICLE_DECAY_GRACE);
+      const saveU = JSON.parse(JSON.stringify(sim.save())).vehicles.hulls.find((h) => h.id === car.id);
+      const simU = new Simulation(12345); simU.load(JSON.parse(JSON.stringify(sim.save())));
+      check('the idle clock survives a server restart', saveU.idle === V.VEHICLE_DECAY_GRACE + 60 && simU.rafts.upkeepOf(car.id).idle === saveU.idle);
+      // An unrepaired wreck is cleared after an hour; a repair stops the clock.
+      car.hp = 0;
+      F.upkeep(V.WRECK_TTL - 90);
+      check('a wreck shows its clearing time', label() === 'Cleared in 2 min', label());
+      a.inventory.repair_kit = 1;
+      place(a, car.state.x + 2, car.state.z);
+      act(a, 'vehicle', { op: 'repair', hullId: car.id });
+      check('a repair stops the wreck clock', car.hp === 20 && u().wreckAge === 0 && u().idle === 0);
+      car.hp = 0;
+      F.upkeep(V.WRECK_TTL - 1);
+      const before = F.list.some((h) => h.id === car.id);
+      sim.events.length = 0;
+      for (let i = 0; i < P.TICK_RATE; i++) sim.step();
+      for (let i = 0; i < 41; i++) sim.step();
+      const owned = sim.events.filter((e) => e.type === 'ownedVehicles' && e.to === a.id).at(-1)?.payload.hulls ?? [];
+      check('after an hour the wreck is cleared (fleet and owner list)', before && !F.list.some((h) => h.id === car.id) &&
+        !owned.some((h) => h.id === car.id));
+      // Id reuse: with the one-byte id range spent, a deploy takes the
+      // lowest freed id (never a seed raft's).
+      const freed = car.id;
+      const nextBefore = F.nextId;
+      F.nextId = 256;
+      const reuse = tryDeploy(a, 'buggy_kit', dry2, (x, z) => sim.world.heightAt(x, z));
+      const lowestFree = (() => { for (let id = 5; id <= 255; id++) if (id === reuse?.hullId || !F.list.some((h) => h.id === id)) return id; return 0; })();
+      check('a full id range reuses the lowest freed id', !!reuse && reuse.hullId === lowestFree && reuse.hullId > 4 && reuse.hullId <= freed,
+        `took #${reuse?.hullId} (cleared #${freed})`);
+      F.nextId = nextBefore;
+      check('fresh ids are used first while any remain', F.nextId === nextBefore);
+    }
+  }
+
   sim.wipe(777);
   check('a wipe resets to the seed rafts and unseats everyone', sim.rafts.list.length === 4 && !b.raftId &&
     sim.rafts.list.every((h) => h.state.kind === 'raft'));

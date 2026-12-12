@@ -218,7 +218,7 @@ export class Interact {
         if (hull) {
           const { hp, max } = this.vehicles.hullHp(hull);
           return { name: hull.name, hp, maxHp: max, kind: 'vehicle',
-            hint: hullHint(hp, max, { free: !hull.state.occupants.length, kit: this.inventory.selectedId() === 'repair_kit' }) };
+            hint: hullHint(hp, max, { free: !hull.state.occupants.length, kit: this.inventory.selectedId() === 'repair_kit', upkeep: hull.upkeepNote }) };
         }
       }
     }

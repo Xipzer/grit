@@ -1,9 +1,9 @@
 import {
   createVehicleState, raftExit, raftSites, stepVehicle, withinBoardReach, landSpec, hullRadius,
   isAircraft, usesFuel, boatTank, landParkSite, heliPadProblem, seatPoint, hasPassengerSeat, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
-  collisionDamage, vehicleObstacleRadius, REPAIR_HULL, floodDamage,
+  collisionDamage, vehicleObstacleRadius, REPAIR_HULL, floodDamage, vehicleSheltered, upkeepStep, upkeepLabel, RAFT_COUNT,
 } from '../../game/vehicles.ts';
-import type { VehicleState, VehicleWorld, VehicleKind, VehicleInput } from '../../game/vehicles.ts';
+import type { VehicleState, VehicleWorld, VehicleKind, VehicleInput, HullUpkeep } from '../../game/vehicles.ts';
 import { WATER_LEVEL } from '../../world/terrain.ts';
 import { chunkOf } from '../Interest.ts';
 import { INTEREST_CHUNKS, TICK_RATE, BUTTON } from '../protocol.ts';
@@ -27,6 +27,10 @@ interface Hull {
    *  no accounts). Ownership grants a map marker, no rights. '' for the
    *  seed rafts. */
   owner: string;
+  /** Upkeep clocks (idle and wreck seconds) and the garage flag, refreshed
+   *  once a second. */
+  upkeep: HullUpkeep;
+  sheltered: boolean;
 }
 
 /** A persisted hull: no occupants (seats are session state). */
@@ -35,6 +39,9 @@ export interface HullSave {
   hp: number;
   state: Omit<VehicleState, 'occupants'>;
   owner?: string;
+  /** Upkeep clocks (seconds). Absent on older saves: a fresh clock. */
+  idle?: number;
+  wreckAge?: number;
 }
 
 /** One owned hull for its owner's map, wherever it is (private event). */
@@ -47,6 +54,8 @@ export interface OwnedHull {
   hp: number;
   /** Someone is driving it. */
   inUse: boolean;
+  /** Upkeep status: '', 'Decaying', 'Sheltered' or 'Cleared in N min'. */
+  upkeep: string;
 }
 
 export interface FleetSave {
@@ -100,9 +109,19 @@ export class RaftFleet {
     return [...this.hulls.values()];
   }
 
+  /** The next hull id: fresh ids first (clients key models by id), then,
+   *  once the one-byte range is spent, the lowest id a cleared hull freed
+   *  (never a seed raft's). 0 when all 255 are in use. */
+  private freeId(): number {
+    if (this.nextId <= MAX_HULL_ID) return this.nextId;
+    for (let id = RAFT_COUNT + 1; id <= MAX_HULL_ID; id++) if (!this.hulls.has(id)) return id;
+    return 0;
+  }
+
   private add(state: VehicleState, hp: number, id = this.nextId): Hull | null {
     if (id > MAX_HULL_ID || this.hulls.has(id)) return null;
-    const hull: Hull = { id, state, hp, intent: { throttle: 0, steer: 0 }, inputTick: -Infinity, owner: '' };
+    const hull: Hull = { id, state, hp, intent: { throttle: 0, steer: 0 }, inputTick: -Infinity, owner: '',
+      upkeep: { idle: 0, wreckAge: 0 }, sheltered: false };
     this.hulls.set(id, hull);
     this.nextId = Math.max(this.nextId, id + 1);
     return hull;
@@ -116,7 +135,7 @@ export class RaftFleet {
     if (!kind || typeof yaw !== 'number' || !Number.isFinite(yaw)) return fail('Unknown vehicle kit');
     if (p.dead || p.raftId) return fail('Step off your vehicle first');
     if ((p.inventory[kit as string] ?? 0) < 1) return fail('No kit in your bag');
-    if (this.nextId > MAX_HULL_ID) return fail('The server fleet is full');
+    if (this.freeId() === 0) return fail('The server fleet is full');
     const margin = 10;
     const b = world.bounds;
     const sw = {
@@ -146,7 +165,7 @@ export class RaftFleet {
     }
     const state = createVehicleState(kind, site.x, site.z, yaw);
     if (land) state.y = world.heightAt(site.x, site.z);
-    const hull = this.add(state, HULL_HP);
+    const hull = this.add(state, HULL_HP, this.freeId());
     if (!hull) return fail('The server fleet is full');
     hull.owner = p.name;
     removeItem(p, kit as string, 1);
@@ -169,6 +188,7 @@ export class RaftFleet {
     if ((p.inventory.wood ?? 0) < 1) return fail('Need 1 Wood for the engine');
     removeItem(p, 'wood', 1);
     s.fuel = Math.min(tank, (s.fuel ?? 0) + BOAT_FUEL_PER_WOOD);
+    hull.upkeep.idle = 0;
     return { reason: null, message: `Loaded 1 Wood · ${Math.ceil(s.fuel)}s fuel`, hullId: hull.id };
   }
 
@@ -184,6 +204,8 @@ export class RaftFleet {
     removeItem(p, 'repair_kit', 1);
     const before = hull.hp;
     hull.hp = Math.min(HULL_HP, hull.hp + REPAIR_HULL);
+    hull.upkeep.idle = 0;
+    hull.upkeep.wreckAge = 0;
     return { reason: null, hullId: hull.id,
       message: `${before <= 0 ? 'Wreck patched' : 'Repaired'} +${hull.hp - before} · hull ${hull.hp}/${HULL_HP}` };
   }
@@ -197,7 +219,8 @@ export class RaftFleet {
     for (const h of this.hulls.values()) {
       if (h.owner !== name) continue;
       out.push({ id: h.id, kind: h.state.kind, x: r1(h.state.x), z: r1(h.state.z),
-        heading: Math.round(h.state.heading * 100) / 100, hp: h.hp, inUse: h.state.occupants.length > 0 });
+        heading: Math.round(h.state.heading * 100) / 100, hp: h.hp, inUse: h.state.occupants.length > 0,
+        upkeep: upkeepLabel(h.upkeep, h.hp, h.sheltered) });
     }
     return out;
   }
@@ -331,6 +354,7 @@ export class RaftFleet {
    *  returned for the caller's events. */
   step(world: SimWorld, players: Map<number, SimPlayer>, tick: number): HullHit[] {
     const hits: HullHit[] = [];
+    if (tick % TICK_RATE === 0) this.upkeep(1);
     for (const hull of this.hulls.values()) {
       if (tick - hull.inputTick > 3 || hull.hp <= 0) {
         hull.intent.throttle = hull.intent.steer = 0;
@@ -359,6 +383,28 @@ export class RaftFleet {
       if (passenger) this.seat(passenger, hull.state, true);
     }
     return hits;
+  }
+
+  /** One upkeep pass over dt seconds (once a second from step; tests may
+   *  call it with a long dt): idle hulls outside a garage decay quietly, old
+   *  wrecks are cleared. Seed rafts (no owner) are exempt. */
+  upkeep(dt: number): number[] {
+    const cleared: number[] = [];
+    for (const hull of [...this.hulls.values()]) {
+      hull.sheltered = vehicleSheltered(hull.state, this.nearPlaced(hull.state.x, hull.state.z));
+      const r = upkeepStep(hull.upkeep, { occupied: hull.state.occupants.length > 0 || !!hull.state.passenger,
+        hp: hull.hp, sheltered: hull.sheltered, exempt: !hull.owner }, dt);
+      if (r.clear) { this.hulls.delete(hull.id); cleared.push(hull.id); continue; }
+      // Decay never wrecks with a seat taken (nobody is seated while idle).
+      if (r.decay > 0) hull.hp = Math.max(0, hull.hp - r.decay);
+    }
+    return cleared;
+  }
+
+  /** Upkeep clocks of a hull (tests and the owner list). */
+  upkeepOf(id: number): (HullUpkeep & { sheltered: boolean }) | undefined {
+    const h = this.hulls.get(id);
+    return h && { ...h.upkeep, sheltered: h.sheltered };
   }
 
   /** The surface a hull drives on. Water hulls see the bed and bounds;
@@ -462,9 +508,10 @@ export class RaftFleet {
   save(): FleetSave {
     return {
       nextId: this.nextId,
-      hulls: [...this.hulls.values()].map(({ id, hp, state, owner }) => {
+      hulls: [...this.hulls.values()].map(({ id, hp, state, owner, upkeep }) => {
         const { occupants: _seats, passenger: _passenger, ...rest } = state;
-        return { id, hp, state: { ...rest, vx: 0, vy: 0, vz: 0, yawRate: 0 }, ...(owner ? { owner } : {}) };
+        return { id, hp, state: { ...rest, vx: 0, vy: 0, vz: 0, yawRate: 0 }, ...(owner ? { owner } : {}),
+          ...(upkeep.idle ? { idle: Math.round(upkeep.idle) } : {}), ...(upkeep.wreckAge ? { wreckAge: Math.round(upkeep.wreckAge) } : {}) };
       }),
     };
   }
@@ -479,6 +526,8 @@ export class RaftFleet {
     for (const h of valid) {
       const hull = this.add({ ...h.state, occupants: [] } as VehicleState, h.hp, h.id);
       if (hull && typeof h.owner === 'string') hull.owner = h.owner.slice(0, 32);
+      const clock = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(v, 30 * 86400) : 0);
+      if (hull) hull.upkeep = { idle: clock(h.idle), wreckAge: clock(h.wreckAge) };
     }
     this.nextId = Math.max(this.nextId, Math.min(MAX_HULL_ID + 1, save.nextId));
     return true;
