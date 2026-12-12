@@ -10,8 +10,8 @@ const pairs = Number(process.argv[3] || 3);
   for (let i = 1; i <= pairs; i++) {
     const browser = await puppeteer.launch({
       executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
-      headless: !hardware,
-      args: ['--no-sandbox', ...(hardware ? ['--ozone-platform=x11','--use-angle=gl','--ignore-gpu-blocklist','--disable-software-rasterizer'] : ['--enable-unsafe-swiftshader'])],
+      headless: true,
+      args: ['--no-sandbox', ...(hardware ? ['--ozone-platform=x11','--use-angle=gl','--ignore-gpu-blocklist','--disable-software-rasterizer','--window-position=-3200,-200','--window-size=1280,800','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding'] : ['--enable-unsafe-swiftshader'])],
     });
     try {
       for (const visit of ['cold','return']) {
