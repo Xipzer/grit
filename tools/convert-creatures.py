@@ -5,6 +5,9 @@
 #   texture:    path to a CC0 detail texture (fur/hide grain)
 #   detail:     0..1 strength of the texture grain over the baked base colour
 #   tint:       "#rrggbb" multiplier applied to the baked base colour
+#   colors:     {material name: "#rrggbb"} for packs that ship default grey
+#   basemap:    palette texture sampled through the source UVs instead
+#   shade:      [belly, back] "#rrggbb" multipliers ramped over height
 #   resolution: texture size (default 512)
 # The base colour (material colours x vertex colours) is baked to a UV atlas,
 # multiplied with the detail texture and exported as the GLB base-colour map.
@@ -51,8 +54,32 @@ def material_base_color(mat):
     return (0.8, 0.8, 0.8, 1.0)
 
 
-def wedge_colors(obj):
-    """Per-corner colour = material base colour x existing vertex colour."""
+def basemap_colors(obj, path):
+    """Per-corner colour sampled from a palette texture through the source
+    UVs (nearest texel). The UV layers are dropped afterwards so the bake
+    gets a fresh, non-overlapping unwrap."""
+    img = bpy.data.images.load(path, check_existing=True)
+    w, h = img.size
+    px = list(img.pixels)
+    me = obj.data
+    uv = me.uv_layers.active
+    out = []
+    for loop in me.loops:
+        u, v = uv.data[loop.index].uv
+        x = min(w - 1, max(0, int((u % 1.0) * w)))
+        y = min(h - 1, max(0, int((v % 1.0) * h)))
+        i = (y * w + x) * 4
+        # Image pixels are sRGB-encoded floats; the bake works in linear.
+        out.append(tuple(srgb_to_linear(c) for c in px[i:i + 3]) + (1.0,))
+    for layer in list(me.uv_layers):
+        me.uv_layers.remove(layer)
+    return out
+
+
+def wedge_colors(obj, colors=None):
+    """Per-corner colour = material base colour x existing vertex colour.
+    `colors` maps source material names to "#rrggbb": some packs ship every
+    material as the default 0.8 grey, so the colours are authored here."""
     me = obj.data
     src = me.color_attributes.get('Col')
     if src is None:
@@ -64,6 +91,10 @@ def wedge_colors(obj):
     for poly in me.polygons:
         mat = me.materials[poly.material_index] if poly.material_index < len(me.materials) else None
         base = material_base_color(mat)
+        if colors and mat is not None:
+            key = mat.name.split('.')[0] if mat.name.split('.')[0] in colors else mat.name
+            if key in colors:
+                base = (*hex_rgb(colors[key]), 1.0)
         for li in poly.loop_indices:
             v = src.data[li].color if src is not None else (1.0, 1.0, 1.0, 1.0)
             baked.append((base[0] * v[0], base[1] * v[1], base[2] * v[2], 1.0))
@@ -240,14 +271,16 @@ for entry in manifest:
             for o in imported:
                 if o.type != 'MESH':
                     continue
-                uv_unwrap(o)
                 image = bpy.data.images.new(f'{name}_basecolor', res, res, alpha=False)
                 image.colorspace_settings.name = 'sRGB'
-                bake_color(o, image, wedge_colors(o), shade_cols)
+                corners = (basemap_colors(o, material['basemap']) if material.get('basemap')
+                           else wedge_colors(o, material.get('colors')))
+                uv_unwrap(o)
+                bake_color(o, image, corners, shade_cols)
                 compose(image, material['texture'], float(material.get('detail', 0.35)), tint, tile)
                 final_material(o, image)
             row['material'] = {'texture': material['texture'], 'detail': material.get('detail', 0.35),
-                               'tint': material.get('tint'), 'shade': shade, 'tile': tile, 'resolution': res}
+                               'tint': material.get('tint'), 'shade': shade, 'colors': material.get('colors'), 'basemap': material.get('basemap'), 'tile': tile, 'resolution': res}
 
         bpy.ops.object.select_all(action='DESELECT')
         for o in imported:

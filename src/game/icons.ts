@@ -745,6 +745,32 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       }
       break;
     }
+    case 'saddle': {
+      // Seat, pommel and two hanging flaps with a stirrup.
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.1, 0.3), M.hide);
+      seat.position.y = 0.08;
+      g.add(seat);
+      const pommel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.18, 6), M.hideDark);
+      pommel.position.set(-0.21, 0.2, 0);
+      g.add(pommel);
+      const cantle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.24), M.hideDark);
+      cantle.position.set(0.2, 0.16, 0);
+      g.add(cantle);
+      for (const z of [-0.15, 0.15]) {
+        const flap = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.3, 0.025), M.hideDark);
+        flap.position.set(0.02, -0.1, z * 1.05);
+        g.add(flap);
+        const stirrup = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.012, 4, 10), M.metal);
+        stirrup.position.set(0.02, -0.28, z * 1.15);
+        g.add(stirrup);
+      }
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.018, 4, 14), M.hideDark);
+      strap.rotation.x = Math.PI / 2;
+      strap.scale.set(1, 0.55, 1);
+      strap.position.y = -0.02;
+      g.add(strap);
+      break;
+    }
     case 'porridge': {
       // Clay bowl with a milky oat fill and a berry on top.
       const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.14, 0.16, 14), M.planks);

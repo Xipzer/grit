@@ -118,7 +118,9 @@ type index and an old client still renders the right structure in wood.
 For **creature** entities (kind 3) `aux` is the species index
 (`SPECIES_INDEX`) and the flag byte holds the high bits of hp
 (`creatureFlags`/`creatureHp`: (flags & 7) << 8 | hp), because hp is a u8
-and apex species exceed 255. Creature ids live in 20000..39999, between
+and apex species exceed 255. Flag bits 3-5 carry the AI mode as 1 + its
+index in `MODE_LIST` (`creatureMode`; 0 = none, an older server), so
+clients play the right clip, voice and detection indicator. Creature ids live in 20000..39999, between
 placed structures (1000+) and loot bags (40000+).
 
 ### Vehicles (rafts, buggies, motorcycles, motorboats)
@@ -168,6 +170,48 @@ Kit deploys apply the landing pad rule (`heliPadProblem`): the whole rotor
 disc dry, within 0.9 m of relief and clear of tree canopies, structures and
 other hulls. The client estimates rotor speed for rendering (pilot and fuel:
 running; pilot, dry, airborne: windmilling).
+
+Passenger seats (`hasPassengerSeat`): the minicopter's bench and the
+motorboat's stern bench (`seatPoint`, 0.62 m behind the helm) take a second
+player's E. The passenger's movement INPUT never drives, and a boat passenger
+exits over the far gunwale. The passenger seat is the shooter seat: a
+seated player's INPUT FIRE (or `shoot` action) fires the held weapon only
+from a passenger seat, never from a driver's or pilot's seat, and never hits
+a player in the same hull. The client sends no FIRE from a driver's seat
+either. Seated players' fire cooldown runs on the tick and their render tick
+still feeds lag compensation.
+
+Damage states (`hullCondition`, shared): intact (75 %+ of 40), worn (50 %+),
+damaged (25 %+), critical (above 0) and wrecked (0). The fleet passes the
+hull fraction to the shared sim each tick (`VehicleInput.hull`): damaged
+costs 15 % of thrust, acceleration, top speed and climb and draws 15 % more
+fuel; critical 40 % and 35 %. The wire needs nothing new: `hp` is already on
+the record, so clients derive the state (helm, target, engine smoke and
+fire, map). Solo follows the same rules, wrecks included: a solo hull at 0 is
+a wreck that stays in the world and the save until a repair kit patches it,
+and solo crashes cost hull like the server's.
+
+Fuel (`fuelBurnRate`, fuel-seconds per second, shared): the skiff burns 1 at
+full throttle and the motorboat 1.5, in proportion to the throttle and
+nothing at idle; the minicopter idles at 0.4 on the skids, 1 in a hover, up
+to 1.5 at full collective and 0.8 descending, and nothing unpiloted. A
+passenger adds 15 %, damage as above. The helm shows the draw and warns
+below 20 s left at it.
+
+Owners: a kit deploy records the deployer's name on the hull (`owner`,
+persisted in the fleet save; seed rafts have none). The name is the only
+identity a HELLO carries, and ownership grants nothing but the map marker.
+Every 2 s (`OWNED_HULLS_TICKS`) each owner gets a private `ownedVehicles`
+event, `{ hulls: [{ id, kind, x, z, heading, hp, inUse }] }`, listing every
+hull they deployed wherever it is (one empty list after the last is gone).
+It is a JSON event: no protocol change.
+
+The world map draws a parking indicator per hull (`MapPanelHooks.vehicles`):
+every hull in the snapshot (parked, in use, wreck) plus the hulls this client
+deployed or rode, kept at their last seen pose once they leave the interest
+radius ("last seen"; session memory, dropped if the spot is in view and the
+hull is gone). Owned hulls are drawn from the owner list wherever they are,
+ringed and tagged YOURS, with their damage state.
 
 A vehicle kit is a reliable `vehicle {op: 'deploy', kit, yaw}` action
 (`buggy_kit`, `motorcycle_kit`, `motorboat_kit`, `minicopter_kit`): the server applies the solo
@@ -230,7 +274,11 @@ only when nothing remains. The private receipt carries
 to the client's research unlock instead of the bag, as in solo. The browser
 uses the same `planContainerLoot` locally, so one ledger serves both paths,
 and `tools/verify-net-container.cjs` covers a full bag, duplicate delivery,
-the archive manifest and the in-water salvage gate.
+the archive manifest and the in-water salvage gate. A projectile or melee hit
+on a container (raid damage) runs the same transaction with `openedWithE`
+false, so the shooter gets the private receipt and the server still owns the
+roll; the shot ray tests world objects within 32 m and only the nearest hit
+takes the damage.
 
 **Loot bag pickups.** `E` (harvest with a bag in reach) or `ACTION loot` takes
 every stack from the nearest bag within 2.5 m. The contents ride in a private
@@ -310,7 +358,9 @@ and `split` (stack layout) and `equip` (armour). None of them can change
 counts: the server validates slots and item references against its own
 counts, tracks the worn armour, and acks with the same counts plus
 `equippedArmour`. A client may rearrange its view, but only the server can
-create, consume or transfer an item. Consumable use (eating, bandages) is a
+create, consume or transfer an item. Consumables go through `ACTION consume`
+(see Survival below).
+
 later authority slice and stays local for now.
 
 The same action carries the ops that do move items (`src/net/sim/storage.ts`):
@@ -333,6 +383,15 @@ crosshair rests on one (`BoxPeeks`, src/game/storageBox.ts): its refusals do
 not toast, it never replaces `lastInventoryAction` (so reconnect recovery
 still replays the last real action), and an answer older than 4 s shows as
 "last seen".
+
+**Threat cues.** Awareness comes from the creature AI only: solo its
+brain, online the creature mode the server packs into snapshot flag bits
+3-5 (see above), read through `CreatureManager.detection()` and
+`onAlertState`. The HUD (src/ui/ThreatOverlay.ts) draws, never decides.
+`hit` events carry `fx/fz`, the attacker's position (creature or player),
+so the victim's HUD can draw a damage-direction arc; when absent the client
+falls back to the attacker it sees. `tools/verify-net-creatures.cjs` checks
+that a creature bite names its source.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
 duplicate suppression, validated intents, reconnect recovery, drop (merge,
@@ -353,6 +412,37 @@ is never mirrored eagerly from a snapshot while the panel is closed, because
 replacing it mid-frame would change the held item and start a holster the
 player did not ask for.
 
+**Survival and consumables.** The server owns hunger, thirst, temperature,
+wounds and radiation. `Simulation` runs the browser's own `advanceStats`
+(`src/game/Survival.ts`) at 4 Hz with the server clock, its own campfires
+(5 m), the radiation field and the player's water state; weather is
+presentation, so the server uses its neutral temperature offset. Health is
+the one authoritative `SimPlayer.health`, so PvP, creature and exposure damage
+share it, and starving or freezing to death is a normal server death (bag,
+`death` event with `byName: exposure`). A private `stats` event carries the
+numbers once a second; a dedicated client displays them instead of running its
+own model and resets on its own `respawn` event. `ACTION consume {item}` eats a
+food (`CONSUME_FOOD` or a campfire meal from `COOK_BY_ID`), uses a bandage or
+medical kit (a bandage cannot close a heavy wound) or, with `item: 'water'`,
+drinks while standing in water. The server checks the bag, the need and the
+wound, charges one item and answers with a private receipt
+(`action: consume, ok, reason, item, effect, stats, inventory`) kept as the
+last inventory action for reconnect replay.
+
+**Campfires and cooking.** A placed `campfire` starts lit (`extra.lit` = 1)
+and burns down over 10 minutes on the server at 4 Hz, as in solo; a fire that
+goes out is announced as `campfireOut {id}` and the lit state rides in the
+placed flags (`PLACED_FLAG.CAMPFIRE_LIT`, bit 2, which campfires reuse because
+placed flags are per type). Only a lit fire warms the survival model.
+`ACTION campfire {op: 'relight', placedId}` pays 5 wood within 6 m;
+`{op: 'cook', recipeId}` pays one campfire meal (`COOK_BY_ID`) next to a lit
+fire within 3 m, staged on a detached bag so a missing ingredient or a full
+bag changes nothing. Both answer with a private receipt
+(`action: campfire, ok, reason, op, placedId, recipeId, lit, produced,
+inventory`) kept for reconnect replay. In a dedicated session E next to a
+fire opens the cooking panel (its lit state comes from the snapshot) and
+right-click relights it. The burn state is saved with the world.
+
 **Raiding upkeep.** The server decays placed structures at 4 Hz with the
 browser's own rate (`decayPerSecond`, scaled by base size) and material
 resistance for the `decay` kind. A piece at zero hp is removed and announced
@@ -370,9 +460,11 @@ paid repair, the private receipt, a refused repair and server decay.
 **Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
 dedicated server. Chunk populations come from the browser's own deterministic
 `spawnForChunk` table, spawned for the two-chunk ring around each player and
-capped at 256. Each tick the server moves them (wander near home, chase a
-player inside the species' aggro radius, attack in range with the species'
-damage), applies them to players through the same death path as PvP
+capped at 256. Each tick the server runs the same decision layer as solo
+(`src/game/creatureBrain.ts`: awareness, alert, stalk, pursue, telegraphed
+attack, search, return; sight uses a heightfield line of sight, hearing uses
+this tick's shots, harvests and footfalls; a pack call rallies mates; a hit
+turns the creature on the shooter), applies bites to players through the same death path as PvP
 (`by: 0`, no kill credit) and expires corpses 30 ticks after death. Players
 damage creatures only through the validated `shoot`/fire path: the shot ray
 tests server creature spheres alongside players and structures, nearest hit
@@ -382,7 +474,8 @@ loot is paid exactly once. Clients render creature entities from snapshots
 through the same interest grid and interpolator as players; a dedicated
 client runs no local fauna AI and its local bag never gains creature drops.
 `tools/verify-net-creatures.cjs` covers shared visibility, one applied shot,
-death seen by both clients, one bag and one loot payout.
+death seen by both clients, one bag and one loot payout, and the AI mode
+reaching the client.
 
 **Day/night clock.** `Simulation.timeOfDay` (0..1 over a 600 s cycle,
 `src/world/dayCycle.ts`) is the one clock for every player. The server
@@ -393,7 +486,7 @@ sight uses the same phase, so nocturnal species hunt at night and diurnal
 ones sleep. The clock is session state, not saved: a restart begins at
 morning (0.25). `verify-net` checks the tick math and the one-per-second
 broadcast; `verify-net-creatures` checks both clients follow it and that a
-nocturnal creature ignores prey by day and chases at night.
+nocturnal creature ignores prey by day and hunts at night.
 
 **Structure materials.** `ACTION place {type, x, z, material?}` accepts
 `wood` (default), `stone` or `metal`. A carried crafted wood item is spent
@@ -544,6 +637,10 @@ an endless test world when the module is absent.
   step); the rest wait in the queue, so a frame flood cannot amplify CPU.
 - Harvest intents are limited by the held tool's swing time; a spam of
   harvest actions lands one swing.
+- Build placement is bounded: the dead cannot build, one player owns at most
+  512 structures, and a token bucket allows a burst of 8 then 20 per second
+  (`Too fast`). The per-owner count is kept with the placed map, so destroying
+  a structure frees its slot.
 - 400 messages/s per connection, 1 MiB max frame. Socket liveness uses
   WebSocket control pings every 10 s with a 30 s pong deadline. Idle,
   menu and background clients do not need movement input to keep their slot.
@@ -559,3 +656,39 @@ the next step: assign chunks to worker processes, hand players across region
 boundaries, and keep interest local to each region. Snapshot delta encoding
 (only changed fields, cell batching) is the other lever for the stacked
 worst case. Both are laid out in `docs/ROADMAP.md` Phase 2.3.
+
+### Sharding plan (not built)
+
+Not needed yet: one process holds 128 players at a tick p95 well inside the
+50 ms budget (table above), so sharding is a capacity plan, not a fix. The
+shape it would take, in the order it would be built:
+
+1. **Region map.** A pure `regionOf(chunkX, chunkZ)` over the finite island
+   (strips of chunks along x, sized by measured player density). Both the
+   gateway and the workers compute it, so ownership never needs a message.
+2. **Gateway and workers.** `GameServer` stays the only socket owner and
+   becomes the gateway: sessions, handshake, rate limits and reconnect stay
+   there. Each region runs one `Simulation` in a `worker_threads` worker that
+   owns the players, placed structures, creatures, bags and depleted nodes
+   whose positions fall in its region. INPUT and ACTION frames are forwarded
+   to the owning worker by player id; snapshots come back already encoded.
+3. **Shared, region-free state.** The clock, clans and their boxes, shops'
+   listings and the wipe live in the gateway and are pushed to workers as
+   small updates; actions that touch them (`clan`, `shop` listing ops) run
+   in the gateway, which already owns the private receipt path.
+4. **Boundary handoff.** A player crossing a region edge is frozen for one
+   tick, serialised with the `ReconnectCache` shape (inventory, stats, last
+   receipts, ack counters, history ring) and adopted by the neighbour; the
+   gateway swaps its routing entry. Seats release before the handoff, as on
+   disconnect.
+5. **Cross-region interest.** Each worker publishes a read-only ghost list
+   (players, placed, creatures within `INTEREST_CHUNKS` of its edge) to its
+   neighbours every tick, so snapshots and lag-compensated shots see across
+   the line. Damage to a ghost is forwarded to the owner as an action.
+6. **Persistence.** Each worker serialises its region; the gateway merges the
+   parts into the existing `SimulationSave` shape, so a save made sharded
+   still loads unsharded and the reverse.
+
+The unknowns to measure first are handoff latency, ghost bandwidth at a
+busy edge, and whether a shot across the edge (step 5) stays inside the
+250 ms rewind window. Until then the single process is the supported shape.

@@ -79,12 +79,19 @@ export const PLACED_FLAG = {
   MATERIAL_MASK: 0x03,
   DOOR_OPEN: 1 << 2,
   DOOR_LOCKED: 1 << 3,
+  /** Campfires reuse bit 2 (flags are per type): the fire is burning. */
+  CAMPFIRE_LIT: 1 << 2,
 } as const;
 
-export function placedFlags(material: StructureMaterial, door?: { open?: boolean; locked?: boolean }): number {
+export function placedFlags(
+  material: StructureMaterial,
+  door?: { open?: boolean; locked?: boolean },
+  campfireLit = false,
+): number {
   let flags = Math.max(0, STRUCTURE_MATERIAL_LIST.indexOf(material));
   if (door?.open) flags |= PLACED_FLAG.DOOR_OPEN;
   if (door?.locked) flags |= PLACED_FLAG.DOOR_LOCKED;
+  if (campfireLit) flags |= PLACED_FLAG.CAMPFIRE_LIT;
   return flags;
 }
 
@@ -102,11 +109,20 @@ export function doorStateFromFlags(flags: number): { open: boolean; locked: bool
 
 /**
  * CREATURE entities pack the high bits of hp into flags (hp is an 11-bit
- * value: flags bits 0-2 + the u8 hp). Creature flags are their own namespace,
- * so old clients ignore them and keep decoding the rest of the record.
+ * value: flags bits 0-2 + the u8 hp). Bits 3-5 carry the AI mode as
+ * 1 + its index in creatureBrain MODE_LIST; 0 means no mode (an older
+ * server). Creature flags are their own namespace, so old clients ignore
+ * them and keep decoding the rest of the record.
  */
-export function creatureFlags(hp: number): number {
-  return (Math.max(0, Math.min(2047, Math.round(hp))) >> 8) & 0x07;
+export function creatureFlags(hp: number, mode = -1): number {
+  const hi = (Math.max(0, Math.min(2047, Math.round(hp))) >> 8) & 0x07;
+  return mode < 0 || mode > 6 ? hi : hi | ((mode + 1) << 3);
+}
+
+/** AI mode index from creature flags, or undefined from an older server. */
+export function creatureMode(flags: number): number | undefined {
+  const m = (flags >> 3) & 0x07;
+  return m ? m - 1 : undefined;
 }
 
 export function creatureHp(flags: number, hpByte: number): number {

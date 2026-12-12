@@ -17,29 +17,35 @@ import { Input } from './Input';
 import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
 import { Interact, type TargetInfo } from './Interact';
+import { ThreatOverlay } from '../ui/ThreatOverlay';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
+import { breedOf, mountSpec } from './horses';
+import { SPECIES_BY_ID } from './creatures';
 import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT } from './recipes';
 import { item, ITEMS } from './items';
+import { isConsumable } from './consumables';
 import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
+import { NOISE_R } from './creatureBrain';
 import { Airdrop } from './Airdrop';
 import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
-import { Vehicles } from './Vehicle';
+import { Vehicles, type Vehicle } from './Vehicle';
 import { HOLD_SLOTS, RAFT_HP, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS, isAircraft, usesFuel } from './vehicles';
+import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS, isAircraft, usesFuel, hasPassengerSeat,
+  fuelBurnRate, hullHint, hullCondition as conditionOf, HULL_CONDITION_LABEL } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -102,7 +108,6 @@ const SAVE_KEY = 'grit-save-v1';
 const EXIT_VIEW_SECONDS = 0.35;
 /** Ground speed multiplier while riding a tamed horse (walk 1.6x,
  *  gallop 1.6x: a canter beats the player's sprint). */
-const MOUNT_SPEED = 1.6;
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
 // Preetham scattering model from the three.js Sky addon.
@@ -162,6 +167,9 @@ interface CraftJob {
  * Owns the renderer/scene, streams chunks around the player, runs the
  * day/night cycle, survival stats, crafting and saving.
  */
+/** Seconds of fuel left at the current burn that triggers the warning. */
+const LOW_FUEL_SECONDS = 20;
+
 export class Game {
   private renderer: THREE.WebGLRenderer;
   /** Visual-only post stack (HDR MSAA, AO, bloom, ACES, grade). */
@@ -291,6 +299,9 @@ export class Game {
   private padLegendKey = '';
   /** Dropped stacks on the ground (solo; the server has its own bags). */
   groundBags!: GroundBags;
+  /** Creature awareness markers and damage-direction arcs. */
+  threats!: ThreatOverlay;
+  private threatV = new THREE.Vector3();
   /** The storage box open beside the bag: a solo placed box or a server id. */
   container: { solo?: Placed; netId?: number } | null = null;
   /** Online inventory intents waiting for their receipt, by action id. */
@@ -309,6 +320,8 @@ export class Game {
   /** Player waypoints (per device) and the world map panel that edits them. */
   waypoints: Waypoint[] = [];
   readonly worldMap: MapPanel;
+  /** The hull whose low-fuel warning has been shown (once per dip). */
+  private lowFuelWarned: Vehicle | null = null;
   /** The map was opened from the pause screen: closing returns there. */
   private mapFromPause = false;
   private frameEma = 1 / 60;
@@ -592,6 +605,7 @@ export class Game {
     this.overlay = document.getElementById('overlay')!;
     this.input = new Input(canvas);
     this.hud = new Hud();
+    this.threats = new ThreatOverlay();
     this.hud.captionsEnabled = this.accessibility.captions;
     this.pad = new PadController(this.input, {
       mode: () => this.padMode(),
@@ -657,7 +671,9 @@ export class Game {
       audio: () => this.audioSettings,
       onAudio: (patch) => this.applyAudio(patch),
       onCook: (id) => this.cook(id),
-      fireLit: () => this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3),
+      fireLit: () => this.multiplayer
+        ? !!this.multiplayer.net.nearCampfire(3)?.lit
+        : this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3),
       accessibility: () => this.accessibility,
       onAccessibility: (patch) => this.applyAccessibility(patch),
       gamepad: () => ({ settings: this.gamepadSettings, connected: this.pad.connected }),
@@ -696,6 +712,12 @@ export class Game {
       mates: () => this.multiplayer?.mateMarkers() ?? [],
       waypoints: () => this.waypoints,
       setWaypoints: (list) => this.setWaypoints(list),
+      vehicles: () => this.multiplayer ? this.multiplayer.vehicleMarkers()
+        : this.vehicles.list.map((v) => ({ id: v.id, kind: v.kind, name: v.name, x: v.state.x, z: v.state.z,
+          heading: v.state.heading,
+          state: v === this.vehicles.boarded ? 'aboard' as const : v.wrecked ? 'wreck' as const : 'parked' as const,
+          // Solo: every kit-built hull is yours; the world's rafts are not.
+          owned: v.kind !== 'raft', condition: v.condition === 'intact' ? undefined : v.conditionLabel })),
     }, document.getElementById('map-panel')!);
     this.hud.setWaypoints(this.waypoints);
 
@@ -787,6 +809,8 @@ export class Game {
       // Particle kinds 'leaf'/'spark' have no sound of their own: leaf reads
       // as wood, spark as metal.
       this.audio.harvest(kind === 'leaf' ? 'wood' : kind === 'spark' ? 'metal' : kind as HarvestSound);
+      // Chopping and mining carry: nearby fauna hear the work.
+      this.creatures.noise(x, y, z, NOISE_R.harvest, 'harvest');
       if (o.type === 'tree_oak' || o.type === 'tree_pine') {
         this.particles.burst(x, y + 0.5, z, 'leaf');
       }
@@ -884,6 +908,10 @@ export class Game {
       this.audio.splash();
       this.particles.burst(this.seat.x, v.state.y + 0.1, this.seat.z, 'splash');
     };
+    this.vehicles.onWrecked = (v, wasAboard) => {
+      this.hud.toast(wasAboard ? `Your ${v.name.toLowerCase()} was wrecked. A Repair Kit (E) patches it.`
+        : `${v.name} wrecked`, { kind: 'damage' });
+    };
     this.vehicles.onDestroyed = (v, wasAboard) => {
       if (!wasAboard) return;
       this.player.pos.set(v.state.x, v.state.y - 0.3, v.state.z);
@@ -924,10 +952,13 @@ export class Game {
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
       if (this.weapon.kind === 'gun') this.character.playMuzzleFlash();
-      // Gunshots are loud: creatures within 40 m hear it. The blowpipe is
-      // silent (roadmap 1.7), so it never spooks the jungle.
+      // Gunshots are loud: fauna hear them across NOISE_R.shot (scaled by
+      // each species' hearing). A bow string only carries a few metres and
+      // the blowpipe is silent, so it never spooks the jungle (roadmap 1.7).
       if (this.weapon.id !== 'blowpipe') {
-        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+        const gun = this.weapon.kind === 'gun';
+        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z,
+          gun ? NOISE_R.shot : NOISE_R.melee, gun ? 'shot' : 'other');
       }
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
@@ -1006,7 +1037,10 @@ export class Game {
     this.interact.mounts = {
       mounted: () => this.mountedId,
       isTamed: (id) => this.creatures.isTamed(id),
-      feed: (id) => (this.multiplayer ? null : this.creatures.feedHorse(id)),
+      tameable: (species) => { const spec = mountSpec(species); return spec ? { feed: spec.feed } : null; },
+      state: (id) => this.creatures.mountState(id),
+      feedWild: (id) => (this.multiplayer ? null : this.creatures.feedWild(id)),
+      feedTamed: (id) => (this.multiplayer ? null : this.creatures.feedTamed(id)),
       toggle: (id) => this.toggleMount(id),
     };
     this.interact.onDoor = () => this.character.playDoor();
@@ -1019,6 +1053,7 @@ export class Game {
       this.showDamageNumber(x, y + 0.35, z, dmg, kind);
       // Melee contact also lands a wet thump under the marker tick.
       this.audio.meleeImpact(res === 'kill');
+      this.creatures.noise(x, y, z, NOISE_R.melee, 'melee');
       if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
@@ -1026,6 +1061,14 @@ export class Game {
     };
     // Caption cue: a hostile creature noticed the player.
     this.creatures.onAlert = (name, x, z) => this.captionAt(`alert:${name}`, `${name} alerted`, x, z, 80);
+    // Detection indicator: every change in how a creature regards the
+    // player (noticing, alerted, hunting, calm again).
+    this.creatures.onAlertState = (e) => {
+      this.threats.edge(e);
+      if (this.accessibility.threatCues) this.hud.creatureAlert(e.id, e.level, e.prev);
+    };
+    // Growls, barks, howls and snarls, placed where the creature is.
+    this.creatures.onVoice = (cue, species, id, x, y, z) => this.audio.creatureVoice(cue, species, id, x, y, z);
     this.creatures.onDrops = (items, x, y, z) => {
       for (const [it, n] of items) {
         const left = this.inventory.add(it, n);
@@ -1041,6 +1084,7 @@ export class Game {
       const taken = this.survival.damage(dmg, this.inventory.equippedArmour);
       this.character.playHurt(x < this.player.pos.x ? -1 : 1);
       this.hud.damageFlash();
+      this.threats.damageFrom(x, z, taken);
       this.particles.burst(x, y, z, 'blood');
       this.hud.toast(`-${taken} HP`, { kind: 'damage' });
     };
@@ -1287,9 +1331,10 @@ export class Game {
             const fix = this.inventory.selectedId() === 'repair_kit' ? (net.boardedHull() ?? net.nearestRaft()) : undefined;
             if (fix && fix.hp < RAFT_HP) net.repairVehicle(fix.id);
             else if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
-            else if (!this.interact.useMedical() && !net.useRaft()) {
+            else if (!this.consumeRemote() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
-              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
+              if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()
+                && !this.openRemoteCampfire()) {
                 // A storage box or door within reach takes E; the O panel
                 // keeps the lock code. Nothing under the crosshair first.
                 const boxId = this.interact.target ? null : this.multiplayer.nearStorageBox(this.player.yaw);
@@ -1368,10 +1413,15 @@ export class Game {
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
           onDeath: (name, byName) => this.reportDeath(name, byName),
+          onRespawn: () => this.survival.respawn(),
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
-          onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
+          onLocalDamage: (dmg, from) => {
+            this.character.playHurt();
+            this.hud.damageFlash();
+            if (from) this.threats.damageFrom(from.x, from.z, dmg);
+          },
         },
       });
     }
@@ -1641,6 +1691,9 @@ export class Game {
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
     // The server committed a craft: that counts as the first craft too.
     if (p.ok && !p.recovered && p.action === 'craft') this.hud.onboarding.event('craft');
+    if (p.ok && !p.recovered && p.action === 'consume') {
+      this.hud.onboarding.event(p.item === 'water' || p.item === 'milk' ? 'drink' : 'eat');
+    }
   }
 
   // ------------------------------------------------------------ storage
@@ -1648,6 +1701,8 @@ export class Game {
   /** Open a storage box beside the bag (solo placed box or a server id). */
   openStorage(target: { solo?: Placed; netId?: number }): void {
     this.container = target;
+    // Controller focus starts on the box's first slot, not where it was.
+    this.padNav.clear();
     if (target.netId !== undefined) {
       this.multiplayer?.inventoryIntent('boxView', { box: target.netId });
     }
@@ -1934,6 +1989,30 @@ export class Game {
   }
 
   /**
+   * E next to a server campfire opens the cooking panel (the server checks
+   * the fire again on every cook).
+   */
+  private openRemoteCampfire(): boolean {
+    if (!this.multiplayer?.net.nearCampfire(3)) return false;
+    this.menus.toggle('cook');
+    this.audio[this.menus.open ? 'uiOpen' : 'uiClick']();
+    this.overlay.classList.toggle('hidden', !!this.menus.open);
+    this.syncPointer();
+    return true;
+  }
+
+  /**
+   * E with a consumable selected in a dedicated session: the server checks the
+   * bag, the wound and the water, applies the effect and sends the receipt.
+   */
+  private consumeRemote(): boolean {
+    const sel = this.inventory.selectedId();
+    if (!this.multiplayer || !sel || !isConsumable(sel)) return false;
+    this.multiplayer.net.consume(sel);
+    return true;
+  }
+
+  /**
    * Cook one campfire recipe: needs a lit fire in reach, pays the raw
    * ingredients and adds the meal. All or nothing, like crafting.
    */
@@ -1941,8 +2020,12 @@ export class Game {
     const r = COOK_BY_ID.get(id);
     if (!r) return false;
     if (this.multiplayer) {
-      this.hud.toast('Cooking is available in solo worlds');
-      return false;
+      // The server checks the fire, pays the ingredients and sends the meal.
+      if (!this.multiplayer.net.campfire('cook', { recipeId: id })) {
+        this.hud.toast('Not connected');
+        return false;
+      }
+      return true;
     }
     if (!this.world.nearLitFire(this.player.pos.x, this.player.pos.z, 3)) {
       this.hud.toast('Stand near a lit campfire');
@@ -2367,6 +2450,7 @@ export class Game {
     // player body IS the raft's deck: W/S paddle, A/D steer, and the
     // camera follows the boat this frame (no teleport pop).
     const ridingRaft = !!(this.vehicles.boarded || this.multiplayer?.net.raftId);
+    const driverSeat = !!this.vehicles.boarded || (!!this.multiplayer?.net.raftId && !this.multiplayer.net.passengerSeat);
     const flying = isAircraft(this.vehicles.boarded?.kind ?? this.multiplayer?.net.boardedHull()?.kind ?? 'raft');
     if (ridingRaft && playing) {
       this.paddle.throttle = this.input.moveForward();
@@ -2450,7 +2534,7 @@ export class Game {
           jump: this.input.keys.has(codeFor('jump')) || (flying && this.input.lift() > 0.3),
           descend: flying && this.input.lift() < -0.3,
           sprint: sprinting && !this.player.noSprint,
-          fire: this.input.harvestHeld,
+          fire: this.input.harvestHeld && !driverSeat,
           aim: this.input.aimHeld,
         });
         this.multiplayer.update(dt, this.vehicles.sea);
@@ -2466,7 +2550,16 @@ export class Game {
         this.player.pitch = this.input.pitch;
       } else {
         if (this.carts.pushing) this.carts.walk(dt,this.player,this.input,this.survival.stats.stamina);
-        else this.player.update(dt, this.input, this.survival.stats.stamina, false, this.mountedId ? MOUNT_SPEED : 1);
+        else {
+          const mount = this.mountedId ? this.creatures.mountState(this.mountedId) : null;
+          const spec = mount ? mountSpec(mount.species) : null;
+          const gallop = !!spec && sprinting && this.creatures.canGallop(this.mountedId!);
+          // A blown mount cannot gallop until its meter recovers.
+          if (spec && sprinting && !gallop) this.player.noSprint = true;
+          this.player.update(dt, this.input, this.survival.stats.stamina, false,
+            spec ? spec.speed * breedOf(this.creatures.breedOf(this.mountedId!)).speed : 1,
+            spec?.slopeWall);
+        }
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
@@ -2484,6 +2577,9 @@ export class Game {
           if (kit && type) {
             // Vehicle kits deploy a server-owned hull ahead of the player.
             this.multiplayer.net.deployVehicle(type, this.input.yaw);
+          } else if (target?.type === 'campfire') {
+            // Right-click a fire with wood: relight it (the server pays 5 wood).
+            this.multiplayer.net.campfire('relight', { placedId: target.id });
           } else if (target) {
             this.multiplayer.net.sendAction('repair', { placedId: target.id });
           } else if (type) {
@@ -2510,10 +2606,12 @@ export class Game {
       }
       const moving = Math.hypot(this.player.vel.x, this.player.vel.z) > 1;
       // Weapon: fire / reload / draw / swing + viewmodel state.
-      const triggerEdge = this.input.consumeTriggerEdge();
+      // A driver's hands are on the controls: only a passenger (the shooter
+      // seat) or someone on foot fires the held weapon.
+      const triggerEdge = this.input.consumeTriggerEdge() && !driverSeat;
       if (this.input.harvestHeld || triggerEdge) this.exitViewRemaining = 0;
       this.weapon.update(dt, {
-        triggerHeld: this.input.harvestHeld,
+        triggerHeld: this.input.harvestHeld && !driverSeat,
         triggerEdge,
         aiming: this.input.aimHeld,
         moving,
@@ -2521,6 +2619,7 @@ export class Game {
       });
       if (this.input.consumeReload()) {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
+        else if (this.multiplayer) this.multiplayer.net.consume('water');
         else this.interact.drink();
       }
       const threat = this.creatures.threat(this.player.pos.x, this.player.pos.z, this.input.yaw);
@@ -2528,7 +2627,7 @@ export class Game {
       // or slab) reads as a vault: both hands plant and push.
       // A hard landing from a real drop tucks and rolls the viewmodel.
       if (this.player.onGround) {
-        if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault();
+        if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault(this.player.pos.y - this.lastFeetY);
         // A flat jump lands at JUMP_SPEED (8.4 m/s); only real drops roll.
         else if (this.airborne && this.fallV < -11) this.character.playLand((-this.fallV - 11) / 8 + 0.35);
         this.airborne = false;
@@ -2572,8 +2671,11 @@ export class Game {
         dt,
         this.player.pos.x, this.player.pos.y, this.player.pos.z,
         this.timeOfDay > 0.5,
-        sprinting,
+        sprinting && this.player.sprinting,
         this.player.inWater,
+        moving,
+        this.survival.dead,
+        this.inventory.selectedId() === 'torch',
       );
       // A ridden horse follows the rider; a dead one drops the mount.
       if (this.mountedId) {
@@ -2582,13 +2684,16 @@ export class Game {
           this.creatures.riding = null;
         } else {
           const canter = Math.hypot(this.player.vel.x, this.player.vel.z) > 0.5;
+          const gallop = canter && (this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight'));
           this.creatures.presentTamed(
             this.mountedId, dt,
             this.player.pos.x, this.player.pos.y, this.player.pos.z,
-            this.player.yaw + Math.PI, canter,
+            this.player.yaw + Math.PI, canter, gallop,
           );
         }
       }
+      this.audio.setListener(this.camera);
+      this.audio.trackVoices((id) => this.creatures.voicePos(id));
 
       // Footsteps: accumulate ground distance, fire a biome-appropriate
       // slice every ~2.2 m (louder when sprinting, quiet on snow).
@@ -2601,6 +2706,11 @@ export class Game {
           const surface: 'grass' | 'dirt' | 'stone' =
             biome === 'forest' || biome === 'jungle' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
           this.audio.footstep(surface, (biome === 'snow' ? 0.45 : 1) * (hSpeed > 7 ? 1.3 : 1));
+          // Footfalls carry: a sprint is heard three times as far as a walk,
+          // snow muffles both.
+          const loud = hSpeed > 7 ? NOISE_R.sprint : NOISE_R.step;
+          this.creatures.noise(this.player.pos.x, this.player.pos.y, this.player.pos.z,
+            loud * (biome === 'snow' ? 0.6 : 1), hSpeed > 7 ? 'sprint' : 'step');
         }
       } else {
         this.stepAcc = 0;
@@ -2617,26 +2727,38 @@ export class Game {
           this.hud.toast('Radiation: leave the hot zone to recover stamina');
         }
         this.inRadiation = irradiated;
-        this.survival.update(dt, {
-          radiation: dose,
-          inWater: this.player.inWater,
-          nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
-          // The horse does the galloping: riding never drains stamina.
-          sprinting: sprinting && !this.mountedId,
-          moving,
-          timeOfDay: this.timeOfDay,
-          tempMod: this.weather.profile.tempMod,
-        });
+        const serverStats = this.multiplayer?.net.serverStats;
+        if (serverStats) {
+          // Dedicated session: the server runs the same model and sends its
+          // stats once a second; the browser only displays them.
+          Object.assign(this.survival.stats, serverStats);
+        } else {
+          this.survival.update(dt, {
+            radiation: dose,
+            inWater: this.player.inWater,
+            nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
+            // The horse does the galloping: riding never drains stamina.
+            sprinting: sprinting && !this.mountedId,
+            moving,
+            timeOfDay: this.timeOfDay,
+            tempMod: this.weather.profile.tempMod,
+          });
+        }
 
         if (this.survival.dead) {
-          this.survival.respawn();
-          this.vehicles.release();
-          this.carts.pushing = null;
-          const bag = this.respawnBag();
-          if (bag) this.player.spawn(bag.x + 0.5, bag.y + this.world.placedHeight(bag.type), bag.z + 0.5);
-          else this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
-          this.hud.toast(bag ? 'You died. Waking at your sleeping bag.' : 'You died. Respawning at spawn.');
-          this.reportDeath('You', 'the wild');
+          if (this.multiplayer) {
+            // The server owns death and respawn; its `respawn` event resets
+            // the local stats (the player entity follows the snapshot).
+          } else {
+            this.survival.respawn();
+            this.vehicles.release();
+            this.carts.pushing = null;
+            const bag = this.respawnBag();
+            if (bag) this.player.spawn(bag.x + 0.5, bag.y + this.world.placedHeight(bag.type), bag.z + 0.5);
+            else this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
+            this.hud.toast(bag ? 'You died. Waking at your sleeping bag.' : 'You died. Respawning at spawn.');
+            this.reportDeath('You', 'the wild');
+          }
         }
       }
     }
@@ -2733,7 +2855,21 @@ export class Game {
     let hullCondition: string | undefined;
     if (driver) {
       const { hp, max } = driver === netDriver ? { hp: driver.netHp, max: RAFT_HP } : this.vehicles.hullHp(driver);
-      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+      if (hp < max) hullCondition = `Hull ${hp}/${max} · ${HULL_CONDITION_LABEL[conditionOf(hp, max)]}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+    }
+    // Fuel drawn per second right now (the sim's own fuelBurnRate): the
+    // solo hull measured it in its step; a network helm computes it from
+    // this client's input and the hull's wire state.
+    let burn: number | undefined;
+    if (driver && usesFuel(driver.kind) && (driver.state.fuel ?? 0) > 0 && !(driver === netDriver && this.multiplayer?.net.passengerSeat)) {
+      burn = driver === netDriver
+        ? fuelBurnRate(driver.state, { throttle: this.input.moveForward(), steer: 0, lift: this.input.lift(), hull: driver.netHp / RAFT_HP })
+        : driver.burnRate;
+      const left = burn > 0 ? (driver.state.fuel ?? 0) / burn : Infinity;
+      if (left < LOW_FUEL_SECONDS && this.lowFuelWarned !== driver) {
+        this.lowFuelWarned = driver;
+        this.hud.toast(`Low fuel · about ${Math.ceil(left)} s left at this rate · stop and press G to load wood`, { kind: 'damage' });
+      } else if (left > LOW_FUEL_SECONDS * 2 && this.lowFuelWarned === driver) this.lowFuelWarned = null;
     }
     const boat = driver && isPoweredBoat(driver.kind) ? driver : null;
     const air = driver && isAircraft(driver.kind) ? {
@@ -2742,13 +2878,15 @@ export class Game {
       speed: Math.hypot(driver.state.vx, driver.state.vz),
       passenger: driver === netDriver && !!this.multiplayer?.net.passengerSeat,
     } : undefined;
+    const passengerOf = driver && driver === netDriver && this.multiplayer?.net.passengerSeat && !isAircraft(driver.kind)
+      ? { name: driver.name, speed: Math.hypot(driver.state.vx, driver.state.vz) } : undefined;
     this.hud.setRaftHelm(helm, boat?.state.fuel,
       boat?.kind === 'skiff' ? `Hold ${boat.cargo.length}/${HOLD_SLOTS}` : undefined,
       driver && landSpec(driver.kind) ? Math.hypot(driver.state.vx, driver.state.vz) : undefined,
       driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
       hullCondition,
       boat?.kind === 'motorboat' ? 'Motorboat' : 'Steam Skiff',
-      air);
+      air, passengerOf, burn);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;
@@ -2784,12 +2922,10 @@ export class Game {
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();
       if (networkHull) {
-        const fix = this.inventory.selectedId() === 'repair_kit' && networkHull.hp < RAFT_HP;
-        const seat = networkHull.hp <= 0 ? 'Wrecked' : !networkHull.driver ? 'E · Board'
-          : networkHull.kind === 'minicopter' && !networkHull.passenger ? 'E · Passenger seat' : 'Occupied';
         target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
           hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
-          hint: fix ? (networkHull.hp <= 0 ? 'Wrecked · E · Repair' : 'E · Repair') : seat };
+          hint: hullHint(networkHull.hp, RAFT_HP, { free: !networkHull.driver, kit: this.inventory.selectedId() === 'repair_kit',
+            passengerSeat: hasPassengerSeat(networkHull.kind) && !networkHull.passenger }) };
       }
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {
@@ -2820,13 +2956,17 @@ export class Game {
       this.player.yaw,
       this.timeOfDay,
       this.seed,
-      this.survival.stats,
+      // Riding shows the mount's gallop meter in the stamina row.
+      this.mountedId
+        ? { ...this.survival.stats, stamina: this.creatures.mountStamina(this.mountedId) }
+        : this.survival.stats,
       !playing || (helm && target?.hint?.startsWith('Press E')) ? null : target,
       this.interact.harvestProgress,
       WEATHER_GLYPH[this.weather.state],
       this.carts.pushing ? 0 : this.character.scopeAmount,
       this.inRadiation,
     );
+    this.updateThreats(dt, playing);
     this.hud.updateResearch(this.research);
     // First-steps tips only advance while the player is actually playing,
     // so a paused menu does not burn through them.
@@ -3140,6 +3280,30 @@ export class Game {
     this.audio.applyVolumes(this.audioSettings);
   }
 
+  /** Awareness eyes / edge pings and damage arcs, for this frame. */
+  private updateThreats(dt: number, playing: boolean): void {
+    this.threats.enabled = this.accessibility.threatCues && playing && !this.survival.dead;
+    this.camera.updateMatrixWorld();
+    const cam = this.camera;
+    const v = this.threatV;
+    const w = window.innerWidth, h = window.innerHeight;
+    const project = (x: number, y: number, z: number) => {
+      v.set(x, y, z).applyMatrix4(cam.matrixWorldInverse);
+      const cx = v.x, cy = v.y, behind = v.z > -0.1;
+      v.applyMatrix4(cam.projectionMatrix);
+      return { sx: (v.x * 0.5 + 0.5) * w, sy: (-v.y * 0.5 + 0.5) * h, cx, cy, behind };
+    };
+    // Who has noticed the player, from the creature AI (most serious first).
+    const list = this.threats.enabled
+      ? this.creatures.detection(this.player.pos.x, this.player.pos.z, this.input.yaw, 6)
+      : [];
+    const locate = (id: string) => {
+      const ref = this.world.creatures.get(id);
+      return ref ? { x: ref.x, y: ref.y, z: ref.z, headY: ref.y + ref.height / 2 } : undefined;
+    };
+    this.threats.update(dt, list, project, { w, h }, this.player.pos, this.input.yaw, locate);
+  }
+
   /** Apply an accessibility change live and persist it for this device. */
   applyAccessibility(patch: Partial<AccessibilitySettings>): void {
     this.accessibility = normalizeAccessibilitySettings({ ...this.accessibility, ...patch });
@@ -3421,6 +3585,25 @@ export class Game {
       return true;
     }
     if (!this.creatures.isTamed(id)) return false;
+    const st = this.creatures.mountState(id);
+    const spec = st ? mountSpec(st.species) : null;
+    if (!st || !spec) return false;
+    // Upkeep: a starving animal will not carry a rider.
+    if (st.fed <= 0) {
+      const name = (SPECIES_BY_ID[st.species]?.name ?? 'animal').toLowerCase();
+      this.hud.toast(`The ${name} is too weak · feed it ${item(spec.feed).name.toLowerCase()}`, { kind: 'warn' });
+      return false;
+    }
+    // A saddle is fitted once, from the bag, and stays on that animal.
+    if (spec.saddle && !st.saddle) {
+      if (!this.inventory.has('saddle', 1)) {
+        this.hud.toast('Craft a saddle to ride', { kind: 'warn' });
+        return false;
+      }
+      this.inventory.remove('saddle', 1);
+      this.creatures.setSaddle(id);
+      this.hud.toast('Saddled the horse');
+    }
     this.mountedId = id;
     this.creatures.riding = id;
     this.hud.toast('Mounted · Shift to gallop');

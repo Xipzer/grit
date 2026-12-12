@@ -3,6 +3,8 @@ import { BUTTON, ENTITY_FLAG } from '../protocol.ts';
 import type { InputCmd } from '../protocol.ts';
 import { createMoveState, stepMovement } from '../../game/movement.ts';
 import type { MoveState } from '../../game/movement.ts';
+import { freshStats } from '../../game/Survival.ts';
+import type { Stats } from '../../game/Survival.ts';
 import { SimWorld } from './SimWorld.ts';
 
 export interface SimPlayer {
@@ -16,6 +18,8 @@ export interface SimPlayer {
   pitch: number;
   health: number;
   stamina: number;
+  /** Survival stats (hunger, thirst, temperature, wounds, radiation). */
+  stats: Stats;
   inventory: Record<string, number>;
   inventoryRevision: number;
   lastSmelt: Record<string, unknown> | null;
@@ -43,6 +47,9 @@ export interface SimPlayer {
   anomalies: number;
   /** Seconds until the next harvest swing lands (held tool's swing time). */
   harvestCooldown: number;
+  /** Build-placement token bucket (burst + refill) against action floods. */
+  placeTokens: number;
+  placeRefillTick: number;
   ackedSeq: number;
   ackedAction: number;
   lastInputTick: number;
@@ -96,6 +103,7 @@ export function createSimPlayer(
     pitch: 0,
     health: 100,
     stamina: 100,
+    stats: freshStats(),
     inventory: { rock: 1 },
     inventoryRevision: 0,
     lastSmelt: null,
@@ -112,6 +120,8 @@ export function createSimPlayer(
     inputCreditMs: 0, // the first tick grants one tick of credit
     anomalies: 0,
     harvestCooldown: 0,
+    placeTokens: 8,
+    placeRefillTick: 0,
     ackedSeq: 0,
     ackedAction: 0,
     lastInputTick: 0,

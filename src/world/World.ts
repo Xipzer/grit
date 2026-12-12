@@ -1682,7 +1682,7 @@ export class World {
     ox: number, oy: number, oz: number,
     dx: number, dy: number, dz: number,
     maxDist: number,
-    opts: { ignoreOpenDoors?: boolean } = {},
+    opts: { ignoreOpenDoors?: boolean; ignoreCreatures?: boolean; fromOrigin?: boolean } = {},
   ): Hit | null {
     let best: Hit | null = null;
 
@@ -1745,6 +1745,10 @@ export class World {
       const c = fx * fx + fy * fy + fz * fz - r * r;
       const disc = b * b - c;
       if (disc < 0) continue;
+      // Outside the sphere and pointing away from it: it is behind the
+      // origin. Clamping its negative root to 0.3 used to report a tree at
+      // your back as the nearest hit.
+      if (c > 0 && b > 0) continue;
       // c < 0: the eye is inside the sphere (standing right up against the
       // trunk) — the near root is negative, so clamp t to the minimum reach.
       const t = c < 0 ? 0.3 : Math.max(0.3, -b - Math.sqrt(disc));
@@ -1763,7 +1767,8 @@ export class World {
     }
 
     // Creatures: ray vs sphere (same scale-aware quadratic as objects).
-    for (const c of this.creatures.values()) {
+    // Sight lines between creatures and the player skip them.
+    for (const c of opts.ignoreCreatures ? [] : this.creatures.values()) {
       if (c.hp <= 0) continue;
       const cx = c.x;
       const cy = c.y;
@@ -1776,6 +1781,7 @@ export class World {
       const cc = fx * fx + fy * fy + fz * fz - r * r;
       const disc = b * b - cc;
       if (disc < 0) continue;
+      if (cc > 0 && b > 0) continue; // behind the origin
       const t = cc < 0 ? 0.3 : Math.max(0.3, -b - Math.sqrt(disc));
       if (t > maxDist) continue;
       if (best && t > best.dist) continue;
@@ -1809,7 +1815,9 @@ export class World {
       const f = placedFootprint(p);
       const minx = f.minX, maxx = f.maxX, minz = f.minZ, maxz = f.maxZ;
       const miny = p.y, maxy = p.y + h;
-      let tmin = 0.3;
+      // The 0.3 m reach floor is for the eye; a projectile step starts at
+      // the bullet, and a thin wall just ahead must not be skipped.
+      let tmin = opts.fromOrigin ? 0 : 0.3;
       let tmax = maxDist;
       let hitAxis = -1;
       let entry = -Infinity;

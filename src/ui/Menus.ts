@@ -2,6 +2,7 @@ import { Inventory, type Armour } from '../game/Inventory';
 import { item, rarityOf } from '../game/items';
 import { iconHtml } from '../game/icons';
 import { morphInto } from './morph';
+import { nearestInDirection, type NavDir } from './PadNav';
 import { BOX_LABEL_MAX, BOX_NEAR_FULL } from '../game/storageBox';
 import { RECIPES, Recipe, SMELT_BATCH_LIMIT } from '../game/recipes';
 import { COOK_RECIPES, CookRecipe } from '../game/cooking';
@@ -14,6 +15,14 @@ import {
 import type { AudioSettings } from '../game/audioSettings';
 import { PALETTES, UI_SCALE_MAX, UI_SCALE_MIN, type AccessibilitySettings, type PaletteId } from '../game/accessibility';
 import { PAD_BINDS, padButtonLabel, type GamepadSettings, type PadAction } from '../game/gamepadSettings';
+
+/** Research-only materials and where they come from. DNA has a single
+ *  source, so a Tier 3 page shortfall must name it. */
+const RESEARCH_SOURCE: Record<string, string> = {
+  fragment: 'loot or creatures',
+  scrap: 'loot',
+  dna: 'hunt creatures',
+};
 
 /**
  * One inventory-panel operation. The panel only describes what the player
@@ -67,6 +76,10 @@ export class Menus {
   private invSel = -1;
   /** Selected slot of the open container (-1: none). */
   private boxSel = -1;
+  /** The slot that holds keyboard focus (roving tabindex), and whether a
+   *  re-render should put DOM focus back on it. */
+  private kbFocus: { grid: 'bag' | 'box'; slot: number } | null = null;
+  private kbRefocus = false;
   /** Box rename field open, and what is typed in it (survives re-renders). */
   private boxRenaming = false;
   private labelDraft = '';
@@ -271,6 +284,18 @@ export class Menus {
       const out = this.invEl.querySelector('#split-n-val');
       if (out) out.textContent = `×${this.splitN}`;
     });
+    // Keyboard play of the grids: arrows move, Enter/Space select or move,
+    // Shift+Enter quick-moves, S splits half, Delete drops. Escape keeps
+    // its game meaning (cancel the selection, then close).
+    this.invEl.addEventListener('keydown', (e) => this.slotKey(e));
+    this.invEl.addEventListener('focusin', (e) => {
+      const slot = (e.target as HTMLElement).closest?.<HTMLElement>('.inv-slot');
+      if (!slot) return;
+      this.kbFocus = { grid: slot.dataset.grid === 'box' ? 'box' : 'bag', slot: Number(slot.dataset.slot) };
+      for (const s of this.invEl.querySelectorAll<HTMLElement>('.inv-slot[tabindex="0"]')) if (s !== slot) s.tabIndex = -1;
+      slot.tabIndex = 0;
+      if (slot.dataset.grid !== 'box' && this.invSel < 0 && this.boxSel < 0) this.showInvDetail(Number(slot.dataset.slot));
+    });
     // The rename field: Enter saves, Escape cancels (before the game's own
     // Escape handling closes the panel).
     this.invEl.addEventListener('keydown', (e) => {
@@ -412,6 +437,12 @@ export class Menus {
       const paletteBtn = el.closest<HTMLButtonElement>('button[data-a11y-palette]');
       if (paletteBtn) {
         this.opts.onAccessibility?.({ palette: paletteBtn.dataset.a11yPalette as PaletteId });
+        this.renderSettings();
+        return;
+      }
+      const cueBtn = el.closest<HTMLButtonElement>('button[data-a11y-threat]');
+      if (cueBtn) {
+        this.opts.onAccessibility?.({ threatCues: cueBtn.getAttribute('aria-pressed') !== 'true' });
         this.renderSettings();
         return;
       }
@@ -645,6 +676,7 @@ export class Menus {
     this.invSel = -1;
     this.boxSel = -1;
     this.boxRenaming = false;
+    this.kbFocus = null;
     this.splitN = 0;
     this.pendingRebind = null;
     this.pendingPadRebind = null;
@@ -736,6 +768,85 @@ export class Menus {
       this.bagOp({ kind: 'take', slot: d.from, n });
     }
     this.renderInv();
+  }
+
+  /** What a screen reader says for one slot. */
+  private slotLabel(grid: 'bag' | 'box', i: number, id: string | null, count: number, view: ContainerView | null): string {
+    const where = grid === 'box' ? `${view?.title ?? 'Box'} slot ${i + 1}`
+      : i < this.inventory.hotbar ? `Hotbar ${i + 1}` : `Backpack slot ${i + 1 - this.inventory.hotbar}`;
+    if (!id) return `${where}, empty`;
+    const extra = grid === 'bag' && i === this.inventory.selected ? ', equipped' : '';
+    return `${where}, ${item(id).name} times ${count}${extra}`;
+  }
+
+  /** Say something in the panel's live region (screen readers). */
+  announce(text: string): void {
+    const live = this.invEl.querySelector('#inv-live');
+    if (!live) return;
+    live.textContent = '';
+    // Clear first so a repeated identical message is spoken again.
+    window.setTimeout(() => { live.textContent = text; }, 30);
+  }
+
+  /** Keyboard on a focused slot. */
+  private slotKey(e: KeyboardEvent): void {
+    const slot = (e.target as HTMLElement).closest?.<HTMLElement>('.inv-slot');
+    if (!slot || this.open !== 'inv') return;
+    const i = Number(slot.dataset.slot);
+    const box = slot.dataset.grid === 'box';
+    const dirs: Record<string, NavDir> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+    const dir = dirs[e.key];
+    if (dir) {
+      e.preventDefault();
+      const all = [...this.invEl.querySelectorAll<HTMLElement>('.inv-slot')];
+      nearestInDirection(slot, all, dir)?.focus();
+      return;
+    }
+    const view = this.opts.container?.() ?? null;
+    const name = (id: string | null | undefined): string => (id ? item(id).name : 'nothing');
+    const act = (fn: () => void, say: string): void => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+      // The op may re-render on its own; focus goes back after the last one.
+      this.kbFocus = { grid: box ? 'box' : 'bag', slot: i };
+      this.kbRefocus = true;
+      this.renderInv();
+      this.announce(say);
+    };
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (e.shiftKey) {
+        const id = box ? view?.slots[i] : this.inventory.slots[i];
+        if (!id) return;
+        act(() => {
+          if (box) this.bagOp({ kind: 'take', slot: i }); else this.bagOp({ kind: 'quick', from: i });
+          this.invSel = this.boxSel = -1;
+        }, `Quick-moved ${name(id)}`);
+        return;
+      }
+      // Same as a click: select, or move the selection here.
+      const moving = this.invSel >= 0 && !box;
+      const before = moving ? this.inventory.slots[this.invSel] : null;
+      const here = box
+        ? this.slotLabel('box', i, view?.slots[i] ?? null, view?.counts[i] ?? 0, view)
+        : this.slotLabel('bag', i, this.inventory.slots[i], this.inventory.counts[i], view);
+      // A keyboard press has no pointerdown to clear a stale post-drag guard.
+      act(() => { this.suppressClick = false; slot.click(); }, moving
+        ? `Moved ${name(before)} to ${this.slotLabel('bag', i, null, 0, view).replace(/, empty$/, '')}`
+        : `Selected ${here}. Press Enter on another slot to move it.`);
+      return;
+    }
+    if (box) return;
+    const id = this.inventory.slots[i];
+    if (!id) return;
+    if (e.code === 'KeyS' && !e.ctrlKey && !e.metaKey) {
+      const n = Math.floor(this.inventory.counts[i] / 2);
+      if (n < 1) return;
+      act(() => this.bagOp({ kind: 'split', from: i, n }), `Split ${n} ${name(id)}`);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      const n = this.inventory.counts[i];
+      act(() => { this.bagOp({ kind: 'drop', from: i }); this.invSel = -1; }, `Dropped ${n} ${name(id)}`);
+    }
   }
 
   /** Hand one operation to the game (solo-only fallbacks for tests that
@@ -908,9 +1019,9 @@ export class Menus {
         })
         .join(' ');
 
-    const shortage = (cost: Record<string, number>, have = (id: string) => inv.count(id)): string => Object.entries(cost)
+    const shortage = (cost: Record<string, number>, have = (id: string) => inv.count(id), where: Record<string, string> = {}): string => Object.entries(cost)
       .filter(([id, n]) => have(id) < n)
-      .map(([id, n]) => `${n - have(id)} ${item(id).name}`).join(' + ');
+      .map(([id, n]) => `${n - have(id)} ${item(id).name}${where[id] ? ` (${where[id]})` : ''}`).join(' + ');
 
     const row = (r: Recipe, tag: string): string => {
       const def = item(r.id);
@@ -1009,7 +1120,7 @@ export class Menus {
       } else {
         status = `page ${held}/${bp.pages} · ${Math.round(bp.pageTime)}s each`;
         if (!nearWb) status += ' · Stand near a placed workbench';
-        if (!can.ok) status += ` · Gather ${shortage(bp.pageCost)}`;
+        if (!can.ok) status += ` · Gather ${shortage(bp.pageCost, undefined, RESEARCH_SOURCE)}`;
         const enabled = nearWb && can.ok;
         action = `<button data-research="${bp.id}" ${enabled ? '' : 'disabled'}>Research</button>`;
         if (!enabled) dim = true;
@@ -1137,10 +1248,17 @@ export class Menus {
       ? `Slot ${this.invSel + 1} selected -- click another to move -- Esc to cancel`
       : view ? 'L loots all -- shift-click deposits or takes -- drag out to drop -- Esc to close'
       : 'Drag to move -- right-drag splits -- shift-click hotbar / backpack -- drag out to drop';
+    // Opening a box puts the controller (and keyboard) on its first slot,
+    // as Rust does; otherwise the bag's first slot.
+    const firstGrid = view ? 'box' : 'bag';
+    const kbFocus = this.kbFocus && (this.kbFocus.grid === 'bag' || view) ? this.kbFocus : { grid: firstGrid, slot: 0 };
     const slotHtml = (grid: 'bag' | 'box', i: number, id: string | null, count: number, cls: string[]): string =>
-      `<div class="${['inv-slot', ...cls].filter(Boolean).join(' ')}" data-grid="${grid}" data-slot="${i}"`
-      + `${grid === 'bag' && i === 0 ? ' data-pad-first' : ''}${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>`
-      + (id ? `<span class="icon">${iconHtml(id)}</span><span class="count">${count}</span>` : '')
+      `<div class="${['inv-slot', ...cls].filter(Boolean).join(' ')}" data-grid="${grid}" data-slot="${i}" data-pad-key="${grid}:${i}"`
+      + ` role="gridcell" tabindex="${kbFocus.grid === grid && kbFocus.slot === i ? 0 : -1}"`
+      + ` aria-label="${this.esc(this.slotLabel(grid, i, id, count, view))}"`
+      + `${cls.includes('sel') ? ' aria-selected="true"' : ''}`
+      + `${grid === firstGrid && i === 0 ? ' data-pad-first' : ''}${id ? ` data-rarity="${rarityOf(id)}" title="${item(id).name}"` : ''}>`
+      + (id ? `<span class="icon" aria-hidden="true">${iconHtml(id)}</span><span class="count" aria-hidden="true">${count}</span>` : '')
       + `</div>`;
     let html = `<div class="menu-head">
       <h2>Inventory</h2>
@@ -1149,7 +1267,7 @@ export class Menus {
     <div class="menu-search-row"><input id="inv-search" class="menu-search" type="text" placeholder="Search items" autocomplete="off" spellcheck="false" value="${this.esc(this.invQuery)}"></div>
     <div class="inv-meta"><span><b>${used}</b> / ${inv.size} slots used</span><span>Hotbar <b>1-6</b></span><span>Backpack <b>7+</b></span>
       <button class="inv-sort" data-sort="bag" title="Tidy the backpack: rarest first, stacks merged. The hotbar keeps its order.">Sort bag</button></div>
-    <div class="inv-grid">`;
+    <div class="inv-grid" role="grid" aria-label="Your bag, ${inv.size} slots: hotbar 1 to ${inv.hotbar}, backpack after" aria-describedby="inv-keys-help">`;
     for (let i = 0; i < inv.size; i++) {
       const id = inv.slots[i];
       html += slotHtml('bag', i, id, inv.counts[i], [
@@ -1164,7 +1282,7 @@ export class Menus {
       const boxUsed = view.slots.filter(Boolean).length;
       const fill = boxUsed >= view.size ? 'full' : boxUsed >= BOX_NEAR_FULL ? 'near' : '';
       const name = this.boxRenaming
-        ? `<input id="box-label" class="box-label" type="text" maxlength="${BOX_LABEL_MAX}" placeholder="${this.esc(view.kind ?? view.title)}"
+        ? `<input id="box-label" class="box-label" data-pad-focus aria-label="Box name" type="text" maxlength="${BOX_LABEL_MAX}" placeholder="${this.esc(view.kind ?? view.title)}"
             autocomplete="off" spellcheck="false" value="${this.esc(this.labelDraft)}">
           <button data-bag-action="saveLabel">Save</button><button data-bag-action="cancelLabel">Cancel</button>`
         : `<span class="box-title">${this.esc(view.title)}</span>`
@@ -1184,7 +1302,7 @@ export class Menus {
         const left = view.size - boxUsed;
         html += `<div class="box-warn near" role="status">Nearly full -- ${left} free slot${left === 1 ? '' : 's'} left</div>`;
       }
-      html += `<div class="inv-grid box-grid">`;
+      html += `<div class="inv-grid box-grid" role="grid" aria-label="${this.esc(view.title)}, ${view.size} slots, ${boxUsed} used">`;
       for (let i = 0; i < view.size; i++) {
         const id = view.slots[i];
         html += slotHtml('box', i, id, view.counts[i], [
@@ -1195,11 +1313,19 @@ export class Menus {
       }
       html += '</div>';
     }
+    html += `<p id="inv-keys-help" class="sr-only">Arrow keys move between slots. Enter selects a stack, then Enter on another slot moves it.`
+      + ` Shift+Enter quick-moves${view ? ' between bag and box' : ' between hotbar and backpack'}. S splits half, Delete drops the stack.`
+      + `${view ? ' L loots all.' : ''} Escape cancels.</p>`;
     html += `<div class="item-detail">${this.invDetailDefault(view)}</div>
     ${this.stackControls(view)}
     <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
     this.invEl.querySelector('.menu-body')!.innerHTML = html;
     this.restoreSearchFocus();
+    if (this.kbRefocus && this.kbFocus) {
+      this.kbRefocus = false;
+      const f = this.kbFocus;
+      this.invEl.querySelector<HTMLElement>(`.inv-slot[data-grid="${f.grid}"][data-slot="${f.slot}"]`)?.focus();
+    }
     if (this.boxRenaming) {
       const field = this.invEl.querySelector<HTMLInputElement>('#box-label');
       field?.focus();
@@ -1583,6 +1709,8 @@ export class Menus {
           <div class="clan-card-head"><h3>Captions</h3></div>
           <div class="set-toggles"><button class="set-toggle ${acc.captions ? 'on' : ''}" data-a11y-captions aria-pressed="${acc.captions}">Sound captions<b>${acc.captions ? 'ON' : 'OFF'}</b></button></div>
           <p class="clan-note">On-screen captions with direction and distance for nearby gunshots, creatures noticing you, low health and thunder.</p>
+          <div class="set-toggles"><button class="set-toggle ${acc.threatCues ? 'on' : ''}" data-a11y-threat aria-pressed="${acc.threatCues}">Threat cues<b>${acc.threatCues ? 'ON' : 'OFF'}</b></button></div>
+          <p class="clan-note">An eye over a creature that has noticed you (an edge ping when it is off-screen) and arcs around the crosshair showing where damage came from.</p>
         </section>`;
       }
     } else if (k) {

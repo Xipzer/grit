@@ -5,7 +5,8 @@
  * produces per-client interest-filtered snapshots. Runs headless in Node
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
-import { TICK_RATE, TICK_MS, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
+import {
+  TICK_RATE, TICK_MS, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
 } from '../protocol.ts';
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
@@ -20,6 +21,8 @@ import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
 import type { FleetSave, HullHit } from './RaftFleet.ts';
 import { SimCreatures } from './SimCreatures.ts';
+import { NOISE_R } from '../../game/creatureBrain.ts';
+import type { Noise } from '../../game/creatureBrain.ts';
 import { smelt } from './smelt.ts';
 import { openContainer } from './containers.ts';
 import { packBag, unpackBag } from './bag.ts';
@@ -31,6 +34,8 @@ import { STORAGE_OPS, BOX_REACH, storageIntent, parseDrop } from './storage.ts';
 import { sanitizeBoxLabel } from '../../game/storageBox.ts';
 import { decayPlaced, repairPlaced } from './raid.ts';
 import { guardMovement } from './anticheat.ts';
+import { consume, resetStats, stepStats } from './consume.ts';
+import { burnCampfires, campfireAction, isLit, litFires, nearLit, WARMTH_REACH } from './campfire.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -41,6 +46,11 @@ import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
 import { SPECIES_INDEX } from '../../game/creatures.ts';
 import { recipeById } from '../../game/recipes.ts';
+import { radiationRateAt } from '../../world/terrain.ts';
+import type { MoveObj } from '../../game/movement.ts';
+
+/** Owned-hull map updates: every 2 s at 20 Hz. */
+export const OWNED_HULLS_TICKS = 40;
 
 export interface SimEvent {
   /** Prevent delivery of private transactions to a reused numeric player ID. */
@@ -79,6 +89,11 @@ const MAX_INPUT_CREDIT_MS = 100;
  */
 const MAX_STEPS_PER_TICK = 4;
 const MAX_INPUT_QUEUE = 32;
+/** Structures one player may own: bounds entity growth, save size and griefing. */
+const MAX_PLACED_PER_PLAYER = 512;
+/** Build-placement rate: burst, then per second. */
+const PLACE_BURST = 8;
+const PLACE_PER_SEC = 20;
 const RESPAWN_SECONDS = 3;
 /** Chunk pregeneration: ring (chunks) around each player, ms per tick. */
 const PREGEN_RING = 2;
@@ -155,6 +170,8 @@ export class Simulation {
   private bagGrid = new SpatialGrid();
   private nearBags = new Set<number>();
   private nearCreatures = new Set<number>();
+  /** Noises made since the last fauna tick. */
+  private noises: Noise[] = [];
   private tmpPos = { x: 0, y: 0, z: 0 };
   private playerGrid = new SpatialGrid();
   private placedGrid = new SpatialGrid();
@@ -240,6 +257,7 @@ export class Simulation {
     p.ms.vz = 0;
     p.health = 100;
     p.stamina = 100;
+    resetStats(p);
     p.dead = false;
     p.inventory = { rock: 1 };
     p.inventoryRevision++;
@@ -281,8 +299,13 @@ export class Simulation {
           p.ackedSeq = cmd.seq;
           p.yaw = cmd.yaw;
           p.pitch = cmd.pitch;
+          if (cmd.renderTick) p.renderTick = cmd.renderTick;
           this.rafts.paddle(p, cmd, this.tick);
         }
+        // The passenger seat is the shooter seat: the held weapon fires
+        // from it (drivers keep their hands on the controls).
+        p.fireCooldown = Math.max(0, p.fireCooldown - 1 / TICK_RATE);
+        if (cmd && cmd.buttons & BUTTON.FIRE) this.tryShoot(p);
         continue;
       }
       let steps = 0;
@@ -306,20 +329,28 @@ export class Simulation {
       // Idle timeout is enforced by the server transport layer.
     }
     for (const hit of this.rafts.step(this.world, this.players, this.tick)) this.vehicleHit(hit, 0);
+    if (this.tick % OWNED_HULLS_TICKS === 0) this.sendOwnedHulls();
     for (const p of this.players.values()) {
       if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       recordHistory(p, this.tick);
     }
-    // Fauna: chunk populations follow players, then one AI tick.
+    // Fauna: chunk populations follow players, then one AI tick. Footfalls
+    // are this tick's noises alongside shots and harvesting.
+    for (const p of this.players.values()) {
+      if (p.dead || p.raftId || !p.ms.onGround || Math.hypot(p.ms.vx, p.ms.vz) < 1) continue;
+      this.noises.push({ x: p.ms.x, z: p.ms.z, r: p.ms.sprinting ? NOISE_R.sprint : NOISE_R.step, kind: p.ms.sprinting ? 'sprint' : 'step' });
+    }
     this.creatures.syncChunks(this.players.values());
     this.creatures.step({
       night: isNight(this.timeOfDay),
+      noises: this.noises,
       players: () => this.players.values(),
-      attackPlayer: (targetId, dmg, name) => {
+      attackPlayer: (targetId, dmg, name, fromX, fromZ) => {
         const target = this.players.get(targetId);
-        if (target) this.damageFromCreature(target, dmg, name);
+        if (target) this.damageFromCreature(target, dmg, name, fromX, fromZ);
       },
     });
+    this.noises.length = 0;
     // Base decay: the same rate and material resistance as solo Upkeep,
     // applied at 4 Hz to keep the placed-list sweep cheap.
     if (this.tick % 5 === 0) {
@@ -329,6 +360,48 @@ export class Simulation {
           type: 'structureHit',
           payload: { id: gone.id, by: 0, destroyed: true, hp: 0, decay: true },
           to: 'all',
+        });
+      }
+    }
+    // Survival: the shared model at 4 Hz over the server's own lit fires.
+    if (this.tick % 5 === 0) {
+      const dt = 5 / TICK_RATE;
+      for (const id of burnCampfires(this.world, dt)) {
+        this.events.push({ type: 'campfireOut', payload: { id }, to: 'all' });
+      }
+      const fires = litFires(this.world);
+      for (const p of this.players.values()) {
+        if (p.dead) continue;
+        const nearFire = nearLit(fires, p.ms.x, p.ms.z, WARMTH_REACH);
+        const ctx = {
+          inWater: p.ms.inWater,
+          nearFire,
+          sprinting: p.ms.sprinting,
+          moving: Math.hypot(p.ms.vx, p.ms.vz) > 0.1,
+          timeOfDay: this.timeOfDay,
+          radiation: radiationRateAt(p.ms.x, p.ms.y, p.ms.z, this.seed),
+          // Weather is browser presentation; the server model uses its
+          // neutral temperature offset.
+          tempMod: 0,
+        };
+        if (stepStats(p, dt, ctx)) this.kill(p, null, 'exposure');
+      }
+    }
+    // Stats reach each client once a second (private, like a receipt).
+    if (this.tick % TICK_RATE === 0) {
+      for (const p of this.players.values()) {
+        this.events.push({
+          type: 'stats',
+          payload: {
+            health: Math.round(p.health * 10) / 10,
+            hunger: Math.round(p.stats.hunger * 10) / 10,
+            thirst: Math.round(p.stats.thirst * 10) / 10,
+            temp: Math.round(p.stats.temp * 10) / 10,
+            bleeding: p.stats.bleeding,
+            radiation: Math.round(p.stats.radiation * 10) / 10,
+            stamina: Math.round(Math.min(p.stamina, 100 - p.stats.radiation)),
+          },
+          to: p.id,
         });
       }
     }
@@ -440,7 +513,7 @@ export class Simulation {
   /** Snapshot flags for a structure: material, plus door open/locked state. */
   private placedFlagsFor(s: SimPlaced): number {
     const door = s.type === 'door' ? { open: !!s.extra?.open, locked: !!s.extra?.code } : undefined;
-    return placedFlags(materialOf(s.extra), door);
+    return placedFlags(materialOf(s.extra), door, isLit(s));
   }
 
   /**
@@ -559,7 +632,7 @@ export class Simulation {
         break;
       }
       case 'shoot':
-        this.tryShoot(p);
+        this.tryShoot(p, cmd.actionId);
         ok();
         break;
       case 'place': {
@@ -654,6 +727,24 @@ export class Simulation {
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
         break;
       }
+      case 'campfire': {
+        const result = campfireAction(p, this.world, cmd.payload ?? {});
+        p.lastInventoryAction = {
+          action: 'campfire', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
+      case 'consume': {
+        const result = consume(p, cmd.payload?.item);
+        p.lastInventoryAction = {
+          action: 'consume', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
       case 'respawn':
         if (p.dead) this.respawn(p);
         ok();
@@ -668,11 +759,25 @@ export class Simulation {
 
   // ---------------------------------------------------------------- combat
 
-  private tryShoot(p: SimPlayer): void {
+  /** Owners' map markers: each player who deployed hulls gets a private
+   *  list of them, wherever they are, every OWNED_HULLS_TICKS (and one
+   *  empty list once the last is gone). */
+  private sendOwnedHulls(): void {
+    for (const p of this.players.values()) {
+      const hulls = this.rafts.ownedBy(p.name);
+      if (!hulls.length && !this.ownedSent.has(p)) continue;
+      if (hulls.length) this.ownedSent.add(p); else this.ownedSent.delete(p);
+      this.events.push({ type: 'ownedVehicles', to: p.id, recipient: p, payload: { hulls } });
+    }
+  }
+  private readonly ownedSent = new WeakSet<SimPlayer>();
+
+  private tryShoot(p: SimPlayer, actionId = 0): void {
     if (p.dead) return;
     // Clamp a forged render tick to a real past tick the shooter could know.
     if (p.renderTick < 0 || p.renderTick > this.tick) p.renderTick = this.tick;
     if (p.fireCooldown > 0) return;
+    if (p.raftId && !this.rafts.isPassenger(p)) return; // a driver cannot fire
     // Best owned firearm, else pistol, else melee.
     const weapon = this.heldWeapon(p);
     const def = ITEMS[weapon];
@@ -680,6 +785,8 @@ export class Simulation {
     const ammo = def.ammo;
     if (ammo && !removeItem(p, ammo, 1)) return;
     p.fireCooldown = def.weapon?.fireInterval ?? 0.35;
+    // Fauna hear it too: a gun carries, a melee swing barely does.
+    this.noises.push({ x: p.ms.x, z: p.ms.z, r: ammo ? NOISE_R.shot : NOISE_R.melee, kind: ammo ? 'shot' : 'melee' });
     // Everyone else hears the shot (presentation: captions, later audio).
     // Positions are coarse on purpose; the receiver filters by distance.
     this.events.push({
@@ -708,6 +815,7 @@ export class Simulation {
     for (const id of this.nearPlayers) {
       const other = this.players.get(id);
       if (!other || other.id === p.id || other.dead) continue;
+      if (p.raftId && other.raftId === p.raftId) continue; // never your own crew
       if (rewindTick >= this.tick || !positionAt(other, rewindTick, pos)) {
         pos.x = other.ms.x; pos.y = other.ms.y; pos.z = other.ms.z;
       }
@@ -739,13 +847,23 @@ export class Simulation {
     const hull = this.rafts.raycast(origin, dir, bestT, raySphere, p.raftId);
     if (hull && hull.t < bestT) { bestT = hull.t; hullId = hull.id; victim = null; placedId = 0; creatureId = 0; }
 
+    // World objects (boxes and nodes): a nearer object wins the ray. The
+    // query is capped so one shot cannot generate chunks across the view.
+    let objHit: MoveObj | null = null;
+    for (const o of this.world.objectsNear(origin.x, origin.z, Math.min(bestT, 32))) {
+      // Trunks are thin; the prop radius of a tree is its canopy.
+      const r = o.type.startsWith('tree') ? 0.35 : Math.max(0.3, o.radius * o.scale);
+      const t = raySphere(origin, dir, { x: o.x, y: o.y + 1, z: o.z }, r, bestT);
+      if (t >= 0 && t < bestT) { bestT = t; objHit = o; victim = null; placedId = 0; creatureId = 0; hullId = 0; }
+    }
+
     if (hullId) {
       const hit = this.rafts.damage(hullId, def.damage, 'weapon', this.players, this.world);
       if (hit) this.vehicleHit(hit, p.id);
     } else if (victim) {
       this.damagePlayer(victim, def.damage, p);
     } else if (creatureId) {
-      const result = this.creatures.damage(creatureId, def.damage);
+      const result = this.creatures.damage(creatureId, def.damage, { id: p.id, x: p.ms.x, z: p.ms.z });
       if (result) {
         const c = result.creature;
         if (!result.killed) {
@@ -782,6 +900,8 @@ export class Simulation {
         except: p.id,
       });
       if (destroyed) this.placedGrid.delete(placedId);
+    } else if (objHit) {
+      this.damageObject(p, objHit, def.damage, actionId);
     }
   }
 
@@ -800,21 +920,27 @@ export class Simulation {
     if (target.dead) return;
     if (target.clan && attacker.clan && target.clan === attacker.clan) return; // friendly fire off
     target.health = clamp(target.health - dmg, 0, 100);
+    target.stats.health = target.health;
     this.events.push({
       type: 'hit',
-      payload: { target: target.id, by: attacker.id, dmg, health: target.health },
+      // fx/fz: where the hit came from, for the victim's direction marker.
+      payload: { target: target.id, by: attacker.id, dmg, health: target.health, fx: attacker.ms.x, fz: attacker.ms.z },
       to: 'all',
     });
     if (target.health <= 0) this.kill(target, attacker);
   }
 
   /** A server-owned creature wounded a player (no player gets kill credit). */
-  private damageFromCreature(target: SimPlayer, dmg: number, speciesName: string): void {
+  private damageFromCreature(target: SimPlayer, dmg: number, speciesName: string, fromX?: number, fromZ?: number): void {
     if (target.dead) return;
     target.health = clamp(target.health - dmg, 0, 100);
+    target.stats.health = target.health;
     this.events.push({
       type: 'hit',
-      payload: { target: target.id, by: 0, dmg, health: target.health, from: speciesName },
+      payload: {
+        target: target.id, by: 0, dmg, health: target.health, from: speciesName,
+        ...(Number.isFinite(fromX) && Number.isFinite(fromZ) ? { fx: fromX, fz: fromZ } : {}),
+      },
       to: 'all',
     });
     if (target.health <= 0) this.kill(target, null, speciesName);
@@ -824,6 +950,7 @@ export class Simulation {
     this.rafts.release(victim);
     victim.dead = true;
     victim.health = 0;
+    victim.stats.health = 0;
     victim.deaths++;
     if (killer) killer.kills++;
     victim.respawnTick = this.tick + RESPAWN_SECONDS * TICK_RATE;
@@ -844,8 +971,11 @@ export class Simulation {
   // ------------------------------------------------------------- building
 
   private place(p: SimPlayer, type: string, x: number, z: number, material: StructureMaterial = 'wood'): string | undefined {
+    if (p.dead) return 'Cannot build while dead';
     if (!Number.isFinite(x) || !Number.isFinite(z)) return 'bad position';
     if (!PLACED_TYPE_LIST.includes(type)) return 'unknown structure';
+    // Bounds on build placement: a per-player cap and a token bucket.
+    if (this.world.placedByOwner(p.id) >= MAX_PLACED_PER_PLAYER) return 'Too many structures';
     const mat = normalizeMaterial(material);
     // Use a crafted wood item if carried, else pay the piece's cost in the
     // chosen material on the spot (Rust's building plan): the server is the
@@ -870,9 +1000,13 @@ export class Simulation {
       const s = this.world.placedById(id);
       if (s && s.x === cx && s.z === cz) return 'cell occupied';
     }
+    // The rate limit is charged only to a placement that can happen.
+    if (!this.takePlaceToken(p)) return 'Too fast';
     if (cost) for (const [item, n] of Object.entries(cost)) removeItem(p, item, n);
     else removeItem(p, type, 1);
     const s = this.world.addPlaced(type, cx, cz, p.id, undefined, mat);
+    // A new fire starts lit, as in solo.
+    if (type === 'campfire') s.extra = { ...s.extra, lit: 1 };
     this.placedGrid.set(s.id, cx + 0.5, cz + 0.5);
     this.events.push({
       type: 'placed',
@@ -887,6 +1021,7 @@ export class Simulation {
     const fail = (reason: string): ShopResult => ({ op: 'place', reason, postId: null,
       listings: [], pendingScrap: 0, moved: [] });
     if (p.dead) return fail('Cannot trade while dead');
+    if (this.world.placedByOwner(p.id) >= MAX_PLACED_PER_PLAYER) return fail('Too many structures');
     if (!Number.isFinite(x) || !Number.isFinite(z)) return fail('bad position');
     const cx = Math.floor(x);
     const cz = Math.floor(z);
@@ -923,6 +1058,16 @@ export class Simulation {
     this.dropBagAt(post.x + 0.5, post.y, post.z + 0.5, items, shop.ownerId);
   }
 
+  /** Build-placement rate limit: a burst, then one per 50 ms of server time. */
+  private takePlaceToken(p: SimPlayer): boolean {
+    const refill = Math.max(0, this.tick - p.placeRefillTick) * (PLACE_PER_SEC / TICK_RATE);
+    p.placeTokens = Math.min(PLACE_BURST, p.placeTokens + refill);
+    p.placeRefillTick = this.tick;
+    if (p.placeTokens < 1) return false;
+    p.placeTokens -= 1;
+    return true;
+  }
+
   private tryPlaceFromInput(p: SimPlayer): void {
     const type = ['wall', 'foundation', 'door'].find((t) => (p.inventory[t] ?? 0) > 0);
     if (!type) return;
@@ -939,6 +1084,8 @@ export class Simulation {
     // One swing per swing time of the held tool, like the browser's timed
     // swing: a client cannot mine faster by spamming the intent.
     if (p.harvestCooldown > 0) return 'swing in progress';
+    // A real swing carries: nearby fauna hear the work.
+    this.noises.push({ x: p.ms.x, z: p.ms.z, r: NOISE_R.harvest, kind: 'harvest' });
     const objs = this.world.objectsNear(p.ms.x, p.ms.z, 3);
     let best: (typeof objs)[number] | null = null;
     let bestD = Infinity;
@@ -952,26 +1099,49 @@ export class Simulation {
     if (!best) return 'nothing in reach';
     const tool = this.heldWeapon(p);
     const def = ITEMS[tool];
-    const dmg = def?.damage ?? 3;
     p.harvestCooldown = def?.weapon?.swingTime ?? 0.6;
-    best.hp -= dmg;
-    if (best.hp <= 0) {
-      this.world.depleteResource(best.id);
-      const drop = best.type.startsWith('tree') ? 'wood'
-        : best.type === 'stone' || best.type === 'boulder' ? 'stone'
-          : best.type === 'metal' ? 'metal_ore'
-            : best.type === 'sulfur' ? 'sulfur_ore'
-              : best.type === 'hemp' ? 'cloth'
-                : best.type === 'bush' ? 'food'
-                  : 'scrap';
-      addItem(p, drop, 10);
-      this.events.push({
-        type: 'harvested',
-        payload: { id: best.id, type: best.type, drop, x: best.x, y: best.y, z: best.z },
-        to: 'all',
-      });
-    }
+    this.damageObject(p, best, def?.damage ?? 3);
     return undefined;
+  }
+
+  /** The item a depleted world object pays, same table for swings and shots. */
+  private resourceDrop(type: string): string {
+    return type.startsWith('tree') ? 'wood'
+      : type === 'stone' || type === 'boulder' ? 'stone'
+        : type === 'metal' ? 'metal_ore'
+          : type === 'sulfur' ? 'sulfur_ore'
+            : type === 'hemp' ? 'cloth'
+              : type === 'bush' ? 'food'
+                : 'scrap';
+  }
+
+  /**
+   * Damage one world object (a melee swing or a projectile). Loot containers
+   * go through the server container transaction instead of dropping a made-up
+   * resource, exactly like solo's `damageObject`.
+   */
+  private damageObject(p: SimPlayer, o: MoveObj, dmg: number, actionId = 0): void {
+    if (o.id === this.world.diveSite?.id) return; // salvage by diving, not from deck
+    if (o.hp <= 0 || dmg <= 0) return;
+    if (LOOT_ONLY.has(o.type)) {
+      const result = openContainer(p, this.world, o.id, false);
+      p.lastContainer = {
+        action: 'openContainer', actionId, ok: result.reason === null,
+        ...result, inventory: { ...p.inventory },
+      };
+      this.events.push({ type: 'action', to: p.id, recipient: p, payload: p.lastContainer });
+      return;
+    }
+    o.hp -= dmg;
+    if (o.hp > 0) return;
+    this.world.depleteResource(o.id);
+    const drop = this.resourceDrop(o.type);
+    addItem(p, drop, 10);
+    this.events.push({
+      type: 'harvested',
+      payload: { id: o.id, type: o.type, drop, x: o.x, y: o.y, z: o.z },
+      to: 'all',
+    });
   }
 
   // ----------------------------------------------------------------- doors
@@ -1330,7 +1500,7 @@ export class Simulation {
       if (!c) continue;
       entities.push({
         id: c.id, kind: ENTITY_KIND.CREATURE,
-        flags: creatureFlags(c.hp),
+        flags: creatureFlags(c.hp, this.creatures.modeOf(c)),
         x: c.x, y: c.y, z: c.z, yaw: c.heading,
         hp: c.hp & 0xff, aux: SPECIES_INDEX[c.species] ?? 0,
       });
@@ -1391,7 +1561,7 @@ export class Simulation {
     for (const id of this.nearCreatures) {
       const c = this.creatures.byId.get(id);
       if (!c) continue;
-      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp),
+      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp, this.creatures.modeOf(c)),
         qpos(c.x), qpos(c.y), qpos(c.z), qangle8(c.heading), c.hp & 0xff, SPECIES_INDEX[c.species] ?? 0);
     }
     return enc.finish(this.rafts.visible(p.ms.x, p.ms.z));

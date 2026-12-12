@@ -180,8 +180,10 @@ const DT = 1 / 60;
       const px = o.x + 1.4, pz = o.z;
       g.player.pos.set(px, g.world.heightAt(px, pz), pz);
       g.player.vel.set(0, 0, 0);
-      g.inventory.add('axe', 1);
-      g.inventory.setSelected(g.inventory.slots.indexOf('axe'));
+      // A real tool: 'axe' is not an item, so this used to hold an empty
+      // hand, which cannot fell a tree.
+      g.inventory.add('stone_hatchet', 1);
+      g.inventory.setSelected(g.inventory.slots.indexOf('stone_hatchet'));
       const eye = { x: px, y: g.player.pos.y + g.player.eyeHeight, z: pz };
       const dx = o.x - eye.x, dy = o.y + 0.6 - eye.y, dz = o.z - eye.z, l = Math.hypot(dx, dy, dz);
       g.input.yaw = Math.atan2(-dx, -dz);
@@ -200,8 +202,10 @@ const DT = 1 / 60;
     const harvested = await page.evaluate((id) => {
       const g = window.__game;
       const o = g.world.objectsNear(g.player.pos.x, g.player.pos.z, 4).find((o) => o.id === id);
-      return { hp: o ? o.hp : 0, wood: g.inventory.count('wood') };
+      // A depleted object stays listed with hp 0; a missing id is not a hit.
+      return { found: !!o, hp: o ? o.hp : -1, wood: g.inventory.count('wood') };
     }, tree.id);
+    assert.ok(harvested.found, 'the aimed target is still there to measure');
     assert.ok(harvested.hp < tree.hp || harvested.wood > tree.wood, 'holding Harvest damages/drops the target');
     console.log(`PASS harvest (hp ${tree.hp} -> ${harvested.hp}, wood ${tree.wood} -> ${harvested.wood})`);
 

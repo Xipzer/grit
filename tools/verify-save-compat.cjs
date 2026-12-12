@@ -17,6 +17,9 @@
 //     stops colliding), a closed one stays closed, deployables mounted on
 //     level-0 and level-1 foundation floors load flush on the slab, both are
 //     re-saved unchanged, and removing a foundation removes its mount
+//   - new persisted data: motorcycle and motorboat hulls, a cart with cargo
+//     and container remainders load with their ids and contents, keep the
+//     bag, and are re-saved unchanged
 //
 // A case fails if the page throws, if the fixture is silently discarded
 // (Game.load catches errors and starts fresh), or if any restored value is
@@ -255,6 +258,39 @@ async function withSave(browser, data, body) {
         fire: fire && { y: +fire.y.toFixed(3), lit: fire.extra.lit },
         bench: bench && { y: +bench.y.toFixed(3) },
         doors: { open: w.placedHeight('door', doorOpen.id), shut: w.placedHeight('door', doorShut.id) } };
+    }));
+
+    // ------------------------------- new persisted data: hulls, carts, remainders
+    const fleet = fixture('new-persisted-076578a.json');
+    record('new persisted data: motorcycle/motorboat hulls, cart cargo and container remainders survive', await withSave(browser, fleet, (d) => {
+      const g = window.__game;
+      const hulls = g.vehicles.serialize().hulls;
+      const kind = (k) => hulls.find((h) => h.state.kind === k);
+      const moto = kind('motorcycle'), boat = kind('motorboat');
+      const carts = g.carts.serialize();
+      const cart = carts.find((c) => c.cargo && c.cargo.id === 'wood');
+      const remainder = g.world.containerRemainders['qa:compat:container'];
+      const inv = g.inventory.serialize();
+      const savedBefore = JSON.stringify({ hulls: hulls.map((h) => h.id), carts, remainder });
+      g.save();
+      const again = JSON.parse(localStorage.getItem('grit-save-v1') || 'null');
+      const savedAfter = JSON.stringify({
+        hulls: (again?.vehicles?.hulls ?? []).map((h) => h.id), carts: again?.carts,
+        remainder: again?.containerRemainders?.['qa:compat:container'],
+      });
+      const checks = {
+        motorcycle: !!moto && moto.hp === 40 && Number.isFinite(moto.state.x),
+        motorboat: !!boat && boat.hp === 40 && Number.isFinite(boat.state.x),
+        cart: !!cart && cart.cargo.count === 5 && Math.abs(cart.yaw - 0.5) < 1e-9,
+        remainder: JSON.stringify(remainder) === JSON.stringify([['wood', 3], ['stone', 2]]),
+        bag: g.inventory.count('pistol') === 1 && g.inventory.count('ammo_9') === 37 && inv.selected === 1,
+        resaved: savedBefore === savedAfter,
+      };
+      // The fleet keeps its ids across the load (no duplicates, no renumber).
+      const ids = hulls.map((h) => h.id);
+      checks.ids = new Set(ids).size === ids.length && ids.includes('motorcycle:4') && ids.includes('motorboat:5');
+      return { ok: Object.values(checks).every(Boolean), checks,
+        hulls: ids, cart, remainder };
     }));
   } finally {
     await browser.close();

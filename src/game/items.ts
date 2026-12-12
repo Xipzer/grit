@@ -131,7 +131,7 @@ export const ITEMS: Record<string, ItemDef> = {
   slime_gel: I({ id: 'slime_gel', name: 'Slime Gel', icon: '🟢', max: 50, kind: 'resource', rarity: 'uncommon', desc: 'From slimes. Sticky and strange.' }),
   feather: I({ id: 'feather', name: 'Feather', icon: '🪶', max: 50, kind: 'resource', rarity: 'common', desc: 'From birds and chicks.' }),
   egg: I({ id: 'egg', name: 'Egg', icon: '🥚', max: 20, kind: 'resource', rarity: 'uncommon', desc: 'From chicks and birds.' }),
-  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare. The key to the fauna layer.' }),
+  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare drop from hunted creatures. Tier 3 research needs it.' }),
 
   // ---- livestock & farming (roadmap 1.4) ----
   milk: I({ id: 'milk', name: 'Milk', icon: '🥛', max: 20, kind: 'consumable', rarity: 'uncommon', desc: 'From cows. Drink (E): +25 thirst, +10 hunger, +5 health.' }),
@@ -294,6 +294,7 @@ export const ITEMS: Record<string, ItemDef> = {
 
   // ---- building ----
   campfire: I({ id: 'campfire', name: 'Campfire', icon: '🔥', max: 5, kind: 'building', rarity: 'common', placeable: 'campfire', desc: '100 wood. Warmth and light. Burns for 10 min.' }),
+  saddle: I({ id: 'saddle', name: 'Horse Saddle', icon: '🐎', max: 5, kind: 'tool', rarity: 'uncommon', desc: 'Fit to a tamed horse: stand close and press E to ride. One saddle per horse.' }),
   snare_trap: I({ id: 'snare_trap', name: 'Snare Trap', icon: '🪤', max: 5, kind: 'building', rarity: 'common', placeable: 'snare_trap', desc: 'Right-click on open ground. Catches small animals that wander onto it. E collects the catch or packs it up.' }),
   workbench1: I({ id: 'workbench1', name: 'Workbench 1', icon: '🛠️', max: 3, kind: 'building', rarity: 'uncommon', placeable: 'workbench1', desc: '500 wood + 100 metal. Unlocks tier 1 crafting.' }),
   workbench2: I({ id: 'workbench2', name: 'Workbench 2', icon: '🛠️', max: 3, kind: 'building', rarity: 'rare', placeable: 'workbench2', desc: '1000 wood + 1000 metal + 50 scrap. Unlocks tier 2.' }),

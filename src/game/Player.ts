@@ -63,7 +63,7 @@ export class Player {
     );
   }
 
-  update(dt: number, input: Input, stamina: number, pushing = false, speedMul = 1): void {
+  update(dt: number, input: Input, stamina: number, pushing = false, speedMul = 1, slopeWall?: number): void {
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
@@ -84,7 +84,7 @@ export class Player {
 
     stepMovement(
       ms,
-      { yaw: this.yaw, forward: f, strafe: s, jump: !pushing && input.keys.has('Space'), sprint: !pushing && sprint, noSprint: this.noSprint, speedMul },
+      { yaw: this.yaw, forward: f, strafe: s, jump: !pushing && input.keys.has('Space'), sprint: !pushing && sprint, noSprint: this.noSprint, speedMul, slopeWall },
       this.world,
       dt,
       stamina,

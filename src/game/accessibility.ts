@@ -14,6 +14,9 @@ export interface AccessibilitySettings {
   palette: PaletteId;
   /** Show captions for gunshots, creature alerts, low health and thunder. */
   captions: boolean;
+  /** Threat cues: creature awareness markers / off-screen pings and
+   *  damage-direction arcs. On by default. */
+  threatCues: boolean;
 }
 
 export const ACCESSIBILITY_STORAGE_KEY = 'grit-a11y-v1';
@@ -27,7 +30,7 @@ export const PALETTES: { id: PaletteId; label: string; note: string }[] = [
 ];
 
 export function defaultAccessibilitySettings(): AccessibilitySettings {
-  return { uiScale: 1, palette: 'default', captions: false };
+  return { uiScale: 1, palette: 'default', captions: false, threatCues: true };
 }
 
 /** Coerce anything (a saved entry, a UI value) into a valid setting. */
@@ -40,6 +43,7 @@ export function normalizeAccessibilitySettings(raw: Partial<AccessibilitySetting
       : d.uiScale,
     palette: PALETTES.some((p) => p.id === raw?.palette) ? raw!.palette! : d.palette,
     captions: typeof raw?.captions === 'boolean' ? raw.captions : d.captions,
+    threatCues: typeof raw?.threatCues === 'boolean' ? raw.threatCues : d.threatCues,
   };
 }
 

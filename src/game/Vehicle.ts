@@ -13,7 +13,7 @@ import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
-  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, collisionDamage, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
+  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, seatPoint, collisionDamage, fuelBurnRate, hullCondition, HULL_CONDITION_EFFECTS, HULL_CONDITION_LABEL, type HullCondition, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -43,6 +43,14 @@ const HEAVE = 0.6;
 const TILT = 2.2;
 
 const IDLE: VehicleInput = { throttle: 0, steer: 0 };
+/** Engine (smoke) anchor per kind, in the model frame (nose toward -z). */
+const SMOKE_ANCHOR: Partial<Record<VehicleKind, { x: number; y: number; z: number }>> = {
+  skiff: { x: 0, y: 1.15, z: 0.35 }, motorboat: { x: 0, y: 0.85, z: 1.22 }, buggy: { x: 0, y: 0.85, z: 1.15 },
+  motorcycle: { x: 0, y: 0.62, z: 0.12 }, minicopter: { x: 0, y: 1.62, z: 0.6 },
+};
+const SMOKE_PUFFS = 6;
+const SMOKE_GEO = new THREE.SphereGeometry(0.16, 6, 4);
+const FIRE_GEO = new THREE.ConeGeometry(0.13, 0.42, 6);
 
 /** Collision footprint per hull kind. */
 export { hullRadius } from './vehicles';
@@ -92,7 +100,7 @@ function validFleet(f: FleetSave): boolean {
     ids.add(h.id);
     const s = h.state;
     if (!s || s.kind !== h.id.split(':')[0] || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
-        h.hp <= 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
+        h.hp < 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
     if (usesFuel(s.kind) && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > boatTank(s.kind))) return false;
     if (h.cargo !== undefined) {
       if (!Array.isArray(h.cargo) || h.cargo.length > HOLD_SLOTS || (h.cargo.length && s.kind !== 'skiff')) return false;
@@ -104,6 +112,7 @@ function validFleet(f: FleetSave): boolean {
       }
     }
     if (!s.occupants.length) return true;
+    if (h.hp <= 0) return false; // nobody sits in a wreck
     if (occupied || s.occupants.length !== 1 || s.occupants[0] !== 'local') return false;
     occupied = true;
     return true;
@@ -135,12 +144,68 @@ export class Vehicle {
   bank = 0;
   /** Network hulls: server hull integrity from the last snapshot. */
   netHp = 0;
-  /** Aircraft: the local occupant sits in the passenger seat. */
+  /** Minicopter / motorboat: the local occupant sits in the passenger seat. */
   seatPassenger = false;
   /** Network hulls: server tick of the last applied pose. */
   netTick = 0;
   /** True while the hull is a wreck (zero integrity): drawn burnt and listing. */
   wrecked = false;
+  /** Fuel drawn per second by the last step (fuelBurnRate; the helm). */
+  burnRate = 0;
+  /** Damage state from the hull's integrity (smoke, helm, map, target). */
+  condition: HullCondition = 'intact';
+  /** Engine smoke and fire for damaged and critical hulls (built lazily). */
+  private smoke: THREE.Group | null = null;
+
+  /** Set the damage state from integrity (hp of max). */
+  setHull(hp: number, max: number): void {
+    this.condition = hullCondition(hp, max);
+    this.setWrecked(hp <= 0);
+  }
+
+  /** Short state label, e.g. "Damaged". */
+  get conditionLabel(): string {
+    return HULL_CONDITION_LABEL[this.condition];
+  }
+
+  /** Engine smoke: grey puffs from a damaged engine, thick dark smoke and
+   *  a flicker of flame when critical. Advances on the sea clock (network
+   *  hulls too). Hulls without an engine (the raft) never smoke. */
+  private syncSmoke(sea: SeaFrame): void {
+    const level = HULL_CONDITION_EFFECTS[this.condition].smoke;
+    const at = SMOKE_ANCHOR[this.kind];
+    if (!at || (!level && !this.smoke)) return;
+    if (!this.smoke) {
+      this.smoke = new THREE.Group();
+      this.smoke.name = 'damage-smoke';
+      for (let i = 0; i < SMOKE_PUFFS; i++) {
+        const puff = new THREE.Mesh(SMOKE_GEO, new THREE.MeshBasicMaterial({ color: 0x77736c, transparent: true, depthWrite: false }));
+        puff.name = 'smoke-puff';
+        this.smoke.add(puff);
+      }
+      const fire = new THREE.Mesh(FIRE_GEO, new THREE.MeshBasicMaterial({ color: 0xff7a22, transparent: true, opacity: 0.85, depthWrite: false }));
+      fire.name = 'damage-fire';
+      fire.position.set(at.x, at.y + 0.12, at.z);
+      this.smoke.add(fire);
+      this.group.add(this.smoke);
+    }
+    this.smoke.visible = level > 0;
+    if (!level) return;
+    const t = sea.t;
+    this.smoke.children.forEach((o, i) => {
+      if (o.name === 'damage-fire') {
+        o.visible = level >= 2;
+        o.scale.set(1, 0.8 + 0.35 * Math.abs(Math.sin(t * 23 + i)), 1);
+        return;
+      }
+      const phase = (t * (level >= 2 ? 0.75 : 0.55) + i / SMOKE_PUFFS) % 1;
+      o.position.set(at.x + Math.sin(i * 2.1 + t) * 0.12 * phase, at.y + phase * (level >= 2 ? 2.2 : 1.5), at.z + phase * 0.45);
+      o.scale.setScalar((0.55 + phase * 1.7) * (level >= 2 ? 1.35 : 1));
+      const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial;
+      m.opacity = (1 - phase) * (level >= 2 ? 0.7 : 0.42);
+      m.color.setHex(level >= 2 ? 0x2c2a28 : 0x77736c);
+    });
+  }
 
   /** Show or clear the wreck look. Materials are cloned per hull first, so
    *  a shared model material never darkens other vehicles. */
@@ -321,7 +386,11 @@ export class Vehicle {
     }
     const spec = landSpec(this.kind);
     if (spec) out.set(s.x, this.bodyY + spec.seat, s.z);
-    else out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
+    else if (this.seatPassenger) {
+      // The motorboat's stern bench, riding the same swell.
+      const seat = seatPoint(s, true, this.heave);
+      out.set(seat.x, seat.y, seat.z);
+    } else out.set(s.x, s.y + this.heave + RAFT_SEAT, s.z);
     return out;
   }
 
@@ -350,6 +419,7 @@ export class Vehicle {
    *  lets the suspension ease; 0 snaps (constructor, restore). */
   sync(sea: SeaFrame, dt = 0): void {
     const s = this.state;
+    this.syncSmoke(sea);
     if (isAircraft(this.kind)) {
       this.heave = 0;
       this.bodyY = s.y;
@@ -454,6 +524,10 @@ export class Vehicles {
   onLocalExit: ((v: Vehicle) => void) | null = null;
   /** A hull was destroyed; `wasAboard` when the local player rode it. */
   onDestroyed: ((v: Vehicle, wasAboard: boolean) => void) | null = null;
+  /** A hull reached zero integrity and became a wreck (it stays in the
+   *  world and the save until a repair kit patches it); `wasAboard` when the
+   *  local player was thrown out of it. */
+  onWrecked: ((v: Vehicle, wasAboard: boolean) => void) | null = null;
 
   /** The rendered sea frame (Game writes the water plane's origin + clock
    *  each frame) so hulls ride the waves the player sees. */
@@ -487,8 +561,8 @@ export class Vehicles {
     const hulls: FleetSave['hulls'] = [];
     for (const v of this.list) {
       const hull = this.world.objectById(v.id);
-      // Damage can remove the WorldObject before our next simulation tick.
-      if (hull && hull.hp > 0) hulls.push({ id: v.id, hp: hull.hp,
+      // Wrecks (hp 0) persist until repaired, like the server's.
+      if (hull) hulls.push({ id: v.id, hp: Math.max(0, hull.hp),
         state: { ...v.state, occupants: [...v.state.occupants] },
         ...(v.kind === 'skiff' ? { cargo: v.cargo.map(c => ({ ...c })) } : {}) });
     }
@@ -501,6 +575,7 @@ export class Vehicles {
     this.seq = saved.nextId;
     for (const { id, hp, state, cargo } of saved.hulls) {
       const v = this.addHull(id, state, hp);
+      v.setHull(hp, RAFT_HP);
       v.cargo = (cargo ?? []).map(c => ({ ...c }));
       if (state.occupants.includes('local')) {
         this.boarded = v;
@@ -699,18 +774,31 @@ export class Vehicles {
     if (this.boardT < 1) this.boardT = Math.min(1, this.boardT + dt / BOARD_EASE);
     for (const v of [...this.list]) {
       const o = this.world.objectById(v.id);
-      // A depleted hull (shot to pieces) is gone: remove the vehicle.
-      if (!o || o.hp <= 0) {
+      // A hull whose world object is gone (removed by tooling) goes too.
+      if (!o) {
         const wasAboard = this.boarded === v;
         this.remove(v);
         this.onDestroyed?.(v, wasAboard);
         continue;
       }
-      const impact = v.update(dt, v === this.boarded ? input : IDLE, this.sea);
-      // A hard landing or a crash costs the minicopter hull (the same
-      // collisionDamage the server applies to every kind); the destroyed
-      // check above removes it on the next frame.
-      if (isAircraft(v.kind)) o.hp = Math.max(0, o.hp - collisionDamage(impact));
+      // Zero integrity: a wreck. The rider is thrown out; it stays in the
+      // world and the save until a repair kit patches it (the server rule).
+      if (o.hp <= 0 && !v.wrecked) {
+        o.hp = 0;
+        const wasAboard = this.boarded === v;
+        if (wasAboard) this.tryExit();
+        v.state.occupants.length = 0;
+        v.setHull(0, o.maxHp);
+        this.onWrecked?.(v, wasAboard);
+      } else if (o.hp > 0) v.setHull(o.hp, o.maxHp);
+      // The damage state costs power and fuel (HULL_CONDITION_EFFECTS).
+      const intent = { ...(v === this.boarded ? input : IDLE), hull: Math.max(0, o.hp) / o.maxHp };
+      v.burnRate = (v.state.fuel ?? 0) > 0 ? fuelBurnRate(v.state, intent) : 0;
+      const impact = v.update(dt, intent, this.sea);
+      // A hard landing or a crash costs hull (the collisionDamage the server
+      // applies to every kind): the minicopter's falls and every driven
+      // hull's hard crashes; the wreck check above runs on the next frame.
+      if (!v.wrecked && (isAircraft(v.kind) || v.state.occupants.length)) o.hp = Math.max(0, o.hp - collisionDamage(impact));
       // Keep the WorldObject (collision + raycast) on the live state.
       o.x = v.state.x;
       o.y = landSpec(v.kind) || isAircraft(v.kind) ? v.state.y : v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
@@ -727,8 +815,8 @@ export class Vehicles {
     let bestD = BOARD_RANGE;
     for (const v of this.list) {
       const s = v.state;
-      // One driver per seat: an occupied hull is never offered.
-      if (s.occupants.length) continue;
+      // One driver per seat: an occupied hull is never offered, nor a wreck.
+      if (s.occupants.length || v.wrecked) continue;
       const d = Math.hypot(s.x - x, s.z - z);
       if (d > bestD) continue;
       if (!withinBoardReach(s, { x, y: feetY, z })) continue;
@@ -765,11 +853,12 @@ export class Vehicles {
     const o = this.world.objectById(v.id);
     if (!o) return { ok: false, message: `${v.name} is gone` };
     if (o.hp >= o.maxHp) return { ok: false, message: `${v.name} is undamaged` };
-    const before = o.hp;
-    o.hp = Math.min(o.maxHp, o.hp + REPAIR_HULL);
+    const before = Math.max(0, o.hp);
+    o.hp = Math.min(o.maxHp, before + REPAIR_HULL);
     // A repaired hull is no longer a destruction mark for later spawns.
     if (this.world.objHp[v.id] === 0) delete this.world.objHp[v.id];
-    return { ok: true, message: `${v.name} repaired ${Math.round(o.hp - before)} · hull ${Math.round(o.hp)}/${o.maxHp}` };
+    v.setHull(o.hp, o.maxHp);
+    return { ok: true, message: `${before <= 0 ? `${v.name} wreck patched` : `${v.name} repaired`} +${Math.round(o.hp - before)} · hull ${Math.round(o.hp)}/${o.maxHp} · ${v.conditionLabel}` };
   }
 
   /** E near a raft: board it. Returns true when a board happened. */

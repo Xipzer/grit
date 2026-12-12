@@ -490,16 +490,18 @@ const findCreature = (opts) => {
 
   // -------------------------------------------------------------- noise
   await run('noise: gunshot alerts a creature that cannot see the player', `
-    // Stand beyond the creature's sight but inside the 40 m gunshot
-    // radius: the noise (not the bullet) must trigger the reaction.
-    // Water species are skipped (their standoff spot is usually the sea)
-    // and candidates are tried nearest-first. Disturbed creatures need
-    // ~2-3 s to calm back to idle, so the wait between attempts is 3 s.
+    // Stand beyond the creature's sight but inside the gunshot's hearing
+    // radius (NOISE_R.shot, 50 m): the noise (not the bullet) must trigger
+    // the reaction. Water species are skipped (their standoff spot is
+    // usually the sea) and candidates are tried nearest-first. Earlier
+    // shots leave fauna searching or walking home for a while; a creature
+    // walking home is calm again, so it counts.
     const WATER = new Set(['fish', 'piranha', 'whale']);
+    const CALM = new Set(['idle', 'wander', 'return']);
     let c = null;
     for (let attempt = 0; attempt < 12 && !c; attempt++) {
       const cands = g.creatures.list()
-        .filter((e) => ['idle', 'wander'].includes(e.state) && !WATER.has(e.species))
+        .filter((e) => CALM.has(e.state) && e.awareness < 0.3 && !WATER.has(e.species))
         .map((e) => ({ e, r: g.world.creatures.get(e.id) }))
         .filter((x) => x.r)
         .sort((a, b) => dist(a.r.x, a.r.z, g.player.pos.x, g.player.pos.z) -
@@ -513,20 +515,24 @@ const findCreature = (opts) => {
         teleport(x, z);
         steps(30);
         const live = g.creatures.live.get(e.id);
-        if (!live || !['idle', 'wander'].includes(live.c.state)) continue; // it saw us
+        if (!live || !CALM.has(live.c.state) || live.c.brain.awareness >= 0.3) continue; // it noticed us
         c = { e, standoff, sight };
         break;
       }
       if (!c) steps(180);
     }
-    if (!c) return { ok: false, detail: 'no idle/wander creature we can stand beyond its sight' };
+    if (!c) {
+      const seen = g.creatures.list().map((e) => e.species + ':' + e.state + ':' + e.awareness + ':' +
+        Math.round(dist(g.world.creatures.get(e.id)?.x ?? 0, g.world.creatures.get(e.id)?.z ?? 0, g.player.pos.x, g.player.pos.z)));
+      return { ok: false, detail: 'no calm creature we can stand beyond its sight', seen };
+    }
     const state0 = g.creatures.live.get(c.e.id).c.state;
     arm('pistol', ['ammo_9', 4]);
     g.input.pitch = -1.2; // shoot sky: the noise, not the bullet, does the work
     fireSemi(30);
     const after = g.creatures.list().find((e) => e.id === c.e.id);
     const state1 = after ? after.state : 'despawned';
-    return { ok: ['alert', 'pursue', 'flee'].includes(state1),
+    return { ok: ['alert', 'stalk', 'pursue', 'search', 'flee'].includes(state1),
       species: c.e.species, standoff: c.standoff, sight: c.sight, state0, state1 };
   `);
 

@@ -80,6 +80,23 @@ The fur texture is fetched by `tools/fetch-creature-textures.py`.
 | `redfox.glb` | Low Poly Animals, `Red Fox` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `dog.glb`, `cat.glb` | Animated Animals Vol. 2, `Dog`, `Cat` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
 | `pug.glb` | Farm Animals, `Pug` | Quaternius | CC0 1.0 | https://quaternius.com/packs/farmanimal.html |
+| `eagle.glb` | Animated Animals Vol. 2, `Eagle` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `chick.glb`, `bird.glb` | Animals Pack (5 low-poly animals), `Chick`, `bird` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `piranha.glb` | Animated Animals Vol. 2, `Piranha` | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+| `whale.glb`, `fish.glb` | Animals Pack (5 low-poly animals), `Whale`, `Fish` (fish colours from the pack's `FishTexture.png`) | Quaternius | CC0 1.0 | https://quaternius.com/packs/ultimateanimatedanimals.html |
+
+The eagle, chick, bird, piranha, whale, fish and cat sources ship every
+material as the default grey
+(FBX, OBJ and .blend alike), so their colours are authored in
+`tools/creature-materials.json` (`colors`, by source material name): the
+eagle follows the pack's own preview render (brown wings, white head and
+tail, yellow beak and claws), the chick is yellow with an orange beak and
+feet, the bird a brown songbird with a yellow beak. The piranha follows the
+same preview (rose body, cream belly), the whale is slate blue over a pale
+belly, and the cat is black and white with pink ears as in the preview. The
+fish keeps the pack's own palette: `basemap` samples `FishTexture.png`
+through the source UVs before the fresh unwrap. The bake runs on the GPU
+(Cycles on CUDA, `tools/blender_gpu.py`).
 
 Fur grain: Poly Haven `Faux Fur Geometric` diffuse (1K), photography by
 colormass, processing by Rico Cilliers, CC0 1.0,

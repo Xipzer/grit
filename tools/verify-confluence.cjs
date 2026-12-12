@@ -7,8 +7,9 @@
 //   - shelter: a placed hut (foundation, wall, door, roof) can be entered
 //     through its open door, the shut door blocks, and the player can stand
 //     inside a closed hut; the last wall can be placed from inside
-//   - shelter vs fauna: a pursuing wolf neither walks through the walls nor
-//     strikes through them, but still bites a player outside (control)
+//   - shelter vs fauna: a wolf hunting the player outside the open door
+//     neither follows into the shut hut nor strikes through it, but still
+//     bites a player outside (control)
 //   - sleeping bag: crafted, placed with right-click, and a death wakes the
 //     player at the bag, also after a save and reload; no bag = world spawn
 //   - campfire: the cook receipt names the meal once and matches the bag
@@ -220,15 +221,29 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
     return { ok: edges.join() === '0,1,2,3' && inside < 0.05, edges, inside, open, toast: toasts().pop() };
   `);
 
-  await run('shelter vs fauna: a pursuing wolf cannot enter or bite through the closed hut', `
+  await run('shelter vs fauna: a wolf hunting the player cannot follow into the shut hut or bite through it', `
     const f = w.placedAt(ctx.hut.f.x, ctx.hut.f.z);
-    stand(f.x + .5, f.z + .5, f.y + .15);
+    const door = w.placedInCell(f.x, f.z).find((q) => q.type === 'door');
+    const fx = f.x + .5 + DX[door.edge] * .5, fz = f.z + .5 + DZ[door.edge] * .5;
+    const toggle = () => { aim(fx, door.y + 1, fz); tick(1); tap('KeyE'); tick(1); };
+    // Open the door from inside and step out in front of it, in plain view
+    // of a wolf 7 m further out.
+    stand(f.x + .5, f.z + .5, f.y + .15); toggle();
+    const opened = w.doorOpen(door);
+    const ox = fx + DX[door.edge] * 2, oz = fz + DZ[door.edge] * 2;
+    stand(ox, oz, f.y);
+    const id = g.creatures.spawnAt('wolf', ox + DX[door.edge] * 7, oz + DZ[door.edge] * 7);
+    const L = () => g.creatures.live.get(id)?.c;
+    const HUNT = new Set(['stalk', 'pursue', 'attack']);
+    let hunting = false;
+    for (let i = 0; i < 600 && !hunting; i++) { tick(1); hunting = HUNT.has(L()?.state); }
+    // The player ducks inside and shuts the door.
+    stand(f.x + .5, f.z + .5, f.y + .15); toggle();
+    const shut = !w.doorOpen(door);
     g.survival.stats.health = 100;
     let hits = 0; const prev = g.creatures.onPlayerHit;
     g.creatures.onPlayerHit = (...a) => { hits++; prev(...a); };
-    const id = g.creatures.spawnAt('wolf', f.x + .5 + 7, f.z + .5);
-    const L = () => g.creatures.live.get(id)?.c;
-    let minD = 99, states = new Set();
+    let minD = 99; const states = new Set();
     for (let i = 0; i < 300; i++) {
       tick(1);
       const c = L(); if (!c) break;
@@ -236,16 +251,19 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
       minD = Math.min(minD, Math.hypot(c.group.position.x - p.x, c.group.position.z - p.z));
     }
     g.creatures.onPlayerHit = prev;
-    const engaged = states.has('pursue') || states.has('attack');
     // Keep the wolf for the control check.
     window.__wolf = id;
-    return { ok: engaged && minD > 0.6 && hits === 0 && g.survival.stats.health > 99, engaged, states: [...states], minD: +minD.toFixed(2), hits };
+    return { ok: opened && hunting && shut && minD > 0.6 && hits === 0 && g.survival.stats.health > 99,
+      opened, hunting, shut, states: [...states], minD: +minD.toFixed(2), hits };
   `);
 
   await run('shelter vs fauna (control): the same wolf bites a player outside', `
     const f = w.placedAt(ctx.hut.f.x, ctx.hut.f.z);
     const id = window.__wolf, c = g.creatures.live.get(id)?.c;
     if (!c) return { ok: false, reason: 'wolf gone' };
+    // A wolf that gave up forgives the player for a while unless provoked:
+    // stay in the hut until that has passed, then step out next to it.
+    tick(Math.ceil(c.senses.forgive * 30) + 30);
     stand(c.group.position.x + 2, c.group.position.z + .5);
     g.survival.stats.health = 100;
     let hits = 0; const prev = g.creatures.onPlayerHit;
