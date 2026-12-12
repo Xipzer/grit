@@ -34,6 +34,9 @@
 //     receipt flow against a stubbed server
 //   - storage box polish: names, fill warnings, crosshair contents
 //     preview, the L shortcut and the documented key strip
+//   - threat cues (creature awareness eye / edge ping, damage-direction
+//     arcs), inventory keyboard + screen-reader access, controller focus
+//     order
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -88,7 +91,7 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
   const run = async (name, body) => {
     let detail;
     try {
-      detail = await page.evaluate(new Function('return (function () { ' + H + '\n' + body + '\n})();'));
+      detail = await page.evaluate(new Function('return (async function () { ' + H + '\n' + body + '\n})();'));
     } catch (e) {
       detail = { ok: false, error: String(e).slice(0, 300) };
     }
@@ -1946,6 +1949,238 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.multiplayer = realMp;
     return { ok: staleFirst && after.includes('Wood') && after.includes('25') && depositBtn && bagSynced && sameNode && untouchedInPlay,
       staleFirst, before, after, depositBtn, bagSynced, sameNode, untouchedInPlay };
+  `);
+
+  // ---- Threat cues: creature awareness and damage direction --------------
+  const threatH = `
+    const ov = g.threats;
+    const playNow = () => { g.menus.close(); $('#overlay').classList.add('hidden'); g.input.locked = true; g.input.pitch = 0; };
+    const fwd = () => ({ x: -Math.sin(g.player.yaw), z: -Math.cos(g.player.yaw) });
+    const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    const deg = (a) => Math.round(a * 180 / Math.PI);
+  `;
+
+  await run('awareness: a real wolf noticing you drives an eye over it; turned away it is an edge ping; despawn calms and fades', `
+    ${threatH}
+    playNow();
+    g.applyAccessibility({ threatCues: true });
+    g.survival.stats.health = 100;
+    const wasEnabled = g.creatures.enabled;
+    g.creatures.setEnabled(true);
+    ov.clear();
+    const edges = [];
+    const prev = g.creatures.onAwareness;
+    g.creatures.onAwareness = (e) => { edges.push(e.level); prev(e); };
+    // Only the creature AI decides: spawn a wolf ahead and let it notice us.
+    const f = fwd(), p = g.player.pos;
+    const id = g.creatures.spawnAt('wolf', p.x + f.x * 12, p.z + f.z * 12);
+    if (!id) return { ok: false, why: 'wolf proto not loaded' };
+    // A gunshot-sized noise, as the AI hears it: it decides what to do.
+    g.creatures.noise(p.x, p.y, p.z, 40);
+    let seen = null;
+    for (let i = 0; i < 600 && !seen; i++) {
+      steps(1);
+      g.survival.stats.health = 100;
+      const m = ov.state().markers.find((m) => m.id === id && m.level !== 'calm');
+      if (m) seen = m;
+    }
+    steps(1);
+    const st = ov.state().markers.find((m) => m.id === id);
+    const eye = !!st && st.mode === 'on' && !!document.querySelector('#threat-layer .aw-mark svg .pupil');
+    // On screen, above the wolf and near the middle of the view.
+    const centred = !!st && Math.abs(st.x - innerWidth / 2) < innerWidth * 0.25 && st.y < innerHeight / 2 + 40;
+    const edgesOk = edges.length > 0 && edges.every((l, i) => i === 0 || l !== edges[i - 1]) && edges[0] !== 'calm';
+    // Turn our back: the marker moves to the bottom edge as a ping.
+    g.input.yaw += Math.PI; steps(1);
+    g.survival.stats.health = 100;
+    const back = ov.state().markers.find((m) => m.id === id);
+    const ping = !!back && back.mode === 'edge' && back.y > innerHeight * 0.7 && Math.abs(Math.abs(wrap(back.angle)) - Math.PI) < 0.6
+      && !!document.querySelector('#threat-layer .aw-mark.edge');
+    // Despawn (streamed out / killed): a calm edge, the eye closes and fades.
+    g.creatures['despawn'](id);
+    const calmEdge = edges.at(-1) === 'calm';
+    steps(1);
+    const closing = ov.state().markers.find((m) => m.id === id)?.level === 'calm';
+    steps(90);
+    // (Streamed-in wildlife may have its own markers now; only ours must go.)
+    const gone = !ov.state().markers.some((m) => m.id === id)
+      && document.querySelectorAll('#threat-layer .aw-mark').length === ov.state().markers.length;
+    g.creatures.onAwareness = prev;
+    g.creatures.setEnabled(wasEnabled);
+    g.input.yaw -= Math.PI;
+    return { ok: !!seen && eye && centred && edgesOk && ping && calmEdge && closing && gone,
+      eye, centred, edgesOk, ping, calmEdge, closing, gone, level: seen && seen.level, edges, back };
+  `);
+
+  await run('awareness: passive creatures never mark; online the server hunting bit is the only input; the cue setting hides all', `
+    ${threatH}
+    playNow();
+    ov.clear();
+    // Levels come from the AI's states; passive species map to calm.
+    const edges = [];
+    const prev = g.creatures.onAwareness;
+    g.creatures.onAwareness = (e) => { edges.push(e.id + ':' + e.level); prev(e); };
+    const wasEnabled = g.creatures.enabled;
+    g.creatures.setEnabled(true);
+    const f = fwd(), p = g.player.pos;
+    const cow = g.creatures.spawnAt('cow', p.x + f.x * 4, p.z + f.z * 4);
+    steps(60);
+    const passive = cow && !edges.some((e) => e.startsWith(cow + ':'));
+    g.creatures['despawn'](cow);
+    // Remote mode: the server's per-recipient bit.
+    edges.length = 0;
+    const mgr = g.creatures;
+    mgr.setRemote(true);
+    const at = { x: p.x + f.x * 8, z: p.z + f.z * 8 };
+    const list = (aware, hp = 50) => [{ id: 901, species: 'wolf', x: at.x, y: g.world.heightAt(at.x, at.z), z: at.z, yaw: 0, hp, aware }];
+    mgr.syncRemote(list(false), DT);
+    const quiet = edges.length === 0;
+    mgr.syncRemote(list(true), DT); mgr.syncRemote(list(true), DT);
+    const hunted = JSON.stringify(edges) === JSON.stringify(['901:hunting']);
+    mgr.syncRemote(list(true, 0), DT);
+    const deadCalm = edges.at(-1) === '901:calm';
+    mgr.syncRemote(list(true), DT);
+    mgr.syncRemote([], DT);
+    const leftCalm = edges.at(-1) === '901:calm' && mgr.aware().length === 0;
+    mgr.setRemote(false);
+    // The setting: off hides the layer and drops every cue.
+    const id = g.creatures.spawnAt('wolf', p.x + f.x * 10, p.z + f.z * 10);
+    for (let i = 0; i < 200 && !ov.state().markers.length; i++) { steps(1); g.survival.stats.health = 100; }
+    const had = ov.state().markers.length > 0;
+    g.applyAccessibility({ threatCues: false });
+    steps(1);
+    const off = getComputedStyle($('#threat-layer')).display === 'none' && ov.state().markers.length === 0;
+    const saved = JSON.parse(localStorage.getItem('grit-a11y-v1')).threatCues === false;
+    g.applyAccessibility({ threatCues: true });
+    g.creatures['despawn'](id);
+    steps(80);
+    // The settings toggle reflects it.
+    g.menus.close(); g.menus.toggle('settings');
+    document.querySelector('#menu-settings [data-tab="access"], #menu-settings button[data-set-tab="access"]')?.click();
+    const toggle = !!document.querySelector('#menu-settings button[data-a11y-threat][aria-pressed="true"]');
+    g.menus.close();
+    g.creatures.onAwareness = prev;
+    g.creatures.setEnabled(wasEnabled);
+    return { ok: passive && quiet && hunted && deadCalm && leftCalm && had && off && saved && toggle,
+      passive, quiet, hunted, deadCalm, leftCalm, had, off, saved, toggle, edges };
+  `);
+
+  await run('damage direction: arcs point at the source, track it as you turn, merge repeats and fade', `
+    ${threatH}
+    playNow();
+    ov.clear();
+    g.input.yaw = 0; steps(1);
+    const p = g.player.pos;
+    const right = { x: p.x + 5, z: p.z }, behind = { x: p.x, z: p.z + 5 };
+    const sandbox = g.sandbox; g.sandbox = false;
+    // The real creature hit hook (solo): source on our right.
+    g.creatures.onPlayerHit(8, right.x, p.y, right.z);
+    g.survival.stats.health = 100;
+    steps(1);
+    const a1 = ov.state().arcs;
+    const rightOk = a1.length === 1 && Math.abs(deg(a1[0].angle) - 90) <= 3 && document.querySelectorAll('#threat-layer .dmg-arc').length === 1;
+    // Same place again: one arc, refreshed. Behind: a second arc at 180.
+    g.creatures.onPlayerHit(8, right.x, p.y, right.z);
+    g.creatures.onPlayerHit(8, behind.x, p.y, behind.z);
+    g.survival.stats.health = 100;
+    steps(1);
+    const a2 = ov.state().arcs;
+    const merged = a2.length === 2 && Math.abs(Math.abs(deg(a2[1].angle)) - 180) <= 3;
+    // Turn 90 degrees right: the right-hand hit is now straight ahead.
+    g.input.yaw = -Math.PI / 2; steps(1);
+    const tracked = Math.abs(deg(ov.state().arcs[0].angle)) <= 3;
+    const css = document.querySelector('#threat-layer .dmg-arc').style.transform.startsWith('rotate(');
+    steps(110);
+    const gone = ov.state().arcs.length === 0 && !document.querySelector('#threat-layer .dmg-arc');
+    // Online: the hit event's source point drives the same arc.
+    g.threats.damageFrom(p.x - 5, p.z, 12);
+    steps(1);
+    const online = Math.abs(deg(ov.state().arcs[0].angle) - 180) <= 3 || Math.abs(deg(ov.state().arcs[0].angle) + 180) <= 3;
+    ov.clear();
+    g.sandbox = sandbox; g.input.yaw = 0;
+    return { ok: rightOk && merged && tracked && css && gone && online, a1, a2, rightOk, merged, tracked, css, gone, online };
+  `);
+
+  await run('inventory a11y: grid roles and labels, one tab stop, arrows move, Enter select/move, Shift+Enter, S, Delete, live region', `
+    ${invH}
+    reset(); put(0, 'rock', 1); put(7, 'wood', 100); put(8, 'stone', 40);
+    g.groundBags.load([]);
+    g.menus.close(); g.container = null; g.menus.toggle('inv');
+    const grid = $('#menu-inv .inv-grid[role="grid"]');
+    const label = slotEl(7).getAttribute('aria-label');
+    const empty = slotEl(9).getAttribute('aria-label');
+    const hot = slotEl(0).getAttribute('aria-label');
+    const stops = document.querySelectorAll('#menu-inv .inv-slot[tabindex="0"]').length;
+    const roles = [...document.querySelectorAll('#menu-inv .inv-slot')].every((s) => s.getAttribute('role') === 'gridcell');
+    const help = ($('#inv-keys-help') || {}).textContent || '';
+    const press = (key, extra = {}) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, code: extra.code || (key.length === 1 ? 'Key' + key.toUpperCase() : key), bubbles: true, cancelable: true, ...extra }));
+    slotEl(0).focus();
+    press('ArrowRight');
+    const arrowR = document.activeElement === slotEl(1);
+    press('ArrowDown');
+    const arrowD = document.activeElement.dataset.slot === '9';
+    // Enter on 7 selects; Enter on 12 moves it there.
+    slotEl(7).focus(); press('Enter');
+    const selected = $('#menu-inv .inv-slot.sel')?.dataset.slot === '7' && document.activeElement === slotEl(7);
+    slotEl(12).focus(); press('Enter');
+    const moved = inv.slots[12] === 'wood' && inv.slots[7] === null && document.activeElement === slotEl(12);
+    // S splits half and keeps focus.
+    press('s', { code: 'KeyS' });
+    const split = inv.counts[12] === 50 && inv.slots.filter((s) => s === 'wood').length === 2 && document.activeElement === slotEl(12);
+    // Shift+Enter quick-moves to the hotbar.
+    press('Enter', { shiftKey: true });
+    const quick = inv.slots[12] === null && inv.slots.slice(0, 6).includes('wood');
+    // Delete drops the stack on the ground.
+    slotEl(8).focus(); press('Delete');
+    const dropped = inv.slots[8] === null && g.groundBags.bags.length === 1;
+    await new Promise((r) => setTimeout(r, 60));
+    const live = $('#inv-live');
+    const spoke = live && live.getAttribute('aria-live') === 'polite' && live.textContent.includes('Dropped 40 Stone');
+    g.groundBags.load([]);
+    g.menus.close();
+    return { ok: !!grid && /^Backpack slot 2, Wood times 100$/.test(label) && empty === 'Backpack slot 4, empty' && /^Hotbar 1, Rock times 1/.test(hot)
+        && stops === 1 && roles && help.includes('Arrow keys') && arrowR && arrowD && selected && moved && split && quick && dropped && spoke,
+      label, empty, hot, stops, roles, arrowR, arrowD, selected, moved, split, quick, dropped, spoke, liveText: live && live.textContent };
+  `);
+
+  await run('controller focus order: box opens on its first slot, pad ops keep focus on the slot, D-pad reaches box controls and the name field', `
+    ${invH}
+    ${padH}
+    ${boxH}
+    plug(); neutral();
+    reset(); put(0, 'rock', 1); put(9, 'wood', 100);
+    g.groundBags.load([]);
+    const box = placeBox();
+    fillBox(box, [['scrap', 5]]);
+    $('#overlay').classList.add('hidden'); g.input.locked = true;
+    // Bag only: focus starts on bag slot 1.
+    g.menus.close(); g.container = null; g.padNav.clear(); g.toggleMenu('inv'); steps(2);
+    g.padNav.ensure(g.padNavRoot());
+    const bagFirst = g.padNav.current && g.padNav.current.dataset.grid === 'bag' && g.padNav.current.dataset.slot === '0';
+    // Y split on slot 10 (index 9): focus stays on slot 10, not slot 1.
+    g.padNav.mark(slotEl(9));
+    tapBtn(3);
+    const kept = g.padNav.current && g.padNav.current.dataset.grid === 'bag' && g.padNav.current.dataset.slot === '9' && g.padNav.current.isConnected;
+    g.closeMenu(); steps(1);
+    // Opening a box: focus on the box's first slot.
+    g.openStorage({ solo: box }); steps(2);
+    const boxFirst = g.padNav.current && g.padNav.current.dataset.grid === 'box' && g.padNav.current.dataset.slot === '0';
+    // X on the box slot takes it; focus stays on that box slot.
+    tapBtn(2);
+    const tookKept = total('scrap') === 5 && g.padNav.current?.dataset.grid === 'box' && g.padNav.current?.dataset.slot === '0';
+    // Up from the box grid walks the box controls: key strip row, then Loot all / Rename.
+    const visited = [];
+    for (let i = 0; i < 4; i++) { g.padNavMove('up'); visited.push(g.padNav.current?.dataset.bagAction || g.padNav.current?.dataset.grid || g.padNav.current?.tagName); }
+    const controls = visited.some((v) => ['lootAll', 'depositAll', 'rename'].includes(v));
+    // The rename field is reachable once open.
+    $('#menu-inv button[data-bag-action="rename"]').click();
+    const nameField = g.padNav.candidates($('#menu-inv')).includes($('#box-label'));
+    key(field(), 'Escape');
+    tapBtn(1);
+    plug(false); window.__glyphs.setInputDevice('kbm');
+    g.groundBags.load([]);
+    return { ok: bagFirst && kept && boxFirst && tookKept && controls && nameField, bagFirst, kept, boxFirst, tookKept, visited, controls, nameField,
+      cur: g.padNav.current && g.padNav.current.outerHTML.slice(0, 80) };
   `);
 
   // Reload last: a fresh page must restore this device's waypoints (junk

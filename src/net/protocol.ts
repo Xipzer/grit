@@ -91,6 +91,10 @@ export function creatureFlags(hp: number): number {
   return (Math.max(0, Math.min(2047, Math.round(hp))) >> 8) & 0x07;
 }
 
+/** Creature flag bit 3: this creature is hunting the snapshot's recipient
+ *  (set per player; the HUD's awareness marker). Old clients ignore it. */
+export const CREATURE_AWARE = 0x08;
+
 export function creatureHp(flags: number, hpByte: number): number {
   return ((flags & 0x07) << 8) | (hpByte & 0xff);
 }

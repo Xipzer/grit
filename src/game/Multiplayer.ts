@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BoxPeeks } from './storageBox';
 import { NetClient } from '../net/NetClient';
-import { ENTITY_KIND, materialFromFlags, creatureHp, TICK_RATE } from '../net/protocol';
+import { ENTITY_KIND, materialFromFlags, creatureHp, CREATURE_AWARE, TICK_RATE } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
 import { speciesAt } from './creatures';
@@ -19,7 +19,7 @@ export interface MultiplayerHooks {
   /** Craft/inventory receipt: mirror the authoritative bag. */
   onBagReceipt?(payload: Record<string, unknown>): void;
   /** Interpolated server fauna, pushed once per frame (empty prunes). */
-  onCreatures?(list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }[], dt: number): void;
+  onCreatures?(list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number; aware?: boolean }[], dt: number): void;
   /** Private container receipt: mirror loot, remainder and depletion. */
   onContainer?(payload: Record<string, unknown>): void;
   /** A chat message arrived (channel defaults to global for old servers). */
@@ -31,7 +31,8 @@ export interface MultiplayerHooks {
   /** Another player fired at (x, z): for the gunshot caption. */
   onShot?(x: number, z: number, weapon: string): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
-  onLocalDamage?(dmg: number): void;
+  /** We were hit; `from` is where it came from (world x/z), when known. */
+  onLocalDamage?(dmg: number, from?: { x: number; z: number }): void;
 }
 
 export interface MultiplayerOptions {
@@ -129,7 +130,7 @@ export class Multiplayer {
   private bodyMats = new Map<number, THREE.MeshStandardMaterial>();
   private placedMats = new Map<string, THREE.MeshStandardMaterial>();
   /** Fauna from the last snapshot: species and authoritative hp per entity. */
-  private creatureInfo = new Map<number, { species: string; hp: number }>();
+  private creatureInfo = new Map<number, { species: string; hp: number; aware: boolean }>();
 
   constructor(private opts: MultiplayerOptions) {
     this.hooks = opts.hooks;
@@ -189,11 +190,11 @@ export class Multiplayer {
     }
     // Fauna: the same interpolator as players, handed to the renderer.
     if (this.hooks.onCreatures) {
-      const list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }[] = [];
+      const list: { id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number; aware?: boolean }[] = [];
       for (const [id, info] of this.creatureInfo) {
         const pose = this.net.sampleEntity(id);
         if (!pose) continue;
-        list.push({ id, species: info.species, x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, hp: info.hp });
+        list.push({ id, species: info.species, x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, hp: info.hp, aware: info.aware });
       }
       this.hooks.onCreatures(list, dt);
     }
@@ -450,7 +451,11 @@ export class Multiplayer {
       } else if (e.kind === ENTITY_KIND.CREATURE) {
         // Server-owned fauna: species in aux, hp packed into flags.
         seenCreatures.add(e.id);
-        this.creatureInfo.set(e.id, { species: speciesAt(e.aux)?.id ?? '', hp: creatureHp(e.flags, e.hp) });
+        this.creatureInfo.set(e.id, {
+          species: speciesAt(e.aux)?.id ?? '', hp: creatureHp(e.flags, e.hp),
+          // The server sets this bit only in our snapshot, when it hunts us.
+          aware: (e.flags & CREATURE_AWARE) !== 0,
+        });
       } else if (e.kind === ENTITY_KIND.RESOURCE) {
         // Loot bag dropped on death (aux 0). Press E next to it to loot.
         seenBags.add(e.id);
@@ -605,7 +610,15 @@ export class Multiplayer {
       case 'hit': {
         if (Number(e.payload.target) === this.net.playerId) {
           const dmg = Number(e.payload.dmg ?? 0);
-          this.hooks.onLocalDamage?.(dmg);
+          // The server names the source point; else the attacker we see.
+          const fx = Number(e.payload.fx), fz = Number(e.payload.fz);
+          let from: { x: number; z: number } | undefined;
+          if (Number.isFinite(fx) && Number.isFinite(fz)) from = { x: fx, z: fz };
+          else if (Number(e.payload.by) > 0) {
+            const pose = this.net.sampleEntity(Number(e.payload.by));
+            if (pose) from = { x: pose.x, z: pose.z };
+          }
+          this.hooks.onLocalDamage?.(dmg, from);
           this.hooks.toast(`-${dmg} HP`, { kind: 'damage' });
         }
         break;

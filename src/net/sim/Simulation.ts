@@ -6,7 +6,7 @@
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
 import {
-  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
+  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags, CREATURE_AWARE,
 } from '../protocol.ts';
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
@@ -291,9 +291,9 @@ export class Simulation {
     this.creatures.step({
       night: isNight(this.timeOfDay),
       players: () => this.players.values(),
-      attackPlayer: (targetId, dmg, name) => {
+      attackPlayer: (targetId, dmg, name, fromX, fromZ) => {
         const target = this.players.get(targetId);
-        if (target) this.damageFromCreature(target, dmg, name);
+        if (target) this.damageFromCreature(target, dmg, name, fromX, fromZ);
       },
     });
     // Base decay: the same rate and material resistance as solo Upkeep,
@@ -746,19 +746,23 @@ export class Simulation {
     target.health = clamp(target.health - dmg, 0, 100);
     this.events.push({
       type: 'hit',
-      payload: { target: target.id, by: attacker.id, dmg, health: target.health },
+      // fx/fz: where the hit came from, for the victim's direction marker.
+      payload: { target: target.id, by: attacker.id, dmg, health: target.health, fx: attacker.ms.x, fz: attacker.ms.z },
       to: 'all',
     });
     if (target.health <= 0) this.kill(target, attacker);
   }
 
   /** A server-owned creature wounded a player (no player gets kill credit). */
-  private damageFromCreature(target: SimPlayer, dmg: number, speciesName: string): void {
+  private damageFromCreature(target: SimPlayer, dmg: number, speciesName: string, fromX?: number, fromZ?: number): void {
     if (target.dead) return;
     target.health = clamp(target.health - dmg, 0, 100);
     this.events.push({
       type: 'hit',
-      payload: { target: target.id, by: 0, dmg, health: target.health, from: speciesName },
+      payload: {
+        target: target.id, by: 0, dmg, health: target.health, from: speciesName,
+        ...(Number.isFinite(fromX) && Number.isFinite(fromZ) ? { fx: fromX, fz: fromZ } : {}),
+      },
       to: 'all',
     });
     if (target.health <= 0) this.kill(target, null, speciesName);
@@ -1258,7 +1262,7 @@ export class Simulation {
       if (!c) continue;
       entities.push({
         id: c.id, kind: ENTITY_KIND.CREATURE,
-        flags: creatureFlags(c.hp),
+        flags: creatureFlags(c.hp) | (c.chaseTarget === p.id ? CREATURE_AWARE : 0),
         x: c.x, y: c.y, z: c.z, yaw: c.heading,
         hp: c.hp & 0xff, aux: SPECIES_INDEX[c.species] ?? 0,
       });
@@ -1319,7 +1323,7 @@ export class Simulation {
     for (const id of this.nearCreatures) {
       const c = this.creatures.byId.get(id);
       if (!c) continue;
-      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp),
+      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp) | (c.chaseTarget === p.id ? CREATURE_AWARE : 0),
         qpos(c.x), qpos(c.y), qpos(c.z), qangle8(c.heading), c.hp & 0xff, SPECIES_INDEX[c.species] ?? 0);
     }
     return enc.finish(this.rafts.visible(p.ms.x, p.ms.z));

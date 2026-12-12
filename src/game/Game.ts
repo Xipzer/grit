@@ -16,6 +16,7 @@ import { Input } from './Input';
 import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
 import { Interact, type TargetInfo } from './Interact';
+import { ThreatOverlay } from '../ui/ThreatOverlay';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
@@ -281,6 +282,9 @@ export class Game {
   private padLegendKey = '';
   /** Dropped stacks on the ground (solo; the server has its own bags). */
   groundBags!: GroundBags;
+  /** Creature awareness markers and damage-direction arcs. */
+  threats!: ThreatOverlay;
+  private threatV = new THREE.Vector3();
   /** The storage box open beside the bag: a solo placed box or a server id. */
   container: { solo?: Placed; netId?: number } | null = null;
   /** Online inventory intents waiting for their receipt, by action id. */
@@ -579,6 +583,7 @@ export class Game {
     this.overlay = document.getElementById('overlay')!;
     this.input = new Input(canvas);
     this.hud = new Hud();
+    this.threats = new ThreatOverlay();
     this.hud.captionsEnabled = this.accessibility.captions;
     this.pad = new PadController(this.input, {
       mode: () => this.padMode(),
@@ -1002,6 +1007,7 @@ export class Game {
       this.particles.burst(x, y, z, 'blood');
     };
     // Caption cue: a hostile creature noticed the player.
+    this.creatures.onAwareness = (e) => this.threats.edge(e);
     this.creatures.onAlert = (name, x, z) => this.captionAt(`alert:${name}`, `${name} alerted`, x, z, 80);
     this.creatures.onDrops = (items, x, y, z) => {
       for (const [it, n] of items) {
@@ -1018,6 +1024,7 @@ export class Game {
       const taken = this.survival.damage(dmg, this.inventory.equippedArmour);
       this.character.playHurt(x < this.player.pos.x ? -1 : 1);
       this.hud.damageFlash();
+      this.threats.damageFrom(x, z, taken);
       this.particles.burst(x, y, z, 'blood');
       this.hud.toast(`-${taken} HP`, { kind: 'damage' });
     };
@@ -1345,7 +1352,11 @@ export class Game {
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
-          onLocalDamage: () => { this.character.playHurt(); this.hud.damageFlash(); },
+          onLocalDamage: (dmg, from) => {
+            this.character.playHurt();
+            this.hud.damageFlash();
+            if (from) this.threats.damageFrom(from.x, from.z, dmg);
+          },
         },
       });
     }
@@ -1622,6 +1633,8 @@ export class Game {
   /** Open a storage box beside the bag (solo placed box or a server id). */
   openStorage(target: { solo?: Placed; netId?: number }): void {
     this.container = target;
+    // Controller focus starts on the box's first slot, not where it was.
+    this.padNav.clear();
     if (target.netId !== undefined) {
       this.multiplayer?.inventoryIntent('boxView', { box: target.netId });
     }
@@ -2766,6 +2779,7 @@ export class Game {
       this.carts.pushing ? 0 : this.character.scopeAmount,
       this.inRadiation,
     );
+    this.updateThreats(dt, playing);
     this.hud.updateResearch(this.research);
     // First-steps tips only advance while the player is actually playing,
     // so a paused menu does not burn through them.
@@ -3077,6 +3091,26 @@ export class Game {
     this.audioSettings = normalizeAudioSettings({ ...this.audioSettings, ...patch });
     saveAudioSettings(this.audioSettings);
     this.audio.applyVolumes(this.audioSettings);
+  }
+
+  /** Awareness eyes / edge pings and damage arcs, for this frame. */
+  private updateThreats(dt: number, playing: boolean): void {
+    this.threats.enabled = this.accessibility.threatCues && playing && !this.survival.dead;
+    this.camera.updateMatrixWorld();
+    const cam = this.camera;
+    const v = this.threatV;
+    const w = window.innerWidth, h = window.innerHeight;
+    const project = (x: number, y: number, z: number) => {
+      v.set(x, y, z).applyMatrix4(cam.matrixWorldInverse);
+      const cx = v.x, cy = v.y, behind = v.z > -0.1;
+      v.applyMatrix4(cam.projectionMatrix);
+      return { sx: (v.x * 0.5 + 0.5) * w, sy: (-v.y * 0.5 + 0.5) * h, cx, cy, behind };
+    };
+    const headY = (id: string): number | undefined => {
+      const ref = this.world.creatures.get(id);
+      return ref ? ref.y + ref.height / 2 : undefined;
+    };
+    this.threats.update(dt, this.creatures.aware(), project, { w, h }, this.player.pos, this.player.yaw, headY);
   }
 
   /** Apply an accessibility change live and persist it for this device. */

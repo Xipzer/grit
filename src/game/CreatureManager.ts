@@ -6,6 +6,7 @@ import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
 import { SPECIES, SPECIES_BY_ID, Species, Spawn, spawnForChunk, headKind } from './creatures';
 import { Creature, CreatureProto, NoiseEvent } from './Creature';
+import { AwarenessTracker, levelFromState, type AwarenessEvent, type AwareCreature } from './awareness';
 
 /**
  * Fauna layer manager (roadmap 1.6).
@@ -105,7 +106,7 @@ export class CreatureManager {
 
   /** Render one interpolated server creature (called every frame). */
   syncRemote(
-    list: Iterable<{ id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number }>,
+    list: Iterable<{ id: number; species: string; x: number; y: number; z: number; yaw: number; hp: number; aware?: boolean }>,
     dt: number,
   ): void {
     if (!this.remoteMode) return;
@@ -124,6 +125,8 @@ export class CreatureManager {
         this.live.set(id, l);
       }
       l.c.presentRemote(dt, e.x, e.y, e.z, e.yaw, e.hp);
+      // Online the server decides: its hunting bit is the only input.
+      this.awareness.observe(id, sp.name, e.aware && e.hp > 0 ? 'hunting' : 'calm', e.x, e.y, e.z, dt);
     }
     for (const [id, l] of this.live) {
       if (l.chunk === 'remote' && !this.remoteSeen.has(id)) this.despawn(id);
@@ -138,6 +141,15 @@ export class CreatureManager {
   onCreatureHit: (x: number, y: number, z: number) => void = () => {};
   /** A hostile creature noticed the player (caption cue). */
   onAlert: (name: string, x: number, z: number) => void = () => {};
+  /** A creature's awareness of the player changed level (HUD marker).
+   *  Fired on edges only, `calm` included; see src/game/awareness.ts. */
+  onAwareness: (e: AwarenessEvent) => void = () => {};
+  private awareness = new AwarenessTracker((e) => this.onAwareness(e));
+
+  /** Creatures aware of the player now, with live positions. */
+  aware(): AwareCreature[] {
+    return this.awareness.aware();
+  }
 
   constructor(scene: THREE.Scene, world: World, seed: number) {
     this.scene = scene;
@@ -320,6 +332,7 @@ export class CreatureManager {
     if (!l) return;
     this.scene.remove(l.c.group);
     this.live.delete(id);
+    this.awareness.forget(id);
     // Geometry is shared with the proto — no dispose.
   }
 
@@ -354,6 +367,10 @@ export class CreatureManager {
         l.c.alerted = false;
         const p = l.c.group.position;
         this.onAlert(l.c.species.name, p.x, p.z);
+      }
+      {
+        const p = l.c.group.position;
+        this.awareness.observe(l.c.id, l.c.species.name, levelFromState(l.c.state, !!l.c.species.passive), p.x, p.y, p.z, dt);
       }
       if (l.c.deadDone) this.despawn(l.c.id);
     }

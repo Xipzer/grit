@@ -139,6 +139,34 @@ async function until(fn) {
     assert.equal(late.ok, false, 'second client looted an empty bag');
     for (const [it, n] of Object.entries(drops)) assert.equal(b.p.inventory[it] ?? 0, 0, `${it} not paid twice`);
     console.log('PASS: drops paid exactly once to the first looter.');
+
+    // 4. HUD threat cues. A hunting creature sets CREATURE_AWARE only in the
+    // snapshot of the player it hunts; a creature bite names where it came
+    // from (fx/fz) for the victim's damage-direction arc.
+    game.sim.timeOfDay = 0.25;
+    Object.assign(b.p.ms, { x: a.p.ms.x + 60, z: a.p.ms.z });
+    const wx = Math.floor(a.p.ms.x) + 5, wz = Math.floor(a.p.ms.z);
+    const wolf = game.sim.creatures.spawnAt('wolf', wx, wz);
+    assert(wolf);
+    await until(() => seen(a, wolf.id) && wolf.chaseTarget === a.p.id);
+    await until(() => (seen(a, wolf.id)?.flags ?? 0) & P.CREATURE_AWARE);
+    assert.equal(P.creatureHp(seen(a, wolf.id).flags, seen(a, wolf.id).hp), wolf.hp, 'the aware bit leaves hp intact');
+    Object.assign(b.p.ms, { x: a.p.ms.x + 1, z: a.p.ms.z + 1 });
+    await until(() => seen(b, wolf.id));
+    const bobFlags = seen(b, wolf.id).flags;
+    if (wolf.chaseTarget !== b.p.id) assert.equal(bobFlags & P.CREATURE_AWARE, 0, 'the aware bit is per recipient');
+    // It bites whichever of the two it hunts now; either way the event
+    // carries the wolf's position.
+    a.p.health = 100; b.p.health = 100;
+    const bitten = () => a.events.find(e => e.type === 'hit' && e.payload.by === 0 && e.payload.from === 'Wolf');
+    await until(bitten);
+    const bite = bitten().payload;
+    const victim = bite.target === a.p.id ? a.p : b.p;
+    assert(Number.isFinite(bite.fx) && Number.isFinite(bite.fz), 'creature hit names its source');
+    assert(Math.hypot(bite.fx - victim.ms.x, bite.fz - victim.ms.z) < 3, 'source is the biting creature beside its victim');
+    wolf.hp = 0; wolf.dead = true; wolf.deadUntil = game.sim.tick + 1;
+    await until(() => !seen(a, wolf.id) || !((seen(a, wolf.id).flags) & P.CREATURE_AWARE) || wolf.chaseTarget === 0);
+    console.log('PASS: the hunting bit is set per recipient without touching hp; creature bites carry their source point.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();
