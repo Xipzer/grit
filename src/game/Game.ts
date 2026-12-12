@@ -925,10 +925,11 @@ export class Game {
       this.particles.burst(this.seat.x, v.state.y + 0.1, this.seat.z, 'splash');
     };
     this.vehicles.onWrecked = (v, wasAboard) => {
-      this.hud.toast(wasAboard ? `Your ${v.name.toLowerCase()} was wrecked. A Repair Kit (E) patches it.`
-        : `${v.name} wrecked`, { kind: 'damage' });
+      this.hud.toast(v.state.ditched ? `${v.name} flooded and is sinking`
+        : wasAboard ? `Your ${v.name.toLowerCase()} was wrecked. A Repair Kit (E) patches it.` : `${v.name} wrecked`, { kind: 'damage' });
     };
     this.vehicles.onDestroyed = (v, wasAboard) => {
+      if (v.state.sunk) this.hud.toast(`${v.name} sank`, { kind: 'damage' });
       if (!wasAboard) return;
       this.player.pos.set(v.state.x, v.state.y - 0.3, v.state.z);
       this.player.vel.set(0, 0, 0);
@@ -2964,6 +2965,7 @@ export class Game {
       altitude: driver.state.y - Math.max(WATER_LEVEL, this.world.heightAt(driver.state.x, driver.state.z)),
       speed: Math.hypot(driver.state.vx, driver.state.vz),
       passenger: driver === netDriver && !!this.multiplayer?.net.passengerSeat,
+      ditched: !!driver.state.ditched,
     } : undefined;
     const passengerOf = driver && driver === netDriver && this.multiplayer?.net.passengerSeat && !isAircraft(driver.kind)
       ? { name: driver.name, speed: Math.hypot(driver.state.vx, driver.state.vz) } : undefined;

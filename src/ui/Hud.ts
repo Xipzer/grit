@@ -65,7 +65,7 @@ export class Hud {
   private helmBurn?: string;
   private helmAir?: string;
   setRaftHelm(visible: boolean, fuel?: number, hold?: string, landSpeed?: number, landName = 'Dune Buggy', hull?: string, boatName = 'Steam Skiff',
-    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean },
+    air?: { fuel: number; altitude: number; speed: number; passenger?: boolean; ditched?: boolean },
     passengerOf?: { name: string; speed: number }, burn?: number): void {
     // Fuel readout: tank seconds, the draw right now and a low warning when
     // under 20 s remain at that draw.
@@ -88,13 +88,13 @@ export class Hud {
       return;
     }
     if (air) {
-      const key = `${Math.ceil(air.fuel)}|${Math.round(air.altitude)}|${Math.round(air.speed * 3.6)}|${hull ?? ''}|${air.passenger}|${burn?.toFixed(1)}`;
+      const key = `${Math.ceil(air.fuel)}|${Math.round(air.altitude)}|${Math.round(air.speed * 3.6)}|${hull ?? ''}|${air.passenger}|${burn?.toFixed(1)}|${air.ditched}`;
       if (this.helmAir !== key) {
         this.helmAir = key;
         this.helmKmh = -1;
         this.helmLand = undefined;
         this.helmFuel = -1;
-        const fuelText = air.fuel > 0 ? fuelLine(air.fuel)
+        const fuelText = air.ditched ? 'Ditched · engine flooded · swim out (E)' : air.fuel > 0 ? fuelLine(air.fuel)
           : air.altitude > 0.5 ? 'Tank empty · Autorotating · Space flares' : 'Tank empty';
         this.raftHelm.innerHTML = air.passenger
           ? `<strong>Minicopter · Passenger</strong><span>Alt ${Math.round(air.altitude)} m</span><span>${Math.round(air.speed * 3.6)} km/h</span>${hull ? `<span>${hull}</span>` : ''}<span><kbd>LMB</kbd> Fire weapon</span><span><kbd>E</kbd> Exit</span>`
