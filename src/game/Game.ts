@@ -34,11 +34,12 @@ import { Airdrop } from './Airdrop';
 import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
 import { Farm } from './farm';
-import { Vehicles } from './Vehicle';
+import { Vehicles, type Vehicle } from './Vehicle';
 import { HOLD_SLOTS, RAFT_HP, transferCargo, type FleetSave } from './Vehicle';
 import { Handcarts, type CartSave } from './Handcarts';
 import { CartPushPose } from './fp/CartPushPose';
-import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS, isAircraft, usesFuel, hasPassengerSeat } from './vehicles';
+import { VehicleInput, SKIFF_SERVICE_SPEED, landSpec, isPoweredBoat, boatTank, NET_VEHICLE_KITS, isAircraft, usesFuel, hasPassengerSeat,
+  fuelBurnRate, hullHint, hullCondition as conditionOf, HULL_CONDITION_LABEL } from './vehicles';
 import { FUEL_PER_WOOD } from './upkeep';
 import { buildSandboxDisplay } from './Sandbox';
 import { Multiplayer } from './Multiplayer';
@@ -149,6 +150,9 @@ interface CraftJob {
  * Owns the renderer/scene, streams chunks around the player, runs the
  * day/night cycle, survival stats, crafting and saving.
  */
+/** Seconds of fuel left at the current burn that triggers the warning. */
+const LOW_FUEL_SECONDS = 20;
+
 export class Game {
   private renderer: THREE.WebGLRenderer;
   /** Visual-only post stack (HDR MSAA, AO, bloom, ACES, grade). */
@@ -288,6 +292,8 @@ export class Game {
   /** Player waypoints (per device) and the world map panel that edits them. */
   waypoints: Waypoint[] = [];
   readonly worldMap: MapPanel;
+  /** The hull whose low-fuel warning has been shown (once per dip). */
+  private lowFuelWarned: Vehicle | null = null;
   /** The map was opened from the pause screen: closing returns there. */
   private mapFromPause = false;
   private frameEma = 1 / 60;
@@ -665,7 +671,10 @@ export class Game {
       setWaypoints: (list) => this.setWaypoints(list),
       vehicles: () => this.multiplayer ? this.multiplayer.vehicleMarkers()
         : this.vehicles.list.map((v) => ({ id: v.id, kind: v.kind, name: v.name, x: v.state.x, z: v.state.z,
-          heading: v.state.heading, state: v === this.vehicles.boarded ? 'aboard' as const : 'parked' as const })),
+          heading: v.state.heading,
+          state: v === this.vehicles.boarded ? 'aboard' as const : v.wrecked ? 'wreck' as const : 'parked' as const,
+          // Solo: every kit-built hull is yours; the world's rafts are not.
+          owned: v.kind !== 'raft', condition: v.condition === 'intact' ? undefined : v.conditionLabel })),
     }, document.getElementById('map-panel')!);
     this.hud.setWaypoints(this.waypoints);
 
@@ -841,6 +850,10 @@ export class Game {
       this.player.onGround = false;
       this.audio.splash();
       this.particles.burst(this.seat.x, v.state.y + 0.1, this.seat.z, 'splash');
+    };
+    this.vehicles.onWrecked = (v, wasAboard) => {
+      this.hud.toast(wasAboard ? `Your ${v.name.toLowerCase()} was wrecked. A Repair Kit (E) patches it.`
+        : `${v.name} wrecked`, { kind: 'damage' });
     };
     this.vehicles.onDestroyed = (v, wasAboard) => {
       if (!wasAboard) return;
@@ -2329,7 +2342,21 @@ export class Game {
     let hullCondition: string | undefined;
     if (driver) {
       const { hp, max } = driver === netDriver ? { hp: driver.netHp, max: RAFT_HP } : this.vehicles.hullHp(driver);
-      if (hp < max) hullCondition = `Hull ${hp}/${max}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+      if (hp < max) hullCondition = `Hull ${hp}/${max} · ${HULL_CONDITION_LABEL[conditionOf(hp, max)]}${this.inventory.selectedId() === 'repair_kit' ? ' · E Repair' : ''}`;
+    }
+    // Fuel drawn per second right now (the sim's own fuelBurnRate): the
+    // solo hull measured it in its step; a network helm computes it from
+    // this client's input and the hull's wire state.
+    let burn: number | undefined;
+    if (driver && usesFuel(driver.kind) && (driver.state.fuel ?? 0) > 0 && !(driver === netDriver && this.multiplayer?.net.passengerSeat)) {
+      burn = driver === netDriver
+        ? fuelBurnRate(driver.state, { throttle: this.input.moveForward(), steer: 0, lift: this.input.lift(), hull: driver.netHp / RAFT_HP })
+        : driver.burnRate;
+      const left = burn > 0 ? (driver.state.fuel ?? 0) / burn : Infinity;
+      if (left < LOW_FUEL_SECONDS && this.lowFuelWarned !== driver) {
+        this.lowFuelWarned = driver;
+        this.hud.toast(`Low fuel · about ${Math.ceil(left)} s left at this rate · stop and press G to load wood`, { kind: 'damage' });
+      } else if (left > LOW_FUEL_SECONDS * 2 && this.lowFuelWarned === driver) this.lowFuelWarned = null;
     }
     const boat = driver && isPoweredBoat(driver.kind) ? driver : null;
     const air = driver && isAircraft(driver.kind) ? {
@@ -2346,7 +2373,7 @@ export class Game {
       driver?.kind === 'motorcycle' ? 'Motorcycle' : 'Dune Buggy',
       hullCondition,
       boat?.kind === 'motorboat' ? 'Motorboat' : 'Steam Skiff',
-      air, passengerOf);
+      air, passengerOf, burn);
     // The spar stays after collection. Identify it on approach; once down
     // the line, the cache's own open/remaining-loot prompt takes over.
     const site = this.world.diveSite;
@@ -2382,12 +2409,10 @@ export class Game {
     if (playing && !atHelm && !this.survival.dead && this.inventory.selectedId() !== 'bandage') {
       const networkHull = this.multiplayer?.net.nearestRaft();
       if (networkHull) {
-        const fix = this.inventory.selectedId() === 'repair_kit' && networkHull.hp < RAFT_HP;
-        const seat = networkHull.hp <= 0 ? 'Wrecked' : !networkHull.driver ? 'E · Board'
-          : hasPassengerSeat(networkHull.kind) && !networkHull.passenger ? 'E · Passenger seat' : 'Occupied';
         target = { name: this.multiplayer?.hulls.get(networkHull.id)?.name ?? 'Raft',
           hp: networkHull.hp < RAFT_HP ? networkHull.hp : 0, maxHp: networkHull.hp < RAFT_HP ? RAFT_HP : 0, kind: 'vehicle',
-          hint: fix ? (networkHull.hp <= 0 ? 'Wrecked · E · Repair' : 'E · Repair') : seat };
+          hint: hullHint(networkHull.hp, RAFT_HP, { free: !networkHull.driver, kit: this.inventory.selectedId() === 'repair_kit',
+            passengerSeat: hasPassengerSeat(networkHull.kind) && !networkHull.passenger }) };
       }
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {

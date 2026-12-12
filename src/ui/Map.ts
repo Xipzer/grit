@@ -27,6 +27,10 @@ export interface VehicleMarker {
   z: number;
   heading: number;
   state: 'parked' | 'occupied' | 'aboard' | 'wreck' | 'remembered';
+  /** One of yours (deployed by you): outlined and tagged YOURS. */
+  owned?: boolean;
+  /** Damage state label when not intact ("Worn", "Damaged", "Critical"). */
+  condition?: string;
 }
 
 const VEHICLE_GLYPH: Record<string, string> = {
@@ -549,8 +553,9 @@ export class MapPanel {
       if (!inView(x, y)) continue;
       const color = vm.state === 'wreck' ? WRECK_COLOR : VEHICLE_COLOR;
       const dist = Math.round(Math.hypot(vm.x - me.x, vm.z - me.z));
-      const tag = vm.state === 'wreck' ? 'WRECK' : vm.state === 'remembered' ? 'LAST SEEN'
-        : vm.state === 'occupied' ? 'IN USE' : 'PARKED';
+      const tag = [vm.owned ? 'YOURS' : '',
+        vm.state === 'wreck' ? 'WRECK' : vm.state === 'remembered' ? 'LAST SEEN' : vm.state === 'occupied' ? 'IN USE' : 'PARKED',
+        vm.state !== 'wreck' && vm.condition ? vm.condition.toUpperCase() : ''].filter(Boolean).join(' · ');
       const label = `${vm.name.toUpperCase()} · ${dist >= 1000 ? `${(dist / 1000).toFixed(1)} km` : `${dist} m`}`;
       ctx.save();
       ctx.globalAlpha = vm.state === 'remembered' ? 0.55 : vm.state === 'occupied' ? 0.75 : 1;
@@ -560,6 +565,14 @@ export class MapPanel {
       ctx.beginPath();
       ctx.roundRect(x - 6.5, y - 6.5, 13, 13, 3);
       ctx.fill();
+      if (vm.owned) {
+        // Yours: a white ring around the tile.
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(x - 9, y - 9, 18, 18, 4);
+        ctx.stroke();
+      }
       // Nose tick: the hull's facing (nose toward -z at heading 0).
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;

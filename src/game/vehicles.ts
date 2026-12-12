@@ -79,6 +79,9 @@ export interface VehicleInput {
   lift?: number;
   /** Aircraft: the heading the pilot is looking along; the nose follows. */
   aimYaw?: number;
+  /** Hull integrity as a fraction of full (absent: undamaged). A damaged
+   *  hull loses power and drinks more fuel (HULL_CONDITION_EFFECTS). */
+  hull?: number;
 }
 
 /** The world surface a vehicle sits on. */
@@ -285,6 +288,78 @@ export const collisionDamage = (impact: number): number =>
 
 /** Hull integrity restored by one repair kit (solo and server). */
 export const REPAIR_HULL = 20;
+/** Full hull integrity for every kind (solo RAFT_HP, server HULL_HP). */
+export const HULL_MAX = 40;
+
+/** Damage states, from the hull fraction: intact (75 %+), worn (50 %+),
+ *  damaged (25 %+), critical (above 0) and wrecked (0: no seat until a
+ *  repair kit patches it). Shared by the client and the server. */
+export type HullCondition = 'intact' | 'worn' | 'damaged' | 'critical' | 'wrecked';
+export function hullCondition(hp: number, max = HULL_MAX): HullCondition {
+  if (hp <= 0) return 'wrecked';
+  const f = hp / max;
+  return f >= 0.75 ? 'intact' : f >= 0.5 ? 'worn' : f >= 0.25 ? 'damaged' : 'critical';
+}
+export const HULL_CONDITION_LABEL: Readonly<Record<HullCondition, string>> = {
+  intact: 'Intact', worn: 'Worn', damaged: 'Damaged', critical: 'Critical', wrecked: 'Wrecked',
+};
+/** What a state costs: `power` scales thrust, acceleration, top speed and
+ *  climb; `burn` scales the fuel drawn for it (a holed tank and a sick
+ *  engine). `smoke` puffs from the engine (0 none .. 1 thick, 2 on fire). */
+export const HULL_CONDITION_EFFECTS: Readonly<Record<HullCondition, { power: number; burn: number; smoke: number }>> = {
+  intact: { power: 1, burn: 1, smoke: 0 },
+  worn: { power: 1, burn: 1, smoke: 0 },
+  damaged: { power: 0.85, burn: 1.15, smoke: 1 },
+  critical: { power: 0.6, burn: 1.35, smoke: 2 },
+  wrecked: { power: 0, burn: 0, smoke: 0 },
+};
+const effectsOf = (input: VehicleInput) =>
+  HULL_CONDITION_EFFECTS[hullCondition((input.hull ?? 1) * HULL_MAX)];
+
+/**
+ * The target readout for a hull beside you: its damage state, what E does
+ * and, with a repair kit selected, what one kit restores it to. Shared by
+ * the solo and the network target.
+ *   "Damaged · E · Board · E · Repair → 34/40", "Wrecked · Needs a Repair Kit"
+ */
+export function hullHint(hp: number, max: number, o: { free: boolean; kit: boolean; passengerSeat?: boolean }): string {
+  const c = hullCondition(hp, max);
+  const fix = o.kit && hp < max ? `E · Repair → ${Math.min(max, Math.max(0, hp) + REPAIR_HULL)}/${max}` : '';
+  if (c === 'wrecked') return ['Wrecked', fix || 'Needs a Repair Kit'].join(' · ');
+  const seat = o.free ? 'E · Board' : o.passengerSeat ? 'E · Passenger seat' : 'Occupied';
+  return [c === 'intact' ? '' : HULL_CONDITION_LABEL[c], seat, fix].filter(Boolean).join(' · ');
+}
+
+/** Extra fuel a second (passenger) seat's weight costs per second. */
+export const PASSENGER_BURN = 1.15;
+/** Minicopter burn (fuel-seconds per second) by what the rotor is doing:
+ *  idling on the skids, descending, hovering (1) and full collective. */
+export const HELI_BURN_IDLE = 0.4;
+export const HELI_BURN_DESCEND = 0.8;
+export const HELI_BURN_CLIMB = 1.5;
+
+/**
+ * Fuel drawn per second by a fuelled hull for this input, before the tank
+ * runs out: the skiff burns 1 at full throttle, the motorboat 1.5; the
+ * minicopter idles at 0.4 on the skids, 1 in a hover, up to 1.5 climbing
+ * and 0.8 descending. A passenger adds 15 %, a damaged or critical hull
+ * 15 % or 35 %. Idle boats and an unpiloted minicopter burn nothing. The
+ * sim spends exactly this, and the helm shows it.
+ */
+export function fuelBurnRate(s: VehicleState, input: VehicleInput): number {
+  if (!usesFuel(s.kind)) return 0;
+  const load = (s.passenger ? PASSENGER_BURN : 1) * effectsOf(input).burn;
+  if (isAircraft(s.kind)) {
+    if (!s.occupants.length) return 0;
+    const lift = Math.max(-1, Math.min(1, input.lift ?? 0));
+    const base = s.grounded && lift <= 0 ? HELI_BURN_IDLE
+      : lift >= 0 ? HELI_BURN + (HELI_BURN_CLIMB - HELI_BURN) * lift
+        : HELI_BURN + (HELI_BURN_DESCEND - HELI_BURN) * -lift;
+    return base * load;
+  }
+  const throttle = Math.min(1, Math.abs(input.throttle));
+  return throttle * (s.kind === 'motorboat' ? MOTORBOAT_BURN : 1) * load;
+}
 
 /** Trunk radius of a tree, by its scale: the canopy is drivable under. */
 const TRUNK = 0.45;
@@ -435,7 +510,7 @@ export function stepVehicle(
   const throttle = Math.max(-1, Math.min(1, input.throttle));
   const steer = Math.max(-1, Math.min(1, input.steer));
   const spec = landSpec(s.kind);
-  if (spec) return stepLand(s, throttle, steer, world, dt, spec);
+  if (spec) return stepLand(s, throttle, steer, world, dt, spec, effectsOf(input).power);
   if (isAircraft(s.kind)) return stepHeli(s, throttle, steer, input, world, dt);
 
   // Buoyancy: the waterline relaxes onto the sea surface at (x, z).
@@ -460,16 +535,20 @@ export function stepVehicle(
 
   // Paddle thrust along the heading; reverse strokes are weaker.
   const thrust = throttle >= 0 ? throttle : throttle * RAFT_REVERSE;
+  const fx0 = effectsOf(input);
   if (isPoweredBoat(s.kind)) {
     const fuel = s.fuel ?? 0;
     // The motorboat's engine drinks faster than the skiff's boiler, and
-    // the extra burn is what makes it the quicker hull.
-    const burn = Math.min(fuel, Math.abs(throttle) * dt * (s.kind === 'motorboat' ? MOTORBOAT_BURN : 1));
+    // the extra burn is what makes it the quicker hull. A passenger and a
+    // damaged hull draw more for the same push (fuelBurnRate).
+    const want = fuelBurnRate(s, input) * dt;
+    const burn = Math.min(fuel, want);
     s.fuel = fuel - burn;
     // A partial last drop powers just its fraction of the tick.
-    fwd += Math.sign(thrust) * burn * 5.8 * (throttle < 0 ? RAFT_REVERSE : 1);
+    const work = Math.abs(throttle) * dt * (s.kind === 'motorboat' ? MOTORBOAT_BURN : 1) * (want > 0 ? burn / want : 0);
+    fwd += Math.sign(thrust) * work * 5.8 * fx0.power * (throttle < 0 ? RAFT_REVERSE : 1);
   } else {
-    fwd += thrust * RAFT_ACCEL * dt;
+    fwd += thrust * RAFT_ACCEL * fx0.power * dt;
   }
 
   // Water drag (exponential, frame-rate independent). Shoal water grinds.
@@ -549,6 +628,7 @@ function stepLand(
   world: VehicleWorld,
   dt: number,
   spec: LandSpec,
+  power = 1,
 ): number {
   const ground = world.heightAt(s.x, s.z);
   s.y = ground;
@@ -561,7 +641,8 @@ function stepLand(
   let lat = s.vx * -fz + s.vz * fx;
 
   // W accelerates; S brakes hard, then reverses once nearly stopped.
-  if (throttle > 0) fwd += throttle * spec.accel * dt;
+  // A damaged engine pulls weaker and tops out lower; brakes still bite.
+  if (throttle > 0) fwd += throttle * spec.accel * power * dt;
   else if (throttle < 0) fwd += throttle * (fwd > 0.3 ? spec.brake : spec.accel * spec.reverse) * dt;
 
   // The grade along the nose always pulls downhill.
@@ -570,7 +651,7 @@ function stepLand(
   fwd -= grade * spec.gravity * dt;
 
   fwd *= Math.exp(-(throttle === 0 ? spec.roll : spec.drag) * dt);
-  fwd = Math.max(-spec.reverseTop, Math.min(spec.top, fwd));
+  fwd = Math.max(-spec.reverseTop, Math.min(spec.top * Math.max(power, 0.01), fwd));
   lat *= Math.exp(-spec.latDrag * dt);
 
   // A wheeled vehicle turns only while rolling; reversing swaps the sense.
@@ -658,7 +739,8 @@ function stepHeli(
   const floorAt = (x: number, z: number): number => Math.max(world.heightAt(x, z), waterAt(world, x, z));
   const piloted = s.occupants.length > 0;
   const powered = piloted && (s.fuel ?? 0) > 0;
-  if (powered) s.fuel = Math.max(0, (s.fuel ?? 0) - HELI_BURN * dt);
+  if (powered) s.fuel = Math.max(0, (s.fuel ?? 0) - fuelBurnRate(s, input) * dt);
+  const power = effectsOf(input).power;
   const airborne = !s.grounded;
   // Autorotation: piloted, airborne, tank dry, rotor still turning.
   let rpm = s.rpm ?? (powered ? 1 : 0);
@@ -694,7 +776,7 @@ function stepHeli(
   // Horizontal: tilt thrust in the body frame, then air (or skid) drag.
   const fx = -Math.sin(s.heading), fz = -Math.cos(s.heading);
   const rx = -fz, rz = fx;
-  const fwdAcc = Math.sin(s.pitch) * HELI_THRUST, rightAcc = Math.sin(s.roll) * HELI_THRUST;
+  const fwdAcc = Math.sin(s.pitch) * HELI_THRUST * power, rightAcc = Math.sin(s.roll) * HELI_THRUST * power;
   s.vx += (fx * fwdAcc + rx * rightAcc) * dt;
   s.vz += (fz * fwdAcc + rz * rightAcc) * dt;
   const drag = Math.exp(-(airborne ? HELI_DRAG : 6) * dt);
@@ -704,7 +786,7 @@ function stepHeli(
   // Vertical: the collective sets the climb rate; no lift means a fall.
   if (powered) {
     // A spooling rotor lifts in proportion to its speed.
-    const target = lift * (lift > 0 ? HELI_CLIMB : HELI_SINK) * rpm - (1 - rpm) * HELI_AUTO_SINK;
+    const target = lift * (lift > 0 ? HELI_CLIMB * power : HELI_SINK) * rpm - (1 - rpm) * HELI_AUTO_SINK;
     s.vy += (target - s.vy) * (1 - Math.exp(-HELI_VERT_RESPONSE * dt));
     if (!airborne && rpm < 1 && s.vy > 0) s.vy = 0; // no lift-off before flight RPM
   } else if (autorotating) {

@@ -40,6 +40,9 @@ import { ITEMS } from '../../game/items.ts';
 import { SPECIES_INDEX } from '../../game/creatures.ts';
 import { recipeById } from '../../game/recipes.ts';
 
+/** Owned-hull map updates: every 2 s at 20 Hz. */
+export const OWNED_HULLS_TICKS = 40;
+
 export interface SimEvent {
   /** Prevent delivery of private transactions to a reused numeric player ID. */
   recipient?: SimPlayer;
@@ -285,6 +288,7 @@ export class Simulation {
       // Idle timeout is enforced by the server transport layer.
     }
     for (const hit of this.rafts.step(this.world, this.players, this.tick)) this.vehicleHit(hit, 0);
+    if (this.tick % OWNED_HULLS_TICKS === 0) this.sendOwnedHulls();
     for (const p of this.players.values()) {
       if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       recordHistory(p, this.tick);
@@ -548,6 +552,19 @@ export class Simulation {
   }
 
   // ---------------------------------------------------------------- combat
+
+  /** Owners' map markers: each player who deployed hulls gets a private
+   *  list of them, wherever they are, every OWNED_HULLS_TICKS (and one
+   *  empty list once the last is gone). */
+  private sendOwnedHulls(): void {
+    for (const p of this.players.values()) {
+      const hulls = this.rafts.ownedBy(p.name);
+      if (!hulls.length && !this.ownedSent.has(p)) continue;
+      if (hulls.length) this.ownedSent.add(p); else this.ownedSent.delete(p);
+      this.events.push({ type: 'ownedVehicles', to: p.id, recipient: p, payload: { hulls } });
+    }
+  }
+  private readonly ownedSent = new WeakSet<SimPlayer>();
 
   private tryShoot(p: SimPlayer): void {
     if (p.dead || p.fireCooldown > 0) return;

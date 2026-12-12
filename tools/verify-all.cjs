@@ -103,6 +103,7 @@ const BATTERIES = [
   'skiff-coast-test',
   'motorboat-test',
   'minicopter-test',
+  'vehicle-damage-test',
   'skiff-cargo-test',
   'handcart-test',
   'cart-pose-test',

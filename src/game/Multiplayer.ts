@@ -7,7 +7,11 @@ import { speciesAt } from './creatures';
 import type { StructureMaterial } from '../world/structureMaterials';
 import type { MoveWorld } from './movement';
 import { Vehicle, type SeaFrame } from './Vehicle';
-import { hasPassengerSeat } from './vehicles';
+import { hasPassengerSeat, hullCondition, HULL_CONDITION_LABEL } from './vehicles';
+
+const VEHICLE_NAMES: Record<string, string> = {
+  raft: 'Raft', skiff: 'Steam Skiff', motorboat: 'Motorboat', buggy: 'Dune Buggy', motorcycle: 'Motorcycle', minicopter: 'Minicopter',
+};
 import type { VehicleMarker } from '../ui/Map';
 import type { Assets } from '../world/assets';
 
@@ -159,6 +163,7 @@ export class Multiplayer {
         for (const hull of this.hulls.values()) this.group.remove(hull.group);
         this.hulls.clear();
         this.myHulls.clear();
+        this.ownedHulls.clear();
         this.pendingMine.clear();
         for (const bag of this.bags.values()) this.group.remove(bag);
         this.bags.clear();
@@ -291,10 +296,19 @@ export class Multiplayer {
     for (const [id, h] of this.hulls) {
       const state = h.netHp <= 0 ? 'wreck' : this.net.raftId === id ? 'aboard'
         : h.state.occupants.length ? 'occupied' : 'parked';
-      out.push({ id: `net:${id}`, kind: h.kind, name: h.name, x: h.state.x, z: h.state.z, heading: h.state.heading, state });
+      out.push({ id: `net:${id}`, kind: h.kind, name: h.name, x: h.state.x, z: h.state.z, heading: h.state.heading, state,
+        owned: this.ownedHulls.has(id), condition: h.condition === 'intact' ? undefined : h.conditionLabel });
+    }
+    // Owned hulls out of view: live from the server's owner list.
+    for (const [id, m] of this.ownedHulls) {
+      if (this.hulls.has(id)) continue;
+      const c = hullCondition(m.hp, 40);
+      out.push({ id: `net:${id}`, kind: m.kind, name: VEHICLE_NAMES[m.kind] ?? m.kind, x: m.x, z: m.z, heading: m.heading,
+        state: m.hp <= 0 ? 'wreck' : m.inUse ? 'occupied' : 'parked', owned: true,
+        condition: c === 'intact' ? undefined : HULL_CONDITION_LABEL[c] });
     }
     for (const [id, m] of this.myHulls) {
-      if (this.hulls.has(id)) continue;
+      if (this.hulls.has(id) || this.ownedHulls.has(id)) continue;
       out.push({ id: `net:${id}`, kind: m.kind, name: m.name, x: m.x, z: m.z, heading: m.heading,
         state: m.wrecked ? 'wreck' : 'remembered' });
     }
@@ -307,6 +321,9 @@ export class Multiplayer {
     if (h) this.myHulls.set(id, { kind: h.kind, name: h.name, x: h.state.x, z: h.state.z, heading: h.state.heading, wrecked: h.netHp <= 0 });
     else if (!this.myHulls.has(id)) this.pendingMine.add(id);
   }
+  /** The server's list of hulls this player deployed, wherever they are
+   *  (the private ownedVehicles event, every 2 s). */
+  readonly ownedHulls = new Map<number, { kind: string; x: number; z: number; heading: number; hp: number; inUse: boolean }>();
   /** Deployed hull ids whose first snapshot has not arrived yet. */
   private pendingMine = new Set<number>();
 
@@ -427,7 +444,7 @@ export class Multiplayer {
       if ('fuel' in hull.state) hull.state.fuel = r.fuel;
       if (hull.kind === 'minicopter') hull.tiltFromVelocity();
       hull.netHp = r.hp;
-      hull.setWrecked(r.hp <= 0);
+      hull.setHull(r.hp, 40);
     }
     // Own hulls: follow them while in view; a deploy receipt can beat the
     // hull's first snapshot. One that vanished in view was wiped.
@@ -685,10 +702,21 @@ export class Multiplayer {
         else if (e.payload.action === 'exitRaft') this.hooks.toast('Left vehicle');
         break;
       case 'inventory': this.hooks.onInventory?.(); break;
+      case 'ownedVehicles': {
+        // Private: every hull this player deployed, wherever it is.
+        this.ownedHulls.clear();
+        const list = Array.isArray(e.payload.hulls) ? e.payload.hulls as Record<string, unknown>[] : [];
+        for (const h of list) {
+          if (typeof h.id !== 'number' || typeof h.kind !== 'string' || ![h.x, h.z, h.heading, h.hp].every((v) => typeof v === 'number')) continue;
+          this.ownedHulls.set(h.id, { kind: h.kind, x: h.x as number, z: h.z as number, heading: h.heading as number,
+            hp: h.hp as number, inUse: !!h.inUse });
+        }
+        break;
+      }
       case 'vehicleHit': {
         // Only the shooter, the rider and an ejected rider hear about it.
         const me = this.net.playerId, p = e.payload;
-        const hull = `${p.wrecked ? 'wrecked' : `hull ${p.hp}/40`}`;
+        const hull = `${p.wrecked ? 'wrecked' : `hull ${p.hp}/40 · ${HULL_CONDITION_LABEL[hullCondition(Number(p.hp), 40)]}`}`;
         if (p.ejected === me) this.hooks.toast('Your vehicle was wrecked. A Repair Kit (E) patches it.', { kind: 'damage' });
         else if (p.by === me) this.hooks.toast(`Hit ${String(p.kind)} · ${hull}`, { kind: 'good' });
         else if (this.net.raftId === p.id) this.hooks.toast(`${p.cause === 'collision' ? 'Crash' : 'Under fire'} · ${hull}`, { kind: 'damage' });

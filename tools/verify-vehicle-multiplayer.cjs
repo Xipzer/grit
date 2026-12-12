@@ -381,11 +381,33 @@ const until = async (f, what = 'server') => {
     const gone = await riderTab.evaluate((ids) => ids.every((id) => !window.__game.multiplayer.hulls.has(id)), [heli.id, buggy.id]);
     const rBuggy = away.find((m) => m.id === `net:${buggy.id}`), rHeli = away.find((m) => m.id === `net:${heli.id}`);
     assert(gone, 'the hulls are still in the far snapshot');
-    assert(rBuggy && rBuggy.state === 'remembered' && /LAST SEEN$/.test(rBuggy.label) &&
-      Math.hypot(rBuggy.x - buggy.state.x, rBuggy.z - buggy.state.z) < 0.1, JSON.stringify(away));
-    assert(rHeli && rHeli.state === 'wreck', JSON.stringify(away));
+    // Every owned vehicle, live: both players stand 700 m off, the parked
+    // buggy is moved 30 m on the server, and after the 2 s owner update each
+    // map shows exactly that player's deployed hulls, YOURS, at the server
+    // pose (the wreck as a wreck); a hull rode but not owned stays LAST SEEN.
+    Object.assign(buggy.state, { x: buggy.state.x + 30, z: buggy.state.z + 4 });
+    buggy.state.y = sim.world.heightAt(buggy.state.x, buggy.state.z);
+    for (const pl of players) {
+      Object.assign(pl.ms, { x: far.x, y: sim.world.heightAt(far.x, far.z) + 1, z: far.z, vx: 0, vy: 0, vz: 0 });
+      pl.inputQueue.length = 0;
+    }
+    for (let i = 0; i < 41; i++) fixture.tick();
+    await sync();
+    const owners = [];
+    for (const [i, tab] of tabs.entries()) {
+      const pl = players[i], owned = sim.rafts.ownedBy(pl.name);
+      const view = await markers(tab);
+      for (const h of owned) {
+        const m = view.find((q) => q.id === `net:${h.id}`), live = sim.rafts.list.find((q) => q.id === h.id);
+        assert(m && /YOURS/.test(m.label) && Math.hypot(m.x - live.state.x, m.z - live.state.z) < 1 && // the last 2 s update
+          (live.hp > 0 || m.state === 'wreck'), JSON.stringify({ h, m }));
+      }
+      for (const m of view) if (/YOURS/.test(m.label)) assert(owned.some((h) => `net:${h.id}` === m.id), JSON.stringify(m));
+      owners.push(`#${pl.id}: ${view.filter((m) => /YOURS/.test(m.label)).map((m) => `"${m.label}"`).join(', ') || 'none'}`);
+    }
+    assert(rBuggy && rHeli, JSON.stringify(away));
     assert.deepEqual(errors, []);
-    console.log(`PASS map parking: in view "${mBuggy.label}" and "${mHeli.label}"; from 700 m away the rider's map keeps "${rBuggy.label}" and "${rHeli.label}"; no page errors`);
+    console.log(`PASS map parking: in view "${mBuggy.label}" and "${mHeli.label}"; 700 m away "${rBuggy.label}" / "${rHeli.label}"; owned vehicles live after the buggy moved 30 m: ${owners.join('; ')}; no page errors`);
   } finally {
     await browser?.close(); server?.close(); await web.close();
   }

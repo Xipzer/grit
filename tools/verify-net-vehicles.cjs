@@ -213,7 +213,10 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
     // (It may still coast; what matters is no throttle, no helm, no burn.)
     check("the boat passenger's W/A/D drive nothing", boat.intent.throttle === 0 && boat.intent.steer === 0 && boat.state.fuel === f0,
       `coasted ${r3(Math.hypot(boat.state.x - m0.x, boat.state.z - m0.z))} m, fuel ${r3(f0)} -> ${r3(boat.state.fuel)}`);
+    const fBefore = boat.state.fuel, rate = V.fuelBurnRate(boat.state, { throttle: 1, steer: 0, hull: boat.hp / 40 });
     drive(a, 1, 0, 30);
+    check('a passenger costs the motorboat 15 % more fuel on the server', Math.abs(rate - 1.5 * 1.15 * (boat.hp >= 20 ? 1 : boat.hp >= 10 ? 1.15 : 1.35)) < 1e-9 &&
+      Math.abs((fBefore - boat.state.fuel) - rate * 1.5) < 1e-6, `${r3(fBefore - boat.state.fuel)} fuel in 1.5 s at ${r3(rate)}/s`);
     const stern2 = V.seatPoint(boat.state, true);
     check('the boat passenger rides along at the stern', Math.hypot(boat.state.x - m0.x, boat.state.z - m0.z) > 3 &&
       Math.hypot(b.ms.x - stern2.x, b.ms.z - stern2.z) < 1e-9);
@@ -445,8 +448,14 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       a.inventory.wood = 3;
       const loads = []; for (let i = 0; i < 3; i++) loads.push(act(a, 'vehicle', { op: 'fuel' }).message);
       check('G loads the tank on the ground', heli.state.fuel === V.HELI_TANK && (a.inventory.wood ?? 0) === 0, `${heli.state.fuel} s, wood ${a.inventory.wood ?? 0}: ${loads.join(' / ')}`);
+      fly(a, 20);
+      check('on the skids the engine idles at 0.4 fuel/s', Math.abs(heli.state.fuel - (V.HELI_TANK - V.HELI_BURN_IDLE)) < 1e-6,
+        `${r3(V.HELI_TANK - heli.state.fuel)} in 1 s`);
       const y0 = heli.state.y;
+      const fClimb = heli.state.fuel;
       fly(a, 100, { up: true });
+      check('a climb draws up to 1.5 fuel/s', fClimb - heli.state.fuel > 5 * V.HELI_BURN && fClimb - heli.state.fuel <= 5 * V.HELI_BURN_CLIMB + 1e-6,
+        `${r3(fClimb - heli.state.fuel)} in 5 s`);
       check('take off: Space (JUMP) climbs on the server', heli.state.y - y0 > 18 && !heli.state.grounded, `+${r3(heli.state.y - y0)} m in 5 s`);
       a.inventory.wood = 1;
       const airFuel = act(a, 'vehicle', { op: 'fuel' });
@@ -548,6 +557,61 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
       place(a, heli.state.x + 2, heli.state.z);
       check('a wrecked minicopter cannot be boarded', !act(a, 'boardRaft', { raftId: heli.id }).ok);
     }
+  }
+
+  console.log('damage states and owners');
+  {
+    // The server's step feeds the hull fraction to the shared sim: a
+    // critical buggy pulls weaker than a whole one over the same run.
+    const run = clearRun(40);
+    const runFor = (hp) => {
+      Object.assign(buggy.state, { x: run.x, z: run.z, y: sim.world.heightAt(run.x, run.z), heading: run.heading, vx: 0, vz: 0, yawRate: 0 });
+      buggy.hp = hp;
+      place(a, run.x + 2, run.z); act(a, 'boardRaft', { raftId: buggy.id });
+      drive(a, 1, 0, 40);
+      const d = Math.hypot(buggy.state.x - run.x, buggy.state.z - run.z), h = buggy.intent.hull;
+      act(a, 'exitRaft', { raftId: buggy.id });
+      return { d, h };
+    };
+    if (run) {
+      const whole = runFor(40), critical = runFor(8);
+      check('a critical hull loses power on the server (60 %)', whole.h === 1 && critical.h === 0.2 && Math.abs(critical.d / whole.d - 0.6) < 0.06,
+        `2 s from rest: ${r3(whole.d)} m whole, ${r3(critical.d)} m critical`);
+      buggy.hp = 40;
+    } else check('found a clear 40 m run', false);
+    check('damage states', ['intact', 'worn', 'damaged', 'critical', 'wrecked'].join() === [40, 25, 15, 5, 0].map((h) => V.hullCondition(h)).join());
+    // Owners: every hull a player deployed, anywhere, in a private event.
+    const mine = sim.rafts.ownedBy('alice'), bobs = sim.rafts.ownedBy('bob');
+    check('deploys record their owner; the seed rafts have none', mine.length >= 3 && mine.every((h) => h.id > 4) &&
+      !sim.rafts.ownedBy('').length && !mine.some((h) => bobs.some((q) => q.id === h.id)),
+      `alice ${mine.map((h) => h.kind + '#' + h.id).join(', ')}; bob ${bobs.map((h) => h.kind + '#' + h.id).join(', ') || 'none'}`);
+    // Alice sails 900 m off: her hulls leave her snapshot, not her list.
+    const far = ring(sp.x, sp.z, 1200, 50).find(([x, z]) => Math.hypot(x - sp.x, z - sp.z) > 900);
+    if (a.raftId) act(a, 'exitRaft', { raftId: a.raftId });
+    Object.assign(a.ms, { x: far[0], y: Math.max(WATER_LEVEL, sim.world.heightAt(far[0], far[1])), z: far[1], vx: 0, vy: 0, vz: 0 });
+    let got = null, other = null;
+    const sends = [];
+    for (let i = 0; i < 4 * P.TICK_RATE + 1; i++) {
+      sim.events.length = 0;
+      sim.step();
+      for (const e of sim.events) {
+        if (e.type !== 'ownedVehicles') continue;
+        if (e.to === a.id) { got = e.payload.hulls; sends.push(sim.tick); }
+        if (e.to === b.id) other = e.payload.hulls;
+      }
+    }
+    const inSnap = hullsOf(a).map((h) => h.id);
+    const exact = got && got.every((h) => { const q = sim.rafts.list.find((r) => r.id === h.id);
+      return q && Math.abs(q.state.x - h.x) <= 0.05 && Math.abs(q.state.z - h.z) <= 0.05 && q.hp === h.hp && q.state.kind === h.kind; });
+    check('the owner gets every hull she deployed, out of view too, every 2 s', !!got && got.length === mine.length &&
+      sends.length === 2 && sends[1] - sends[0] === 2 * P.TICK_RATE && exact && got.some((h) => !inSnap.includes(h.id)), got ? `${got.length} hulls, ${got.filter((h) => !inSnap.includes(h.id)).length} out of view, ${got.filter((h) => h.hp === 0).length} wreck(s)` : 'none');
+    check("another player never gets alice's list", !other || !other.some((h) => mine.some((m) => m.id === h.id)));
+    const ev = P.decodeEvent ? P.decodeEvent(rd(P.encodeEvent({ type: 'ownedVehicles', payload: { hulls: got } }))) : null;
+    check('the owner list rides a plain event (no protocol change)', P.PROTOCOL_VERSION === 7 && (!ev || ev.payload.hulls.length === got.length));
+    place(a, sp.x, sp.z);
+    const savedOwners = JSON.parse(JSON.stringify(sim.save())).vehicles.hulls.filter((h) => h.owner === 'alice').length;
+    const sim5 = new Simulation(12345); sim5.load(JSON.parse(JSON.stringify(sim.save())));
+    check('owners persist through a server restart', savedOwners === mine.length && sim5.rafts.ownedBy('alice').length === mine.length);
   }
 
   console.log('wire');

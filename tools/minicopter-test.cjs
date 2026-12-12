@@ -3,7 +3,8 @@
 // Game.update: take off (Space), hover hold, pitch forward (W, the rotor disc
 // leading), yaw with the view (arrow keys), land (Ctrl), refuel rules,
 // save/reload in the air, autorotation on a dry tank (with and without a
-// flare), and a crash (bailing out at altitude) that destroys the hull.
+// flare), and a crash (bailing out at altitude) that wrecks the hull, which
+// stays in the save and a repair kit patches.
 const assert = require('node:assert/strict');
 const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
@@ -83,7 +84,7 @@ const url = require('./preview-url.cjs');
       return m && { kind: m.kind, state: m.state, label: m.label, dx: r3(m.x - v.state.x), dz: r3(m.z - v.state.z),
         legend: document.querySelector('.map-legend .lg-veh')?.textContent };`);
     assert(mapped && mapped.kind === 'minicopter' && mapped.state === 'parked' && mapped.dx === 0 && mapped.dz === 0 &&
-      /^MINICOPTER · 30 m · PARKED$/.test(mapped.label) && mapped.legend === 'Vehicle', JSON.stringify(mapped));
+      /^MINICOPTER · 30 m · YOURS · PARKED$/.test(mapped.label) && mapped.legend === 'Vehicle', JSON.stringify(mapped));
     console.log(`PASS map parking indicator: "${mapped.label}" at the hull's pose; legend "${mapped.legend}"`);
 
     // The trigger on foot: the held pistol fires (aimed at the sky).
@@ -219,18 +220,37 @@ const url = require('./preview-url.cjs');
     console.log(`PASS autorotation without a flare: lands at ~6 m/s, -${scuff.lost} hull, still flyable (${noFlare})`);
 
     // Crash: refuel, climb, then bail out (E) at altitude: no pilot, no
-    // rotor, a fall, and the hull is destroyed.
+    // rotor, a fall. The hull is a wreck (the server rule): it stays in the
+    // world and the save, cannot be boarded, and a repair kit patches it.
     await ev(`g.inventory.add('wood', 3); steps(1);`);
     for (let i = 0; i < 3; i++) { await page.keyboard.press('g'); await ev(`steps(1);`); }
     await ev(`g.input.keys.add('Space'); steps(360); g.input.keys.delete('Space'); steps(30);`);
     const high = await ev(`return r3(alt(heli()));`);
     await page.keyboard.press('e');
-    const crash = await ev(`const id = heli().id;
-      let t = 0; while (g.vehicles.list.some((h) => h.id === id) && t < 900) { g.update(DT); t++; }
-      return { gone: !g.vehicles.list.some((h) => h.id === id), aboard: !!g.vehicles.boarded, seconds: r3(t / 60),
-        saved: (g.save(), JSON.parse(localStorage.getItem('grit-save-v1')).vehicles.hulls.some((h) => h.id === id)) };`);
-    assert(high > 20 && crash.gone && !crash.aboard && !crash.saved, JSON.stringify({ high, ...crash }));
-    console.log(`PASS crash: bailed out at ${high} m -> the empty minicopter falls and is destroyed in ${crash.seconds} s; not in the save`);
+    const crash = await ev(`const v = heli(), id = v.id;
+      let t = 0; while (!v.wrecked && t < 900) { g.update(DT); t++; }
+      steps(30);
+      g.player.pos.set(v.state.x + 2, g.world.heightAt(v.state.x + 2, v.state.z), v.state.z); g.player.vel.set(0, 0, 0); steps(2);
+      const offered = g.vehicles.nearestBoardable(g.player.pos.x, g.player.pos.z, g.player.pos.y) === v;
+      const hint = document.querySelector('#target').textContent;
+      g.save();
+      const saved = JSON.parse(localStorage.getItem('grit-save-v1')).vehicles.hulls.find((h) => h.id === id);
+      g.worldMap.draw();
+      const mark = g.worldMap.drawnVehicles.find((m) => m.id === id);
+      return { wrecked: v.wrecked, hp: g.world.objectById(id).hp, aboard: !!g.vehicles.boarded, seconds: r3(t / 60),
+        savedHp: saved ? saved.hp : null, offered, hint, map: mark ? mark.label : null };`);
+    assert(high > 20 && crash.wrecked && crash.hp === 0 && !crash.aboard && crash.savedHp === 0 && !crash.offered &&
+      /Wrecked · Needs a Repair Kit/.test(crash.hint) && /WRECK$/.test(crash.map ?? ''), JSON.stringify({ high, ...crash }));
+    console.log(`PASS crash: bailed out at ${high} m -> the empty minicopter falls and is wrecked in ${crash.seconds} s; target "${crash.hint.trim()}", map "${crash.map}", saved with hp 0, not boardable`);
+    const fix = await ev(`const v = heli();
+      g.inventory.add('repair_kit', 1); g.inventory.setSelected(g.inventory.slots.indexOf('repair_kit')); steps(2);
+      const hint = document.querySelector('#target').textContent;
+      const ok = g.interact.useRepairKit(); steps(2);
+      const offered = g.vehicles.nearestBoardable(g.player.pos.x, g.player.pos.z, g.player.pos.y) === v;
+      return { ok, hint, hp: g.world.objectById(v.id).hp, wrecked: v.wrecked, condition: v.condition, offered, kits: g.inventory.count('repair_kit') };`);
+    assert(fix.ok && /Wrecked · E · Repair → 20\/40/.test(fix.hint) && fix.hp === 20 && !fix.wrecked && fix.condition === 'worn' && fix.offered && fix.kits === 0,
+      JSON.stringify(fix));
+    console.log(`PASS wreck repair: "${fix.hint.trim()}" -> hull ${fix.hp}/40 (${fix.condition}), boardable again, kit spent`);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
