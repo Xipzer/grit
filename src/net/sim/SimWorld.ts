@@ -71,6 +71,33 @@ export interface SimWorldSave {
   depleted: string[];
   /** Loot stacks left in a container the player could not carry yet. */
   containerRemainders?: Record<string, [string, number][]>;
+  /** Seconds until each looted container refills (absent in older saves). */
+  containerRespawns?: Record<string, number>;
+}
+
+/**
+ * Loot containers refill on the server: island scrap is finite (about 1670)
+ * and one player's tiers 1-3 use about 274, so a shared 128-player world
+ * would run dry without a refill. Solo worlds keep their one-time loot.
+ */
+export const CONTAINER_RESPAWN_SECONDS = 30 * 60;
+/** Per-container spread so a looted street does not refill in one tick. */
+export const CONTAINER_RESPAWN_JITTER = 10 * 60;
+/** A container never refills in front of a player closer than this. */
+export const CONTAINER_RESPAWN_CLEARANCE = 24;
+const LOOT_TYPES = new Set(['barrel', 'crate', 'milcrate', 'ammo']);
+
+/** Container type from its deterministic id (`cx:cz:type:x:z`), or ''. */
+export function containerTypeOf(id: string): string {
+  const type = id.split(':')[2] ?? '';
+  return LOOT_TYPES.has(type) ? type : '';
+}
+
+/** Deterministic respawn delay for one container id (no RNG state to save). */
+export function respawnDelay(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+  return CONTAINER_RESPAWN_SECONDS + ((h >>> 0) % (CONTAINER_RESPAWN_JITTER + 1));
 }
 
 export class SimWorld implements MoveWorld {
@@ -82,6 +109,8 @@ export class SimWorld implements MoveWorld {
   private depleted = new Set<string>();
   /** Container id -> stacks not yet carried; absent means a fresh roll. */
   containerRemainders: Record<string, [string, number][]> = {};
+  /** Looted container id -> seconds until it refills. */
+  containerRespawns = new Map<string, number>();
   private diveCache: { seed: number; generation: GenerationVersion; site: DiveSite | null } | null = null;
   private placed = new Map<number, SimPlaced>();
   /** Structures per owner, kept in step with the placed map. */
@@ -231,9 +260,38 @@ export class SimWorld implements MoveWorld {
     return out;
   }
 
-  /** Mark a resource depleted (harvested to zero). */
+  /** Mark a resource depleted (harvested to zero). Looted containers also
+   *  start their refill timer; the salvage cache is a one-off. */
   depleteResource(id: string): void {
     this.depleted.add(id);
+    if (containerTypeOf(id)) this.containerRespawns.set(id, respawnDelay(id));
+  }
+
+  /**
+   * Advance refill timers by `dt` seconds. A due container refills unless a
+   * player stands within the clearance (it waits another minute); returns the
+   * ids that refilled.
+   */
+  tickContainerRespawns(dt: number, players: Iterable<{ x: number; z: number }>): string[] {
+    if (!this.containerRespawns.size) return [];
+    const refilled: string[] = [];
+    let near: { x: number; z: number }[] | null = null;
+    for (const [id, left] of this.containerRespawns) {
+      const next = left - dt;
+      if (next > 0) { this.containerRespawns.set(id, next); continue; }
+      const [, , , xs, zs] = id.split(':');
+      const x = Number(xs), z = Number(zs);
+      near ??= [...players];
+      if (near.some((p) => Math.hypot(p.x - x, p.z - z) < CONTAINER_RESPAWN_CLEARANCE)) {
+        this.containerRespawns.set(id, 60);
+        continue;
+      }
+      this.containerRespawns.delete(id);
+      this.depleted.delete(id);
+      delete this.containerRemainders[id];
+      refilled.push(id);
+    }
+    return refilled;
   }
 
   isDepleted(id: string): boolean {
@@ -342,6 +400,7 @@ export class SimWorld implements MoveWorld {
       containerRemainders: Object.fromEntries(
         Object.entries(this.containerRemainders).map(([k, v]) => [k, v.map(([it, n]) => [it, n] as [string, number])]),
       ),
+      containerRespawns: Object.fromEntries(this.containerRespawns),
     };
   }
 
@@ -365,6 +424,16 @@ export class SimWorld implements MoveWorld {
       }
       if (kept.length) this.containerRemainders[id] = kept;
     }
+    // Refill timers: saved seconds, else (an older save) a fresh timer for
+    // every looted container so it does not stay empty for the whole wipe.
+    this.containerRespawns = new Map();
+    const timers = save.containerRespawns ?? {};
+    for (const id of this.depleted) {
+      if (!containerTypeOf(id)) continue;
+      const left = timers[id];
+      this.containerRespawns.set(id, typeof left === 'number' && Number.isFinite(left) && left > 0
+        ? Math.min(left, respawnDelay(id)) : respawnDelay(id));
+    }
     let next = Math.max(1000, save.nextPlacedId ?? 1000);
     for (const k of this.placed.keys()) if (k + 1 > next) next = k + 1;
     this.nextPlacedId = next;
@@ -380,6 +449,7 @@ export class SimWorld implements MoveWorld {
     this.chunks.clear();
     this.depleted.clear();
     this.containerRemainders = {};
+    this.containerRespawns.clear();
     this.diveCache = null;
     this.placed.clear();
     this.ownerCounts.clear();

@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const dir = process.argv[2] || '/tmp/opencode/grit-craft-guide';
 (async () => {
   fs.mkdirSync(dir,{recursive:true});
-  const browser = await puppeteer.launch({executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome', args:['--no-sandbox','--enable-unsafe-swiftshader']});
+  const browser = await puppeteer.launch({headless:true,executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome', args:['--no-sandbox','--enable-unsafe-swiftshader']});
   try {
     const page = await browser.newPage();
     await page.evaluateOnNewDocument(() => { window.requestAnimationFrame = () => 1; });
@@ -65,7 +65,7 @@ const dir = process.argv[2] || '/tmp/opencode/grit-craft-guide';
           await page.click(btn);
           assert.deepEqual(await page.evaluate(()=>['metal_fragment','metal_ore'].map(id=>window.__game.inventory.count(id))),[count,11-count]);
         }
-        console.log('480x640: Craft and Smelt up to 10 hit-tested and clicked with field notes open; 11 ore yielded 1 + 10 fragments');
+        console.log('480x640: Craft and batch Smelt hit-tested and clicked with field notes open; 11 ore yielded 1 + the remaining 10 fragments');
       }
     }
   } finally {await browser.close();}

@@ -23,7 +23,7 @@ import { Survival } from './Survival';
 import { Particles, ParticleKind } from './Particles';
 import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
-import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT } from './recipes';
+import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT, CRAFT_BATCH_LIMIT } from './recipes';
 import { item, ITEMS } from './items';
 import { isConsumable } from './consumables';
 import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
@@ -1313,6 +1313,7 @@ export class Game {
           onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
           onDeath: (name, byName) => this.reportDeath(name, byName),
           onRespawn: () => this.survival.respawn(),
+          onContainerRespawn: (id) => this.world.restoreObject(id),
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
@@ -1695,7 +1696,7 @@ export class Game {
     // Dedicated sessions: the server validates the gate, cost and space and
     // commits the bag itself. The local bag updates only from its receipt.
     if (this.multiplayer) {
-      if (!this.multiplayer.net.craft(r.id, batch ? SMELT_BATCH_LIMIT : 1)) {
+      if (!this.multiplayer.net.craft(r.id, batch ? CRAFT_BATCH_LIMIT : 1)) {
         this.hud.toast('Not connected');
         return false;
       }

@@ -346,6 +346,9 @@ export class Simulation {
       for (const id of burnCampfires(this.world, dt)) {
         this.events.push({ type: 'campfireOut', payload: { id }, to: 'all' });
       }
+      for (const id of this.world.tickContainerRespawns(dt, this.playerPoints())) {
+        this.events.push({ type: 'containerRespawn', payload: { id }, to: 'all' });
+      }
       const fires = litFires(this.world);
       for (const p of this.players.values()) {
         if (p.dead) continue;

@@ -27,6 +27,8 @@ export interface MultiplayerHooks {
   onDeath?(name: string, byName: string): void;
   /** The server respawned this player: reset local survival presentation. */
   onRespawn?(): void;
+  /** The server refilled a looted container: draw it again. */
+  onContainerRespawn?(id: string): void;
   /** The online roster or its clan tags changed. */
   onRoster?(): void;
   /** Another player fired at (x, z): for the gunshot caption. */
@@ -589,6 +591,9 @@ export class Multiplayer {
         break;
       case 'respawn':
         if (Number(e.payload.id) === this.net.playerId) this.hooks.onRespawn?.();
+        break;
+      case 'containerRespawn':
+        if (typeof e.payload.id === 'string') this.hooks.onContainerRespawn?.(e.payload.id);
         break;
       case 'shot':
         if (Number(e.payload.id) !== this.net.playerId) {

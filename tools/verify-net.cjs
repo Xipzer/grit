@@ -620,6 +620,67 @@ function near(a, b, eps = 1e-6) {
     check('the burn state is saved', sim2.world.placedById(fire.id)?.extra?.lit > 0);
   }
 
+  console.log('loot container refill');
+  {
+    const SW = await import(path.join(ROOT, 'src/net/sim/SimWorld.ts'));
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const p = sim.addPlayer('looter');
+    const cx = Math.floor(p.ms.x / 64), cz = Math.floor(p.ms.z / 64);
+    let box = null;
+    for (let i = -2; i <= 2 && !box; i++) {
+      for (let j = -2; j <= 2 && !box; j++) {
+        box = sim.world.chunkObjects(cx + i, cz + j).find((o) => SW.containerTypeOf(o.id)) ?? null;
+      }
+    }
+    check('a loot container is found near spawn', !!box);
+    Object.assign(p.ms, { x: box.x + 1, y: box.y, z: box.z });
+    const open = (actionId) => {
+      sim.applyAction(p.id, { actionId, type: 'openContainer', payload: { id: box.id, openedWithE: true } });
+      return sim.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+    };
+    const first = open(1);
+    const delay = SW.respawnDelay(box.id);
+    check('opening a container starts its refill timer', first.ok && first.depleted
+      && sim.world.containerRespawns.get(box.id) === delay
+      && delay >= SW.CONTAINER_RESPAWN_SECONDS && delay <= SW.CONTAINER_RESPAWN_SECONDS + SW.CONTAINER_RESPAWN_JITTER);
+    const bagAfter = JSON.stringify(p.inventory);
+    const second = open(2);
+    check('a looted container stays empty until then', second.ok === false && JSON.stringify(p.inventory) === bagAfter,
+      String(second.reason));
+    // Due while the looter stands next to it: it waits a minute instead.
+    sim.world.containerRespawns.set(box.id, 0.1);
+    for (let i = 0; i < 5; i++) sim.step();
+    check('it never refills in front of a player', sim.world.isDepleted(box.id)
+      && sim.world.containerRespawns.get(box.id) === 60);
+    // Walk away; the next due tick refills it for everyone.
+    Object.assign(p.ms, { x: box.x + SW.CONTAINER_RESPAWN_CLEARANCE + 5, z: box.z });
+    sim.world.containerRespawns.set(box.id, 0.1);
+    sim.events.length = 0;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('a due container refills and is announced', !sim.world.isDepleted(box.id)
+      && !sim.world.containerRespawns.has(box.id)
+      && sim.events.some((e) => e.type === 'containerRespawn' && e.payload.id === box.id && e.to === 'all'));
+    Object.assign(p.ms, { x: box.x + 1, y: box.y, z: box.z });
+    const again = open(3);
+    check('a refilled container rolls fresh loot', again.ok && again.loot.length > 0);
+
+    // Timers survive a save; an older save without timers gets fresh ones.
+    sim.world.containerRespawns.set(box.id, 123);
+    const saved = JSON.parse(JSON.stringify(sim.save()));
+    const sim2 = new Simulation(12345, {});
+    sim2.load(saved);
+    check('refill timers are saved', sim2.world.containerRespawns.get(box.id) === 123);
+    delete saved.world.containerRespawns;
+    const sim3 = new Simulation(12345, {});
+    sim3.load(saved);
+    check('an older save schedules its looted containers', sim3.world.containerRespawns.get(box.id) === delay);
+    // The salvage cache and harvested nodes never refill.
+    sim.world.depleteResource('0:0:dive-cache:1:1');
+    sim.world.depleteResource('0:0:stone:2:2');
+    check('only loot containers refill', !sim.world.containerRespawns.has('0:0:dive-cache:1:1')
+      && !sim.world.containerRespawns.has('0:0:stone:2:2'));
+  }
+
   console.log('server sessions');
   {
     const { raftSites } = await import('../src/game/vehicles.ts');

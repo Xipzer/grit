@@ -761,6 +761,31 @@ export class World {
     else this.removeObject(o.id);
   }
 
+  /**
+   * Undo a depletion (a dedicated server refilled a loot container): the
+   * instance is drawn again and a later chunk reload regenerates it with full
+   * hp. Unknown or unloaded ids only drop their saved hp override.
+   */
+  restoreObject(id: string): void {
+    delete this.objHp[id];
+    delete this.containerRemainders[id];
+    const o = this.objectById(id);
+    if (!o) return;
+    o.hp = o.maxHp;
+    if (!o.hide || o.inst < 0) return;
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(o.x, o.y, o.z),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), o.rot),
+      new THREE.Vector3(o.scale, o.scale, o.scale),
+    );
+    for (const im of o.hide) {
+      if (o.inst >= im.count) continue;
+      im.setMatrixAt(o.inst, m);
+      im.instanceMatrix.needsUpdate = true;
+    }
+    this.chunkVersion++;
+  }
+
   // ---------------------------------------------------------------- objects
 
   /** True when a chunk is entirely open ocean (no land touches it). Ocean
