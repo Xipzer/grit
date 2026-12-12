@@ -3,7 +3,6 @@ import { panelHit, radTown } from './radTown';
 import type { DiveSite } from './diveSite';
 import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
-import { worldFor, landMaskAt } from './worldgen';
 import { hash2, valueNoise2 } from './noise';
 import { vehicleObstacleRadius } from '../game/vehicles';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
@@ -15,9 +14,12 @@ import { buildTreeInstances } from './vegetation';
 import { ChunkBatcher, instanceVisible, type InstanceCull } from './batching';
 import { TerrainPrefetch } from './TerrainPrefetch';
 import { MONUMENT_MODELS } from './monuments';
+import {
+  chunkIsOcean, grassDensity, generateGrass as scatterGrass, generateDecoration as scatterDecoration, type Scatter,
+} from './scatter';
 import { Assets, GlbName, addLodFade, lodUniforms } from './assets';
 import {
-  ObjType, OBJ_HP, OBJ_RADIUS, generateChunkObjects, monumentPropsInChunk, findSpawn,
+  ObjType, OBJ_HP, OBJ_RADIUS, generateChunkObjects, findSpawn, type RawObject,
 } from './gen';
 
 export type { ObjType };
@@ -528,6 +530,56 @@ export class World {
     return !!cull && !instanceVisible(m, i, cull);
   }
 
+  /**
+   * Stand-ins for every streamed world material, for warming the GPU at
+   * load. The batches draw catalog geometry through InstancedMesh, with and
+   * without instance colour, and the program differs between the two; the
+   * first chunk that brings a new model (a monument camp, the annex, a crate
+   * type) used to pay its shader compile and texture uploads mid-traversal,
+   * 20-100 ms in one frame. One zero-scale instance per (material, colour)
+   * variant lets Game compile and upload all of them before play.
+   */
+  warmupObjects(): { group: THREE.Group; textures: THREE.Texture[] } {
+    const group = new THREE.Group();
+    const textures = new Set<THREE.Texture>();
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    const seen = new Set<string>();
+    const add = (geo: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[], variants: boolean[]): void => {
+      const mats = Array.isArray(mat) ? mat : [mat];
+      // Per geometry too: models that share a material still need their own
+      // buffers and vertex layout warmed.
+      const key = geo.uuid + ':' + mats.map((m) => m.uuid).join('|') + ':' + variants.join();
+      if (seen.has(key)) return;
+      seen.add(key);
+      for (const m of mats) {
+        for (const v of Object.values(m)) if (v instanceof THREE.Texture) textures.add(v);
+      }
+      for (const colored of variants) {
+        const im = new THREE.InstancedMesh(geo, mat, 1);
+        im.setMatrixAt(0, zero);
+        if (colored) im.setColorAt(0, new THREE.Color(1, 1, 1));
+        im.frustumCulled = false;
+        im.castShadow = true;
+        im.receiveShadow = true;
+        group.add(im);
+      }
+    };
+    // Only the variants the batcher builds: trees, props, shore willows and
+    // the annex always carry instance colour; grass, decoration and monument
+    // pieces never do. A model used both ways (a boulder is a prop and a
+    // decoration) gets both.
+    const plain = new Set<string>([...DECOR_MODELS, ...MONUMENT_MODELS]);
+    const tinted = new Set<string>(Object.values(PROP_MODEL));
+    for (const [name, gm] of Object.entries(this.terrainAssets?.glbs ?? {})) {
+      const variants: boolean[] = [];
+      if (plain.has(name) && !name.startsWith('willow')) variants.push(false);
+      if (tinted.has(name) || name.startsWith('willow') || !plain.has(name)) variants.push(true);
+      add(gm.geo, gm.mat, variants);
+    }
+    add(this.annexGeo, this.annexMat, [true]);
+    return { group, textures: [...textures] };
+  }
+
   entries(): IterableIterator<Chunk> {
     return this.chunks.values();
   }
@@ -540,12 +592,13 @@ export class World {
 
     c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, lodFar: false, dirty: false };
 
-    const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!, this.terrainPrefetch?.take(cx, cz));
+    const pre = this.terrainPrefetch?.take(cx, cz);
+    const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!, pre?.arrays);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
     c.mesh.receiveShadow = true;
     scene.add(c.mesh);
 
-    const objects = this.generateObjects(cx, cz);
+    const objects = this.generateObjects(cx, cz, pre?.objects);
     const dive = this.diveSite;
     if (dive && dive.cx === cx && dive.cz === cz) {
       c.group.add(markerMesh(dive));
@@ -613,7 +666,7 @@ export class World {
     }
 
     // Grass + ferns: dense 2 m grid, instanced.
-    const grass = this.generateGrass(cx, cz);
+    const grass = pre?.grass ?? this.generateGrass(cx, cz);
     for (const [model, list] of grass) {
       const geo = this.propGeos.get(model);
       const mat = this.propMats.get(model);
@@ -640,7 +693,7 @@ export class World {
     }
 
     // Biome decoration: flowers, shrubs, mossy rock, water's-edge willows.
-    const decor = this.generateDecoration(cx, cz);
+    const decor = pre?.decor ?? this.generateDecoration(cx, cz);
     for (const [model, list] of decor) {
       const geo = this.propGeos.get(model);
       const mat = this.propMats.get(model);
@@ -768,43 +821,39 @@ export class World {
 
   // ---------------------------------------------------------------- objects
 
-  /** True when a chunk is entirely open ocean (no land touches it). Ocean
-   *  chunks render the flat sea floor only: no objects, grass or decor. */
-  private chunkIsOcean(cx: number, cz: number): boolean {
-    const def = worldFor(this.seed);
-    const x0 = cx * CHUNK, z0 = cz * CHUNK;
-    for (let i = 0; i <= 2; i++) {
-      for (let j = 0; j <= 2; j++) {
-        if (landMaskAt(x0 + (i * CHUNK) / 2, z0 + (j * CHUNK) / 2, def) > 0.02) return false;
-      }
-    }
-    return true;
-  }
-
-  private generateObjects(cx: number, cz: number): WorldObject[] {
-    return generateChunkObjects(this.seed, cx, cz, this.objHp).map((o) => ({
-      ...o,
-      inst: -1,
-    }));
-  }
 
 
-  /** Shared cover density for the near blades and the shell rings. */
-  private grassDensity(x: number, z: number, biome: Biome): number {
-    const patch = valueNoise2(x * 0.105, z * 0.105, this.seed ^ 0x765);
-    let p = 0.6 + 0.38 * patch;
-    if (biome === 'forest') p = 0.3;
-    else if (biome === 'jungle') p = 0.62;
-    else if (biome === 'desert') p = 0.06;
-    else if (biome === 'snow') p = 0.12;
-    else if (biome === 'rock') p = 0.05;
-    return p;
+  /** Grass and decoration scatter for a chunk (pure, see scatter.ts; the
+   *  terrain worker runs the same functions ahead of time). */
+  generateGrass(cx: number, cz: number): Scatter {
+    return scatterGrass(this.seed, cx, cz);
   }
+
+  generateDecoration(cx: number, cz: number): Scatter {
+    return scatterDecoration(this.seed, cx, cz);
+  }
+
+  private generateObjects(cx: number, cz: number, pre?: RawObject[]): WorldObject[] {
+    // A prefetched list was generated with no saved damage: apply objHp the
+    // way generateChunkObjects does (drop depleted, carry partial hp), which
+    // keeps the order and ids identical.
+    const raw = pre
+      ? pre.flatMap((o) => {
+        const hp = this.objHp[o.id];
+        if (hp !== undefined && hp <= 0) return [];
+        return [hp !== undefined ? { ...o, hp } : o];
+      })
+      : generateChunkObjects(this.seed, cx, cz, this.objHp);
+    return raw.map((o) => ({ ...o, inst: -1 }));
+  }
+
+
+
 
   /** Three terrain-following shell rings with the same patch density and
    *  colour as the near blades. Front faces only; the material dithers. */
   private buildShells(cx: number, cz: number): THREE.Mesh | null {
-    if (this.chunkIsOcean(cx, cz)) return null;
+    if (chunkIsOcean(this.seed, cx, cz)) return null;
     const step = 8, n = CHUNK / step + 1;
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
     const seed = this.seed;
@@ -821,7 +870,7 @@ export class World {
         const x = x0 + ix * step, z = z0 + iz * step, h = heights[iz * n + ix];
         let a = 0;
         if (h >= WATER_LEVEL + 0.3 && shoreSandAt(x, z, seed) <= 0.5) {
-          const cover = this.grassDensity(x, z, biomeAt(x, z, seed));
+          const cover = grassDensity(this.seed, x, z, biomeAt(x, z, seed));
           a = smoothstep(0.25, 0.75, cover) * (1 - layer * 0.2) * 0.3
             * (0.55 + 0.45 * valueNoise2(x * 0.31, z * 0.31, seed ^ 0x7e3));
           if (h < WATER_LEVEL + 0.8) a *= 0.35;
@@ -856,212 +905,9 @@ export class World {
     return mesh;
   }
 
-  private generateGrass(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
-    if (this.chunkIsOcean(cx, cz)) return out;
-    const seed = this.seed;
-    const g1: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
-    const g2: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
-    const gs: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
-    const fern: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
 
-    for (let i = 0; i < 32; i++) {
-      for (let j = 0; j < 32; j++) {
-        const gx = cx * CHUNK + i * 2 + 1, gz = cz * CHUNK + j * 2 + 1;
-        const wx = gx + (hash2(gx,gz,seed ^ 0x48) - 0.5) * 1.6;
-        const wz = gz + (hash2(gx,gz,seed ^ 0x49) - 0.5) * 1.6;
-        const h = terrainHeight(wx, wz, seed);
-        if (h < WATER_LEVEL + 0.3) continue;
-        if (shoreSandAt(wx, wz, seed) > 0.5) continue;
-        const biome = biomeAt(wx, wz, seed);
-        // Coherent pockets of dense cover separated by walkable-looking gaps.
-        const p = this.grassDensity(wx, wz, biome);
-        const r = hash2(wx, wz, seed ^ 0x6a5);
-        if (r < p) {
-          const kind = hash2(wx, wz, seed ^ 0x6d5);
-          const g = {
-            x: wx, y: h, z: wz,
-            scale: kind < 0.5
-              ? 1.1 + 0.55 * hash2(wx, wz, seed ^ 0x6b5)
-              : 1.0 + 0.5 * hash2(wx, wz, seed ^ 0x6b5),
-            rot: hash2(wx, wz, seed ^ 0x6c5) * Math.PI * 2,
-          };
-          if (kind < 0.55) {
-            gs.push(g);
-            // A second, smaller tuft layers the sward instead of leaving
-            // one silhouette to carry the whole cell.
-            if (hash2(wx, wz, seed ^ 0x6f6) < 0.5) {
-              gs.push({ ...g,
-                x: wx + (hash2(wx, wz, seed ^ 0x6f7) - 0.5) * 1.2,
-                z: wz + (hash2(wx, wz, seed ^ 0x6f8) - 0.5) * 1.2,
-                scale: g.scale * (0.55 + 0.25 * hash2(wx, wz, seed ^ 0x6f9)),
-                rot: g.rot + 1.9 });
-            }
-          }
-          else if (kind < 0.85) g1.push(g);
-          else g2.push(g);
-        }
-        if (biome === 'forest' && hash2(wx, wz, seed ^ 0x6e5) < 0.05) {
-          fern.push({
-            x: wx, y: h, z: wz,
-            scale: 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x6f5),
-            rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
-          });
-        }
-        if (biome === 'jungle' && hash2(wx, wz, seed ^ 0x6e5) < 0.18) {
-          fern.push({
-            x: wx, y: h, z: wz,
-            scale: 0.9 + 0.7 * hash2(wx, wz, seed ^ 0x6f5),
-            rot: hash2(wx, wz, seed ^ 0x605) * Math.PI * 2,
-          });
-        }
-      }
-    }
-    if (gs.length) out.push(['grass_short', gs]);
-    if (g1.length) out.push(['grass', g1]);
-    if (g2.length) out.push(['grass_2', g2]);
-    if (fern.length) out.push(['plant_1', fern]);
-    return out;
-  }
 
-  /**
-   * Non-interactive biome decoration on the 2 m grid (same cadence as
-   * grass, hash-driven): flowers and shrubs in grass/forest, scattered
-   * rock in desert/snow/rock, willows at the water's edge.
-   */
-  private generateDecoration(cx: number, cz: number): [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] {
-    const lists = new Map<GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]>();
-    if (this.chunkIsOcean(cx, cz)) return [];
-    const seed = this.seed;
-    const push = (model: GlbName, x: number, y: number, z: number, scale: number, rot: number): void => {
-      let l = lists.get(model);
-      if (!l) { l = []; lists.set(model, l); }
-      l.push({ x, y, z, scale, rot });
-    };
 
-    for (let i = 0; i < 32; i++) {
-      for (let j = 0; j < 32; j++) {
-        const wx = cx * CHUNK + i * 2 + 1;
-        const wz = cz * CHUNK + j * 2 + 1;
-        const h = terrainHeight(wx, wz, seed);
-        if (h < WATER_LEVEL + 0.3) continue;
-        const biome = biomeAt(wx, wz, seed);
-        const nearWater = Math.abs(h - WATER_LEVEL) < 2.5;
-        const beach = shoreSandAt(wx, wz, seed) > 0.5;
-        const s = 0.8 + 0.5 * hash2(wx, wz, seed ^ 0x7b5);
-        const rot = hash2(wx, wz, seed ^ 0x7c5) * Math.PI * 2;
-        const r = hash2(wx, wz, seed ^ 0x7a5);
-        // 8 m patch mask: flowers and ferns cluster instead of dotting evenly.
-        const patch = hash2(Math.floor(wx / 8), Math.floor(wz / 8), seed ^ 0x91a);
-        /** Hash-pick a model variant: `rock_1`..`rock_7`, etc. */
-        const pick = (prefix: string, n: number, salt: number): GlbName =>
-          `${prefix}${1 + Math.floor(hash2(wx, wz, seed ^ salt) * n)}` as GlbName;
-
-        if (beach) {
-          // Bare sand gets its own quiet band: pebbles, wrack and dune grass.
-          if (r < 0.014) push('ph_stone_01', wx, h - 0.02, wz, 0.12 + 0.12 * s, rot);
-          else if (r < 0.024) push('ph_dead_tree_trunk', wx, h, wz, 0.45 + 0.25 * s, rot);
-          else if (r < 0.032) push('ph_dry_branches_medium_01', wx, h, wz, 0.4 + 0.2 * s, rot);
-          else if (r < 0.095) push('grass_short', wx, h, wz, 0.5 + 0.4 * s, rot);
-        } else if (biome === 'grass') {
-          if (r < 0.035) push('ph_dandelion_01', wx, h, wz, 0.8 + 0.5 * s, rot);
-          else if (r < 0.05) push('flowers', wx, h, wz, s, rot);
-          else if (r < 0.07) push('bushberries_2', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.09) push('ph_shrub_sorrel_01', wx, h, wz, 0.8 + 0.5 * s, rot);
-          else if (r < 0.105) push('plant_3', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.115) push('ph_shrub_03', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.119) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.122) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.3 * s, rot);
-          else if (r < 0.125) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.5 * s, rot);
-          else if (r < 0.15) push('ph_stone_01', wx, h-0.025, wz, 0.19 + s*0.12, rot);
-          else if (r < 0.167) push('ph_dry_branches_medium_01', wx, h, wz, 0.48 + s*0.2, rot);
-          else if (r < 0.18) push('bush_1', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.189) push('woodlog', wx, h, wz, 0.5 + 0.3 * s, rot);
-          else if (r < 0.197) push('ph_shrub_02', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.205 && patch > 0.45) push('flowers', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.21) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.55 + 0.4 * s, rot);
-        } else if (biome === 'forest') {
-          if (r < 0.035) push('ph_fern_02', wx, h, wz, 0.8 + 0.5 * s, rot);
-          else if (r < 0.08) push('ph_shrub_04', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.095) push('ph_shrub_02', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.105) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.6 * s, rot);
-          else if (r < 0.113) push('ph_tree_stump_02', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.121) push('ph_dead_tree_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.131) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.134) push(pick('commontree_dead_', 3, 0x7f1), wx, h, wz, 2.1 + 1.2 * s, rot);
-          else if (r < 0.148) push('woodlog_moss', wx, h, wz, 0.55 + 0.3 * s, rot);
-          else if (r < 0.16) push('bush_2', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.17) push('ph_shrub_03', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.176 && patch > 0.55) push('flowers', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.181) push(pick('rock_moss_', 4, 0x7f2), wx, h, wz, 0.55 + 0.4 * s, rot);
-        } else if (biome === 'jungle') {
-          // Dense undergrowth: big leaves, berries, ferns and rotting logs.
-          if (r < 0.1) push('plant_1', wx, h, wz, 1 + 0.6 * s, rot);
-          else if (r < 0.18) push('plant_2', wx, h, wz, 1 + 0.5 * s, rot);
-          else if (r < 0.24) push('plant_3', wx, h, wz, 0.9 + 0.5 * s, rot);
-          else if (r < 0.28) push('bushberries_2', wx, h, wz, 0.8 + 0.5 * s, rot);
-          else if (r < 0.3) push('flowers', wx, h, wz, s, rot);
-          else if (r < 0.31) push('treestump_moss', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.345) push('ph_fern_02', wx, h, wz, 1 + 0.6 * s, rot);
-          else if (r < 0.365) push('bush_1', wx, h, wz, 0.8 + 0.5 * s, rot);
-          else if (r < 0.38) push('woodlog_moss', wx, h, wz, 0.6 + 0.35 * s, rot);
-          else if (r < 0.394) push('ph_shrub_04', wx, h, wz, 0.8 + 0.5 * s, rot);
-          else if (r < 0.402) push(pick('rock_moss_', 4, 0x7f3), wx, h, wz, 0.55 + 0.45 * s, rot);
-          else if (r < 0.407 && patch > 0.5) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.4 * s, rot);
-        } else if (biome === 'desert') {
-          // Succulent dune garden: quiver trees, dry brush, bright glasswort.
-          if (r < 0.015) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.8 * s, rot);
-          else if (r < 0.03) push('ph_wild_rooibos_bush', wx, h, wz, 0.6 + 0.5 * s, rot);
-          else if (r < 0.042) push('ph_crystalline_iceplant', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.052) push('ph_dead_quiver_branch_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.06) push('ph_dry_branches_medium_01', wx, h, wz, 0.6 + 0.3 * s, rot);
-          else if (r < 0.066) push('ph_quiver_tree_02', wx, h, wz, 0.7 + 0.5 * s, rot);
-          else if (r < 0.071) push('ph_dead_quiver_trunk', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (r < 0.074) push('ph_stone_01', wx, h - 0.02, wz, 0.16 + 0.12 * s, rot);
-        } else if (biome === 'snow') {
-          // Boreal tundra: clustered small pines, frost succulents, grey stone.
-          if (r < 0.02) push('sm_pine_tree', wx, h, wz, 1.8 + 0.8 * s, rot);
-          else if (r < 0.03) push('dead_pine_tree', wx, h, wz, 2.1 + 1.0 * s, rot);
-          else if (r < 0.038) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
-          else if (r < 0.045) push('ph_stone_01', wx, h - 0.02, wz, 0.18 + 0.12 * s, rot);
-          else if (r < 0.05) push('ph_crystalline_iceplant', wx, h, wz, 0.6 + 0.4 * s, rot);
-          else if (r < 0.054) push('ph_tree_stump_02', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (r < 0.06 && patch > 0.55) push('grass_short', wx, h, wz, 0.4 + 0.3 * s, rot);
-        } else if (biome === 'rock') {
-          // Lichen-crusted crags: moss mats, boulders, a few wind-bent pines.
-          if (r < 0.03) push('ph_namaqualand_boulder_02', wx, h, wz, 0.5 + 0.7 * s, rot);
-          else if (r < 0.06) push('ph_namaqualand_boulder_05', wx, h, wz, 0.6 + 0.8 * s, rot);
-          else if (r < 0.085) push('ph_rock_moss_set_01', wx, h, wz, 0.6 + 0.6 * s, rot);
-          else if (r < 0.1) push(pick('rock_moss_', 4, 0x7b6), wx, h, wz, 0.55 + 0.4 * s, rot);
-          else if (r < 0.108) push('dead_pine_tree', wx, h, wz, 2.1 + 1.0 * s, rot);
-          else if (r < 0.112) push('sm_pine_tree', wx, h, wz, 1.8 + 0.8 * s, rot);
-          else if (r < 0.116) push('ph_stone_01', wx, h - 0.02, wz, 0.2 + 0.14 * s, rot);
-        }
-
-        // Willows line the water's edge in grass and forest.
-        if (!beach && h > WATER_LEVEL + 1 && (biome === 'grass' || biome === 'forest' || biome === 'jungle') && nearWater && hash2(wx, wz, seed ^ 0x7d5) < 0.06) {
-          push(pick('willow_', 5, 0x7e5), wx, h, wz, 0.8 + 0.5 * s, rot);
-        } else if (nearWater && hash2(wx, wz, seed ^ 0x7d6) < 0.028) {
-          // Driftwood, wrack and pebbles line every shore.
-          const dr = hash2(wx, wz, seed ^ 0x7d7);
-          if (dr < 0.3) push('ph_dead_tree_trunk', wx, h, wz, 0.7 + 0.4 * s, rot);
-          else if (dr < 0.5) push('ph_dry_branches_medium_01', wx, h, wz, 0.8 + 0.4 * s, rot);
-          else if (dr < 0.66) push('woodlog_moss', wx, h, wz, 0.5 + 0.3 * s, rot);
-          else if (dr < 0.82) push('ph_stone_01', wx, h - 0.02, wz, 0.15 + 0.15 * s, rot);
-          else push(pick('willow_dead_', 2, 0x7d8), wx, h, wz, 2.1 + 1.2 * s, rot);
-        }
-      }
-    }
-    // Monument structures (tents, fences, fires, benches).
-    for (const p of monumentPropsInChunk(this.seed, cx, cz)) {
-      if (p.kind !== 'struct' || !p.model) continue;
-      push(p.model, p.x, p.y, p.z, p.scale, p.rot);
-    }
-
-    const out: [GlbName, { x: number; y: number; z: number; scale: number; rot: number }[]][] = [];
-    for (const [model, list] of lists) if (list.length) out.push([model, list]);
-    return out;
-  }
 
   /** All harvestable objects within radius of (x, z). */
   objectsNear(x: number, z: number, r: number): WorldObject[] {

@@ -1,9 +1,20 @@
 import { generationVersion, type GenerationVersion } from './generation.ts';
 import type { TerrainArrays } from './terrainArrays';
+import type { Scatter } from './scatter';
+import type { RawObject } from './gen';
+
+/** Everything the worker builds for one chunk. */
+export interface ChunkPrefetch {
+  arrays: TerrainArrays;
+  grass: Scatter;
+  decor: Scatter;
+  /** Chunk objects as generated with no saved damage. */
+  objects: RawObject[];
+}
 
 /**
- * Builds terrain arrays for chunks that are about to stream in, on worker
- * threads. The main thread used to spend ~8 ms of every ~13 ms chunk build
+ * Builds terrain arrays and grass/decoration scatter for chunks that are
+ * about to stream in, on worker threads. The main thread used to spend ~8 ms of every ~13 ms chunk build
  * on the heightfield and splat weights; with a prefetched result the build
  * only wraps the buffers.
  *
@@ -17,7 +28,7 @@ export class TerrainPrefetch {
   private jobId = 0;
   /** Keys in flight and the results that arrived. */
   private pending = new Set<string>();
-  private ready = new Map<string, TerrainArrays>();
+  private ready = new Map<string, ChunkPrefetch>();
   /** Counters for tests and profiling. */
   readonly stats = { requested: 0, hits: 0, misses: 0, dropped: 0 };
 
@@ -59,8 +70,8 @@ export class TerrainPrefetch {
     w.postMessage({ id: ++this.jobId, cx, cz, seed: this.seed, gen: generationVersion });
   }
 
-  /** The prefetched arrays for a chunk, once, or undefined (build in place). */
-  take(cx: number, cz: number): TerrainArrays | undefined {
+  /** The prefetched data for a chunk, once, or undefined (build in place). */
+  take(cx: number, cz: number): ChunkPrefetch | undefined {
     if (!this.enabled) return undefined;
     const k = this.key(cx, cz);
     const a = this.ready.get(k);
@@ -85,12 +96,12 @@ export class TerrainPrefetch {
     }
   }
 
-  private receive(d: { cx: number; cz: number; seed: number; gen: GenerationVersion; arrays: TerrainArrays }): void {
+  private receive(d: { cx: number; cz: number; seed: number; gen: GenerationVersion } & ChunkPrefetch): void {
     const k = this.key(d.cx, d.cz, d.gen);
     this.pending.delete(k);
     // A result for another world (seed or generation changed) is stale.
     if (d.seed !== this.seed || d.gen !== generationVersion) return;
-    this.ready.set(k, d.arrays);
+    this.ready.set(k, { arrays: d.arrays, grass: d.grass, decor: d.decor, objects: d.objects });
   }
 
   private disable(): void {

@@ -309,6 +309,12 @@ export class PostFX {
 
   setEnabled(on: boolean): this { this.enabled = on; return this; }
 
+  /** The scene target the world renders into (null when the stack is off),
+   *  so a shader warm-up can compile for the same output colour space. */
+  get sceneTarget(): THREE.WebGLRenderTarget | null {
+    return this.available && this.enabled ? this.target : null;
+  }
+
   set(effect: PostEffect, on: boolean): this {
     this.effects[effect] = on;
     if (effect === 'hdr' || effect === 'msaa') this.allocate();
