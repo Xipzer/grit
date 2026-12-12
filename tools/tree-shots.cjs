@@ -8,7 +8,7 @@ const p = require('./puppeteer.cjs');
 const fs = require('fs');
 const out = process.argv[2];
 (async () => {
-  const b = await p.launch({headless:false, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',args:['--no-sandbox','--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer']});
+  const b = await p.launch({headless:true, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',args:['--no-sandbox','--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer','--window-position=-3200,-200','--window-size=1280,800','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding']});
   try {
     const page=await b.newPage(); await page.setViewport({width:960,height:720});
     await page.evaluateOnNewDocument(()=>{window.requestAnimationFrame=()=>0});

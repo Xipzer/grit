@@ -6,9 +6,9 @@ const puppeteer = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 (async () => {
   const out = [];
-  const browser = await puppeteer.launch({headless:false,
+  const browser = await puppeteer.launch({headless:true,
     executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
-    args:['--no-sandbox','--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer'],
+    args:['--no-sandbox','--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer','--window-position=-3200,-200','--window-size=1280,800','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding'],
     protocolTimeout:600000});
   try {
     for (let run = 0; run < Number(process.argv[3] || 3); run++) {
