@@ -18,19 +18,22 @@ export const LOOT: Record<string, [number, string, number, number][]> = {
   airdrop: [[30, 'ammo_556', 15, 30], [25, 'ammo_762', 10, 20], [20, 'metal_fragment', 10, 20], [15, 'scrap', 5, 10], [10, 'fragment', 10, 20]],
 };
 
-/** Rare "skip ahead" loot: [chance, item]. Pages and books (roadmap 1.1)
- *  let a player jump a tier without researching - crafting still needs the
- *  book, but finding one in loot grants the unlock directly. */
-export const RARE: Record<string, [number, string][]> = {
+/** Rare "skip ahead" loot: [chance, item, count = 1]. Pages and books
+ *  (roadmap 1.1) let a player jump a tier without researching - crafting
+ *  still needs the book, but finding one in loot grants the unlock directly.
+ *  The shotgun and sniper close the tier chain as loot-only guns; shells
+ *  ride along so a found shotgun can fire before shells are craftable. */
+export const RARE: Record<string, [number, string, number?][]> = {
   barrel: [[0.03, 'stone_hatchet'], [0.03, 'page_1']],
   crate: [[0.05, 'machete'], [0.04, 'page_1']],
-  milcrate: [[0.05, 'pistol'], [0.03, 'rifle'], [0.03, 'page_2'], [0.02, 'book_1'], [0.012, 'book_2'], [0.008, 'book_3']],
-  ammo: [[0.03, 'page_2']],
-  airdrop: [[0.4, 'page_2'], [0.25, 'page_3'], [0.18, 'book_2'], [0.1, 'book_3']],
+  milcrate: [[0.05, 'pistol'], [0.03, 'rifle'], [0.03, 'page_2'], [0.02, 'book_1'], [0.012, 'book_2'], [0.008, 'book_3'], [0.02, 'shotgun'], [0.06, 'ammo_12', 5]],
+  ammo: [[0.03, 'page_2'], [0.08, 'ammo_12', 5]],
+  airdrop: [[0.4, 'page_2'], [0.25, 'page_3'], [0.18, 'book_2'], [0.1, 'book_3'], [0.1, 'shotgun'], [0.06, 'sniper'], [0.2, 'ammo_12', 10]],
 };
 
-/** Containers opened as one loot roll instead of being harvested. */
-export const LOOT_ONLY: ReadonlySet<string> = new Set(['barrel', 'crate', 'milcrate', 'ammo']);
+/** Containers opened as one loot roll instead of being harvested. An
+ *  airdrop is one too: no tool harvests it, so E is how a player opens it. */
+export const LOOT_ONLY: ReadonlySet<string> = new Set(['barrel', 'crate', 'milcrate', 'ammo', 'airdrop']);
 
 const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
 
@@ -93,8 +96,8 @@ export function rollLoot(type: string, random = Math.random): LootStack[] {
       }
     }
   }
-  for (const [chance, it] of RARE[type] ?? []) {
-    if (random() < chance) out.push([it, 1]);
+  for (const [chance, it, n = 1] of RARE[type] ?? []) {
+    if (random() < chance) out.push([it, n]);
   }
   return out;
 }

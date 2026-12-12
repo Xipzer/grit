@@ -174,6 +174,36 @@ const nearSite = () => M.sites(g.seed).slice().sort((a, b) => Math.hypot(a.x, a.
     };
   `);
 
+  await run('airdrop: E opens it from the real aim ray, a full bag keeps the rest', `
+    const inv = g.inventory, a = g.interact;
+    const aimAt = (c) => {
+      const x = c.x - 1.6, z = c.z;
+      g.player.pos.set(x, g.world.heightAt(x, z), z); g.player.vel.set(0, 0, 0);
+      g.input.locked = true;
+      for (let yaw = 0; yaw < Math.PI * 2; yaw += 0.05) for (let pitch = -1.2; pitch < 0.4; pitch += 0.05) {
+        g.input.yaw = yaw; g.input.pitch = pitch; a.update(0);
+        if (a.hit?.obj?.id === c.id) return true;
+      }
+      return false;
+    };
+    const pressE = () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
+    // Full bag: E takes nothing, the airdrop stays and keeps its loot.
+    g.airdrop.spawn(g.player.pos.x, g.player.pos.z);
+    const c = g.airdrop.active;
+    inv.slots.fill(null); inv.counts.fill(0); inv.add('rock', inv.size);
+    const aimed = aimAt(c);
+    const hint = a.target?.hint;
+    pressE();
+    const kept = g.airdrop.active === c && c.hp > 0 && !!g.world.containerRemainders[c.id];
+    // Room in the bag: the same press empties it and the drop clears.
+    inv.slots.fill(null); inv.counts.fill(0);
+    aimAt(c); pressE();
+    const gained = inv.slots.filter(Boolean).length;
+    g.update(DT);
+    const cleared = g.airdrop.active === null && !g.airdrop.beacon && g.world.objectById(c.id) === undefined;
+    return { ok: aimed && hint === 'Press E to open' && kept && gained > 0 && cleared, aimed, hint, kept, gained, cleared };
+  `);
+
   await page.waitForFunction(() => ['wolf','skeleton'].every(id => window.__game.creatures.protos.has(id)), { timeout: 30000 });
   await run('rad-town: streamed rooms, guard encounter and medical cache', `
     const site = M.sites(g.seed).find(s => s.type === 'space_center');

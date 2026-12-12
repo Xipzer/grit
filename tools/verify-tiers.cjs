@@ -159,6 +159,46 @@ const mup = (b) => window.dispatchEvent(new MouseEvent('mouseup', { button: b })
     return { ok: bad.length === 0, bad };
   `);
 
+  // ---- tier chain: loot-only shotgun and sniper (roadmap 1.1) ----
+  // Opened with E on real containers; dice are pinned low so the rare
+  // rolls land. The guns come from loot only and fire their own ammo.
+  await run('loot: milcrate shotgun with shells, then fire', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0); g.weapon.set('');
+    const flat = findFlat(); teleport(flat.x, flat.z); steps(2);
+    const crate = g.world.objectsNear(g.player.pos.x, g.player.pos.z, 400)
+      .find(o => o.type === 'milcrate' && o.hp > 0 && !window.__monuments.at(o.x, o.z, g.seed));
+    if (!crate) return { ok: false, detail: 'no milcrate' };
+    g.interact.hit = { kind: 'object', obj: crate, x: crate.x, y: crate.y, z: crate.z };
+    const old = Math.random; Math.random = () => 0.015;
+    try { g.interact.interact(); } finally { Math.random = old; }
+    const got = { shotgun: g.inventory.count('shotgun'), shells: g.inventory.count('ammo_12') };
+    g.inventory.setSelected(g.inventory.slots.indexOf('shotgun')); steps(2);
+    const mag0 = g.weapon.mag;
+    mdown(0); steps(2); mup(0); steps(2);
+    const mag1 = g.weapon.mag;
+    return { ok: got.shotgun === 1 && got.shells === 5 && g.weapon.id === 'shotgun' && mag0 > 0 && mag1 === mag0 - 1, got, mag0, mag1 };
+  `);
+  await run('loot: airdrop sniper with 5.56, then fire', `
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0); g.weapon.set('');
+    g.airdrop.spawn(g.player.pos.x, g.player.pos.z);
+    const c = g.airdrop.active;
+    g.interact.hit = { kind: 'object', obj: c, x: c.x, y: c.y, z: c.z };
+    const old = Math.random; Math.random = () => 0.05;
+    try { g.interact.interact(); } finally { Math.random = old; }
+    const got = { sniper: g.inventory.count('sniper'), shotgun: g.inventory.count('shotgun'), ammo: g.inventory.count('ammo_556'), shells: g.inventory.count('ammo_12') };
+    g.inventory.setSelected(g.inventory.slots.indexOf('sniper')); steps(2);
+    const mag0 = g.weapon.mag;
+    mdown(0); steps(2); mup(0); steps(2);
+    const mag1 = g.weapon.mag;
+    return { ok: got.sniper === 1 && got.shotgun === 1 && got.ammo > 0 && got.shells === 10 && g.weapon.id === 'sniper' && mag0 > 0 && mag1 === mag0 - 1, got, mag0, mag1 };
+  `);
+  await run('loot: shotgun and sniper have no recipe (loot-only)', `
+    g.menus.toggle('craft');
+    const buttons = ['shotgun', 'sniper'].map(id => document.querySelector('button[data-recipe="' + id + '"]'));
+    g.menus.close();
+    return { ok: buttons.every(b => !b), found: buttons.map(Boolean) };
+  `);
+
   console.log('\n=== SUMMARY ===');
   const bad = results.filter((r) => !r.ok);
   console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));

@@ -102,7 +102,9 @@ placed furnace.
 | M16A2 | 3 | 24 | 5.56 | 1800 wood + 1800 metal + 50 scrap (WB3) |
 
 Melee tiers: combat knife (1), fire axe (2), katana / battle axe /
-sledgehammer (3). Shotgun and sniper are loot-only for now.
+sledgehammer (3). Shotgun and sniper are loot-only: the shotgun from
+military crates and airdrops, the sniper from airdrops. Shotgun shells
+come in ammo boxes, military crates and airdrops, and craft at WB2.
 
 ### Building (level 0)
 Wood foundation (100 wood), wood wall (100 wood), wood roof (100 wood),
