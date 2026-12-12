@@ -6,7 +6,7 @@
  * at a fixed TICK_RATE; the browser never decides any of this.
  */
 import {
-  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags, CREATURE_AWARE,
+  TICK_RATE, BUTTON, ENTITY_KIND, ENTITY_FLAG, INTEREST_CHUNKS, qpos, qangle8, placedFlags, creatureFlags,
 } from '../protocol.ts';
 import type { SnapshotEncoder } from '../protocol.ts';
 import type { InputCmd, ActionCmd, Snapshot, EntityState } from '../protocol.ts';
@@ -21,6 +21,8 @@ import { SpatialGrid } from '../Interest.ts';
 import { RaftFleet } from './RaftFleet.ts';
 import type { FleetSave, HullHit } from './RaftFleet.ts';
 import { SimCreatures } from './SimCreatures.ts';
+import { NOISE_R } from '../../game/creatureBrain.ts';
+import type { Noise } from '../../game/creatureBrain.ts';
 import { smelt } from './smelt.ts';
 import { openContainer } from './containers.ts';
 import { packBag, unpackBag } from './bag.ts';
@@ -146,6 +148,8 @@ export class Simulation {
   private bagGrid = new SpatialGrid();
   private nearBags = new Set<number>();
   private nearCreatures = new Set<number>();
+  /** Noises made since the last fauna tick. */
+  private noises: Noise[] = [];
   private tmpPos = { x: 0, y: 0, z: 0 };
   private playerGrid = new SpatialGrid();
   private placedGrid = new SpatialGrid();
@@ -286,16 +290,23 @@ export class Simulation {
       if (p.raftId) this.playerGrid.set(p.id, p.ms.x, p.ms.z);
       recordHistory(p, this.tick);
     }
-    // Fauna: chunk populations follow players, then one AI tick.
+    // Fauna: chunk populations follow players, then one AI tick. Footfalls
+    // are this tick's noises alongside shots and harvesting.
+    for (const p of this.players.values()) {
+      if (p.dead || p.raftId || !p.ms.onGround || Math.hypot(p.ms.vx, p.ms.vz) < 1) continue;
+      this.noises.push({ x: p.ms.x, z: p.ms.z, r: p.ms.sprinting ? NOISE_R.sprint : NOISE_R.step, kind: p.ms.sprinting ? 'sprint' : 'step' });
+    }
     this.creatures.syncChunks(this.players.values());
     this.creatures.step({
       night: isNight(this.timeOfDay),
+      noises: this.noises,
       players: () => this.players.values(),
       attackPlayer: (targetId, dmg, name, fromX, fromZ) => {
         const target = this.players.get(targetId);
         if (target) this.damageFromCreature(target, dmg, name, fromX, fromZ);
       },
     });
+    this.noises.length = 0;
     // Base decay: the same rate and material resistance as solo Upkeep,
     // applied at 4 Hz to keep the placed-list sweep cheap.
     if (this.tick % 5 === 0) {
@@ -624,6 +635,8 @@ export class Simulation {
     const ammo = def.ammo;
     if (ammo && !removeItem(p, ammo, 1)) return;
     p.fireCooldown = def.weapon?.fireInterval ?? 0.35;
+    // Fauna hear it too: a gun carries, a melee swing barely does.
+    this.noises.push({ x: p.ms.x, z: p.ms.z, r: ammo ? NOISE_R.shot : NOISE_R.melee, kind: ammo ? 'shot' : 'melee' });
     // Everyone else hears the shot (presentation: captions, later audio).
     // Positions are coarse on purpose; the receiver filters by distance.
     this.events.push({
@@ -689,7 +702,7 @@ export class Simulation {
     } else if (victim) {
       this.damagePlayer(victim, def.damage, p);
     } else if (creatureId) {
-      const result = this.creatures.damage(creatureId, def.damage);
+      const result = this.creatures.damage(creatureId, def.damage, { id: p.id, x: p.ms.x, z: p.ms.z });
       if (result) {
         const c = result.creature;
         if (!result.killed) {
@@ -883,6 +896,7 @@ export class Simulation {
   // ------------------------------------------------------------- harvesting
 
   private harvest(p: SimPlayer): string | undefined {
+    this.noises.push({ x: p.ms.x, z: p.ms.z, r: NOISE_R.harvest, kind: 'harvest' });
     const objs = this.world.objectsNear(p.ms.x, p.ms.z, 3);
     let best: (typeof objs)[number] | null = null;
     let bestD = Infinity;
@@ -1262,7 +1276,7 @@ export class Simulation {
       if (!c) continue;
       entities.push({
         id: c.id, kind: ENTITY_KIND.CREATURE,
-        flags: creatureFlags(c.hp) | (c.chaseTarget === p.id ? CREATURE_AWARE : 0),
+        flags: creatureFlags(c.hp, this.creatures.modeOf(c)),
         x: c.x, y: c.y, z: c.z, yaw: c.heading,
         hp: c.hp & 0xff, aux: SPECIES_INDEX[c.species] ?? 0,
       });
@@ -1323,7 +1337,7 @@ export class Simulation {
     for (const id of this.nearCreatures) {
       const c = this.creatures.byId.get(id);
       if (!c) continue;
-      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp) | (c.chaseTarget === p.id ? CREATURE_AWARE : 0),
+      enc.entity(c.id, ENTITY_KIND.CREATURE, creatureFlags(c.hp, this.creatures.modeOf(c)),
         qpos(c.x), qpos(c.y), qpos(c.z), qangle8(c.heading), c.hp & 0xff, SPECIES_INDEX[c.species] ?? 0);
     }
     return enc.finish(this.rafts.visible(p.ms.x, p.ms.z));

@@ -187,10 +187,11 @@
       .aw-mark svg { display: block; width: 100%; height: 100%; overflow: visible; }
       .aw-mark .lid { fill: rgba(10, 12, 16, 0.55); stroke: var(--aw-c); stroke-width: 1.8; }
       .aw-mark .pupil { fill: var(--aw-c); transition: r 0.3s ease; }
-      .aw-mark[data-level="suspicious"] { --aw-c: rgba(255, 255, 255, 0.85); }
-      .aw-mark[data-level="suspicious"] .pupil { fill: none; stroke: var(--aw-c); stroke-width: 1.4; r: 2.2; }
-      .aw-mark[data-level="alerted"] { --aw-c: var(--amber); }
-      .aw-mark[data-level="hunting"] { --aw-c: var(--threat); }
+      /* Noticing: a pale eye whose iris grows with the AI's awareness meter. */
+      .aw-mark[data-level="noticing"] { --aw-c: rgba(255, 255, 255, 0.85); }
+      .aw-mark[data-level="noticing"] .pupil { r: calc(0.8px + 2.4px * var(--aw-meter, 0)); }
+      .aw-mark[data-level="alert"] { --aw-c: var(--amber); }
+      .aw-mark[data-level="hostile"] { --aw-c: var(--threat); }
       .aw-mark[data-level="calm"] { --aw-c: var(--muted); }
       .aw-mark[data-level="calm"] .lid { d: path("M1 7C5 6 19 6 23 7C19 8 5 8 1 7Z"); transition: d 0.4s ease; }
       .aw-mark[data-level="calm"] .pupil { r: 0; }

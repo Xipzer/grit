@@ -118,7 +118,9 @@ type index and an old client still renders the right structure in wood.
 For **creature** entities (kind 3) `aux` is the species index
 (`SPECIES_INDEX`) and the flag byte holds the high bits of hp
 (`creatureFlags`/`creatureHp`: (flags & 7) << 8 | hp), because hp is a u8
-and apex species exceed 255. Creature ids live in 20000..39999, between
+and apex species exceed 255. Flag bits 3-5 carry the AI mode as 1 + its
+index in `MODE_LIST` (`creatureMode`; 0 = none, an older server), so
+clients play the right clip, voice and detection indicator. Creature ids live in 20000..39999, between
 placed structures (1000+) and loot bags (40000+).
 
 ### Vehicles (rafts, buggies, motorcycles, motorboats)
@@ -319,15 +321,14 @@ not toast, it never replaces `lastInventoryAction` (so reconnect recovery
 still replays the last real action), and an answer older than 4 s shows as
 "last seen".
 
-**Threat cues.** Creature snapshot flag bit 3 (`CREATURE_AWARE`, bits 0-2
-stay the hp high bits) is set per recipient: only in the snapshot of the
-player a creature is hunting (`SimCreature.chaseTarget`). The browser feeds
-that bit to the same awareness tracker the solo AI drives (src/game/
-awareness.ts) and never infers awareness itself. `hit` events carry `fx/fz`,
-the attacker's position (creature or player), so the victim's HUD can draw a
-damage-direction arc; when absent the client falls back to the attacker it
-sees. `tools/verify-net-creatures.cjs` checks the bit is per recipient and
-leaves hp intact, and that a creature bite names its source.
+**Threat cues.** Awareness comes from the creature AI only: solo its
+brain, online the creature mode the server packs into snapshot flag bits
+3-5 (see above), read through `CreatureManager.detection()` and
+`onAlertState`. The HUD (src/ui/ThreatOverlay.ts) draws, never decides.
+`hit` events carry `fx/fz`, the attacker's position (creature or player),
+so the victim's HUD can draw a damage-direction arc; when absent the client
+falls back to the attacker it sees. `tools/verify-net-creatures.cjs` checks
+that a creature bite names its source.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
 duplicate suppression, validated intents, reconnect recovery, drop (merge,
@@ -365,9 +366,11 @@ paid repair, the private receipt, a refused repair and server decay.
 **Fauna.** `SimCreatures` (src/net/sim/SimCreatures.ts) owns creatures on the
 dedicated server. Chunk populations come from the browser's own deterministic
 `spawnForChunk` table, spawned for the two-chunk ring around each player and
-capped at 256. Each tick the server moves them (wander near home, chase a
-player inside the species' aggro radius, attack in range with the species'
-damage), applies them to players through the same death path as PvP
+capped at 256. Each tick the server runs the same decision layer as solo
+(`src/game/creatureBrain.ts`: awareness, alert, stalk, pursue, telegraphed
+attack, search, return; sight uses a heightfield line of sight, hearing uses
+this tick's shots, harvests and footfalls; a pack call rallies mates; a hit
+turns the creature on the shooter), applies bites to players through the same death path as PvP
 (`by: 0`, no kill credit) and expires corpses 30 ticks after death. Players
 damage creatures only through the validated `shoot`/fire path: the shot ray
 tests server creature spheres alongside players and structures, nearest hit
@@ -377,7 +380,8 @@ loot is paid exactly once. Clients render creature entities from snapshots
 through the same interest grid and interpolator as players; a dedicated
 client runs no local fauna AI and its local bag never gains creature drops.
 `tools/verify-net-creatures.cjs` covers shared visibility, one applied shot,
-death seen by both clients, one bag and one loot payout.
+death seen by both clients, one bag and one loot payout, and the AI mode
+reaching the client.
 
 **Day/night clock.** `Simulation.timeOfDay` (0..1 over a 600 s cycle,
 `src/world/dayCycle.ts`) is the one clock for every player. The server
@@ -388,7 +392,7 @@ sight uses the same phase, so nocturnal species hunt at night and diurnal
 ones sleep. The clock is session state, not saved: a restart begins at
 morning (0.25). `verify-net` checks the tick math and the one-per-second
 broadcast; `verify-net-creatures` checks both clients follow it and that a
-nocturnal creature ignores prey by day and chases at night.
+nocturnal creature ignores prey by day and hunts at night.
 
 **Structure materials.** `ACTION place {type, x, z, material?}` accepts
 `wood` (default), `stone` or `metal`. A carried crafted wood item is spent
