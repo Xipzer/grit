@@ -229,6 +229,67 @@ export function buildIconMesh(id: string, assets: Assets): THREE.Object3D | null
       box(g, 0.25, 0.018, 0.24, M.cloth, 0, -0.13, 0.12);
       break;
     }
+    case 'snare_trap': {
+      // Ring of bent stakes around a cord noose.
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.03, 0.34, 6), M.wood);
+        stake.position.set(Math.cos(a) * 0.24, -0.02, Math.sin(a) * 0.24);
+        stake.rotation.z = Math.cos(a) * 0.4;
+        stake.rotation.x = -Math.sin(a) * 0.4;
+        g.add(stake);
+      }
+      const noose = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.014, 6, 18), M.cloth);
+      noose.rotation.x = Math.PI / 2;
+      noose.position.y = -0.1;
+      g.add(noose);
+      break;
+    }
+    case 'gunpowder': {
+      // A small cloth pouch spilling a heap of dark grains.
+      const pouch = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 10), M.bag);
+      pouch.scale.set(1, 0.85, 1);
+      pouch.position.set(-0.08, 0.02, 0);
+      g.add(pouch);
+      const tie = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.09, 10), M.label);
+      tie.position.set(-0.08, 0.17, 0);
+      g.add(tie);
+      const heap = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.12, 14), M.iron);
+      heap.position.set(0.14, -0.12, 0.04);
+      g.add(heap);
+      break;
+    }
+    case 'gel_salve': {
+      // Squat jar of green gel with a cloth lid.
+      const jar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.15, 0.2, 16), M.glass);
+      jar.position.y = -0.04;
+      g.add(jar);
+      const gel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.135, 0.16, 16), M.slime);
+      gel.position.y = -0.05;
+      g.add(gel);
+      const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.05, 16), M.cloth);
+      lid.position.y = 0.09;
+      g.add(lid);
+      break;
+    }
+    case 'fried_eggs': {
+      // Two eggs in a dark pan with a handle.
+      const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.22, 0.05, 18), M.iron);
+      g.add(pan);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.03, 0.05), M.woodDark);
+      handle.position.set(0.37, 0.01, 0);
+      g.add(handle);
+      for (const x of [-0.08, 0.08]) {
+        const white = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.015, 14), M.milk);
+        white.position.set(x, 0.033, x * 0.4);
+        g.add(white);
+        const yolk = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 8), M.wheat);
+        yolk.scale.y = 0.6;
+        yolk.position.set(x, 0.05, x * 0.4);
+        g.add(yolk);
+      }
+      break;
+    }
     case 'fishing_rod': {
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.022, 1.0, 6), M.wood);
       rod.rotation.z = -0.62;

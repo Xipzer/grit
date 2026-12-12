@@ -122,7 +122,8 @@ const flatCell = () => {
     const rows = document.querySelectorAll('#menu-cook [data-cook-row]').length;
     const buttons = [...document.querySelectorAll('#menu-cook button[data-cook]')];
     const allDisabled = buttons.length > 0 && buttons.every((b) => b.disabled);
-    return { ok: open && rows === 4 && allDisabled, open, rows, buttons: buttons.length, allDisabled };
+    const want = window.__cookRecipes.length;
+    return { ok: open && rows === want && allDisabled, open, rows, want, buttons: buttons.length, allDisabled };
   `);
 
   await run('disabled: no ingredients leaves every recipe disabled', `
@@ -131,7 +132,7 @@ const flatCell = () => {
     clearBag();
     g.menus.toggle('cook');
     const buttons = [...document.querySelectorAll('#menu-cook button[data-cook]')];
-    const allDisabled = buttons.length === 4 && buttons.every((b) => b.disabled);
+    const allDisabled = buttons.length === window.__cookRecipes.length && buttons.every((b) => b.disabled);
     // Give the stew ingredients: only that row enables.
     g.inventory.add('meat', 2); g.inventory.add('food', 1); g.inventory.add('wheat', 2);
     const stew = cookBtn('hearty_stew');
@@ -156,7 +157,7 @@ const flatCell = () => {
     fire.extra = { ...fire.extra, lit: 0 };
     g.menus.refresh();
     const buttons = [...document.querySelectorAll('#menu-cook button[data-cook]')];
-    const allDisabled = buttons.length === 4 && buttons.every((b) => b.disabled);
+    const allDisabled = buttons.length === window.__cookRecipes.length && buttons.every((b) => b.disabled);
     const refused = g.cook('cooked_meat') === false;
     const toasts = [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent);
     const toast = toasts.length ? toasts[toasts.length - 1] : '';

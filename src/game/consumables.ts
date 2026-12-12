@@ -21,8 +21,14 @@ export const CONSUME_FOOD: Readonly<Record<string, ConsumeEffect>> = {
   milk: { hunger: 10, thirst: 25, health: 5 },
 };
 
-/** Medical items: they clear a wound instead of feeding. */
-export const MEDICAL_ITEMS: ReadonlySet<string> = new Set(['bandage', 'medical_kit']);
+/** Medical items: they clear a wound instead of feeding. `heal` is the
+ *  health restored, `heavy` whether it can close a heavy wound. */
+export const MEDICAL: Readonly<Record<string, { heal: number; heavy: boolean }>> = {
+  bandage: { heal: 0, heavy: false },
+  gel_salve: { heal: 15, heavy: false },
+  medical_kit: { heal: 40, heavy: true },
+};
+export const MEDICAL_ITEMS: ReadonlySet<string> = new Set(Object.keys(MEDICAL));
 
 /** Effect of eating `id`, or null when it is not food. */
 export function consumeEffect(id: string): ConsumeEffect | null {

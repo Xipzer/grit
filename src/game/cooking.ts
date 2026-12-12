@@ -24,6 +24,8 @@ export const COOK_RECIPES: CookRecipe[] = [
   { id: 'grilled_fish', cost: { meat: 1, scrap: 1 }, hunger: 35, health: 5, thirst: 5 },
   // Hearty stew: every early food in one pot, the best meal before cans.
   { id: 'hearty_stew', cost: { meat: 2, food: 1, wheat: 2 }, hunger: 90, health: 25, thirst: 10 },
+  // Fried eggs: two eggs from chicks and birds, a quick early snack.
+  { id: 'fried_eggs', cost: { egg: 2 }, hunger: 30, health: 6 },
   // Sweet porridge: farmed wheat and cow milk, a slow sustain meal.
   { id: 'porridge', cost: { wheat: 3, milk: 1 }, hunger: 55, health: 8, thirst: 10 },
 ];
