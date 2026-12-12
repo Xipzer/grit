@@ -9,7 +9,11 @@
 /** Which sound each species makes for each cue, and its pitch. */
 export interface SpeciesVoice {
   alert?: string;
+  /** Low warning while watching or stalking. */
+  growl?: string;
   hostile?: string;
+  /** Backing off from fire. */
+  deterred?: string;
   howl?: string;
   windup?: string;
   hurt?: string;
@@ -19,10 +23,10 @@ export interface SpeciesVoice {
 }
 
 export const SPECIES_VOICES: Record<string, SpeciesVoice> = {
-  wolf: { alert: 'growl', hostile: 'snarl', howl: 'howl', windup: 'snarl', hurt: 'yelp', death: 'whine', rate: 1 },
-  dog: { alert: 'bark2', hostile: 'bark3', howl: 'bark3', windup: 'growl', hurt: 'yelp', death: 'whine', rate: 1.12 },
-  redfox: { alert: 'yip', hostile: 'yip', windup: 'snarl', hurt: 'yelp', death: 'whine', rate: 1.3 },
-  cat: { alert: 'hiss', hostile: 'yowl', windup: 'hiss', hurt: 'yowl', death: 'yowl', rate: 1 },
+  wolf: { alert: 'woof', growl: 'growl', hostile: 'snarl', howl: 'howl', windup: 'snarl', hurt: 'yelp', deterred: 'whine', death: 'whine', rate: 1 },
+  dog: { alert: 'bark2', growl: 'growl', hostile: 'bark3', howl: 'bark3', windup: 'growl', hurt: 'yelp', deterred: 'whine', death: 'whine', rate: 1.12 },
+  redfox: { alert: 'yip', growl: 'growl', hostile: 'yip', windup: 'snarl', hurt: 'yelp', deterred: 'yelp', death: 'whine', rate: 1.3 },
+  cat: { alert: 'hiss', growl: 'hiss', hostile: 'yowl', windup: 'hiss', hurt: 'yowl', deterred: 'hiss', death: 'yowl', rate: 1 },
   skeleton: { alert: 'rattle', hostile: 'rattle', windup: 'rattle', hurt: 'rattle', death: 'rattle', rate: 1 },
   slime: { alert: 'gurgle', hostile: 'gurgle', windup: 'gurgle', hurt: 'gurgle', death: 'gurgle', rate: 1 },
   dartfrog: { alert: 'gurgle', hostile: 'gurgle', windup: 'gurgle', hurt: 'gurgle', death: 'gurgle', rate: 1.8 },
@@ -33,7 +37,7 @@ export const SPECIES_VOICES: Record<string, SpeciesVoice> = {
 
 /** How loud each sound is relative to the others. */
 export const VOICE_GAIN: Record<string, number> = {
-  growl: 0.9, snarl: 0.85, howl: 0.75, bark2: 0.85, bark3: 0.85, yelp: 0.6, whine: 0.5,
+  growl: 0.9, woof: 0.95, snarl: 0.85, howl: 0.75, bark2: 0.85, bark3: 0.85, yelp: 0.6, whine: 0.5,
   yip: 0.6, hiss: 0.55, yowl: 0.6, rattle: 0.7, gurgle: 0.6, screech: 0.55,
 };
 
@@ -62,6 +66,8 @@ const SPECS: Record<string, VoiceSpec> = {
   growl: { dur: 1.15, f0: [[0, 72], [0.3, 96], [1, 74]], harm: 1, noise: 0.35, am: [27, 0.7], formants: [[450, 2, 1], [1100, 3, 0.5]], attack: 0.09, release: 0.3, jitter: 0.08 },
   snarl: { dur: 0.6, f0: [[0, 125], [0.45, 170], [1, 110]], harm: 1, noise: 0.55, am: [38, 0.8], formants: [[900, 2, 1], [2200, 3, 0.6]], attack: 0.03, release: 0.16, jitter: 0.1 },
   howl: { dur: 2.4, f0: [[0, 330], [0.18, 560], [0.75, 540], [1, 380]], harm: 0.3, noise: 0.08, vib: [5, 0.02], formants: [[700, 1.5, 1], [1500, 3, 0.3]], attack: 0.25, release: 0.6 },
+  // A wolf's warning bark: one deep, short, rough huff.
+  woof: { dur: 0.42, f0: [[0, 240], [0.25, 290], [1, 170]], harm: 1, noise: 0.4, am: [30, 0.35], formants: [[550, 2, 1], [1300, 3, 0.5]], attack: 0.006, release: 0.08, pulses: [[0, 0.3]] },
   bark2: { dur: 0.55, f0: [[0, 520], [0.3, 620], [1, 330]], harm: 1, noise: 0.3, formants: [[800, 2, 1], [1800, 3, 0.6]], attack: 0.004, release: 0.05, pulses: [[0, 0.16], [0.3, 0.17]] },
   bark3: { dur: 0.8, f0: [[0, 540], [0.3, 640], [1, 340]], harm: 1, noise: 0.3, formants: [[800, 2, 1], [1800, 3, 0.6]], attack: 0.004, release: 0.05, pulses: [[0, 0.15], [0.24, 0.15], [0.5, 0.18]] },
   yelp: { dur: 0.32, f0: [[0, 800], [0.3, 1300], [1, 700]], harm: 0.6, noise: 0.1, formants: [[1200, 2, 1], [2600, 3, 0.4]], attack: 0.01, release: 0.12 },

@@ -31,7 +31,7 @@ const waterLevel = () => g.water.position.y - 0.35;
 const steps = (n) => { for (let i = 0; i < n; i++) g.update(DT); };
 const playerAt = (x, y, z) => ({ pos: { x, y, z }, sprinting: false, inWater: false, motion: 1 });
 // Daylight, no noises, open sky: what Creature.update needs from the world.
-const ENV = { night: false, noises: [], los: () => true };
+const ENV = { night: false, noises: [], los: () => true, fire: () => null, targetFire: false, solid: () => false };
 const donor = () => { for (const l of g.creatures.live.values()) return l.c; return null; };
 const make = (speciesId, x, z) => {
   const sp = window.__species.find((s) => s.id === speciesId);

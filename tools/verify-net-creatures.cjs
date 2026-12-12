@@ -71,22 +71,29 @@ async function until(fn) {
     assert(Math.abs(a.net.serverTimeOfDay - game.sim.timeOfDay) < 0.01);
     console.log(`PASS: both clients follow the server clock (${a.net.serverTimeOfDay.toFixed(3)}).`);
 
-    // 1c. Nocturnal sight follows the server clock: a cat 8 m away is ignored
-    // by day and hunted at night (sight 10: 4 m by day, 15 m at night). It
-    // notices, stares for its reaction time, then commits, so allow 2 s.
+    // 1c. Nocturnal sight follows the server clock: a cat 5.5 m away is
+    // ignored by day and hunted at night (sight 10: 3 m by day against a
+    // still player, 11 m at night; it hunts inside 7 m). Its suspicion
+    // fills, it stares for its reaction time, then commits: allow 3 s.
     const { MODE_LIST } = await import('../src/game/creatureBrain.ts');
-    const night = { x: Math.floor(a.p.ms.x) + 8, z: Math.floor(a.p.ms.z) };
+    const night = { x: Math.floor(a.p.ms.x) + 5.5, z: Math.floor(a.p.ms.z) };
     const cat = game.sim.creatures.spawnAt('cat', night.x, night.z);
     assert(cat);
-    Object.assign(a.p.ms, { x: night.x + 8, z: night.z });
+    Object.assign(a.p.ms, { x: night.x + 5.5, z: night.z });
+    // Hold the cat on its post (no patrol): a cat that wanders off and
+    // turns its back would rightly not see anyone. Facing +z it has both
+    // clients (east and west of it) inside its 200 degree view.
+    cat.brain.hold = 1e9;
     game.sim.timeOfDay = 0.25; // day
     for (let i = 0; i < 40; i++) { game.tick(); await delay(5); }
     assert.equal(cat.chasing, false, 'nocturnal creature chased in daylight');
     assert(cat.brain.awareness < 0.3, 'nocturnal creature noticed prey in daylight');
     game.sim.timeOfDay = 0.75; // night
     let ticks = 0;
-    for (; ticks < 40 && !cat.chasing; ticks++) { game.tick(); await delay(5); }
-    assert.equal(cat.chasing, true, 'nocturnal creature ignored prey at night');
+    for (; ticks < 60 && !cat.chasing; ticks++) { game.tick(); await delay(5); }
+    assert.equal(cat.chasing, true, 'nocturnal creature ignored prey at night: ' + JSON.stringify({
+      mode: cat.brain.mode, awareness: +cat.brain.awareness.toFixed(2), sees: cat.brain.sees,
+      d: +Math.hypot(cat.x - a.p.ms.x, cat.z - a.p.ms.z).toFixed(2), heading: +cat.heading.toFixed(2), calm: cat.brain.calmT }));
     // The hunt reaches the client: the snapshot carries the AI mode.
     await until(() => {
       const e = seen(a, cat.id);

@@ -8,32 +8,39 @@
 //
 // Freezes the rAF loop, drives g.update(1/60) by hand, and validates on a
 // real production page with real spawned creatures:
-//   - detection: sight is a range with a cone and a line of sight; a wall
-//     hides the player, an open field does not; 30 m is out of a wolf's
-//     sight; nearer is noticed sooner; a sprinting player is seen further
-//     than a walking one (real Shift+W input)
-//   - a predator noticing the player goes idle -> alert (its reaction time,
-//     one caption cue) -> pursue and closes the distance
+//   - suspicion: the meter fills over 0.5-1.5 s, faster up close; a still
+//     player beyond a wolf's sight is never noticed; a wall hides the
+//     player; a sprint (real Shift+W) is seen further than a walk
+//   - sight is not aggro: a wolf that sees the player beyond its aggro
+//     range barks, growls and holds; walking in (real input) makes it commit
+//   - a predator noticing the player goes alert (its reaction time, one
+//     caption cue) -> pursue and closes the distance
 //   - a dog barks when it notices the player and runs straight at it
-//   - a pack wolf further out stalks (circles) before it charges, and the
+//   - a pack wolf stalks (circles, growling) before it charges, and the
 //     charge is a straight line faster than a sprinting player
-//   - one wolf committing calls its pack: mates that never saw the player
-//     join the hunt, and the caller howls
+//   - one wolf committing calls its pack: two mates that never saw the
+//     player join (no more), and the caller howls
 //   - a passive species seeing the player flees instead of pursuing
-//   - losing the player: pursue -> search the last known spot -> return
-//     home -> idle; a leash ends a chase dragged too far from home
-//   - a gunshot alerts a creature that cannot see the player, and it walks
-//     over to investigate
-//   - a shot from behind turns an idle wolf on the shooter; a badly hurt
-//     wolf runs
+//   - escape: breaking line of sight (it growls while it runs) -> search the last known spot ->
+//     return home -> idle; 40 m away ends the hunt, and a wolf that gave up
+//     forgives the player for a while unless provoked; a leash ends a chase
+//     dragged too far from home
+//   - a gunshot alerts a creature that cannot see the player, and it goes
+//     to look; a shot from behind turns an idle wolf; a badly hurt one runs
+//   - fire: no hunt on a player by a lit campfire, wolves back off from the
+//     flame, a held torch drives them off
+//   - walls: no walking or biting through a ring of walls; it gives up
+//   - night: wolves still hunt in the dark, prey sees less, and a calm pack
+//     out in the dark howls
 //   - a nocturnal species has a shorter day sight radius and hunts at night
-//   - the attack is telegraphed (windup) and the hit lands at the midpoint
+//   - the attack reads: idle stance (not the walk cycle), a coil, a lunge
+//     at the strike and no drift; the hit lands at the midpoint
 //   - HUD: the detection indicator shows the creature at its bearing while
 //     it decides, turns to "?" when alerted and "!" when hunting, the
 //     DETECTED call-out fires once, and the indicator clears when it is over
-//   - audio: alerts, howls and windups voice the creature at its position,
-//     and the positional chain places a voice to the right in the right ear
-//     and makes a far voice quieter than a near one
+//   - audio: alerts, growls, howls and windups voice the creature at its
+//     position, and the positional chain places a voice to the right in
+//     the right ear and makes a far voice quieter than a near one
 //
 // Natural fauna is cleared for every scenario (a second creature would fight
 // over the same player), prototypes are awaited, and the player is frozen
@@ -156,22 +163,26 @@ const r2 = (v) => +v.toFixed(2);
   `);
 
   // ------------------------------------------------------------ detection
-  await run('sight: 30 m is beyond a wolf in daylight; 12 m in the open is seen', `
+  await run('suspicion: fills over 0.5-1.5 s, faster up close; a still player 26 m out is not seen', `
     clear(); home(); setClock(0.4);
-    const far = spot(30);
-    if (!far) return { ok: false, error: 'no open spot at 30 m' };
-    const c = place('wolf', far.x, far.z);
-    let t = 0;
-    for (; t < 300 && c.brain.awareness < 0.05; t++) g.update(DT);
-    const farNoticed = c.brain.awareness >= 0.05 || state(c) !== 'idle' && state(c) !== 'wander';
-    clear(); home();
-    const near = spot(12);
-    if (!near) return { ok: false, error: 'no open spot at 12 m' };
-    const c2 = place('wolf', near.x, near.z);
-    let t2 = 0;
-    for (; t2 < 300 && state(c2) !== 'alert'; t2++) g.update(DT);
-    return { ok: !farNoticed && state(c2) === 'alert', farNoticed, farAwareness: r2(c.brain.awareness),
-      nearSeconds: r2(t2 / 60), nearState: state(c2) };
+    // pin: hold the wolf on its spot facing the player (no patrol drift).
+    const time = (d, pin = false) => {
+      clear(); home();
+      const s = spot(d);
+      if (!s) return null;
+      const c = place('wolf', s.x, s.z);
+      const yaw = c.group.rotation.y;
+      let t = 0;
+      for (; t < 600 && state(c) !== 'alert'; t++) {
+        if (pin) { c.group.position.x = s.x; c.group.position.z = s.z; c.group.rotation.y = yaw; }
+        g.update(DT);
+      }
+      return t / 60;
+    };
+    const t6 = time(6, true), t12 = time(12, true), t20 = time(20, true), t26 = time(26, true);
+    return { ok: t6 !== null && t12 !== null && t20 !== null &&
+        t6 >= 0.45 && t6 <= 0.9 && t6 < t12 && t12 < t20 && t20 <= 1.6 && t26 >= 10,
+      t6: t6 && r2(t6), t12: t12 && r2(t12), t20: t20 && r2(t20), t26: t26 && r2(t26) };
   `);
 
   await run('sight: a wall between hides the player; the same spot without it does not', `
@@ -196,65 +207,71 @@ const r2 = (v) => +v.toFixed(2);
     let t = 0;
     for (; t < 240 && state(c2) !== 'alert'; t++) g.update(DT);
     return { ok: blocked && hidden && maxAware < 0.05 && state(c2) === 'alert',
-      blocked, hidden, maxAware: r2(maxAware), withoutWall: state(c2), seconds: r2(t / 60),
-      spot: { x: r2(s.x), z: r2(s.z) }, wall: { x: wall.x, z: wall.z, y: r2(wall.y) } };
-  `);
-
-  await run('sight: nearer is noticed sooner (5 m < 9 m < 13 m); a still player is not seen at 17 m', `
-    clear(); home(); setClock(0.4);
-    // pin: hold the wolf on its spot facing the player (no patrol drift).
-    const time = (d, pin = false) => {
-      clear(); home();
-      const s = spot(d);
-      if (!s) return null;
-      const c = place('wolf', s.x, s.z);
-      const yaw = c.group.rotation.y;
-      let t = 0;
-      for (; t < 600 && state(c) !== 'alert'; t++) {
-        if (pin) { c.group.position.x = s.x; c.group.position.z = s.z; c.group.rotation.y = yaw; }
-        g.update(DT);
-      }
-      return t / 60;
-    };
-    const t5 = time(5), t9 = time(9), t13 = time(13), t17 = time(17, true);
-    return { ok: t5 !== null && t9 !== null && t13 !== null && t5 < 0.3 && t5 < t9 && t9 < t13 && t13 < 4 && t17 >= 10,
-      t5: t5 && r2(t5), t9: t9 && r2(t9), t13: t13 && r2(t13), t17: t17 && r2(t17) };
+      blocked, hidden, maxAware: r2(maxAware), withoutWall: state(c2), seconds: r2(t / 60) };
   `);
 
   await run('sight: a sprinting player is seen further than a walking one (real Shift+W)', `
     clear(); setClock(0.4);
-    // The player runs north (-z) past a wolf standing 23 m to the east: in
-    // a 20 m daylight sight range walking, 26 m sprinting.
+    // The player runs north (-z) past a wolf 34 m out: outside a 30 m
+    // daylight sight walking, inside 39 m sprinting.
     const runPast = (sprint) => {
       clear(); home();
-      // Ahead of the run, to whichever side has a clear line.
-      let wx = null;
-      for (const side of [23, -23]) {
-        const x = g.player.pos.x + side, z = g.player.pos.z - 6;
-        if (dry(x, z) && clearLine(x, z)) { wx = x; break; }
+      let w = null;
+      for (const side of [34, -34]) for (const dz of [-6, -3, -9]) {
+        const x = g.player.pos.x + side, z = g.player.pos.z + dz;
+        if (!w && dry(x, z) && clearLine(x, z)) w = { x, z };
       }
-      if (wx === null) return null;
-      const c = place('wolf', wx, g.player.pos.z - 6);
+      if (!w) return null;
+      const c = place('wolf', w.x, w.z);
       if (!c) return null;
       if (sprint) window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftLeft' }));
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' }));
-      let seen = false, maxSpeed = 0, minD = 99;
+      let maxAware = 0, maxSpeed = 0, minD = 99;
       for (let i = 0; i < 100; i++) {
         g.update(DT);
         maxSpeed = Math.max(maxSpeed, Math.hypot(g.player.vel.x, g.player.vel.z));
         minD = Math.min(minD, dist(c));
-        if (c.brain.awareness >= 0.3) seen = true;
+        maxAware = Math.max(maxAware, c.brain.awareness);
       }
       window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' }));
       window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftLeft' }));
-      return { seen, maxSpeed: r2(maxSpeed), minD: r2(minD) };
+      return { maxAware: r2(maxAware), maxSpeed: r2(maxSpeed), minD: r2(minD) };
     };
     const walk = runPast(false), sprint = runPast(true);
-    return { ok: !!walk && !!sprint && !walk.seen && sprint.seen && sprint.maxSpeed > 7.5 && walk.maxSpeed < 6,
+    return { ok: !!walk && !!sprint && walk.maxAware < 0.05 && sprint.maxAware >= 0.3 && sprint.maxSpeed > 7.5 && walk.maxSpeed < 6,
       walk, sprint };
   `);
 
-  // ------------------------------------------------------------ hunting
+  await run('sight vs aggro: a wolf 22 m out watches, barks and growls but holds; walk closer and it commits inside 16 m', `
+    clear(); home(); setClock(0.4);
+    const s = spot(22);
+    if (!s) return { ok: false, error: 'no open spot at 22 m' };
+    const c = place('wolf', s.x, s.z);
+    g.audio.voiceLog.length = 0;
+    const yaw = c.group.rotation.y;
+    let held = true;
+    for (let i = 0; i < 360; i++) {
+      c.group.position.x = s.x; c.group.position.z = s.z; // hold its post while watching
+      if (state(c) !== 'alert') c.group.rotation.y = yaw;
+      g.update(DT);
+      if (HUNTING.has(state(c))) held = false;
+    }
+    const watching = state(c) === 'alert';
+    const bark = g.audio.voiceLog.find((v) => v.cue === 'alert');
+    const growls = g.audio.voiceLog.filter((v) => v.cue === 'growl').length;
+    // Walk at it for real.
+    g.input.yaw = Math.atan2(-(s.x - g.player.pos.x), -(s.z - g.player.pos.z));
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' }));
+    let commitAt = -1;
+    for (let i = 0; i < 300 && commitAt < 0; i++) {
+      g.update(DT);
+      if (HUNTING.has(state(c))) commitAt = dist(c);
+    }
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' }));
+    return { ok: held && watching && !!bark && bark.sound === 'woof' && growls >= 1 && commitAt > 0 && commitAt <= 16.5,
+      held, watching, bark: bark && bark.sound, growls, commitAt: r2(commitAt), aggro: c.senses.aggro };
+  `);
+
   await run('predator: notices -> alert (reaction) -> pursue, closes the distance, one cue', `
     clear(); home(); setClock(0.4);
     const s = spot(8);
@@ -309,6 +326,7 @@ const r2 = (v) => +v.toFixed(2);
     const s = spot(13);
     if (!s) return { ok: false, error: 'no open spot at 13 m' };
     const c = place('wolf', s.x, s.z);
+    g.audio.voiceLog.length = 0;
     let t = 0;
     for (; t < 600 && state(c) !== 'stalk' && state(c) !== 'pursue'; t++) g.update(DT);
     const committed = state(c);
@@ -322,6 +340,7 @@ const r2 = (v) => +v.toFixed(2);
       swept += da; prevA = a;
     }
     const dStalkEnd = dist(c);
+    const growls = g.audio.voiceLog.filter((v) => v.cue === 'growl').length;
     // The charge: measured from a 12 m run-up so speed and line are clean.
     const ang = Math.atan2(c.group.position.z - g.player.pos.z, c.group.position.x - g.player.pos.x);
     c.group.position.x = g.player.pos.x + Math.cos(ang) * 12;
@@ -339,37 +358,40 @@ const r2 = (v) => +v.toFixed(2);
     }
     const ran = Math.hypot(c.group.position.x - p0.x, c.group.position.z - p0.z);
     const speed = ran / Math.max(1, frames) * 60;
-    return { ok: committed === 'stalk' && Math.abs(swept) > 0.5 && dStalkEnd < d0 - 4 &&
+    return { ok: committed === 'stalk' && Math.abs(swept) > 0.5 && dStalkEnd < d0 - 4 && growls >= 1 &&
         minAlign > 0.95 && speed > 8.4,
-      committed, sweptDeg: Math.round(Math.abs(swept) * 57.3), stalkSeconds: r2(stalkT / 60),
+      committed, growls, sweptDeg: Math.round(Math.abs(swept) * 57.3), stalkSeconds: r2(stalkT / 60),
       d0: r2(d0), dStalkEnd: r2(dStalkEnd), minAlign: r2(minAlign), chaseSpeed: r2(speed), sprint: 8.4 };
   `);
 
-  await run('pack: one wolf commits, mates that never saw the player join, the caller howls', `
+  await run('pack: one wolf commits, two mates that never saw the player join (no more), the caller howls', `
     clear(); home(); setClock(0.4);
     const s = spot(13);
     if (!s) return { ok: false, error: 'no open spot' };
     const seer = place('wolf', s.x, s.z);
-    // Mates 24-26 m out behind the seer, facing away: beyond sight, touch
-    // and the footstep radius of a still player.
+    // Four mates 23-27 m out behind the seer, facing away: beyond sight,
+    // touch and the footstep radius of a still player.
     const ux = s.x / 13, uz = s.z / 13;
-    const mates = [place('wolf', ux * 25 + uz * 4, uz * 25 - ux * 4, 'away'), place('wolf', ux * 24 - uz * 5, uz * 24 + ux * 5, 'away')];
+    const offs = [[25, 4], [24, -5], [27, 1], [23, -1.5]];
+    const mates = offs.map(([d, w]) => place('wolf', ux * d + uz * w, uz * d - ux * w, 'away'));
     if (mates.some((m) => !m)) return { ok: false, error: 'spawn failed' };
     g.audio.voiceLog.length = 0;
-    let firstHostile = -1, matesHostile = -1, mateSaw = false;
+    let firstHostile = -1, joinedAt = -1, mateSaw = false, seerAt = null;
     for (let i = 0; i < 300; i++) {
       for (const m of mates) if (!HUNTING.has(state(m))) faceAway(m);
       g.update(DT);
-      for (const m of mates) if (m.brain.sees) mateSaw = true;
-      if (firstHostile < 0 && HUNTING.has(state(seer))) firstHostile = i;
-      if (matesHostile < 0 && mates.every((m) => HUNTING.has(state(m)))) { matesHostile = i; break; }
+      for (const m of mates) if (m.brain.sees && !HUNTING.has(state(m))) mateSaw = true;
+      if (firstHostile < 0 && HUNTING.has(state(seer))) { firstHostile = i; seerAt = { x: seer.group.position.x, z: seer.group.position.z }; }
+      if (joinedAt < 0 && mates.filter((m) => HUNTING.has(state(m))).length >= 2) joinedAt = i;
+      if (joinedAt >= 0 && i > joinedAt + 60) break;
     }
+    const joined = mates.filter((m) => HUNTING.has(state(m))).length;
     const howl = g.audio.voiceLog.find((v) => v.cue === 'howl' && v.species === 'wolf');
-    const lag = matesHostile - firstHostile;
-    return { ok: firstHostile >= 0 && matesHostile >= 0 && !mateSaw && lag >= 0 && lag < 60 && !!howl &&
-        Math.abs(howl.x - seer.group.position.x) < 2,
-      firstHostile: r2(firstHostile / 60), matesJoinedAfter: r2(lag / 60), mateSaw,
-      howl: howl && { sound: howl.sound, x: r2(howl.x), z: r2(howl.z) }, mates: mates.map(state) };
+    const lag = joinedAt - firstHostile;
+    return { ok: firstHostile >= 0 && joinedAt >= 0 && !mateSaw && lag >= 0 && lag < 60 && joined === 2 && !!howl &&
+        Math.hypot(howl.x - seerAt.x, howl.z - seerAt.z) < 2,
+      firstHostile: r2(firstHostile / 60), matesJoinedAfter: r2(lag / 60), joined, of: mates.length, mateSaw,
+      howl: howl && { sound: howl.sound, x: r2(howl.x), z: r2(howl.z) } };
   `);
 
   await run('passive: a zebra seeing the player flees instead of pursuing', `
@@ -384,23 +406,23 @@ const r2 = (v) => +v.toFixed(2);
       states: [...seen], d0: r2(d0), d1: r2(dist(c)) };
   `);
 
-  await run('lose the player: pursue -> search the last known spot -> return home -> idle', `
+  await run('break line of sight: pursue -> search the last known spot -> return home -> idle', `
     clear(); home(); setClock(0.4);
     const s = spot(8);
     const c = place('wolf', s.x, s.z);
     if (!c) return { ok: false, error: 'no wolf proto' };
     for (let i = 0; i < 900 && state(c) !== 'pursue'; i++) g.update(DT);
     const pursuing = state(c) === 'pursue';
+    g.audio.voiceLog.length = 0;
     const lastX = g.player.pos.x, lastZ = g.player.pos.z;
-    // The player vanishes 45 m behind the wolf at night (sight 20 -> 9 m).
-    setClock(0.9);
+    // The player vanishes from sight 25 m behind the wolf (40 m up: out of
+    // sight and reach, but inside the give-up range on the ground).
     const bx = c.group.position.x - lastX, bz = c.group.position.z - lastZ, bl = Math.hypot(bx, bz) || 1;
-    const px = c.group.position.x + bx / bl * 45, pz = c.group.position.z + bz / bl * 45;
-    g.player.pos.set(px, ground(px, pz) + 40, pz); // out of reach: in the air, frozen
+    const px = c.group.position.x + bx / bl * 25, pz = c.group.position.z + bz / bl * 25;
     const hold = () => { g.player.pos.set(px, ground(px, pz) + 40, pz); g.player.vel.set(0, 0, 0); };
     const order = [state(c)];
     let t = 0, searchAt = -1, nearLast = 99;
-    for (; t < 60 * 40 && !(state(c) === 'idle' && order.includes('return')); t++) {
+    for (; t < 60 * 30 && !(state(c) === 'idle' && order.includes('return')); t++) {
       hold();
       g.update(DT);
       if (order[order.length - 1] !== state(c)) order.push(state(c));
@@ -410,10 +432,53 @@ const r2 = (v) => +v.toFixed(2);
     const fromHome = Math.hypot(c.group.position.x - s.x, c.group.position.z - s.z);
     const want = ['pursue', 'search', 'return', 'idle'];
     const memory = c.senses.memory;
+    // It growls while it runs the player down.
+    const growls = g.audio.voiceLog.filter((v) => v.cue === 'growl').length;
     return { ok: pursuing && want.every((m, i) => order[i] === m) && Math.abs(searchAt / 60 - memory) < 0.6 &&
-        nearLast < 4 && fromHome < 3.5,
-      order, searchAfter: r2(searchAt / 60), memory, nearLastKnown: r2(nearLast), fromHome: r2(fromHome),
+        nearLast < 4 && fromHome < 3.5 && growls >= 1,
+      order, growls, searchAfter: r2(searchAt / 60), memory, nearLastKnown: r2(nearLast), fromHome: r2(fromHome),
       seconds: r2(t / 60) };
+  `);
+
+  await run('give up and forgive: 40 m away ends the hunt; seen again soon after, it watches but does not re-hunt until provoked', `
+    clear(); home(); setClock(0.4);
+    const s = spot(8);
+    const c = place('wolf', s.x, s.z);
+    for (let i = 0; i < 900 && state(c) !== 'pursue'; i++) g.update(DT);
+    const pursuing = state(c) === 'pursue';
+    // The player breaks away to 42 m, still on the ground.
+    const ux = (g.player.pos.x - c.group.position.x), uz = (g.player.pos.z - c.group.position.z), ul = Math.hypot(ux, uz) || 1;
+    let gx = c.group.position.x + ux / ul * 42, gz = c.group.position.z + uz / ul * 42;
+    g.player.pos.set(gx, ground(gx, gz), gz); g.player.vel.set(0, 0, 0);
+    let t = 0;
+    for (; t < 30 && state(c) !== 'return'; t++) g.update(DT);
+    const gaveUp = state(c) === 'return';
+    const gaveUpAt = r2(dist(c));
+    // Back home, the player steps into plain view 11 m away (inside aggro).
+    for (let i = 0; i < 60 * 12 && state(c) !== 'idle'; i++) { g.player.pos.set(gx, ground(gx, gz), gz); g.update(DT); }
+    const w = { x: c.group.position.x, z: c.group.position.z };
+    // Put the player 11 m from the wolf on a clear line.
+    let px = null, pz = null;
+    for (let k = 0; k < 24 && px === null; k++) {
+      const a = k * Math.PI / 12;
+      const x = w.x + Math.cos(a) * 11, z = w.z + Math.sin(a) * 11;
+      g.player.pos.set(x, ground(x, z), z);
+      if (dry(x, z) && cm.lineOfSight(w.x, ground(w.x, w.z) + 0.72, w.z, x, ground(x, z) + 1.2, z)) { px = x; pz = z; }
+    }
+    if (px === null) return { ok: false, error: 'no clear line back to the wolf' };
+    c.group.rotation.y = Math.atan2(px - w.x, pz - w.z);
+    let rehunt = false, sawIt = false;
+    for (let i = 0; i < 60 * 6; i++) {
+      g.player.pos.set(px, ground(px, pz), pz); g.player.vel.set(0, 0, 0);
+      g.update(DT);
+      if (HUNTING.has(state(c))) rehunt = true;
+      if (state(c) === 'alert') sawIt = true;
+    }
+    // Provoked: a hit ends the forgiveness.
+    cm.damage(c.id, 5, c.group.position.x, c.group.position.y + 0.5, c.group.position.z);
+    const provoked = state(c);
+    return { ok: pursuing && gaveUp && gaveUpAt > 39 && sawIt && !rehunt && HUNTING.has(provoked),
+      pursuing, gaveUp, gaveUpAt, giveUp: c.senses.giveUp, sawIt, rehunt, provoked, forgive: c.senses.forgive };
   `);
 
   await run('leash: a chase dragged past the territory ends and the wolf walks home', `
@@ -493,6 +558,140 @@ const r2 = (v) => +v.toFixed(2);
     steps(90);
     return { ok: (before === 'idle' || before === 'wander') && turned === 'pursue' && closing && hurtMode === 'flee' && dist(c) > d1 + 4,
       before, turned, closing, hurtMode, d1: r2(d1), d2: r2(dist(c)) };
+  `);
+
+  await run('fire: a wolf will not hunt a player by a lit campfire, backs off from the flame, and a held torch drives it off', `
+    clear(); home(); setClock(0.4);
+    // A lit campfire 2 m from the player.
+    const fx = Math.floor(g.player.pos.x + 2), fz = Math.floor(g.player.pos.z);
+    const fire = { id: g.world.placedKey(fx, fz), type: 'campfire', x: fx, y: ground(fx + 0.5, fz + 0.5), z: fz, extra: { lit: 1 } };
+    g.world.setPlaced(fire);
+    const s = spot(12);
+    const c = place('wolf', s.x, s.z);
+    g.survival.stats.health = 100;
+    let hunted = false, minFire = 99, sawIt = false;
+    for (let i = 0; i < 60 * 8; i++) {
+      g.update(DT);
+      if (HUNTING.has(state(c)) && state(c) !== 'stalk') hunted = true;
+      if (state(c) === 'alert') sawIt = true;
+      minFire = Math.min(minFire, Math.hypot(c.group.position.x - (fx + 0.5), c.group.position.z - (fz + 0.5)));
+    }
+    const health = g.survival.stats.health;
+    // Put the wolf right by the flame: it backs off.
+    clear();
+    const c2 = place('wolf', fx + 0.5 + 3, fz + 0.5);
+    g.update(DT);
+    const fled = state(c2);
+    for (let i = 0; i < 60; i++) g.update(DT);
+    const away = Math.hypot(c2.group.position.x - (fx + 0.5), c2.group.position.z - (fz + 0.5));
+    g.world.removePlaced(fire.id);
+    // A torch in hand (the real hotbar path) does the same up close.
+    clear(); home();
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0); g.weapon.set('');
+    g.inventory.add('torch', 1);
+    g.inventory.setSelected(g.inventory.slots.indexOf('torch'));
+    steps(2);
+    const t3 = spot(4);
+    const c3 = place('wolf', t3.x, t3.z);
+    let torchFled = false;
+    for (let i = 0; i < 30 && !torchFled; i++) { g.update(DT); if (state(c3) === 'flee') torchFled = true; }
+    // Put the torch away again (later scenarios must not carry a flame).
+    g.inventory.slots.fill(null); g.inventory.counts.fill(0); g.weapon.set('');
+    steps(1);
+    return { ok: sawIt && !hunted && health >= 99 && minFire > 5.5 && fled === 'flee' && away > 6 && torchFled,
+      sawIt, hunted, health: r2(health), minFireDist: r2(minFire), byFlame: fled, awayAfter1s: r2(away), torchFled };
+  `);
+
+  await run('walls: a wolf cannot walk or bite through a ring of walls, loses the player and gives up', `
+    clear(); home(); setClock(0.4);
+    // The wolf's spot is chosen on a clear line first, then the player's
+    // cell is walled in on every side.
+    const px = Math.floor(g.player.pos.x), pz = Math.floor(g.player.pos.z);
+    g.player.pos.set(px + 0.5, ground(px + 0.5, pz + 0.5), pz + 0.5);
+    const s = spot(7);
+    if (!s) return { ok: false, error: 'no open spot at 7 m' };
+    const ids = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      if (!dx && !dz) continue;
+      const x = px + dx, z = pz + dz;
+      const id = g.world.placedKey(x, z);
+      g.world.setPlaced({ id, type: 'wall', x, y: ground(x + 0.5, z + 0.5) - 0.2, z });
+      ids.push(id);
+    }
+    try {
+    // The wolf is already hunting from 7 m.
+    const c = place('wolf', s.x, s.z);
+    c.brain.awareness = 1; c.brain.known = true; c.brain.sinceSeen = 0;
+    c.brain.lastX = g.player.pos.x; c.brain.lastZ = g.player.pos.z;
+    c.setState('pursue');
+    g.survival.stats.health = 100;
+    let minD = 99;
+    const order = [state(c)];
+    for (let i = 0; i < 60 * 14; i++) {
+      g.player.pos.set(px + 0.5, ground(px + 0.5, pz + 0.5), pz + 0.5); g.player.vel.set(0, 0, 0);
+      g.update(DT);
+      minD = Math.min(minD, dist(c));
+      if (order[order.length - 1] !== state(c)) order.push(state(c));
+    }
+    const health = g.survival.stats.health;
+    return { ok: health >= 99 && minD > 1.2 && order.includes('search') && (state(c) === 'return' || state(c) === 'idle' || state(c) === 'wander'),
+      health: r2(health), minDist: r2(minD), order, final: state(c) };
+    } finally {
+      for (const id of ids) g.world.removePlaced(id);
+    }
+  `);
+
+  await run('night: wolves still hunt in the dark, prey sees less, and a calm pack 40 m out howls', `
+    clear(); home(); setClock(0.9);
+    // A wolf 12 m out notices and commits at night.
+    const s = spot(12);
+    const w = place('wolf', s.x, s.z);
+    let hunted = false;
+    for (let i = 0; i < 300 && !hunted; i++) { g.update(DT); if (HUNTING.has(state(w))) hunted = true; }
+    // A zebra 6 m out by night does not even notice a still player.
+    clear(); home();
+    const z = place('zebra', spot(6).x, spot(6).z);
+    let zebraMax = 0;
+    for (let i = 0; i < 240; i++) { g.update(DT); zebraMax = Math.max(zebraMax, z.brain.awareness); }
+    const preyCalm = (state(z) === 'idle' || state(z) === 'wander') && zebraMax < 0.3;
+    // A calm wolf 40 m away (out of sight) howls within the next minute.
+    clear(); home();
+    const far = spot(40);
+    if (!far) return { ok: false, error: 'no spot at 40 m' };
+    const lone = place('wolf', far.x, far.z, 'away');
+    g.audio.voiceLog.length = 0;
+    let howl = null, t = 0;
+    for (; t < 60 * 60 && !howl; t++) {
+      if (state(lone) === 'idle' || state(lone) === 'wander') faceAway(lone);
+      g.update(DT);
+      howl = g.audio.voiceLog.find((v) => v.cue === 'howl');
+    }
+    const calm = state(lone) === 'idle' || state(lone) === 'wander';
+    setClock(0.4);
+    return { ok: hunted && preyCalm && !!howl && calm && Math.hypot(howl.x - lone.group.position.x, howl.z - lone.group.position.z) < 3,
+      wolfHuntsAtNight: hunted, wolfNightSight: r2(w.senses.sight * w.senses.nightSight), zebraMax: r2(zebraMax), preyCalm,
+      howlAfter: howl && r2(t / 60), wolfStayedCalm: calm };
+  `);
+
+  await run('attack reads: idle stance (not the walk cycle), coils back, lunges out at the strike, settles with no drift', `
+    clear(); home(); setClock(0.4);
+    const c = place('wolf', 1.2, 0);
+    for (let t = 0; t < 900 && state(c) !== 'attack'; t++) g.update(DT);
+    const clip = c.current;
+    const fx = () => Math.sin(c.group.rotation.y), fz = () => Math.cos(c.group.rotation.y);
+    const base = () => ({ x: c.group.position.x - c.lungeX, z: c.group.position.z - c.lungeZ });
+    const b0 = base();
+    let coil = 0, out = 0, maxDrift = 0;
+    for (let i = 0; i < 58 && state(c) === 'attack'; i++) {
+      g.update(DT);
+      const along = c.lungeX * fx() + c.lungeZ * fz();
+      if (!c.hitDealt) coil = Math.min(coil, along); else out = Math.max(out, along);
+      const b = base();
+      maxDrift = Math.max(maxDrift, Math.hypot(b.x - b0.x, b.z - b0.z));
+    }
+    const size = c.species.size;
+    return { ok: clip === c.species.clips.idle && clip !== c.species.clips.move && coil < -0.1 * size && out > 0.35 * size && maxDrift < 0.05,
+      clip, walkClip: c.species.clips.move, coil: r2(coil), lunge: r2(out), size, baseDrift: r2(maxDrift) };
   `);
 
   await run('nocturnal: shorter day sight, hunts at night', `
@@ -592,7 +791,7 @@ const r2 = (v) => +v.toFixed(2);
       const s = spot(10);
       const c = place('wolf', s.x, s.z);
       g.audio.voiceLog.length = 0;
-      for (let i = 0; i < 120 && state(c) !== 'alert'; i++) g.update(DT);
+      for (let i = 0; i < 240 && state(c) !== 'alert'; i++) g.update(DT);
       const v = g.audio.voiceLog.find((e) => e.cue === 'alert');
       const at = { x: 0, y: 0, z: 0 }, fwd = { x: 0, y: 0, z: -1 };
       const right = await g.audio.measureVoice('growl', { x: 5, y: 0, z: 0 }, at, fwd);
@@ -600,7 +799,7 @@ const r2 = (v) => +v.toFixed(2);
       const far = await g.audio.measureVoice('growl', { x: 40, y: 0, z: 0 }, at, fwd);
       const pos = v && Math.hypot(v.x - c.group.position.x, v.z - c.group.position.z);
       return {
-        ok: !!v && v.sound === 'growl' && pos < 0.5 &&
+        ok: !!v && v.sound === 'woof' && pos < 0.5 &&
           right.right > right.left * 1.5 && left.left > left.right * 1.5 &&
           (far.left + far.right) < (right.left + right.right) / 4 && right.peak > 0.01,
         voice: v && { sound: v.sound, offset: r2(pos) },

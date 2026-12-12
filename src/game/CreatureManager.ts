@@ -7,13 +7,14 @@ import { CHUNK } from '../world/terrain';
 import { SPECIES, SPECIES_BY_ID, Species, Spawn, spawnForChunk, headKind } from './creatures';
 import { Creature, CreatureEnv, CreatureProto } from './Creature';
 import {
-  AlertLevel, BrainEvent, MODE_LIST, Mode, NOISE_R, Noise,
+  AlertLevel, BrainEvent, FIRE_SAFE_R, MODE_LIST, Mode, NOISE_R, Noise,
   alertLevel, callIn, isHostile,
 } from './creatureBrain';
 import {
   HORSE_FED_DRAIN, HORSE_FED_MAX, HORSE_FEED, HORSE_FEED_HP, HORSE_TAME_FEEDS,
   GALLOP_RESUME, MOUNT_STAMINA_MAX, HorseBreed, breedAt, breedOf, mountSpec,
 } from './horses';
+import type { Placed } from '../world/World';
 
 /**
  * Fauna layer manager (roadmap 1.6).
@@ -37,9 +38,11 @@ const PACK_R = 40;
 const DETECT_R = 60;
 /** A creature voices at most this often (s). */
 const VOICE_GAP = 0.7;
+/** At most this many pack mates answer one call (no endless packs). */
+const PACK_ANSWER = 2;
 
 /** A creature's voice cue, for positional audio. */
-export type VoiceCue = 'alert' | 'hostile' | 'howl' | 'windup' | 'hurt' | 'death';
+export type VoiceCue = 'alert' | 'growl' | 'hostile' | 'howl' | 'windup' | 'hurt' | 'deterred' | 'death';
 
 /** One creature the HUD detection indicator shows. */
 export interface Detection {
@@ -166,11 +169,19 @@ export class CreatureManager {
   private noiseQ: Noise[] = [];
   private noiseNow: Noise[] = [];
   private player = { pos: new THREE.Vector3(), sprinting: false, inWater: false, motion: 1, absent: false };
+  /** The player holds a lit torch (a flame that moves with them). */
+  private torch = false;
+  /** Lit campfires near the player this frame. */
+  private fires: { x: number; z: number }[] = [];
+  /** Placed structures by cell, rebuilt lazily once per frame. */
+  private cells: Map<string, Placed[]> | null = null;
   private env: CreatureEnv;
   private levels = new Map<string, AlertLevel>();
   private voiceT = new Map<string, number>();
   private clock = 0;
   private remoteMode0 = new Map<string, Mode>();
+  /** Seconds to the next night howl from a calm pack out in the dark. */
+  private nightHowlT = 12 + Math.random() * 20;
   private refV = new THREE.Vector3();
   private fwdV = { x: 0, z: 0 };
 
@@ -275,8 +286,61 @@ export class CreatureManager {
       night: false,
       noises: this.noiseNow,
       los: (ax, ay, az, bx, by, bz) => this.lineOfSight(ax, ay, az, bx, by, bz),
+      fire: (x, z) => this.nearestFire(x, z),
+      targetFire: false,
+      solid: (x, z, y, h) => this.solidAt(x, z, y, h),
     };
     this.loadProtos();
+  }
+
+  /** Nearest flame to (x, z): a lit campfire, or the player's torch. */
+  private nearestFire(x: number, z: number): { x: number; z: number; d: number } | null {
+    let best: { x: number; z: number; d: number } | null = null;
+    for (const f of this.fires) {
+      const d = Math.hypot(f.x - x, f.z - z);
+      if (!best || d < best.d) best = { x: f.x, z: f.z, d };
+    }
+    if (this.torch && !this.player.absent) {
+      const p = this.player.pos;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (!best || d < best.d) best = { x: p.x, z: p.z, d };
+    }
+    return best;
+  }
+
+  /** Does a placed structure (wall, door, frame) fill (x, z) at feet y for
+   *  a body h tall? Walls are thin slabs on one cell edge, as the raycast. */
+  private solidAt(x: number, z: number, y: number, h: number): boolean {
+    if (!this.cells) {
+      this.cells = new Map();
+      for (const p of this.world.placedList()) {
+        const k = `${p.x},${p.z}`;
+        const list = this.cells.get(k);
+        if (list) list.push(p); else this.cells.set(k, [p]);
+      }
+    }
+    if (this.cells.size === 0) return false;
+    const R = 0.3;
+    for (let cx = Math.floor(x - R); cx <= Math.floor(x + R); cx++) {
+      for (let cz = Math.floor(z - R); cz <= Math.floor(z + R); cz++) {
+        const list = this.cells.get(`${cx},${cz}`);
+        if (!list) continue;
+        for (const p of list) {
+          const ph = this.world.placedHeight(p.type, p.id);
+          if (ph < 0.5 || p.y > y + h || p.y + ph < y + 0.3) continue;
+          let minx = p.x, maxx = p.x + 1, minz = p.z, maxz = p.z + 1;
+          const edge = p.edge ?? -1;
+          if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+            if (edge === 0) maxz = p.z + 0.18;
+            else if (edge === 2) minz = p.z + 0.82;
+            else if (edge === 1) minx = p.x + 0.82;
+            else maxx = p.x + 0.18;
+          }
+          if (x + R > minx && x - R < maxx && z + R > minz && z - R < maxz) return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Clear sight line: terrain, trees, rocks, structures and rad-town panels
@@ -481,7 +545,9 @@ export class CreatureManager {
     inWater: boolean,
     moving = true,
     absent = false,
+    torch = false,
   ): void {
+    this.torch = torch;
     this.player.pos.set(px, py, pz);
     this.player.sprinting = sprinting;
     this.player.inWater = inWater;
@@ -515,6 +581,15 @@ export class CreatureManager {
     for (const n of this.noiseQ) this.noiseNow.push(n);
     this.noiseQ.length = 0;
     this.env.night = night;
+    // Flames this frame: lit campfires around the player, plus the torch.
+    this.cells = null;
+    this.fires.length = 0;
+    for (const p of this.world.placedList()) {
+      if (p.type !== 'campfire' || !((p.extra?.lit ?? 0) > 0)) continue;
+      if (Math.hypot(p.x + 0.5 - px, p.z + 0.5 - pz) > 80) continue;
+      this.fires.push({ x: p.x + 0.5, z: p.z + 0.5 });
+    }
+    this.env.targetFire = !absent && (torch || this.fires.some((f) => Math.hypot(f.x - px, f.z - pz) < FIRE_SAFE_R));
 
     this.streamChunks(px, pz);
     this.spawnPending();
@@ -532,6 +607,7 @@ export class CreatureManager {
       if (c.deadDone) this.despawn(c.id);
     }
     this.separate();
+    if (night) this.nightHowl(dt);
     this.emitLevels();
 
     // Raycast refs for the world.
@@ -710,8 +786,7 @@ export class CreatureManager {
         const o = l.c;
         if (o === c || o.species.id !== sp.id || o.state === 'dead') continue;
         if (Math.hypot(o.group.position.x - p.x, o.group.position.z - p.z) > PACK_R) continue;
-        callIn(o.brain, c.brain.lastX, c.brain.lastZ, 0.25 + Math.random() * 0.4);
-        called++;
+        if (callIn(o.brain, c.brain.lastX, c.brain.lastZ, 0.25 + Math.random() * 0.4) && ++called >= PACK_ANSWER) break;
       }
       // The pack is howled in from range; up close the caller just snarls.
       if (called > 0 && Math.hypot(this.player.pos.x - p.x, this.player.pos.z - p.z) > 10) {
@@ -724,6 +799,8 @@ export class CreatureManager {
       if (sp.passive) {
         if (e === 'hurt') this.voice(c, 'hurt');
       } else if (e === 'alert') this.voice(c, 'alert');
+      else if (e === 'growl') this.voice(c, 'growl');
+      else if (e === 'deterred') this.voice(c, 'deterred', true);
       else if (e === 'hostile') { if (!howled) this.voice(c, 'hostile'); }
       else if (e === 'windup') this.voice(c, 'windup', true); // the telegraph always sounds
       else if (e === 'hurt') this.voice(c, 'hurt', true);
@@ -736,6 +813,28 @@ export class CreatureManager {
     this.voiceT.set(c.id, this.clock);
     const p = c.group.position;
     this.onVoice(cue, c.species.id, c.id, p.x, p.y + c.species.size * 0.7, p.z);
+  }
+
+  /**
+   * At night a calm pack somewhere out in the dark howls now and then (25-90
+   * m from the player): the woods sound inhabited and the player learns
+   * where the wolves are before they are seen.
+   */
+  private nightHowl(dt: number): void {
+    this.nightHowlT -= dt;
+    if (this.nightHowlT > 0) return;
+    this.nightHowlT = 35 + Math.random() * 35;
+    const p = this.player.pos;
+    let best: Creature | null = null, bd = Infinity;
+    for (const l of this.live.values()) {
+      const c = l.c;
+      if (!c.species.pack || c.species.passive) continue;
+      if (c.state !== 'idle' && c.state !== 'wander') continue;
+      const d = Math.hypot(c.group.position.x - p.x, c.group.position.z - p.z);
+      if (d >= 25 && d <= 90 && d < bd) { bd = d; best = c; }
+    }
+    if (best) this.voice(best, 'howl', true);
+    else this.nightHowlT = 5; // nobody in range yet: try again soon
   }
 
   /** Mouth position of a live creature (a voice follows its body). */
