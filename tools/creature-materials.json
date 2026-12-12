@@ -12,6 +12,12 @@
     "redfox": { "shade": ["#ffffff", "#c0561c"] },
     "dog": { "shade": ["#ffffff", "#b98a5e"] },
     "cat": { "shade": ["#ffffff", "#a8a29a"] },
-    "pug": { "shade": ["#ffffff", "#8a6a4a"] }
+    "pug": { "shade": ["#ffffff", "#8a6a4a"] },
+    "eagle": { "detail": 0.3, "shade": ["#ffffff", "#c8c0b8"],
+               "colors": { "Wings": "#4a2818", "Head": "#f2efe8", "Beak": "#f0b428", "Claws": "#e8a830" } },
+    "chick": { "detail": 0.3, "shade": ["#fff4d8", "#ffffff"],
+               "colors": { "Material.001": "#f4d03c", "Material.002": "#f08a1e" } },
+    "bird": { "detail": 0.3, "shade": ["#f0e0c8", "#ffffff"],
+              "colors": { "Material.002": "#7a5a3c", "Material.006": "#e0a030" } }
   }
 }

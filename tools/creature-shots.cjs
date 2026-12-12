@@ -17,6 +17,10 @@ const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 
     await page.goto(url);
     await page.waitForFunction('!!window.__game', { polling: 100, timeout: 90000 });
     await page.waitForFunction(ids => ids.every(id => window.__game.creatures.protos.has(id)), { timeout: 60000, polling: 100 }, SPECIES);
+    // Warm-up frame: the first render of a session can come out black
+    // while shaders compile.
+    await page.evaluate(() => { window.__game.render(); window.__game.render(); });
+    await (await page.$('canvas')).screenshot({ path: `${OUT}/.warmup.png` });
     for (const species of SPECIES) {
       for (const state of ['idle', 'attack']) {
         const ok = await page.evaluate(({ species, state }) => {
@@ -38,22 +42,34 @@ const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 
           const c = l.c;
           const y = g.world.heightAt(x, z);
           // Frame by species size so a fox and a cow both fill the shot.
-          const dist = Math.max(2.2, Math.min(7, c.species.size * 2.2));
-          c.group.position.set(x, y, z);
-          g.player.pos.set(x, y, z + dist);
-          g.player.vel.set(0, 0, 0);
-          g.input.yaw = 0;
-          g.input.pitch = Math.atan2(y + c.species.size * 0.5 - (y + g.player.eyeHeight), dist);
-          g.update(1 / 60);
-          c.group.position.set(x, y, z);
-          c.state = state; c.t = 0;
-          c.attackT = state === 'attack' ? 0.05 : 0;
-          c.hitDealt = false;
-          c.playStateClip(state);
-          // Side-on pose so before/after shots are matched regardless of AI facing.
-          c.group.rotation.y = Math.PI / 2;
-          c.mixer.update(state === 'attack' ? 0.12 : 0.4);
-          if (c.present) c.present();
+          let dist = Math.max(2.2, Math.min(7, c.species.size * 2.2));
+          const T = window.__THREE;
+          // Two passes: the first measures where present() puts the body
+          // (flyers hover) and how big it is, the second aims at that centre.
+          let aimY = y + c.species.size * 0.5;
+          for (let pass = 0; pass < 2; pass++) {
+            c.group.position.set(x, y, z);
+            g.player.pos.set(x, y, z + dist);
+            g.player.vel.set(0, 0, 0);
+            g.input.yaw = 0;
+            g.input.pitch = Math.atan2(aimY - (y + g.player.eyeHeight), dist);
+            g.update(1 / 60);
+            c.group.position.set(x, y, z);
+            c.state = state; c.t = 0;
+            c.attackT = state === 'attack' ? 0.05 : 0;
+            c.hitDealt = false;
+            c.playStateClip(state);
+            // Side-on pose so before/after shots are matched regardless of AI facing.
+            c.group.rotation.y = Math.PI / 2;
+            c.mixer.update(state === 'attack' ? 0.12 : 0.4);
+            if (c.present) c.present();
+            c.group.updateMatrixWorld(true);
+            const box = new T.Box3().setFromObject(c.group);
+            aimY = (box.min.y + box.max.y) / 2;
+            // Second pass frames the posed body (a perched eagle folds its wings).
+            const sz = box.getSize(new T.Vector3());
+            dist = Math.max(1.4, Math.min(7, Math.max(sz.x, sz.y, sz.z) * 2.4));
+          }
           g.render();
           return true;
         }, { species, state });
