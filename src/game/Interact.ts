@@ -1,4 +1,5 @@
 import { World, WorldObject, ObjType, Placed } from '../world/World';
+import { boxPreview, type BoxPreview } from './storageBox';
 import { Player } from './Player';
 import { Input } from './Input';
 import { Inventory } from './Inventory';
@@ -82,6 +83,20 @@ export interface TargetInfo {
   kind: 'creature' | 'object' | 'station' | 'vehicle';
   /** Action hint shown next to the name ("Press E to open"). */
   hint?: string;
+  /** Storage box contents summary, drawn as a second line. `stale`: the
+   *  last server answer, not live. */
+  preview?: BoxPreview & { stale?: boolean };
+}
+
+/** Mount actions Interact needs: Game owns the riding state. */
+export interface MountsApi {
+  /** Id of the horse being ridden, or null. */
+  mounted(): string | null;
+  isTamed(id: string): boolean;
+  /** Feed wheat to a wild horse: feed count and whether it tamed. */
+  feed(id: string): { fed: number; tamed: boolean } | null;
+  /** Mount a tamed horse, or dismount the current one. */
+  toggle(id: string): boolean;
 }
 
 /**
@@ -111,6 +126,8 @@ export class Interact {
   onCraftStation: ((type: string) => void) | null = null;
   /** E on a campfire: Game opens the campfire cooking panel. */
   onCookFire: ((id: string) => void) | null = null;
+  /** E on a storage box (solo): the game opens it beside the bag. */
+  onStorage: ((p: Placed) => void) | null = null;
   /** A door was swung open (true) or shut. */
   onDoor: ((open: boolean) => void) | null = null;
   /** A melee swing landed on a creature: Game routes it to the creature manager. */
@@ -131,6 +148,8 @@ export class Interact {
   farm: Farm | null = null;
   /** Vehicles (Naval Update), assigned by Game after construction. */
   vehicles: Vehicles | null = null;
+  /** Horse taming and riding, assigned by Game after construction. */
+  mounts: MountsApi | null = null;
   carts: Handcarts | null = null;
 
   /** Build mode (V): place anchor pieces straight from materials, with no
@@ -182,7 +201,7 @@ export class Interact {
     if (this.vehicles && !this.vehicles.boarded && this.input.locked && !this.survival.dead) {
       const p = h?.placed?.type;
       const otherAction = (h?.obj && h.obj.hp > 0 && LOOT_ONLY.has(h.obj.type)) ||
-        (p && (CRAFT_STATIONS.has(p) || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
+        (p && (CRAFT_STATIONS.has(p) || p === 'storage_box' || p === 'crop_plot' || p === 'cow_pen' || p === 'sheep_pen'));
       // A selected medical item consumes E before any boarding attempt.
       if (!otherAction && !MEDICAL.has(this.inventory.selectedId() ?? '')) {
         const { x, y, z } = this.player.pos;
@@ -202,7 +221,10 @@ export class Interact {
     if (h.kind === 'creature' && h.creature) {
       const c = h.creature;
       if (c.hp <= 0) return null;
-      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature' };
+      const hint = c.species !== 'horse' || !this.mounts ? undefined
+        : this.mounts.isTamed(c.id) ? 'Press E to ride'
+        : this.inventory.selectedId() === 'wheat' ? 'Press E to feed (taming)' : 'Feed wheat to tame';
+      return { name: c.name, hp: Math.ceil(c.hp), maxHp: c.maxHp, kind: 'creature', hint };
     }
     if (h.kind === 'object' && h.obj) {
       const o = h.obj;
@@ -223,6 +245,13 @@ export class Interact {
         name: item(h.placed.type).name,
         hp: 0, maxHp: 0, kind: 'station',
         hint: h.placed.type === 'furnace' ? 'Press E to smelt' : 'Press E to craft',
+      };
+    }
+    if (h.kind === 'placed' && h.placed?.type === 'storage_box') {
+      const p = h.placed;
+      return {
+        name: p.extra?.label || item('storage_box').name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open',
+        preview: boxPreview(p.extra?.box ?? {}),
       };
     }
     if (h.kind === 'placed' && h.placed?.type === 'campfire') {
@@ -1046,7 +1075,32 @@ export class Interact {
     }
     if (this.useMedical()) return;
     if (this.useFishing()) return;
+    // Mounted: E steps off the horse, like exiting a vehicle.
+    const ridden = this.mounts?.mounted() ?? null;
+    if (ridden) {
+      this.mounts!.toggle(ridden);
+      return;
+    }
     const h = this.hit;
+    // Horses: a tamed one is ridden, a wild one is tamed with wheat.
+    const cr = h?.kind === 'creature' ? h.creature : undefined;
+    if (cr && cr.species === 'horse' && this.mounts) {
+      if (this.mounts.isTamed(cr.id)) {
+        this.mounts.toggle(cr.id);
+        return;
+      }
+      if (this.inventory.selectedId() === 'wheat') {
+        const r = this.mounts.feed(cr.id);
+        if (r) {
+          this.inventory.remove('wheat', 1);
+          this.toast(r.tamed ? 'Horse tamed · press E to ride' : `Horse calms (${r.fed}/3)`, r.tamed ? { kind: 'good' } : undefined);
+          return;
+        }
+      } else {
+        this.toast('Feed the horse wheat to tame it');
+        return;
+      }
+    }
     // Crosshair on a raft: board it.
     if (h?.kind === 'object' && h.obj?.type === 'raft' && this.vehicles) {
       if (this.vehicles.tryBoard(this.player.pos.x, this.player.pos.z, this.player.pos.y)) return;
@@ -1069,6 +1123,10 @@ export class Interact {
     }
     if (h?.kind === 'placed' && h.placed && CRAFT_STATIONS.has(h.placed.type)) {
       if (this.onCraftStation) this.onCraftStation(h.placed.type);
+      return;
+    }
+    if (h?.kind === 'placed' && h.placed?.type === 'storage_box' && this.onStorage) {
+      this.onStorage(h.placed);
       return;
     }
     // Campfires open the cooking panel (recipes need a lit fire).
@@ -1301,6 +1359,14 @@ export class Interact {
         this.inventory.remove('cooked_meat', 1);
         this.toast('Ate cooked meat (+60 hunger, +10 HP)', { item: 'cooked_meat' });
         this.onConsume?.('eat');
+      }
+    } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
+      // Campfire meals share their numbers with the recipe table.
+      const r = COOK_BY_ID.get(sel)!;
+      if (ate(this.survival.eat(r.hunger, r.health))) {
+        if (r.thirst) this.survival.drink(r.thirst);
+        this.inventory.remove(sel, 1);
+        this.toast(`Ate ${item(sel).name} (+${r.hunger} hunger${r.health ? `, +${r.health} HP` : ''}${r.thirst ? `, +${r.thirst} thirst` : ''})`, { item: sel });
       }
     } else if (sel && COOK_BY_ID.has(sel) && sel !== 'cooked_meat') {
       // Campfire meals share their numbers with the recipe table.

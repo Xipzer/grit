@@ -37,6 +37,9 @@ export interface PadHooks {
   back(): void;
   navMove(dir: NavDir): void;
   navConfirm(): void;
+  /** Inventory shortcuts in menus: X quick-move, Y split half, RB drop,
+   *  RT loot all, LT deposit all. */
+  menuExtra?(kind: 'quick' | 'split' | 'drop' | 'lootAll' | 'depositAll'): void;
   mapPan(dx: number, dy: number): void;
   mapZoom(factor: number): void;
   mapToggleWaypoint(): void;
@@ -128,6 +131,11 @@ export class PadController {
         const dpad = (i: number): boolean => i >= 12 && i <= 15;
         if (down(action('inventory')) && !dpad(action('inventory'))) this.hooks.tap('Tab');
         if (down(action('craft')) && !dpad(action('craft'))) this.hooks.tap('KeyQ');
+        if (down(2)) this.hooks.menuExtra?.('quick');
+        if (down(3)) this.hooks.menuExtra?.('split');
+        if (down(5)) this.hooks.menuExtra?.('drop');
+        if (down(7)) this.hooks.menuExtra?.('lootAll');
+        if (down(6)) this.hooks.menuExtra?.('depositAll');
       }
     } else if (mode === 'map') {
       if (lx || ly) this.hooks.mapPan(lx * 420 * dt, ly * 420 * dt);

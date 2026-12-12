@@ -334,7 +334,8 @@ export class NetClient {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
             || e.payload.action === 'craft' || e.payload.action === 'inventory'
-            || e.payload.action === 'repair' || e.payload.action === 'vehicle')
+            || e.payload.action === 'repair' || e.payload.action === 'vehicle'
+            || e.payload.action === 'loot')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { BoxPeeks } from './storageBox';
 import { NetClient } from '../net/NetClient';
-import { ENTITY_KIND, materialFromFlags, creatureHp, creatureMode, TICK_RATE } from '../net/protocol';
+import { ENTITY_KIND, materialFromFlags, doorStateFromFlags, creatureHp, creatureMode, TICK_RATE } from '../net/protocol';
 import type { Snapshot, EventMsg, WorldIdentity } from '../net/protocol';
 import { placedTypeAt, PLACED_RENDER_HEIGHT } from '../net/placedTypes';
 import { speciesAt } from './creatures';
@@ -314,21 +315,55 @@ export class Multiplayer {
 
   /** Door the player is aiming at within reach (server uses the same 6 m). */
   nearDoor(yaw: number): number | null {
+    return this.nearPlaced('door', yaw, 6);
+  }
+
+  /** Storage box in front of the player within the server's reach. */
+  nearStorageBox(yaw: number): number | null {
+    return this.nearPlaced('storage_box', yaw, 3.3);
+  }
+
+  /** The best placed structure of `type` roughly in front within `reach`. */
+  private nearPlaced(type: string, yaw: number, reach: number): number | null {
     const snap = this.net.lastSnapshot;
     if (!snap) return null;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     let best: number | null = null, bestScore = -1;
     for (const e of snap.entities) {
-      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== 'door') continue;
+      if (e.kind !== ENTITY_KIND.PLACED || placedTypeAt(e.aux) !== type) continue;
       const dx = e.x + 0.5 - snap.self.x, dz = e.z + 0.5 - snap.self.z;
       const d = Math.hypot(dx, dz);
-      if (d > 6) continue;
+      if (d > reach) continue;
       const dot = d < 0.01 ? 1 : (dx * fx + dz * fz) / d;
       if (dot < 0.35) continue; // must be roughly in front, not behind
       const score = dot - d * 0.01;
       if (score > bestScore) { best = e.id; bestScore = score; }
     }
     return best;
+  }
+
+  /** Last server view of a storage box (from a box receipt). */
+  boxView: { id: number; items: Record<string, number>; label: string } | null = null;
+  /** Every box this client has seen, with when (ms): the crosshair
+   *  preview reads it. Contents only ever come from the server. */
+  readonly boxSeen = new Map<number, { items: Record<string, number>; label: string; at: number }>();
+  /** Quiet crosshair looks (throttled, no toast on refusal). */
+  private peeks = new BoxPeeks();
+
+  /**
+   * Ask the server what is in a box the crosshair rests on, at most once
+   * per 1.5 s per box. The answer fills `boxSeen`; a refusal (walked
+   * out of reach) stays silent.
+   */
+  peekBox(id: number, now = performance.now()): boolean {
+    if (!this.peeks.due(id, now)) return false;
+    this.peeks.track(this.net.inventoryIntent('boxView', { box: id }));
+    return true;
+  }
+
+  /** Send one inventory intent; returns its action id. */
+  inventoryIntent(op: string, payload: Record<string, unknown> = {}): number {
+    return this.net.inventoryIntent(op, payload);
   }
 
   door(): DoorView { return this.doorView; }
@@ -528,7 +563,14 @@ export class Multiplayer {
       mesh.userData.material = material;
     }
     mesh.position.set(x, y + h / 2, z);
-    mesh.scale.set(1, h, 1);
+    // An open door is a thin slab at the hinge side: the server has stopped
+    // its collision, so remote clients should not see a closed door either.
+    if (type === 'door') {
+      const door = doorStateFromFlags(flags);
+      mesh.scale.set(door.open ? 0.12 : 1, h, 1);
+    } else {
+      mesh.scale.set(1, h, 1);
+    }
     // Damaged structures darken toward red.
     const mat = mesh.material as THREE.MeshStandardMaterial;
     const base = this.placedMaterial(type, material).color;
@@ -777,7 +819,16 @@ export class Multiplayer {
 
   /** Private craft/inventory receipt: the bag is already committed. */
   private bagReceipt(p: Record<string, unknown>): void {
+    // Box receipts carry the box's authoritative contents for the panel.
+    const box = p.box as { id: number; items: Record<string, number>; label?: string } | null | undefined;
+    if (box && typeof box.id === 'number') {
+      const label = typeof box.label === 'string' ? box.label : '';
+      this.boxView = { id: box.id, items: { ...box.items }, label };
+      this.boxSeen.set(box.id, { items: { ...box.items }, label, at: performance.now() });
+    }
+    const peek = this.peeks.settle(Number(p.actionId));
     this.hooks.onBagReceipt?.(p);
+    if (peek) return;
     if (!p.ok) {
       this.hooks.toast(String(p.reason ?? 'Inventory action failed'), { kind: 'damage' });
       return;
@@ -794,6 +845,11 @@ export class Multiplayer {
       this.hooks.toast(String(p.message ?? 'Done'), { kind: 'good' });
     } else if (p.op === 'equip') {
       this.hooks.toast(p.equippedArmour ? 'Armour equipped' : 'Armour removed', { kind: 'good' });
+    } else if (p.op === 'boxLabel') {
+      const label = (p.box as { label?: string } | null)?.label;
+      this.hooks.toast(label ? `Box renamed: ${label}` : 'Box name cleared', { kind: 'good' });
+    } else if (p.op === 'drop' && Array.isArray(p.dropped)) {
+      this.hooks.toast(`Dropped ${p.dropped[1]} ${p.dropped[0]}`);
     } else if (p.action === 'repair') {
       this.hooks.toast(`Repaired: ${Math.round(Number(p.hp))}/${Math.round(Number(p.maxHp))}`, { kind: 'good' });
     }

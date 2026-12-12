@@ -3,6 +3,7 @@ import { generationVersion, type GenerationVersion } from '../world/generation';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { makeSkyMaterial } from './sky';
 import { World, Placed, ObjType, SHADOW_ONLY_LAYER } from '../world/World';
+import { TerrainPrefetch } from '../world/TerrainPrefetch';
 import { atmosphereUniforms, setHazeColors, updateCloudShadows } from '../world/atmosphere';
 import { Assets } from '../world/assets';
 import { makeWaterSurface, seaSwell, WaterUniforms, WATER_SURFACE_OFFSET } from '../world/water';
@@ -15,7 +16,7 @@ import { STRUCTURE_MATERIAL_LIST } from '../world/structureMaterials';
 import { Input } from './Input';
 import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
-import { Interact } from './Interact';
+import { Interact, type TargetInfo } from './Interact';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
@@ -71,6 +72,9 @@ import {
   normalizeGamepadSettings, saveGamepadSettings, withPadBinding, type PadAction,
 } from './gamepadSettings';
 import { PadController, type PadMode } from './Gamepad';
+import { GroundBags, type GroundBagSave } from './GroundBags';
+import type { BagOp, ContainerView } from '../ui/Menus';
+import { BOX_SLOTS, boxPreview, sanitizeBoxLabel } from './storageBox';
 import { PadNav, type NavDir } from '../ui/PadNav';
 import {
   glyph, glyphHtml, inputDevice, onInputDeviceChange, setInputDevice, setPadBindingsSource, watchKeyboardMouse,
@@ -93,8 +97,13 @@ const DETAIL_DIST = 2;
 /** Chunks around the player that cast shadows. */
 const SHADOW_DIST = 2;/** Milliseconds of chunk generation allowed per frame (at least one chunk). */
 const GEN_BUDGET_MS = 6;
+/** Terrain chunks queued on the workers at once (see TerrainPrefetch). */
+const TERRAIN_PREFETCH_IN_FLIGHT = 4;
 const SAVE_KEY = 'grit-save-v1';
 const EXIT_VIEW_SECONDS = 0.35;
+/** Ground speed multiplier while riding a tamed horse (walk 1.6x,
+ *  gallop 1.6x: a canter beats the player's sprint). */
+const MOUNT_SPEED = 1.6;
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
 // Preetham scattering model from the three.js Sky addon.
@@ -133,6 +142,10 @@ interface SaveData {
   /** Power grid wire links (roadmap 1.3). Battery charge rides on the
    *  placed structures' extra state. */
   power?: { links: [string, string][] };
+  /** Dropped stacks lying on the ground (solo). */
+  groundBags?: GroundBagSave;
+  /** Tamed horses (mounts). */
+  mounts?: import('./CreatureManager').TamedSave[];
 }
 
 /**
@@ -162,6 +175,8 @@ export class Game {
   /** Take-off feet height and airborne flag (vault detection, presentation only). */
   private lastFeetY = 0;
   private airborne = false;
+  /** Fastest fall speed of the current airborne spell (landing roll). */
+  private fallV = 0;
   /** Aim recoil queued by Weapon this frame (pitch, yaw), applied at frame end. */
   private pendingKick = new THREE.Vector2();
   /** PiP scope overlay: a clip-space fullscreen quad drawn as a third pass on
@@ -275,6 +290,12 @@ export class Game {
   readonly padNav = new PadNav();
   private padConnected: string | null = null;
   private padLegendKey = '';
+  /** Dropped stacks on the ground (solo; the server has its own bags). */
+  groundBags!: GroundBags;
+  /** The storage box open beside the bag: a solo placed box or a server id. */
+  container: { solo?: Placed; netId?: number } | null = null;
+  /** Online inventory intents waiting for their receipt, by action id. */
+  private pendingBag = new Map<number, (p: Record<string, unknown>) => void>();
   /** The low-health caption fired; re-arms once health recovers. */
   private lowHpCaptioned = false;
   /** Craft jobs waiting to run, oldest first; the first one is in progress. */
@@ -301,6 +322,8 @@ export class Game {
   private seat = new THREE.Vector3();
   private paddle: VehicleInput = { throttle: 0, steer: 0 };
   private frustum = new THREE.Frustum();
+  /** Smoothed cost of one chunk build (ms), for the streaming budget. */
+  private chunkBuildMs = 8;
   private shadowFrustum = new THREE.Frustum();
   private shadowViewProj = new THREE.Matrix4();
   private viewProj = new THREE.Matrix4();
@@ -561,6 +584,7 @@ export class Game {
     this.scene.add(this.lightning.target);
 
     this.world = new World(seed, assets, this.scene);
+    this.world.terrainPrefetch = new TerrainPrefetch(seed);
     this.player = new Player(this.world);
     this.player.eyeHeight = gender === 'f' ? 1.55 : 1.62;
     this.spawnPoint = this.world.findSpawn();
@@ -580,6 +604,9 @@ export class Game {
       back: () => (this.padMode() === 'pause' ? this.padResume() : this.tapKey('Escape')),
       navMove: (dir) => this.padNavMove(dir),
       navConfirm: () => this.padNavConfirm(),
+      menuExtra: (kind) => {
+        if (this.menus.padInvAction(kind, this.padNav.current)) this.audio.uiClick();
+      },
       mapPan: (dx, dy) => this.worldMap.panBy(-dx, -dy),
       mapZoom: (f) => this.worldMap.zoomAt(320, 320, f),
       mapToggleWaypoint: () => this.worldMap.toggleAt(320, 320),
@@ -613,6 +640,8 @@ export class Game {
       nearDoor: () => this.multiplayer?.nearDoor(this.player.yaw) ?? null,
       onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
       onInventoryIntent: (op, payload) => this.multiplayer?.net.inventoryIntent(op, payload),
+      onBagOp: (op) => this.bagOp(op),
+      container: () => this.containerView(),
       graphics: () => this.graphics,
       onGraphics: (patch) => this.applyGraphics(patch),
       keybinds: () => this.keybinds,
@@ -732,6 +761,18 @@ export class Game {
       return true;
     };
     this.scene.add(this.interact.ghost);
+    // Rust-style storage and dropping (solo): E on a box opens it beside the
+    // bag; a box that is destroyed spills its contents as a ground bag.
+    this.groundBags = new GroundBags(this.scene);
+    this.interact.onStorage = (p) => this.openStorage({ solo: p });
+    this.world.onPlacedRemoved = (p) => {
+      if (p.type !== 'storage_box') return;
+      if (this.container?.solo?.id === p.id) this.closeStorage();
+      const items: Record<string, number> = {};
+      const box = p.extra?.box;
+      box?.slots.forEach((id, i) => { if (id) items[id] = (items[id] ?? 0) + (box.counts[i] ?? 0); });
+      if (Object.keys(items).length) this.groundBags.dropAll(items, p.x + 0.5, p.y, p.z + 0.5);
+    };
     this.interact.onBuildPreview = (name, valid, reason) => this.hud.setBuildTag(name, valid, reason);
 
     // Harvest/impact feedback: material-colored particle bursts at the hit
@@ -964,6 +1005,12 @@ export class Game {
     this.creatures = new CreatureManager(this.scene, this.world, this.seed);
     this.interact.weapon = this.weapon;
     this.interact.farm = this.farm;
+    this.interact.mounts = {
+      mounted: () => this.mountedId,
+      isTamed: (id) => this.creatures.isTamed(id),
+      feed: (id) => (this.multiplayer ? null : this.creatures.feedHorse(id)),
+      toggle: (id) => this.toggleMount(id),
+    };
     this.interact.onDoor = () => this.character.playDoor();
     this.interact.onCreatureHit = (id, dmg, x, y, z) => {
       const res = this.creatures.damage(id, dmg, x, y, z);
@@ -1157,6 +1204,14 @@ export class Game {
         this.toggleMenu('inv');
         return;
       }
+      // L in the inventory with a box open: Loot all (the panel says so).
+      if (e.code === 'KeyL' && this.menus.open === 'inv' && this.container && !e.repeat) {
+        e.preventDefault();
+        this.bagOp({ kind: 'takeAll' });
+        this.menus.refresh();
+        this.audio.uiClick();
+        return;
+      }
       if (this.menus.open) return;
       if (this.worldMap.active) return;
       if (!this.input.locked) return;
@@ -1240,10 +1295,13 @@ export class Game {
             else if (!this.interact.useMedical() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
               if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
-                // A door within reach opens/closes with E; the O panel keeps
-                // the lock code. Nothing under the crosshair takes priority.
-                const doorId = this.interact.target ? null : this.multiplayer.nearDoor(this.player.yaw);
-                if (doorId !== null) {
+                // A storage box or door within reach takes E; the O panel
+                // keeps the lock code. Nothing under the crosshair first.
+                const boxId = this.interact.target ? null : this.multiplayer.nearStorageBox(this.player.yaw);
+                const doorId = this.interact.target || boxId !== null ? null : this.multiplayer.nearDoor(this.player.yaw);
+                if (boxId !== null) {
+                  this.openStorage({ netId: boxId });
+                } else if (doorId !== null) {
                   const view = this.multiplayer.door();
                   const open = view.placedId === doorId && view.open;
                   this.character.playDoor();
@@ -1253,7 +1311,7 @@ export class Game {
             }
           }
         }
-        else this.interact.interact();
+        else if (this.interact.target || !this.pickUpGroundBag()) this.interact.interact();
       }
       // KeyR is consumed in the update loop: reload with a gun, drink otherwise.
       // In build mode the digit keys pick the piece (1-4) or its material
@@ -1305,12 +1363,7 @@ export class Game {
         world: this.world,
         scene: this.scene,
         hooks: {
-          onInventory: () => {
-            // Counts reach the local bag from craft/inventory receipts, not
-            // eagerly: replacing the starter bag mid-frame would change the
-            // held item and start a holster the player never asked for.
-            if (this.menus.open === 'craft') this.menus.refresh();
-          },
+          onInventory: () => this.onNetInventory(),
           onStationSnapshot: () => { this.menus.refreshFurnaceReach(); this.menus.refreshShopReach(); this.menus.refreshDoorReach(); },
           onClan: () => { if (this.menus.open === 'clan') this.menus.refresh(); },
           onShop: () => { if (this.menus.open === 'shop') this.menus.refresh(); },
@@ -1487,6 +1540,10 @@ export class Game {
       this.closeMenu();
       return;
     }
+    // Online the panel shows the local slot layout: bring its counts in
+    // line with the server first (stacks keep their slots).
+    if ((which === 'inv' || which === 'clan') && this.multiplayer?.net.inventory) this.inventory.applyCounts(this.multiplayer.net.inventory);
+    if (which !== 'inv') this.container = null;
     if (!this.menus.open) this.menuFromPause = !this.overlay.classList.contains('hidden');
     this.menus.toggle(which);
     this.audio.uiOpen();
@@ -1498,6 +1555,7 @@ export class Game {
    *  screen when it was opened there, otherwise straight back into play. */
   private closeMenu(): void {
     this.menus.close();
+    this.container = null;
     this.audio.uiClick();
     if (this.menuFromPause) {
       this.overlay.classList.remove('hidden');
@@ -1550,11 +1608,37 @@ export class Game {
     if (remaining.length) this.hud.toast('Bag full · loot remains here', { kind: 'item' });
   }
 
+  /**
+   * The server pushed new inventory counts. They reach the local bag from
+   * craft/inventory receipts, not eagerly: replacing the starter bag
+   * mid-frame would change the held item and start a holster the player
+   * never asked for. With a bag view open (the inventory, or the clan
+   * panel's "Your bag" and its deposit buttons) the player is in a menu,
+   * not mid-swing, so the bag is brought in line and redrawn now.
+   */
+  onNetInventory(): void {
+    const open = this.menus.open;
+    const bagView = open === 'inv' || open === 'clan';
+    const counts = this.multiplayer?.net.inventory;
+    if (bagView && counts) this.inventory.applyCounts(counts);
+    if (bagView || open === 'craft') this.menus.refresh();
+  }
+
   /** Mirror a craft/inventory receipt: the server already committed. */
   private onBagReceipt(p: Record<string, unknown>): void {
     const net = this.multiplayer?.net;
     if (!net) return;
-    this.inventory.applyCounts(net.inventory);
+    // A pending layout op or drop applies to the local slots first, so the
+    // right stack moves; the count reconcile below then changes nothing.
+    const actionId = Number(p.actionId);
+    const pending = this.pendingBag.get(actionId);
+    if (pending) {
+      this.pendingBag.delete(actionId);
+      if (p.ok && !p.recovered) pending(p);
+    }
+    // Loot taken from a box lands in the backpack, as it does solo.
+    const fromBox = p.op === 'boxTake' || p.op === 'boxTakeAll';
+    this.inventory.applyCounts(net.inventory, fromBox);
     const worn = p.equippedArmour;
     if (typeof worn === 'string') this.inventory.setWorn(worn as Armour);
     else if (worn === null) this.inventory.setWorn(null);
@@ -1562,6 +1646,281 @@ export class Game {
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
     // The server committed a craft: that counts as the first craft too.
     if (p.ok && !p.recovered && p.action === 'craft') this.hud.onboarding.event('craft');
+  }
+
+  // ------------------------------------------------------------ storage
+
+  /** Open a storage box beside the bag (solo placed box or a server id). */
+  openStorage(target: { solo?: Placed; netId?: number }): void {
+    this.container = target;
+    if (target.netId !== undefined) {
+      this.multiplayer?.inventoryIntent('boxView', { box: target.netId });
+    }
+    if (this.menus.open !== 'inv') this.toggleMenu('inv');
+    else this.menus.refresh();
+  }
+
+  closeStorage(): void {
+    if (!this.container) return;
+    this.container = null;
+    if (this.menus.open === 'inv') this.menus.refresh();
+  }
+
+  /** The solo box behind the open container, as an 18-slot Inventory. */
+  private soloBox(): Inventory | null {
+    const p = this.container?.solo;
+    if (!p) return null;
+    const inv = new Inventory(BOX_SLOTS);
+    const save = p.extra?.box;
+    if (save && save.slots.length === BOX_SLOTS) inv.load({ slots: save.slots, counts: save.counts, selected: 0 });
+    return inv;
+  }
+
+  private saveSoloBox(inv: Inventory): void {
+    const p = this.container?.solo;
+    if (!p) return;
+    p.extra = { ...p.extra, box: { slots: [...inv.slots], counts: [...inv.counts] } };
+  }
+
+  /** What the panel draws for the open container. */
+  containerView(): ContainerView | null {
+    if (!this.container || this.menus.open !== 'inv') return null;
+    const kind = item('storage_box').name;
+    if (this.container.solo) {
+      const inv = this.soloBox()!;
+      const label = this.container.solo.extra?.label ?? '';
+      return { title: label || kind, kind, label, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+    }
+    const view = this.multiplayer?.boxView;
+    const inv = new Inventory(BOX_SLOTS);
+    const mine = view && view.id === this.container.netId ? view : null;
+    if (mine) for (const [id, n] of Object.entries(mine.items)) inv.add(id, n);
+    const label = mine?.label ?? '';
+    return { title: label || kind, kind, label, size: BOX_SLOTS, slots: inv.slots, counts: inv.counts };
+  }
+
+  /**
+   * Crosshair readout for a server box: its name and contents from the
+   * last server answer, refreshed by a quiet look while the crosshair
+   * rests on it. Older than 4 s reads as "last seen".
+   */
+  netBoxTarget(boxId: number, now = performance.now()): TargetInfo {
+    const mp = this.multiplayer!;
+    mp.peekBox(boxId, now);
+    const seen = mp.boxSeen.get(boxId);
+    const name = seen?.label || item('storage_box').name;
+    if (!seen) return { name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open' };
+    return {
+      name, hp: 0, maxHp: 0, kind: 'station', hint: 'E · Open',
+      preview: { ...boxPreview(seen.items), stale: now - seen.at > 4000 },
+    };
+  }
+
+  /** The box ran out of room: say what stayed in the bag. */
+  private boxFullToast(left: Record<string, number> = {}): void {
+    const parts = Object.entries(left).map(([id, n]) => `${n} ${item(id).name}`);
+    const what = parts.length > 2 ? `${parts.slice(0, 2).join(', ')} +${parts.length - 2} more` : parts.join(', ');
+    this.hud.toast(what ? `Box full · ${what} stayed in your bag` : 'Box full', { kind: 'warn' });
+  }
+
+  /** Where a drop lands: just in front of the player, on the ground. */
+  private dropPoint(): { x: number; y: number; z: number } {
+    const x = this.player.pos.x - Math.sin(this.player.yaw) * 1.1;
+    const z = this.player.pos.z - Math.cos(this.player.yaw) * 1.1;
+    return { x, y: this.world.heightAt(x, z), z };
+  }
+
+  /** E with nothing under the crosshair: pick up a ground bag in reach. */
+  private pickUpGroundBag(): boolean {
+    const p = this.player.pos;
+    const bag = this.groundBags.nearest(p.x, p.y, p.z);
+    if (!bag) return false;
+    const taken = this.groundBags.pickUp(bag, this.inventory);
+    if (!taken.length) this.hud.toast('Inventory full', { kind: 'warn' });
+    for (const [id, n] of taken) this.hud.toast(`+${n} ${item(id).name}`, { item: id });
+    this.audio.pickup();
+    return true;
+  }
+
+  /**
+   * Carry out one inventory-panel operation. Solo: on the local bag, box
+   * and ground. Online: anything that changes what the player owns (box
+   * moves, drops) is an intent the server checks; slot layout (moves,
+   * merges, splits, quick-moves) is validated by the server first and
+   * applied locally on its receipt.
+   */
+  bagOp(op: BagOp): void {
+    const inv = this.inventory;
+    const net = this.multiplayer;
+    const intent = (name: string, payload: Record<string, unknown>, after?: (p: Record<string, unknown>) => void): void => {
+      if (!net) return;
+      const id = net.inventoryIntent(name, payload);
+      if (after) this.pendingBag.set(id, after);
+    };
+    const boxId = this.container?.netId;
+    const stack = (i: number): { id: string; count: number } | null =>
+      inv.slots[i] ? { id: inv.slots[i]!, count: inv.counts[i] } : null;
+
+    switch (op.kind) {
+      case 'sort':
+        inv.sortBag();
+        return;
+      case 'label': {
+        const label = sanitizeBoxLabel(op.label);
+        if (label === null || !this.container) return;
+        if (!net) {
+          const p = this.container.solo!;
+          const extra: NonNullable<Placed['extra']> = { ...p.extra, label };
+          if (!label) delete extra.label;
+          p.extra = extra;
+          this.hud.toast(label ? `Box renamed: ${label}` : 'Box name cleared', { kind: 'good' });
+          return;
+        }
+        intent('boxLabel', { box: boxId, label });
+        return;
+      }
+      case 'move': {
+        const s = stack(op.from);
+        if (!s) return;
+        if (!net) { inv.moveStack(op.from, op.to, op.n); return; }
+        const dst = inv.slots[op.to];
+        const n = op.n ?? s.count;
+        const apply = (): void => { inv.moveStack(op.from, op.to, op.n); };
+        if (dst === s.id) intent('merge', { from: op.from, to: op.to, item: s.id }, apply);
+        else if (dst === null && n < s.count) intent('split', { item: s.id, count: n }, apply);
+        else intent('move', { from: op.from, to: op.to }, apply);
+        return;
+      }
+      case 'split': {
+        const s = stack(op.from);
+        if (!s || op.n < 1 || op.n >= s.count) return;
+        if (!inv.slots.some((x) => x === null)) { this.hud.toast('No free slot to split into', { kind: 'warn' }); return; }
+        if (!net) { inv.splitStack(op.from, op.n); return; }
+        intent('split', { item: s.id, count: op.n }, () => { inv.splitStack(op.from, op.n); });
+        return;
+      }
+      case 'quick': {
+        if (this.container) { this.bagOp({ kind: 'put', from: op.from }); return; }
+        if (!stack(op.from)) return;
+        if (!net) { if (!inv.quickMove(op.from)) this.hud.toast('No room there', { kind: 'warn' }); return; }
+        intent('move', { from: op.from, to: op.from < inv.hotbar ? inv.hotbar : 0 }, () => { inv.quickMove(op.from); });
+        return;
+      }
+      case 'drop': {
+        const s = stack(op.from);
+        if (!s) return;
+        const n = Math.min(op.n ?? s.count, s.count);
+        if (!net) {
+          inv.takeFromSlot(op.from, n);
+          const at = this.dropPoint();
+          this.groundBags.drop(s.id, n, at.x, at.y, at.z);
+          this.hud.toast(`Dropped ${n} ${item(s.id).name}`, { item: s.id });
+          return;
+        }
+        intent('drop', { item: s.id, count: n }, () => { inv.takeFromSlot(op.from, n); });
+        return;
+      }
+      case 'put': {
+        const s = stack(op.from);
+        if (!s || !this.container) return;
+        const want = Math.min(op.n ?? s.count, s.count);
+        if (!net) {
+          const box = this.soloBox()!;
+          const n = Math.min(want, box.roomFor(s.id));
+          if (n <= 0) { this.boxFullToast(); return; }
+          inv.takeFromSlot(op.from, n);
+          box.add(s.id, n);
+          this.saveSoloBox(box);
+          if (n < want) this.boxFullToast({ [s.id]: want - n });
+          return;
+        }
+        // The server says how much went in; take it from this very slot.
+        intent('boxPut', { box: boxId, item: s.id, count: want }, (p) => {
+          const moved = (p.moved as [string, number][] | undefined)?.[0]?.[1] ?? 0;
+          if (moved > 0) inv.takeFromSlot(op.from, moved);
+          if (moved < want) this.boxFullToast({ [s.id]: want - moved });
+        });
+        return;
+      }
+      case 'take': {
+        if (!this.container) return;
+        const view = this.containerView();
+        const id = view?.slots[op.slot];
+        if (!view || !id) return;
+        const want = Math.min(op.n ?? view.counts[op.slot], view.counts[op.slot]);
+        if (!net) {
+          const box = this.soloBox()!;
+          const n = Math.min(want, inv.roomFor(id));
+          if (n <= 0) { this.hud.toast('Inventory full', { kind: 'warn' }); return; }
+          box.takeFromSlot(op.slot, n);
+          inv.add(id, n, true);
+          this.saveSoloBox(box);
+          return;
+        }
+        intent('boxTake', { box: boxId, item: id, count: want });
+        return;
+      }
+      case 'takeAll': {
+        if (!this.container) return;
+        if (!net) {
+          const box = this.soloBox()!;
+          let full = false;
+          for (let i = 0; i < box.size; i++) {
+            const id = box.slots[i];
+            if (!id) continue;
+            const n = Math.min(box.counts[i], inv.roomFor(id));
+            if (n < box.counts[i]) full = true;
+            if (n <= 0) continue;
+            box.takeFromSlot(i, n);
+            inv.add(id, n, true);
+          }
+          this.saveSoloBox(box);
+          if (full) this.hud.toast('Inventory full · some loot stays in the box', { kind: 'warn' });
+          return;
+        }
+        intent('boxTakeAll', { box: boxId });
+        return;
+      }
+      case 'putAll': {
+        if (!this.container) return;
+        // Deposit all = the backpack; the hotbar is the player's kit.
+        const backpack: number[] = [];
+        for (let i = inv.hotbar; i < inv.size; i++) if (inv.slots[i]) backpack.push(i);
+        if (!backpack.length) { this.hud.toast('Backpack is empty'); return; }
+        if (!net) {
+          const box = this.soloBox()!;
+          const left: Record<string, number> = {};
+          for (const i of backpack) {
+            const id = inv.slots[i]!;
+            const n = Math.min(inv.counts[i], box.roomFor(id));
+            if (n < inv.counts[i]) left[id] = (left[id] ?? 0) + inv.counts[i] - n;
+            if (n <= 0) continue;
+            inv.takeFromSlot(i, n);
+            box.add(id, n);
+          }
+          this.saveSoloBox(box);
+          if (Object.keys(left).length) this.boxFullToast(left);
+          return;
+        }
+        const items: Record<string, number> = {};
+        for (const i of backpack) items[inv.slots[i]!] = (items[inv.slots[i]!] ?? 0) + inv.counts[i];
+        intent('boxPutAll', { box: boxId, items }, (p) => {
+          const left: Record<string, number> = { ...items };
+          for (const [id, n] of (p.moved as [string, number][] | undefined) ?? []) left[id] -= n;
+          for (const id of Object.keys(left)) if (left[id] <= 0) delete left[id];
+          if (Object.keys(left).length) this.boxFullToast(left);
+          // Take the deposited counts out of the backpack, last slots first.
+          for (const [id, n] of (p.moved as [string, number][] | undefined) ?? []) {
+            let left = n;
+            for (let i = inv.size - 1; i >= inv.hotbar && left > 0; i--) {
+              if (inv.slots[i] !== id) continue;
+              left -= inv.takeFromSlot(i, Math.min(left, inv.counts[i]))?.count ?? 0;
+            }
+          }
+        });
+        return;
+      }
+    }
   }
 
   /** E on a wearable in a dedicated session: the server decides the equip. */
@@ -2105,7 +2464,7 @@ export class Game {
         this.player.pitch = this.input.pitch;
       } else {
         if (this.carts.pushing) this.carts.walk(dt,this.player,this.input,this.survival.stats.stamina);
-        else this.player.update(dt, this.input, this.survival.stats.stamina);
+        else this.player.update(dt, this.input, this.survival.stats.stamina, false, this.mountedId ? MOUNT_SPEED : 1);
       }
       this.interact.update(dt);
       if (this.input.consumePlace()) {
@@ -2165,11 +2524,21 @@ export class Game {
       const threat = this.creatures.threat(this.player.pos.x, this.player.pos.z, this.input.yaw);
       // Landing well above the take-off height (a jump onto a ledge, crate
       // or slab) reads as a vault: both hands plant and push.
+      // A hard landing from a real drop tucks and rolls the viewmodel.
       if (this.player.onGround) {
         if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault();
+        // A flat jump lands at JUMP_SPEED (8.4 m/s); only real drops roll.
+        else if (this.airborne && this.fallV < -11) this.character.playLand((-this.fallV - 11) / 8 + 0.35);
         this.airborne = false;
+        this.fallV = 0;
         this.lastFeetY = this.player.pos.y;
-      } else if (!this.player.inWater) this.airborne = true;
+      } else if (!this.player.inWater) {
+        this.airborne = true;
+        this.fallV = Math.min(this.fallV, this.player.vel.y);
+      } else {
+        this.airborne = false;
+        this.fallV = 0;
+      }
       this.character.update(dt, moving, this.interact.harvesting, this.weapon, {
         speed: Math.hypot(this.player.vel.x, this.player.vel.z), dYaw, dPitch,
         sprinting: sprinting && this.player.sprinting,
@@ -2180,6 +2549,7 @@ export class Game {
         climbReach: !this.player.onGround && !this.player.inWater && !ridingRaft
           ? Math.min(1, Math.max(0, this.player.vel.y / 4)) : 0,
         threat: threat.k, threatSide: threat.side,
+        threatBearing: threat.bearing, threatAhead: threat.ahead, threatHeavy: threat.heavy,
         usingItem: this.input.aimHeld || this.input.harvestHeld,
         aspect: this.camera.aspect,
       });
@@ -2206,6 +2576,20 @@ export class Game {
         this.survival.dead,
         this.inventory.selectedId() === 'torch',
       );
+      // A ridden horse follows the rider; a dead one drops the mount.
+      if (this.mountedId) {
+        if (!this.creatures.isTamed(this.mountedId)) {
+          this.mountedId = null;
+          this.creatures.riding = null;
+        } else {
+          const canter = Math.hypot(this.player.vel.x, this.player.vel.z) > 0.5;
+          this.creatures.presentTamed(
+            this.mountedId, dt,
+            this.player.pos.x, this.player.pos.y, this.player.pos.z,
+            this.player.yaw + Math.PI, canter,
+          );
+        }
+      }
       this.audio.setListener(this.camera);
       this.audio.trackVoices((id) => this.creatures.voicePos(id));
 
@@ -2245,7 +2629,8 @@ export class Game {
           radiation: dose,
           inWater: this.player.inWater,
           nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
-          sprinting,
+          // The horse does the galloping: riding never drains stamina.
+          sprinting: sprinting && !this.mountedId,
           moving,
           timeOfDay: this.timeOfDay,
           tempMod: this.weather.profile.tempMod,
@@ -2301,6 +2686,15 @@ export class Game {
     // Craft queue: runs whether or not the Q menu is open (that is the
     // point of queuing), solo only.
     if (!this.multiplayer) this.updateCraftQueue(dt);
+
+    // Ground bags rot away; an open box closes when its panel does or when
+    // the player walks out of reach.
+    this.groundBags.update(dt);
+    if (this.container) {
+      const p = this.container.solo;
+      const far = p && Math.hypot(p.x + 0.5 - this.player.pos.x, p.z + 0.5 - this.player.pos.z) > 4;
+      if (this.menus.open !== 'inv' || far) this.closeStorage();
+    }
 
     // Low-health caption: once per drop below 25 HP, re-armed above 30.
     {
@@ -2405,12 +2799,24 @@ export class Game {
       }
     }
     if (!target && playing && !this.survival.dead && this.multiplayer) {
-      const doorId = this.multiplayer.nearDoor(this.player.yaw);
-      if (doorId !== null) {
+      const boxId = this.multiplayer.nearStorageBox(this.player.yaw);
+      const doorId = boxId === null ? this.multiplayer.nearDoor(this.player.yaw) : null;
+      if (boxId !== null) {
+        target = this.netBoxTarget(boxId);
+      } else if (doorId !== null) {
         const view = this.multiplayer.door();
         const known = view.placedId === doorId && view.open !== null;
         const state = known ? (view.open ? 'E · Close' : 'E · Open') : 'E · Use';
         target = { name: 'Door', hp: 0, maxHp: 0, kind: 'object', hint: `${state} · O controls` };
+      }
+    }
+    // Solo: a dropped bag at your feet answers E.
+    if (!target && playing && !this.survival.dead && !this.multiplayer) {
+      const p = this.player.pos;
+      const bag = this.groundBags.nearest(p.x, p.y, p.z);
+      if (bag) {
+        const n = Object.values(bag.items).reduce((a, b) => a + b, 0);
+        target = { name: 'Dropped bag', hp: 0, maxHp: 0, kind: 'object', hint: `${n} items · E · Pick up` };
       }
     }
     this.hud.updateAmmo(this.weapon);
@@ -2852,7 +3258,9 @@ export class Game {
       this.worldMap.reticle = pad;
       this.worldMap.draw();
     }
-    const legendKey = pad && mode !== 'play' ? mode : '';
+    const legendKey = !pad || mode === 'play' ? ''
+      : mode === 'menu' && this.menus.open === 'inv' ? (this.container ? 'inv-box' : 'inv')
+      : mode;
     if (legendKey !== this.padLegendKey) {
       this.padLegendKey = legendKey;
       const el = document.getElementById('pad-legend');
@@ -2860,6 +3268,10 @@ export class Game {
         const g = (a: Parameters<typeof glyphHtml>[0]): string => glyphHtml(a, 'pad');
         const k = (t: string): string => `<kbd class="glyph pad">${t}</kbd>`;
         el.innerHTML = legendKey === 'menu' ? `<span>${g('confirm')} Select</span><span>${g('back')} Back</span><span>${k('D-pad')} Move</span>`
+          : legendKey === 'inv' || legendKey === 'inv-box'
+            ? `<span>${g('confirm')} Select</span><span>${k('X')} Quick move</span><span>${k('Y')} Split</span><span>${k('RB')} Drop</span>`
+              + (legendKey === 'inv-box' ? `<span>${k('RT')} Loot all</span><span>${k('LT')} Deposit all</span>` : '')
+              + `<span>${g('back')} Back</span>`
           : legendKey === 'map' ? `<span>${k('L-stick')} Pan</span><span>${k('RT')}${k('LT')} Zoom</span><span>${g('confirm')} Waypoint</span><span>${g('back')} Back</span>`
           : legendKey === 'pause' ? `<span>${g('confirm')} Resume / select</span><span>${k('D-pad')} Move</span>`
           : legendKey === 'capture' ? '<span>Press the new button &middot; Esc cancels</span>'
@@ -2941,12 +3353,38 @@ export class Game {
       }
     }
     genQueue.sort((a, b) => a.d - b.d);
-    // Time-budget the build: one chunk is ~8 ms, so a fixed count of 2 can
-    // blow a whole frame. Always build at least one, then stop at the budget.
+    // Time-budget the build: always build at least one, then only start
+    // another if the measured cost of a build still fits in the budget. With
+    // terrain prefetched a build is ~5 ms, so a plain "stop once over" check
+    // let two in and pushed the frame past its vsync slot.
     const budgetStart = performance.now();
     for (let i = 0; i < genQueue.length; i++) {
-      if (i > 0 && performance.now() - budgetStart > GEN_BUDGET_MS) break;
+      if (i > 0 && performance.now() - budgetStart + this.chunkBuildMs > GEN_BUDGET_MS) break;
+      const t0 = performance.now();
       this.world.ensureChunk(genQueue[i].cx, genQueue[i].cz, this.scene);
+      this.chunkBuildMs = this.chunkBuildMs * 0.8 + (performance.now() - t0) * 0.2;
+    }
+    // Prefetch terrain one ring further out on the workers, so a chunk's
+    // heightfield is ready before the ring reaches it. Nearest first, a few
+    // at a time, so a fast boat never queues a backlog of stale chunks.
+    const pf = this.world.terrainPrefetch;
+    if (pf?.enabled) {
+      const RP = R + 1;
+      const want: { cx: number; cz: number; d: number }[] = [];
+      for (let dx = -RP; dx <= RP; dx++) {
+        for (let dz = -RP; dz <= RP; dz++) {
+          const d = dx * dx + dz * dz;
+          if (d > RP * RP) continue;
+          if (!this.world.getChunk(pcx + dx, pcz + dz)) want.push({ cx: pcx + dx, cz: pcz + dz, d });
+        }
+      }
+      want.sort((a, b) => a.d - b.d);
+      for (const c of want) {
+        if (pf.inFlight >= TERRAIN_PREFETCH_IN_FLIGHT) break;
+        pf.request(c.cx, c.cz);
+      }
+      const keep = (RP + 1) * (RP + 1);
+      pf.retain((cx, cz) => (cx - pcx) ** 2 + (cz - pcz) ** 2 <= keep);
     }
 
     const maxD = (R + 1) * (R + 1);
@@ -2980,6 +3418,24 @@ export class Game {
   // ------------------------------------------------------------ save
 
   private trapAcc = 0;
+  /** Tamed horse being ridden (null on foot). */
+  private mountedId: string | null = null;
+
+  /** Mount a tamed horse, or step off the one being ridden. */
+  private toggleMount(id: string): boolean {
+    if (this.multiplayer) return false;
+    if (this.mountedId) {
+      this.mountedId = null;
+      this.creatures.riding = null;
+      this.hud.toast('Dismounted');
+      return true;
+    }
+    if (!this.creatures.isTamed(id)) return false;
+    this.mountedId = id;
+    this.creatures.riding = id;
+    this.hud.toast('Mounted · Shift to gallop');
+    return true;
+  }
 
   /** Check armed snares a few times a second for a catch. */
   private updateTraps(dt: number): void {
@@ -3009,6 +3465,8 @@ export class Game {
       extra: this.world.saveExtra(),
       research: this.research.serialize(),
       power: this.power.serialize(),
+      groundBags: this.multiplayer ? undefined : this.groundBags.serialize(),
+      mounts: this.creatures.serializeTamed(),
       vehicles: this.multiplayer ? undefined : this.vehicles.serialize(),
       carts: this.multiplayer ? undefined : this.carts.serialize(),
     };
@@ -3040,6 +3498,8 @@ export class Game {
       if (typeof data.time === 'number') this.time = data.time;
       if (data.research) this.research.load(data.research);
       this.power.load(data.power);
+      if (!new URLSearchParams(location.search).get('server')) this.groundBags.load(data.groundBags);
+      this.creatures.restoreTamed(data.mounts);
       if (!new URLSearchParams(location.search).get('server')) this.carts.restore(data.carts);
       return data.vehicles;
     } catch {

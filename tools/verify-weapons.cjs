@@ -1249,6 +1249,107 @@ const findFlat = () => {
     return { ok: peak > 0.012 && ch.held.position.distanceTo(rest) < 0.01, peak: +peak.toFixed(3) };
   `);
 
+  await run('telegraph: frontal guard vs flank turn, heavier attackers brace harder', `
+    arm('pistol', ['ammo_9', 10]);
+    const flat = findFlat();
+    const probe = (species, ox, oz) => {
+      teleport(flat.x, flat.z);
+      g.input.yaw = 0; g.input.pitch = 0;
+      steps(40);
+      const ch = g.character;
+      const rest = ch.held.position.clone();
+      g.creatures.setEnabled(true);
+      const tid = g.creatures.spawnAt(species, flat.x + ox, flat.z + oz);
+      const c = g.creatures.live.get(tid).c;
+      let peak = 0, dy = 0, dx = 0;
+      // Sample the windup only: stop before the strike lands, so the damage
+      // flinch is not mixed into the telegraph.
+      c.setState('attack');
+      for (let i = 0; i < 60 && c.windup < 0.97 && c.state === 'attack'; i++) {
+        c.group.position.set(flat.x + ox, c.group.position.y, flat.z + oz);
+        steps(1);
+        const d = ch.held.position.distanceTo(rest);
+        if (d > peak) { peak = d; dy = ch.held.position.y - rest.y; dx = ch.held.position.x - rest.x; }
+      }
+      c.hp = 0; c.kill();
+      g.creatures.setEnabled(false);
+      steps(50);
+      return { peak: +peak.toFixed(3), dy: +dy.toFixed(3), dx: +dx.toFixed(3),
+        settled: +ch.held.position.distanceTo(rest).toFixed(4) };
+    };
+    const front = probe('wolf', 0, -1.6);
+    const flank = probe('wolf', 1.6, 0);
+    const light = probe('pug', 1.6, 0);
+    return { ok: front.dy > 0.004 && flank.dy < -0.004 && flank.dx < -0.004 &&
+      flank.peak > light.peak * 1.3 && [front, flank, light].every((v) => v.settled < 0.01),
+      front, flank, light };
+  `);
+
+  await run('landing: a real drop tucks and rolls the item, a flat jump does not', `
+    arm('stone_hatchet');
+    const flat = findFlat();
+    teleport(flat.x, flat.z);
+    g.input.yaw = 0; g.input.pitch = 0;
+    steps(40);
+    const ch = g.character;
+    const restQ = ch.held.quaternion.clone(), restP = ch.held.position.clone();
+    teleport(flat.x, flat.z, 7);
+    let landed = -1, rolled = false, peakAng = 0, peakDrop = 0;
+    for (let i = 0; i < 180; i++) {
+      steps(1);
+      if (landed < 0 && g.player.onGround) landed = i;
+      if (ch.landT < 1) rolled = true;
+      if (landed >= 0) {
+        peakAng = Math.max(peakAng, 2 * Math.acos(Math.min(1, Math.abs(ch.held.quaternion.dot(restQ)))));
+        peakDrop = Math.max(peakDrop, restP.y - ch.held.position.y);
+      }
+    }
+    const settledAng = 2 * Math.acos(Math.min(1, Math.abs(ch.held.quaternion.dot(restQ))));
+    let jumpRolled = false;
+    g.input.keys.add('Space'); steps(2); g.input.keys.delete('Space');
+    for (let i = 0; i < 90; i++) { steps(1); if (ch.landT < 1) jumpRolled = true; }
+    return { ok: landed >= 0 && rolled && peakAng > 0.25 && peakDrop > 0.03 && settledAng < 0.03 && !jumpRolled,
+      landed, peakAng: +peakAng.toFixed(3), peakDrop: +peakDrop.toFixed(3),
+      settledAng: +settledAng.toFixed(4), jumpRolled };
+  `);
+
+  await run('swim: free hand strokes while the tool stays held, rests again ashore', `
+    // Seed-123 sloping beach (same fixture as shore-tool-test).
+    arm('stone_hatchet');
+    const x = 24, z = 396;
+    g.player.pos.set(x, ground(x, z), z); g.player.vel.set(0, 0, 0);
+    g.input.yaw = 0; g.input.pitch = -0.12;
+    steps(60);
+    const ch = g.character;
+    const lLocal = () => ch.group.worldToLocal(ch.body.gripWorld('l', new T.Vector3()));
+    const span = (n) => {
+      const mn = new T.Vector3(1e9, 1e9, 1e9), mx = new T.Vector3(-1e9, -1e9, -1e9);
+      for (let i = 0; i < n; i++) { steps(1); const p = lLocal(); mn.min(p); mx.max(p); }
+      return { x: +(mx.x - mn.x).toFixed(3), z: +(mx.z - mn.z).toFixed(3) };
+    };
+    g.input.keys.add('KeyW');
+    const walk = span(60);
+    g.input.keys.delete('KeyW');
+    g.player.pos.set(x, ground(x, z), z); g.player.vel.set(0, 0, 0);
+    steps(30);
+    const dry = lLocal();
+    g.input.keys.add('KeyS');
+    for (let i = 0; i < 400 && g.player.pos.z < z + 12; i++) steps(1);
+    const wet = g.player.inWater;
+    const swim = span(70);
+    const stillWet = g.player.inWater;
+    const heldOk = ch.held.visible && ch.kind === 'tool';
+    g.input.keys.delete('KeyS'); g.input.keys.add('KeyW');
+    for (let i = 0; i < 400 && g.player.inWater; i++) steps(1);
+    g.input.keys.delete('KeyW');
+    g.player.pos.set(x, ground(x, z), z); g.player.vel.set(0, 0, 0);
+    steps(60);
+    const back = lLocal().distanceTo(dry);
+    return { ok: wet && stillWet && heldOk && swim.z > 0.15 && swim.x > 0.08 &&
+      swim.z > walk.z * 3 && back < 0.03 && ch.strokeK < 0.05,
+      walk, swim, back: +back.toFixed(3) };
+  `);
+
   // ------------------------------------------------------------------ report
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');

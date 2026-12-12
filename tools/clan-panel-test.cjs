@@ -63,10 +63,10 @@ const until = (p, fn, ...args) => p.waitForFunction(fn, { polling: 50, timeout: 
       all.at(-1).click();
     });
     await until(a.p, () => document.querySelector('.clan-status').textContent.includes('Stored wood'));
-    await until(b.p, () => document.querySelector('.clan-storage .clan-box:nth-child(2)')?.textContent.includes('×125'));
-    assert.equal(game.sim.storageOf('Crimson Raiders').wood, 125);
+    await until(b.p, () => document.querySelector('.clan-storage .clan-box:nth-child(2)')?.textContent.includes('×25'));
+    assert.equal(game.sim.storageOf('Crimson Raiders').wood, 25);
     assert.equal(a.sim.inventory.wood ?? 0, 0);
-    console.log('deposit all: box 125, Alice bag 0');
+    console.log('deposit all: box 25, Alice bag 0');
     for (const [width, height] of [[480, 640], [1440, 810]]) {
       await b.p.setViewport({ width, height });
       await b.p.waitForFunction(() => true);
@@ -74,9 +74,9 @@ const until = (p, fn, ...args) => p.waitForFunction(fn, { polling: 50, timeout: 
       await b.p.screenshot({ path: path.join(out, `${width}-clan.png`) });
     }
     await b.p.click('.clan-storage .clan-box:nth-child(2) button[data-clan="withdraw"][data-item="wood"][data-n="1"]');
-    await until(b.p, () => document.querySelector('.clan-storage .clan-box:nth-child(2)')?.textContent.includes('×124'));
-    assert.equal(game.sim.storageOf('Crimson Raiders').wood, 124);
-    console.log('withdraw: box 124');
+    await until(b.p, () => document.querySelector('.clan-storage .clan-box:nth-child(2)')?.textContent.includes('×24'));
+    assert.equal(game.sim.storageOf('Crimson Raiders').wood, 24);
+    console.log('withdraw: box 24');
     assert.deepEqual(problems, []);
     console.log(`PASS: two-client clan panel create/join/deposit/withdraw. Captures in ${out}`);
   } finally {

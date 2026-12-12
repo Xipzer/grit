@@ -50,6 +50,8 @@ async function until(fn) {
     };
 
     const a = await join('Alice'), b = await join('Bob');
+    // Fixture: a loaded pistol for the shooter (new players only start with a rock).
+    b.p.inventory.pistol = 1; b.p.inventory.ammo_9 = 40; b.p.inventoryRevision++;
     const x = Math.floor(a.p.ms.x) + 1, z = Math.floor(a.p.ms.z);
     a.p.inventory.door = 1; a.p.inventoryRevision++;
 

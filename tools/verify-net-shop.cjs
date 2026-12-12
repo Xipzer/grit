@@ -30,11 +30,13 @@ async function until(fn) {
   try {
     async function join(name) {
       const events = [];
+      const resume = { key: '' };
       const net = new NetClient({ url: `ws://127.0.0.1:${server.address().port}`, name,
-        world: game.sim.world, identity: { seed: 123, generationVersion: 2 }, onEvent: e => events.push(e) });
+        world: game.sim.world, identity: { seed: 123, generationVersion: 2 },
+        resume: { get: () => resume.key, set: (k) => { resume.key = k; } }, onEvent: e => events.push(e) });
       clients.push(net); net.connect();
-      await until(() => net.playerId && net.lastSnapshot);
-      return { net, events, p: game.sim.players.get(net.playerId) };
+      await until(() => net.playerId && net.lastSnapshot && resume.key);
+      return { net, events, resume, p: game.sim.players.get(net.playerId) };
     }
     const receipt = async (client, id) => {
       const find = () => client.events.find(e => e.type === 'action' && e.payload.actionId === id);
@@ -122,7 +124,38 @@ async function until(fn) {
     assert.deepEqual(b.p.inventory, after);
     assert(!a.events.some(e => e.type === 'action' && e.payload.action === 'shop' && e.payload.op === 'buy'),
       'owner received a buyer receipt');
-    console.log('PASS: place, list, browse, buy, held payment, full bag and duplicate purchase.');
+
+    // 7. Full server validation: a listing that could never be delivered
+    // (count over the item's stack limit) is refused, and a dead trader can
+    // neither list nor buy.
+    a.p.inventory.rock = 30; a.p.inventoryRevision++; // rock stacks to 1
+    const overstack = await receipt(a, a.net.sendAction('shop', { op: 'list', postId, item: 'rock', count: 30, price: 1 }));
+    assert.equal(overstack.ok, false);
+    assert.equal(overstack.reason, 'Invalid count');
+    assert.equal(a.p.inventory.rock, 30);
+    a.p.dead = true;
+    const deadList = await receipt(a, a.net.sendAction('shop', { op: 'list', postId, item: 'stone', count: 1, price: 1 }));
+    assert.equal(deadList.ok, false);
+    assert.equal(deadList.reason, 'Cannot trade while dead');
+    const deadBuy = await receipt(b, b.net.sendAction('shop', { op: 'buy', postId, listingId: 9999 }));
+    assert.equal(deadBuy.ok, false); // b is alive, still refused: unknown listing
+    a.p.dead = false;
+
+    // 8. The last shop receipt is replayed once to a resumed session.
+    const resumeKey = b.resume.key;
+    assert(typeof resumeKey === 'string' && resumeKey.length > 0, 'no resume key seen');
+    b.net.close();
+    await delay(100);
+    const events2 = [];
+    const resumed = new NetClient({ url: `ws://127.0.0.1:${server.address().port}`, name: 'Bob',
+      world: game.sim.world, identity: { seed: 123, generationVersion: 2 },
+      resume: { get: () => resumeKey, set: () => {} }, onEvent: e => events2.push(e) });
+    clients.push(resumed); resumed.connect();
+    await until(() => resumed.playerId && resumed.lastSnapshot);
+    const replay = events2.find(e => e.type === 'action' && e.payload.action === 'shop' && e.payload.recovered);
+    assert(replay, 'no shop receipt replayed on resume');
+    assert.equal(replay.payload.actionId, deadBuy.actionId);
+    console.log('PASS: place, list, browse, buy, held payment, full bag, duplicate purchase, validation and resume replay.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

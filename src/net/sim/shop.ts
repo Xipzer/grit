@@ -92,6 +92,7 @@ export function runShop(
 
   const postId = Number(payload.postId);
   if (!Number.isSafeInteger(postId)) return fail('Choose a trade post');
+  if (p.dead) return fail('Cannot trade while dead');
   const post = world.placedById(postId);
   if (!post || post.type !== 'trade_post') return fail('No trade post here');
   if (Math.hypot(post.x + 0.5 - p.ms.x, post.z + 0.5 - p.ms.z) > SHOP_REACH) {
@@ -111,6 +112,9 @@ export function runShop(
     if (!ITEMS[item]) return fail('Unknown item', shop);
     if (!Number.isSafeInteger(count) || count < 1 || count > 10_000) return fail('Invalid count', shop);
     if (!Number.isSafeInteger(price) || price < 1 || price > 100_000) return fail('Invalid price', shop);
+    // Same slot maths as the buyer's bag: a listing that could never be
+    // delivered (count over the item's stack limit) is refused up front.
+    if (!packBag({ [item]: count })) return fail('Invalid count', shop);
     if ((p.inventory[item] ?? 0) < count) return fail(`Not enough ${ITEMS[item].name}`, shop);
     // Escrow: the owner's bag pays now, the listing holds the items.
     p.inventory[item] -= count;

@@ -83,6 +83,7 @@ const EQUIP_DUR = 0.32;
 const HOLSTER_DUR = 0.16;
 const HURT_DUR = 0.3;
 const VAULT_DUR = 0.42;
+const LAND_DUR = 0.55;
 const DOOR_DUR = 0.5;
 
 /** Damped spring, 3 channels. */
@@ -213,6 +214,15 @@ export class Character {
   /** Creature windup brace (0..1) and its side. */
   private braceK = 0;
   private braceSide = 1;
+  /** Telegraph shape: lateral bearing (-1..1), frontness (-1..1), weight (0..1). */
+  private braceBearing = 0;
+  private braceAhead = 0;
+  private braceHeavy = 0;
+  /** Hard landing tuck-and-roll (0 -> 1) and its strength. */
+  private landT = 1;
+  private landK = 0;
+  /** Free-hand swim stroke weight (0..1). */
+  private strokeK = 0;
   /** Bow string snap after a release (1 -> 0). */
   private bowSnapT = 0;
   /** Reach-and-push door action (0..1 progress, 1 = finished). */
@@ -331,6 +341,13 @@ export class Character {
   /** Both hands plant and push over a step the body just climbed. */
   playVault(): void {
     this.vaultT = 0;
+  }
+
+  /** Hard landing: the item tucks low and rolls through, harder for
+   *  bigger drops (k 0..1). Viewmodel only; the camera is untouched. */
+  playLand(k: number): void {
+    this.landK = Math.max(0, Math.min(1, k));
+    this.landT = 0;
   }
 
   /** Bow released: string and bow hand snap forward. */
@@ -664,7 +681,7 @@ export class Character {
 
   update(
     dt: number, moving: boolean, harvesting: boolean, weapon: Weapon | null,
-    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; climbReach?: number; threat?: number; threatSide?: number; raftThrottle?: number; usingItem?: boolean; aspect?: number },
+    vm?: { speed: number; dYaw: number; dPitch: number; sprinting?: boolean; swimming?: boolean; climbReach?: number; threat?: number; threatSide?: number; threatBearing?: number; threatAhead?: number; threatHeavy?: number; raftThrottle?: number; usingItem?: boolean; aspect?: number },
   ): void {
     const w = weapon && weapon.id === this.heldId ? weapon : null;
     this.time += dt;
@@ -672,6 +689,13 @@ export class Character {
     this.climbK += ((vm?.climbReach ?? 0) - this.climbK) * Math.min(1, dt * 10);
     this.braceK += ((vm?.threat ?? 0) - this.braceK) * Math.min(1, dt * 12);
     if (vm?.threatSide) this.braceSide = vm.threatSide;
+    if ((vm?.threat ?? 0) > 0) {
+      const e = Math.min(1, dt * 12);
+      this.braceBearing += ((vm?.threatBearing ?? this.braceSide) - this.braceBearing) * e;
+      this.braceAhead += ((vm?.threatAhead ?? 0) - this.braceAhead) * e;
+      this.braceHeavy += ((vm?.threatHeavy ?? 0) - this.braceHeavy) * e;
+    }
+    this.landT = Math.min(1, this.landT + dt / LAND_DUR);
     this.vaultT = Math.min(1, this.vaultT + dt / VAULT_DUR);
     this.bowSnapT = Math.max(0, this.bowSnapT - dt / 0.22);
     if (this.holsterT >= 1) this.equipT = Math.min(1, this.equipT + dt / EQUIP_DUR);
@@ -707,6 +731,7 @@ export class Character {
     this.swimDrive += (Math.min(1, spd / 2.4) - this.swimDrive) * blend;
     const swim = this.tool ? this.swimCarry : 0;
     const sweep = swim * this.swimDrive * Math.sin(this.time * 3.4);
+    this.strokeK = swim * this.swimDrive;
     const bw = Math.min(1.45, spd / 4.4) * (1 - 0.85 * adsE) * (1 + 0.6 * this.sprintT) * (1 - swim);
     const bobX = 0.011 * bw * Math.sin(this.bobPhase);
     const bobY = 0.008 * bw * Math.cos(this.bobPhase * 2);
@@ -820,10 +845,37 @@ export class Character {
     // ready to block, before the hit (or the miss) arrives.
     if (this.braceK > 0.01) {
       const bk = this.braceK * this.braceK * (3 - 2 * this.braceK);
-      swayPos.x += -0.025 * bk * this.braceSide;
-      swayPos.y -= 0.02 * bk;
-      swayPos.z += 0.03 * bk;
-      swayRot.y += 0.18 * bk * this.braceSide;
+      // Heavier attackers get a bigger brace. A frontal threat raises the
+      // item across the body as a guard; a flank threat turns it toward
+      // the attacker. Late in the windup the grip tightens into a tremor.
+      const amp = 0.75 + 0.6 * this.braceHeavy;
+      const front = Math.max(0, this.braceAhead) * (1 - Math.abs(this.braceBearing));
+      const lat = this.braceBearing;
+      swayPos.x += -0.025 * bk * amp * lat;
+      swayPos.y += (-0.02 + 0.045 * front) * bk * amp;
+      swayPos.z += 0.03 * bk * amp;
+      swayRot.y += 0.18 * bk * amp * lat;
+      swayRot.z += 0.35 * bk * front;
+      swayRot.x += 0.12 * bk * front;
+      const late = smooth(0.75, 1, this.braceK);
+      if (late > 0) {
+        const tr = late * (0.0022 * Math.sin(this.time * 53) + 0.0014 * Math.sin(this.time * 71));
+        swayPos.x += tr; swayPos.y += tr * 0.8;
+      }
+    }
+    if (this.landT < 1 && this.landK > 0) {
+      // Tuck low, roll the item over the shoulder line, come back up.
+      const t = this.landT;
+      const tuck = Math.sin(Math.min(1, t / 0.7) * Math.PI);
+      const roll = smooth(0.08, 0.75, t);
+      const lk = this.landK;
+      swayPos.y -= 0.11 * tuck * lk;
+      swayPos.z += 0.05 * tuck * lk;
+      swayPos.x -= 0.03 * tuck * lk;
+      swayRot.x -= 0.35 * tuck * lk;
+      // A full turn of roll reads as tumbling over the item; fade it with
+      // the tuck so the pose arrives back at rest exactly.
+      swayRot.z += Math.sin(roll * Math.PI * 2) * 0.55 * lk * (1 - smooth(0.75, 1, t));
     }
 
     if (this.kind === 'gun') this.updateGun(dt, w, adsE, swayPos, swayRot);
@@ -831,6 +883,7 @@ export class Character {
     else this.updateTool(dt, harvesting, w, swayPos, swayRot);
 
     this.applyClimbReach(w, harvesting);
+    this.applySwimStroke();
     this.updateScope(dt, w);
   }
 
@@ -1451,6 +1504,32 @@ export class Character {
       new THREE.Vector3(1, 0, 0).transformDirection(this.camToWorld),
       new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
       new THREE.Vector3(-0.6, -0.4, 0.3).applyMatrix4(this.camToWorld));
+  }
+
+  /** Breaststroke with the free hand while the other keeps the tool. The
+   *  stroke shares the scull phase so the item's sweep and the hand pull
+   *  together. Two-handed tools drop to a one-hand carry in the water. */
+  private applySwimStroke(): void {
+    const k = this.strokeK;
+    if (k < 0.05 || !this.body || this.kind !== 'tool' && this.kind !== 'item') return;
+    const ph = (this.time * 3.4) / (Math.PI * 2);
+    const c = ph - Math.floor(ph);
+    // 0..0.45 pull out and back, 0.45..0.7 sweep in under the chest,
+    // 0.7..1 glide forward to full reach.
+    const pull = smooth(0, 0.45, c);
+    const tuck = smooth(0.45, 0.7, c);
+    const glide = smooth(0.7, 1, c);
+    const reach = (1 - pull) * (1 - tuck) + glide;
+    const x = -0.14 - 0.22 * pull * (1 - tuck);
+    const y = -0.16 - 0.06 * pull + 0.06 * glide;
+    const z = -0.24 - 0.3 * reach + 0.08 * pull * (1 - tuck);
+    const rest = new THREE.Vector3(-0.2, -0.42, -0.2);
+    const tgt = rest.lerp(new THREE.Vector3(x, y, z), k).applyMatrix4(this.camToWorld);
+    this.body.setFingers('l', 'flat', k);
+    this.body.solve('l', tgt,
+      new THREE.Vector3(0, 0, -1).transformDirection(this.camToWorld),
+      new THREE.Vector3(0.3 * (1 - pull), -1, 0).normalize().transformDirection(this.camToWorld),
+      new THREE.Vector3(-0.7, -0.3, 0.3).applyMatrix4(this.camToWorld));
   }
 
   // ---------------------------------------------------------------- scope

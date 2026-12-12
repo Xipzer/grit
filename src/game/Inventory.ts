@@ -54,8 +54,10 @@ export class Inventory {
     return this.count(id) >= n;
   }
 
-  /** Add n of an item; returns the number that did not fit. */
-  add(id: string, n: number): number {
+  /** Add n of an item; returns the number that did not fit. With
+   *  `backpackFirst`, new stacks open in the backpack before the hotbar
+   *  (loot from boxes and the ground must not clutter the player's kit). */
+  add(id: string, n: number, backpackFirst = false): number {
     const def = ITEMS[id];
     if (!def) return n;
     let left = n;
@@ -68,7 +70,11 @@ export class Inventory {
       left -= take;
     }
     // then free slots
-    for (let i = 0; i < this.size && left > 0; i++) {
+    const order = backpackFirst
+      ? [...this.range(this.hotbar, this.size), ...this.range(0, this.hotbar)]
+      : this.range(0, this.size);
+    for (const i of order) {
+      if (left <= 0) break;
       if (this.slots[i] !== null) continue;
       const take = Math.min(def.max, left);
       this.slots[i] = id;
@@ -147,6 +153,125 @@ export class Inventory {
     this.emit();
   }
 
+  // ---- Rust-style stack handling. All of these move items between slots
+  // of this bag without changing any total, so online they are layout only.
+
+  /**
+   * Move `n` (default: the whole stack) from slot `from` to slot `to`:
+   *  - onto an empty slot: the moved part becomes a new stack (a split);
+   *  - onto the same item: merge up to the stack limit, the rest stays;
+   *  - onto another item: swap, only when moving the whole stack.
+   * Returns how many items moved (0 when nothing could move).
+   */
+  moveStack(from: number, to: number, n?: number): number {
+    if (from === to || !this.valid(from) || !this.valid(to)) return 0;
+    const id = this.slots[from];
+    if (!id) return 0;
+    const have = this.counts[from];
+    const want = Math.max(1, Math.min(have, Math.floor(n ?? have)));
+    const max = ITEMS[id]?.max ?? 1;
+    const dst = this.slots[to];
+    let moved = 0;
+    if (dst === null) {
+      moved = want;
+      this.slots[to] = id;
+      this.counts[to] = want;
+    } else if (dst === id) {
+      moved = Math.min(want, max - this.counts[to]);
+      this.counts[to] += moved;
+    } else if (want === have) {
+      this.swap(from, to);
+      return have;
+    }
+    if (moved <= 0) return 0;
+    this.counts[from] -= moved;
+    if (this.counts[from] <= 0) {
+      this.slots[from] = null;
+      this.counts[from] = 0;
+    }
+    this.emit();
+    return moved;
+  }
+
+  /** Split `n` off slot `from` into the first empty slot (backpack first,
+   *  then the hotbar). Returns the new slot, or -1 when there is no room
+   *  or nothing to split. */
+  splitStack(from: number, n: number): number {
+    if (!this.valid(from) || !this.slots[from]) return -1;
+    const have = this.counts[from];
+    const k = Math.floor(n);
+    if (k < 1 || k >= have) return -1;
+    const order = [...this.range(this.hotbar, this.size), ...this.range(0, this.hotbar)];
+    const to = order.find((i) => this.slots[i] === null);
+    if (to === undefined) return -1;
+    this.moveStack(from, to, k);
+    return to;
+  }
+
+  /**
+   * Shift-click: send a whole stack across the hotbar / backpack line,
+   * topping up matching stacks there first, then the first empty slot.
+   * Returns how many items moved.
+   */
+  quickMove(from: number): number {
+    if (!this.valid(from) || !this.slots[from]) return 0;
+    const target = from < this.hotbar ? this.range(this.hotbar, this.size) : this.range(0, this.hotbar);
+    return this.moveInto(from, target);
+  }
+
+  /** Move slot `from` into the given slots: merges first, then empties. */
+  private moveInto(from: number, targets: number[]): number {
+    const id = this.slots[from];
+    if (!id) return 0;
+    let moved = 0;
+    for (const i of targets) {
+      if (this.slots[from] !== id) break;
+      if (this.slots[i] === id) moved += this.moveStack(from, i);
+    }
+    for (const i of targets) {
+      if (this.slots[from] !== id) break;
+      if (this.slots[i] === null) moved += this.moveStack(from, i);
+    }
+    return moved;
+  }
+
+  /** Take `n` (default: all) out of one slot, returning what was taken. */
+  takeFromSlot(i: number, n?: number): { id: string; count: number } | null {
+    if (!this.valid(i) || !this.slots[i]) return null;
+    const id = this.slots[i]!;
+    const count = Math.max(1, Math.min(this.counts[i], Math.floor(n ?? this.counts[i])));
+    this.counts[i] -= count;
+    if (this.counts[i] <= 0) {
+      this.slots[i] = null;
+      this.counts[i] = 0;
+    }
+    if (id === this.worn && !this.has(id)) this.worn = null;
+    this.emit();
+    return { id, count };
+  }
+
+  /** How many more of `id` this bag can hold (stack top-ups + empty slots). */
+  roomFor(id: string): number {
+    const max = ITEMS[id]?.max;
+    if (!max) return 0;
+    let room = 0;
+    for (let i = 0; i < this.size; i++) {
+      if (this.slots[i] === null) room += max;
+      else if (this.slots[i] === id) room += max - this.counts[i];
+    }
+    return room;
+  }
+
+  private valid(i: number): boolean {
+    return Number.isInteger(i) && i >= 0 && i < this.size;
+  }
+
+  private range(a: number, b: number): number[] {
+    const out: number[] = [];
+    for (let i = a; i < b; i++) out.push(i);
+    return out;
+  }
+
   /**
    * Tidy the backpack (slots after the hotbar): merge duplicate stacks and
    * order them rarest first, then by name. The hotbar is the player's own
@@ -218,7 +343,7 @@ export class Inventory {
    * in place, trim excess, and add what is missing into free space. Used by a
    * dedicated client to mirror the server's inventory after a receipt.
    */
-  applyCounts(counts: Record<string, number>): void {
+  applyCounts(counts: Record<string, number>, backpackFirst = false): void {
     const want: Record<string, number> = { ...counts };
     for (let i = 0; i < this.size; i++) {
       const id = this.slots[i];
@@ -232,7 +357,7 @@ export class Inventory {
         want[id] -= keep;
       }
     }
-    for (const [id, n] of Object.entries(want)) if (n > 0) this.add(id, n);
+    for (const [id, n] of Object.entries(want)) if (n > 0) this.add(id, n, backpackFirst);
     if (this.worn && !this.has(this.worn)) this.worn = null;
     this.emit();
   }
