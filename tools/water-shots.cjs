@@ -6,7 +6,7 @@ const fs = require('fs');
 const OUT = process.argv[2] || '/tmp/opencode/grit-water';
 const SWIFT = process.argv.includes('--swift');
 (async () => {
-  const b = await p.launch({headless:SWIFT, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
+  const b = await p.launch({headless:true, executablePath:process.env.HOME+'/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
     args:['--no-sandbox', ...(SWIFT?['--enable-unsafe-swiftshader']:['--use-angle=gl','--ozone-platform=x11','--ignore-gpu-blocklist','--disable-software-rasterizer'])],
     protocolTimeout:900000});
   try {

@@ -43,10 +43,11 @@ const URL = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 
 (async () => {
   const browser = await puppeteer.launch({
-    headless: !GPU,
+    headless: true,
     executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
     args: ['--no-sandbox', `--window-size=${W},${H + 120}`,
       ...(GPU ? ['--use-angle=gl', '--ozone-platform=x11', '--ignore-gpu-blocklist', '--disable-software-rasterizer',
+        '--window-position=-3200,-200', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
         '--disable-gpu-vsync', '--disable-frame-rate-limit']
         : ['--enable-unsafe-swiftshader'])],
     protocolTimeout: 1800000,
