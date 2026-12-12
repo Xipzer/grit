@@ -13,7 +13,7 @@ import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
-  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, seatPoint, collisionDamage, floodDamage, fuelBurnRate, hullCondition, HULL_CONDITION_EFFECTS, HULL_CONDITION_LABEL, type HullCondition, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
+  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, seatPoint, collisionDamage, floodDamage, fuelBurnRate, vehicleSheltered, upkeepStep, upkeepLabel, type HullUpkeep, hullCondition, HULL_CONDITION_EFFECTS, HULL_CONDITION_LABEL, type HullCondition, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -88,6 +88,9 @@ export interface HullSave {
   state: VehicleState;
   /** Skiff cargo hold. Absent on old saves and on rafts. */
   cargo?: CargoSlot[];
+  /** Upkeep clocks (seconds). Absent on old saves: a fresh clock. */
+  idle?: number;
+  wreckAge?: number;
 }
 
 function validFleet(f: FleetSave): boolean {
@@ -102,6 +105,7 @@ function validFleet(f: FleetSave): boolean {
     if (!s || s.kind !== h.id.split(':')[0] || ![h.hp, s.x, s.y, s.z, s.vx, s.vy, s.vz, s.heading, s.yawRate].every(Number.isFinite) ||
         h.hp < 0 || h.hp > RAFT_HP || typeof s.grounded !== 'boolean' || !Array.isArray(s.occupants)) return false;
     if (usesFuel(s.kind) && (typeof s.fuel !== 'number' || !Number.isFinite(s.fuel) || s.fuel < 0 || s.fuel > boatTank(s.kind))) return false;
+    for (const c of [h.idle, h.wreckAge]) if (c !== undefined && !(typeof c === 'number' && Number.isFinite(c) && c >= 0)) return false;
     if (h.cargo !== undefined) {
       if (!Array.isArray(h.cargo) || h.cargo.length > HOLD_SLOTS || (h.cargo.length && s.kind !== 'skiff')) return false;
       const held = new Set<string>();
@@ -152,6 +156,11 @@ export class Vehicle {
   wrecked = false;
   /** Fuel drawn per second by the last step (fuelBurnRate; the helm). */
   burnRate = 0;
+  /** Fleet upkeep clocks (seconds) and whether a roof shelters it. */
+  upkeep: HullUpkeep = { idle: 0, wreckAge: 0 };
+  sheltered = false;
+  /** Upkeep status for the target, the helm and the map ('' when none). */
+  upkeepNote = '';
   /** Damage state from the hull's integrity (smoke, helm, map, target). */
   condition: HullCondition = 'intact';
   /** Engine smoke and fire for damaged and critical hulls (built lazily). */
@@ -528,6 +537,8 @@ export class Vehicles {
    *  world and the save until a repair kit patches it); `wasAboard` when the
    *  local player was thrown out of it. */
   onWrecked: ((v: Vehicle, wasAboard: boolean) => void) | null = null;
+  /** A wreck left unrepaired for WRECK_TTL was cleared away. */
+  onCleared: ((v: Vehicle) => void) | null = null;
 
   /** The rendered sea frame (Game writes the water plane's origin + clock
    *  each frame) so hulls ride the waves the player sees. */
@@ -564,7 +575,8 @@ export class Vehicles {
       // Wrecks (hp 0) persist until repaired, like the server's.
       if (hull) hulls.push({ id: v.id, hp: Math.max(0, hull.hp),
         state: { ...v.state, occupants: [...v.state.occupants] },
-        ...(v.kind === 'skiff' ? { cargo: v.cargo.map(c => ({ ...c })) } : {}) });
+        ...(v.kind === 'skiff' ? { cargo: v.cargo.map(c => ({ ...c })) } : {}),
+        ...(v.upkeep.idle ? { idle: Math.round(v.upkeep.idle) } : {}), ...(v.upkeep.wreckAge ? { wreckAge: Math.round(v.upkeep.wreckAge) } : {}) });
     }
     return { version: 1, nextId: this.seq, hulls };
   }
@@ -573,9 +585,10 @@ export class Vehicles {
   restore(saved?: FleetSave): void {
     if (!saved || !validFleet(saved)) { this.spawnWorld(); return; }
     this.seq = saved.nextId;
-    for (const { id, hp, state, cargo } of saved.hulls) {
+    for (const { id, hp, state, cargo, idle, wreckAge } of saved.hulls) {
       const v = this.addHull(id, state, hp);
       v.setHull(hp, RAFT_HP);
+      v.upkeep = { idle: idle ?? 0, wreckAge: wreckAge ?? 0 };
       v.cargo = (cargo ?? []).map(c => ({ ...c }));
       if (state.occupants.includes('local')) {
         this.boarded = v;
@@ -803,6 +816,13 @@ export class Vehicles {
       if (!v.wrecked && (isAircraft(v.kind) || v.state.occupants.length)) o.hp = Math.max(0, o.hp - collisionDamage(impact));
       // A ditched aircraft floods (then sinks once wrecked).
       if (!v.wrecked) o.hp = Math.max(0, o.hp - floodDamage(v.state, dt));
+      // Upkeep, on the world clock: idle hulls outside a garage decay, old
+      // wrecks are cleared (the world's rafts are exempt; the server rule).
+      if (dt > 0 && this.upkeepTick(v, o, dt)) {
+        this.remove(v);
+        this.onCleared?.(v);
+        continue;
+      }
       // Keep the WorldObject (collision + raycast) on the live state.
       o.x = v.state.x;
       o.y = landSpec(v.kind) || isAircraft(v.kind) ? v.state.y : v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
@@ -810,6 +830,23 @@ export class Vehicles {
       o.rot = v.state.heading;
       this.world.vehicles.set(v.id, v.ref());
     }
+  }
+
+  /** Seconds since the last shelter check, per hull (once a second). */
+  private shelterClock = new Map<string, number>();
+
+  /** Advance one hull's upkeep; true when its wreck is due to be cleared. */
+  private upkeepTick(v: Vehicle, o: WorldObject, dt: number): boolean {
+    const t = (this.shelterClock.get(v.id) ?? 1) + dt;
+    if (t >= 1) {
+      const near = this.world.placedList().filter((p) => Math.abs(p.x - v.state.x) < 6 && Math.abs(p.z - v.state.z) < 6);
+      v.sheltered = vehicleSheltered(v.state, near);
+      this.shelterClock.set(v.id, 0);
+    } else this.shelterClock.set(v.id, t);
+    const r = upkeepStep(v.upkeep, { occupied: v.state.occupants.length > 0, hp: o.hp, sheltered: v.sheltered, exempt: v.kind === 'raft' }, dt);
+    if (r.decay > 0) o.hp = Math.max(0, o.hp - r.decay);
+    v.upkeepNote = v.kind === 'raft' ? '' : upkeepLabel(v.upkeep, o.hp, v.sheltered);
+    return r.clear;
   }
 
   /** Nearest raft within BOARD_RANGE of (x, z) whose deck is within a
@@ -862,6 +899,8 @@ export class Vehicles {
     // A repaired hull is no longer a destruction mark for later spawns.
     if (this.world.objHp[v.id] === 0) delete this.world.objHp[v.id];
     v.setHull(o.hp, o.maxHp);
+    v.upkeep.idle = 0;
+    v.upkeep.wreckAge = 0;
     return { ok: true, message: `${before <= 0 ? `${v.name} wreck patched` : `${v.name} repaired`} +${Math.round(o.hp - before)} · hull ${Math.round(o.hp)}/${o.maxHp} · ${v.conditionLabel}` };
   }
 

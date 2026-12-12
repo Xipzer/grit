@@ -33,6 +33,8 @@ export interface VehicleMarker {
   owned?: boolean;
   /** Damage state label when not intact ("Worn", "Damaged", "Critical"). */
   condition?: string;
+  /** Upkeep status ("Decaying", "Sheltered", "Cleared in 40 min"). */
+  upkeep?: string;
 }
 
 const VEHICLE_GLYPH: Record<string, string> = {
@@ -557,7 +559,7 @@ export class MapPanel {
       const dist = Math.round(Math.hypot(vm.x - me.x, vm.z - me.z));
       const tag = [vm.owned ? 'YOURS' : '',
         vm.state === 'wreck' ? 'WRECK' : vm.state === 'remembered' ? 'LAST SEEN' : vm.state === 'occupied' ? 'IN USE' : 'PARKED',
-        vm.state !== 'wreck' && vm.condition ? vm.condition.toUpperCase() : ''].filter(Boolean).join(' · ');
+        vm.state !== 'wreck' && vm.condition ? vm.condition.toUpperCase() : '', vm.upkeep ? vm.upkeep.toUpperCase() : ''].filter(Boolean).join(' · ');
       const label = `${vm.name.toUpperCase()} · ${dist >= 1000 ? `${(dist / 1000).toFixed(1)} km` : `${dist} m`}`;
       ctx.save();
       ctx.globalAlpha = vm.state === 'remembered' ? 0.55 : vm.state === 'occupied' ? 0.75 : 1;

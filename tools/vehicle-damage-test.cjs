@@ -12,6 +12,7 @@
 const assert = require('node:assert/strict');
 const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
+const V_DECAY_HOURS = 4;
 
 (async () => {
   const browser = await p.launch({ executablePath: process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome', args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
@@ -184,6 +185,48 @@ const url = require('./preview-url.cjs');
       /Worn .*E · Repair → 40\/40/.test(back.after1.hint) && back.second && back.hp2 === 40 && back.boarded && back.kits === 0 &&
       /wreck patched \+20 · hull 20\/40 · Worn/.test(back.toasts[0] ?? ''), JSON.stringify(back));
     console.log(`PASS repair flow: after a reload the wreck is still burnt at 0; "${back.hint}" -> "${back.toasts[0]}" -> "${back.after1.hint}" -> "${back.toasts[1]}"; boardable again`);
+
+    // Upkeep (solo, the server rule): an idle buggy past the grace decays
+    // (target and map say so), a roof over it stops that, a seed raft never
+    // decays, the clock is saved, and an old wreck is cleared away.
+    const up = await ev(`if (g.vehicles.boarded) g.vehicles.tryExit(); steps(2);
+      const sp = g.world.findSpawn();
+      let spot = null;
+      for (let d = 10; d < 300 && !spot; d += 3) for (let k = 0; k < 16 && !spot; k++) {
+        const x = sp.x + Math.cos(k / 16 * Math.PI * 2) * d, z = sp.z + Math.sin(k / 16 * Math.PI * 2) * d;
+        if (g.world.heightAt(x, z) > V.WATER_LEVEL + 1 && !g.world.vehicleBlocked(x, z, 2.5)) spot = { x, z };
+      }
+      const v = g.vehicles.spawnBuggy(spot.x, spot.z, 0), o = g.world.objectById(v.id);
+      const raft = g.vehicles.list.find((q) => q.kind === 'raft');
+      g.player.pos.set(spot.x + 2.4, g.world.heightAt(spot.x + 2.4, spot.z), spot.z); g.player.vel.set(0, 0, 0);
+      g.inventory.setSelected(0); steps(5);
+      v.upkeep.idle = V.VEHICLE_DECAY_GRACE + 10; raft.upkeep.idle = V.VEHICLE_DECAY_GRACE + 10;
+      const hp0 = o.hp; steps(120);
+      const decayed = { lost: r3(hp0 - o.hp), note: v.upkeepNote, hint: target(), raftIdle: raft.upkeep.idle, raftNote: raft.upkeepNote };
+      g.worldMap.draw();
+      decayed.map = g.worldMap.drawnVehicles.find((m) => m.id === v.id)?.label;
+      g.save();
+      decayed.savedIdle = JSON.parse(localStorage.getItem('grit-save-v1')).vehicles.hulls.find((h) => h.id === v.id)?.idle;
+      // A roof 2.6 m over it: a garage.
+      const rx = Math.floor(v.state.x), rz = Math.floor(v.state.z);
+      g.world.setPlaced({ id: 'garage-test', type: 'roof', x: rx, z: rz, y: v.state.y + 2.6 });
+      steps(70); const hpG = o.hp; steps(120);
+      const garage = { lost: r3(hpG - o.hp), note: v.upkeepNote, sheltered: v.sheltered };
+      g.world.removePlaced('garage-test');
+      // An old wreck is cleared away.
+      const toasts = []; const t0 = g.hud.toast.bind(g.hud); g.hud.toast = (text, opt) => { toasts.push(text); t0(text, opt); };
+      o.hp = 0; steps(2); v.upkeep.wreckAge = V.WRECK_TTL - 0.5; steps(1);
+      const wreckNote = v.upkeepNote;
+      steps(60);
+      g.hud.toast = t0;
+      return { decayed, garage, wreckNote, cleared: !g.vehicles.list.includes(v), toasts };`);
+    const perSec = 40 / (V_DECAY_HOURS * 3600);
+    assert(Math.abs(up.decayed.lost - 2 * perSec) < 0.0005 && up.decayed.note === 'Decaying' && /Decaying · E · Board/.test(up.decayed.hint) &&
+      /DUNE BUGGY · \d+ m · YOURS · PARKED · DECAYING/.test(up.decayed.map ?? '') && up.decayed.raftIdle === 0 && up.decayed.raftNote === '' &&
+      up.decayed.savedIdle >= 1810, JSON.stringify(up.decayed));
+    assert(up.garage.lost === 0 && up.garage.sheltered && up.garage.note === 'Sheltered', JSON.stringify(up.garage));
+    assert(/Cleared in 1 min/.test(up.wreckNote) && up.cleared && up.toasts.some((t) => /Dune Buggy wreck was cleared away/.test(t)), JSON.stringify(up));
+    console.log(`PASS upkeep: past the grace an idle buggy loses ${up.decayed.lost} hull in 2 s (40 over 4 h); target "${up.decayed.hint}", map "${up.decayed.map}"; seed raft exempt; idle clock saved (${up.decayed.savedIdle} s); under a roof "${up.garage.note}", no loss; an old wreck "${up.wreckNote}" -> "${up.toasts.find((t) => /cleared/.test(t))}"`);
 
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }

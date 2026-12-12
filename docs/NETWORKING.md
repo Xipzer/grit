@@ -171,6 +171,17 @@ disc dry, within 0.9 m of relief and clear of tree canopies, structures and
 other hulls. The client estimates rotor speed for rendering (pilot and fuel:
 running; pilot, dry, airborne: windmilling).
 
+Fleet upkeep (`upkeepStep`, shared with solo, real seconds, once a second
+on the server): a deployed hull nobody has ridden for 30 min decays quietly
+(a full hull over 4 h; the wire hp shows it) unless a roof piece sits over it
+within 3 m (`vehicleSheltered`, a garage). A wreck left unrepaired for an
+hour is cleared from the fleet and the save. Riding, refuelling and repairing
+reset the clocks; seed rafts never decay. The clocks are saved (`idle`,
+`wreckAge` on each hull). The owner list carries `upkeep`: '', 'Decaying',
+'Sheltered' or 'Cleared in N min'. Hull ids stay fresh while the one-byte
+range lasts; once it is spent, a deploy reuses the lowest freed id (never a
+seed raft's), so a long-running server never fills up for good.
+
 Trees block aircraft at any height (`heliTreeContact`, shared through
 `VehicleWorld.treesNear`): a tree is a trunk plus a crown from 30 % of its
 height to the top (3 m per unit of scale, crown 0.95 m per unit; from the
