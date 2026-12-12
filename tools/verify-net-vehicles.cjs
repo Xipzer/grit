@@ -614,6 +614,99 @@ const r3 = (v) => Math.round(v * 1000) / 1000;
     check('owners persist through a server restart', savedOwners === mine.length && sim5.rafts.ownedBy('alice').length === mine.length);
   }
 
+  console.log('aircraft: canopies and the sea');
+  {
+    const heli = sim.rafts.list.find((h) => h.state.kind === 'minicopter');
+    const BT = P.BUTTON;
+    let seqA = 900000;
+    const pilot = (ticks, { forward = 0, up = false, down = false } = {}) => {
+      for (let i = 0; i < ticks; i++) {
+        sim.queueInput(a.id, { seq: ++seqA, dtMs: 50, forward, strafe: 0, yaw: heli.state.heading, pitch: 0,
+          buttons: (up ? BT.JUMP : 0) | (down ? BT.DESCEND : 0), raftId: a.raftId });
+        sim.step();
+      }
+    };
+    // Patch the earlier wreck back to full and seat Alice in the air.
+    if (a.raftId) act(a, 'exitRaft', { raftId: a.raftId });
+    heli.hp = V.HULL_MAX;
+    const fly = (x, y, z) => {
+      Object.assign(heli.state, { x, y, z, heading: 0, vx: 0, vy: 0, vz: 0, yawRate: 0, pitch: 0, roll: 0, rpm: 1,
+        grounded: false, fuel: V.HELI_TANK, ditched: false, sunk: false });
+      Object.assign(a.ms, { x: x + 2, y, z });
+      if (a.raftId !== heli.id) {
+        heli.state.occupants.length = 0;
+        a.raftId = 0;
+        Object.assign(a.ms, { x: x + 1.5, y, z });
+        act(a, 'boardRaft', { raftId: heli.id });
+      }
+    };
+    // A tall tree on level ground with a clear 25 m run toward it from +z.
+    const trees = sim.world.objectsNear(sp.x, sp.z, 500).filter((o) => (o.type === 'tree_oak' || o.type === 'tree_pine') && o.hp > 0 && o.scale >= 3);
+    let T = null;
+    for (const t of trees) {
+      const h = V.TREE_HEIGHT * t.scale, cruise = t.y + h * 0.6;
+      const others = sim.world.objectsNear(t.x, t.z + 15, 40).filter((o) => o !== t);
+      let clear = true;
+      for (let d = 25; d >= 8 && clear; d -= 0.5) {
+        if (others.some((o) => V.heliTreeContact(o, t.x, cruise, t.z + d) || V.heliTreeContact(o, t.x, t.y + h + 3, t.z + d))) clear = false;
+        if (sim.world.heightAt(t.x, t.z + d) > cruise - 3) clear = false;
+      }
+      for (let d = -30; d <= 8 && clear; d += 0.5) if (others.some((o) => V.heliTreeContact(o, t.x, t.y + h + 3, t.z + d))) clear = false;
+      if (clear) { T = t; break; }
+    }
+    if (!T) check('found a tall tree with a clear approach', false);
+    else {
+      const H = V.TREE_HEIGHT * T.scale;
+      fly(T.x, T.y + H * 0.6, T.z + 25);
+      sim.events.length = 0;
+      const hits = [];
+      for (let i = 0; i < 120; i++) { pilot(1, { forward: 1 }); hits.push(...sim.events.filter((e) => e.type === 'vehicleHit').map((e) => e.payload)); sim.events.length = 0; }
+      const dist = Math.hypot(heli.state.x - T.x, heli.state.z - T.z);
+      check('the rotor strikes a canopy well above 3 m and stops at the crown', hits.length >= 1 && hits[0].cause === 'collision' &&
+        hits[0].dmg >= V.collisionDamage(V.HELI_ROTOR_STRIKE) && dist > V.TREE_CROWN * T.scale * 0.9 && dist < 25 - 3,
+        `${T.type} ${r3(H)} m tall at ${r3(H * 0.6)} m: stopped ${r3(dist)} m from the trunk, -${hits.map((h) => h.dmg).join(', -')} hull`);
+      heli.hp = V.HULL_MAX;
+      fly(T.x, T.y + H + 3, T.z + 25);
+      sim.events.length = 0;
+      pilot(120, { forward: 1 });
+      const over = sim.events.some((e) => e.type === 'vehicleHit');
+      check('3 m above the treetop it flies over clean', !over && heli.state.z < T.z - 5 && heli.hp === V.HULL_MAX,
+        `now ${r3(T.z - heli.state.z)} m past the tree`);
+    }
+    // Ditching: set down on open sea, the engine floods (no lift), the
+    // hull floods quietly at 3/s, then a wreck that sinks and is gone.
+    const deep = ring(sp.x, sp.z, 1500, 40).find(([x, z]) => sim.world.heightAt(x, z) < WATER_LEVEL - 6 &&
+      ring(x, z, 12, 4).every(([qx, qz]) => sim.world.heightAt(qx, qz) < WATER_LEVEL - 4));
+    if (!deep) check('found open sea', false);
+    else {
+      heli.hp = V.HULL_MAX;
+      fly(deep[0], WATER_LEVEL + 8, deep[1]);
+      let t = 0;
+      while (!heli.state.grounded && t < 200) { pilot(1, { down: true }); t++; }
+      check('a landing on the sea ditches it', heli.state.ditched && Math.abs(heli.state.y - WATER_LEVEL) < 1e-6, `${r3(t / 20)} s descent`);
+      const y0 = heli.state.y, f0 = heli.state.fuel, hp0 = heli.hp;
+      sim.events.length = 0;
+      pilot(40, { up: true });
+      check('a ditched engine is flooded: Space lifts nothing, burns nothing', Math.abs(heli.state.y - y0) < 1e-6 && heli.state.fuel === f0);
+      check('the hull floods quietly at 3/s', Math.abs((hp0 - heli.hp) - 2 * V.HELI_FLOOD_DPS) < 0.01 && !sim.events.some((e) => e.type === 'vehicleHit'),
+        `${r3(hp0 - heli.hp)} in 2 s`);
+      const owner = (() => { let got = null; for (let i = 0; i < 40 && !got; i++) { sim.events.length = 0; pilot(1); got = sim.events.find((e) => e.type === 'ownedVehicles' && e.to === a.id); } return got.payload.hulls; })();
+      const ownedWhileFlooding = owner.some((h) => h.id === heli.id);
+      let wreck = null;
+      for (let i = 0; i < 400 && !wreck; i++) { sim.events.length = 0; pilot(1); wreck = sim.events.find((e) => e.type === 'vehicleHit' && e.payload.id === heli.id)?.payload ?? null; }
+      check('flooded to zero: a wreck, the pilot swims', !!wreck && wreck.cause === 'flood' && wreck.wrecked && wreck.ejected === a.id && !a.raftId &&
+        a.ms.y <= WATER_LEVEL + 0.01, wreck ? `after ${r3(40 / V.HELI_FLOOD_DPS)} s` : 'no wreck');
+      let gone = false, s2 = 0;
+      for (; s2 < 400 && !gone; s2++) { sim.step(); gone = !sim.rafts.list.some((h) => h.id === heli.id); }
+      sim.events.length = 0;
+      for (let i = 0; i < 41; i++) sim.step();
+      const list = sim.events.find((e) => e.type === 'ownedVehicles' && e.to === a.id)?.payload.hulls ?? [];
+      check('the wreck sinks to the seabed and is gone, from the owner list too', gone && ownedWhileFlooding && !list.some((h) => h.id === heli.id),
+        `sank in ${r3(s2 / 20)} s from ${r3(WATER_LEVEL - sim.world.heightAt(deep[0], deep[1]))} m of water`);
+    }
+    place(a, sp.x, sp.z);
+  }
+
   console.log('wire');
   const snap = sim.buildSnapshot(a);
   check('both snapshot encoders agree with mixed kinds',

@@ -4,7 +4,8 @@
 // leading), yaw with the view (arrow keys), land (Ctrl), refuel rules,
 // save/reload in the air, autorotation on a dry tank (with and without a
 // flare), and a crash (bailing out at altitude) that wrecks the hull, which
-// stays in the save and a repair kit patches.
+// stays in the save and a repair kit patches; canopy strikes at any height,
+// and ditching on the sea (flooded engine, flooding hull, sinks, gone).
 const assert = require('node:assert/strict');
 const p = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
@@ -251,6 +252,74 @@ const url = require('./preview-url.cjs');
     assert(fix.ok && /Wrecked · E · Repair → 20\/40/.test(fix.hint) && fix.hp === 20 && !fix.wrecked && fix.condition === 'worn' && fix.offered && fix.kits === 0,
       JSON.stringify(fix));
     console.log(`PASS wreck repair: "${fix.hint.trim()}" -> hull ${fix.hp}/40 (${fix.condition}), boardable again, kit spent`);
+    // Canopies at any height: seated, airborne beside a tall tree at 60 %
+    // of its height, W flies the rotor into the crown: a strike, stopped
+    // at the crown edge. 3 m over the top it passes clean.
+    const canopy = await ev(`const v = heli(), o = g.world.objectById(v.id);
+      g.inventory.setSelected(0); o.hp = 40; v.setHull(40, 40);
+      g.player.pos.set(v.state.x + 1.5, v.state.y, v.state.z); steps(1);
+      if (!g.vehicles.boarded) g.vehicles.tryBoard(g.player.pos.x, g.player.pos.z, g.player.pos.y);
+      steps(30);
+      const sp = g.world.findSpawn();
+      const trees = g.world.objectsNear(sp.x, sp.z, 220).filter((t) => (t.type === 'tree_oak' || t.type === 'tree_pine') && t.hp > 0 && t.scale >= 3);
+      let T = null;
+      for (const t of trees) {
+        const h = V.TREE_HEIGHT * t.scale, others = g.world.objectsNear(t.x, t.z + 15, 40).filter((q) => q !== t);
+        let clear = true;
+        for (let d = 25; d >= -30 && clear; d -= 0.5) {
+          if (d >= 8 && others.some((q) => V.heliTreeContact(q, t.x, t.y + h * 0.6, t.z + d))) clear = false;
+          if (others.some((q) => V.heliTreeContact(q, t.x, t.y + h + 3, t.z + d))) clear = false;
+          if (d >= 8 && g.world.heightAt(t.x, t.z + d) > t.y + h * 0.6 - 3) clear = false;
+        }
+        if (clear) { T = t; break; }
+      }
+      if (!T || g.vehicles.boarded !== v) return { found: !!T, boarded: g.vehicles.boarded === v };
+      const H = V.TREE_HEIGHT * T.scale;
+      const go = (y) => { Object.assign(v.state, { x: T.x, y, z: T.z + 25, heading: 0, vx: 0, vy: 0, vz: 0, yawRate: 0, pitch: 0, roll: 0, rpm: 1, grounded: false, fuel: 150 });
+        g.input.yaw = 0; o.hp = 40; steps(1); };
+      go(T.y + H * 0.6);
+      g.input.keys.add('KeyW'); steps(360); g.input.keys.delete('KeyW'); steps(5);
+      const into = { dist: r3(Math.hypot(v.state.x - T.x, v.state.z - T.z)), lost: 40 - g.world.objectById(v.id).hp };
+      go(T.y + H + 3);
+      // Fly until 8 m past the trunk (other trees further on are not ours).
+      g.input.keys.add('KeyW');
+      for (let i = 0; i < 600 && T.z - v.state.z < 8; i++) g.update(DT);
+      g.input.keys.delete('KeyW');
+      return { found: true, type: T.type, H: r3(H), into, over: { past: r3(T.z - v.state.z), lost: 40 - g.world.objectById(v.id).hp } };`);
+    assert(canopy.found && canopy.into.lost >= 9 && canopy.into.dist > 3 && canopy.over.past > 5 && canopy.over.lost === 0, JSON.stringify(canopy));
+    console.log(`PASS canopy: a ${canopy.H} m ${canopy.type} at 60 % of its height stops the minicopter ${canopy.into.dist} m from the trunk, -${canopy.into.lost} hull; 3 m over the top it passes clean`);
+
+    // Ditching: Ctrl down onto open sea. The engine floods (Space does
+    // nothing), the helm says so, the hull floods to a wreck that throws the
+    // pilot out, then it sinks and is gone (from the map too).
+    const ditch = await ev(`const v = heli(), o = g.world.objectById(v.id), id = v.id;
+      const toasts = []; const t0 = g.hud.toast.bind(g.hud); g.hud.toast = (text, opt) => { toasts.push(text); t0(text, opt); };
+      const sp = g.world.findSpawn();
+      let sea = null;
+      for (let d = 40; d < 2500 && !sea; d += 8) for (let k = 0; k < 16 && !sea; k++) {
+        const x = sp.x + Math.cos(k / 16 * Math.PI * 2) * d, z = sp.z + Math.sin(k / 16 * Math.PI * 2) * d;
+        let ok = true; for (let q = 0; q < 8 && ok; q++) if (g.world.heightAt(x + Math.cos(q) * 12, z + Math.sin(q) * 12) > V.WATER_LEVEL - 4) ok = false;
+        if (ok && g.world.heightAt(x, z) < V.WATER_LEVEL - 6) sea = { x, z };
+      }
+      if (!sea) return null;
+      Object.assign(v.state, { x: sea.x, y: V.WATER_LEVEL + 8, z: sea.z, vx: 0, vy: 0, vz: 0, rpm: 1, grounded: false, fuel: 150 }); o.hp = 40;
+      g.input.keys.add('ControlLeft'); let t = 0; while (!v.state.grounded && t < 900) { g.update(DT); t++; } g.input.keys.delete('ControlLeft');
+      steps(2);
+      const helmText = document.querySelector('#raft-helm').textContent;
+      const y0 = v.state.y, f0 = v.state.fuel;
+      g.input.keys.add('Space'); steps(120); g.input.keys.delete('Space');
+      const lifted = r3(v.state.y - y0), burned = r3(f0 - v.state.fuel);
+      let n = 0; while (!v.wrecked && n < 1200) { g.update(DT); n++; }
+      const ejected = !g.vehicles.boarded;
+      let m = 0; while (g.vehicles.list.includes(v) && m < 2400) { g.update(DT); m++; }
+      g.hud.toast = t0;
+      g.worldMap.draw();
+      return { ditched: v.state.ditched, helm: helmText, lifted, burned, floodSeconds: r3((n + 120 + 2) / 60), ejected,
+        gone: !g.vehicles.list.includes(v), sinkSeconds: r3(m / 60), mapped: g.worldMap.drawnVehicles.some((d) => d.id === id), toasts };`);
+    assert(ditch && ditch.ditched && /Ditched · engine flooded/.test(ditch.helm) && ditch.lifted === 0 && ditch.burned === 0 && ditch.ejected &&
+      ditch.gone && !ditch.mapped && ditch.toasts.some((t) => /flooded and is sinking/.test(t)) && ditch.toasts.some((t) => /Minicopter sank/.test(t)),
+      JSON.stringify(ditch));
+    console.log(`PASS ditching: down on the sea -> helm "${ditch.helm.match(/Ditched[^A]*/)[0].trim()}", Space lifts ${ditch.lifted} m and burns ${ditch.burned}; floods to a wreck in ${ditch.floodSeconds} s (pilot thrown out), sinks and is gone in ${ditch.sinkSeconds} s: "${ditch.toasts.join('" / "')}"`);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

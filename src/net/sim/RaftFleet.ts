@@ -1,7 +1,7 @@
 import {
   createVehicleState, raftExit, raftSites, stepVehicle, withinBoardReach, landSpec, hullRadius,
   isAircraft, usesFuel, boatTank, landParkSite, heliPadProblem, seatPoint, hasPassengerSeat, waterLaunchSite, NET_VEHICLE_KITS, SKIFF_SERVICE_SPEED, BOAT_FUEL_PER_WOOD,
-  collisionDamage, vehicleObstacleRadius, REPAIR_HULL,
+  collisionDamage, vehicleObstacleRadius, REPAIR_HULL, floodDamage,
 } from '../../game/vehicles.ts';
 import type { VehicleState, VehicleWorld, VehicleKind, VehicleInput } from '../../game/vehicles.ts';
 import { WATER_LEVEL } from '../../world/terrain.ts';
@@ -64,7 +64,7 @@ export interface HullHit {
   dmg: number;
   hp: number;
   wrecked: boolean;
-  cause: 'collision' | 'weapon';
+  cause: 'collision' | 'weapon' | 'flood';
   /** Rider thrown out when the hull was wrecked (0 when empty). */
   ejected: number;
   /** Aircraft passenger thrown out with it (0 when none). */
@@ -339,8 +339,20 @@ export class RaftFleet {
       // The damage state costs power and fuel (HULL_CONDITION_EFFECTS).
       hull.intent.hull = hull.hp / HULL_HP;
       const impact = stepVehicle(hull.state, hull.intent, this.worldFor(hull, world), 1 / TICK_RATE);
+      // A ditched aircraft floods; at zero it sinks, and on the seabed it
+      // is gone (no wreck to repair down there).
+      if (hull.state.sunk) { this.hulls.delete(hull.id); continue; }
       const hit = this.damage(hull.id, collisionDamage(impact), 'collision', players, world);
       if (hit) hits.push(hit);
+      // Flooding is quiet (the wire hp shows it) until it wrecks the hull.
+      const flood = floodDamage(hull.state, 1 / TICK_RATE);
+      if (flood > 0 && hull.hp > 0) {
+        if (hull.hp > flood) hull.hp -= flood;
+        else {
+          const sunk = this.damage(hull.id, flood, 'flood', players, world);
+          if (sunk) hits.push(sunk);
+        }
+      }
       const driver = players.get(Number(hull.state.occupants[0]));
       if (driver) this.seat(driver, hull.state);
       const passenger = hull.state.passenger ? players.get(Number(hull.state.passenger)) : undefined;
@@ -359,6 +371,7 @@ export class RaftFleet {
       bounds: world.bounds,
       vehicleContact: contact,
       vehicleBlocked: (x, z, r) => contact(x, z, r) !== null,
+      treesNear: (x, z, r) => world.objectsNear(x, z, r),
     };
   }
 

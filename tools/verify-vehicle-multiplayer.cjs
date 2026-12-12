@@ -408,6 +408,34 @@ const until = async (f, what = 'server') => {
     assert(rBuggy && rHeli, JSON.stringify(away));
     assert.deepEqual(errors, []);
     console.log(`PASS map parking: in view "${mBuggy.label}" and "${mHeli.label}"; 700 m away "${rBuggy.label}" / "${rHeli.label}"; owned vehicles live after the buggy moved 30 m: ${owners.join('; ')}; no page errors`);
+
+    // Ditching seen by both clients: the minicopter, patched, sits on open
+    // sea beside both players. Each client derives "ditched" from the pose
+    // (no wire field); flooded to zero it sinks and leaves both views.
+    let sea = null;
+    for (let r = 20; r < 1500 && !sea; r += 10) for (let k = 0; k < 24 && !sea; k++) {
+      const x = site.x + Math.cos(k / 24 * Math.PI * 2) * r, z = site.z + Math.sin(k / 24 * Math.PI * 2) * r;
+      if (sim.world.heightAt(x, z) < WATER_LEVEL - 2 && (!sim.world.bounds || (x > sim.world.bounds.minX + 12 && x < sim.world.bounds.maxX - 12 && z > sim.world.bounds.minZ + 12 && z < sim.world.bounds.maxZ - 12))) sea = { x, z };
+    }
+    assert(sea, 'no open sea');
+    heli.hp = 40;
+    Object.assign(heli.state, { x: sea.x, y: WATER_LEVEL, z: sea.z, vx: 0, vy: 0, vz: 0, grounded: true, ditched: true, sunk: false, rpm: 0 });
+    for (const [i, pl] of players.entries()) Object.assign(pl.ms, { x: sea.x + 6 + i, y: WATER_LEVEL, z: sea.z, vx: 0, vy: 0, vz: 0, inWater: true });
+    await sync(); await sync();
+    const ditchedView = await Promise.all(tabs.map((t) => t.evaluate((id) => { const h = window.__game.multiplayer.hulls.get(id);
+      return h ? { ditched: !!h.state.ditched, hp: h.netHp } : null; }, heli.id)));
+    for (const v of ditchedView) assert(v && v.ditched && v.hp === 40, JSON.stringify(ditchedView));
+    const hp0 = heli.hp;
+    for (let i = 0; i < 40; i++) fixture.tick();
+    const flooded = hp0 - heli.hp;
+    assert(Math.abs(flooded - 2 * V.HELI_FLOOD_DPS) < 0.01, `flooded ${flooded}`);
+    let ticks = 0;
+    while (sim.rafts.list.some((h) => h.id === heli.id) && ticks < 1200) { fixture.tick(); ticks++; }
+    await sync();
+    const goneView = await Promise.all(tabs.map((t) => t.evaluate((id) => !window.__game.multiplayer.hulls.has(id), heli.id)));
+    assert(goneView.every(Boolean) && !sim.rafts.list.some((h) => h.id === heli.id), JSON.stringify(goneView));
+    assert.deepEqual(errors, []);
+    console.log(`PASS ditching: both clients derive "ditched" for minicopter #${heli.id} on the sea; it floods ${flooded.toFixed(1)} hull in 2 s, then sinks and leaves both views after ${(ticks / 20 + 2).toFixed(1)} s; no page errors`);
   } finally {
     await browser?.close(); server?.close(); await web.close();
   }

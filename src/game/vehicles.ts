@@ -67,6 +67,11 @@ export interface VehicleState {
   /** Aircraft passenger seat (a player id, '' or absent when free). The
    *  pilot is occupants[0]; a passenger never flies it. */
   passenger?: string;
+  /** Aircraft down on the sea: the engine is flooded (no power, ever
+   *  again), the hull floods (HELI_FLOOD_DPS) and at zero it sinks. */
+  ditched?: boolean;
+  /** A ditched wreck has reached the seabed: the owner removes it. */
+  sunk?: boolean;
 }
 
 /** One tick of paddle intent. */
@@ -99,7 +104,13 @@ export interface VehicleWorld {
   waterLevelAt?(x: number, z: number): number;
   /** Optional finite-world bounds (metres), like MoveWorld. */
   bounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
+  /** Aircraft: standing trees near (x, z) within r (base y, scale), for
+   *  the canopy volumes the rotor and the body can strike at any height. */
+  treesNear?(x: number, z: number, r: number): Iterable<TreeLike>;
 }
+
+/** A standing tree as the aircraft rule sees it (World and SimWorld objects). */
+export interface TreeLike { type: string; x: number; y: number; z: number; scale: number; hp: number }
 
 // Raft tuning. Paddled, heavy and slow to respond, judged against Rust's
 // rowboat (top ~4-5 m/s, slow spin-up, coasts a long way) and ARK's raft
@@ -213,6 +224,47 @@ export const HELI_RADIUS = 1.3;
 export const HELI_SEAT = 0.55;
 /** Main rotor radius (m): the disc the landing pad must keep clear. */
 export const HELI_ROTOR = 2.4;
+/** Rotor disc height above the skids (m) and the airframe's height. */
+export const HELI_ROTOR_Y = 2.05;
+export const HELI_BODY_H = 1.9;
+/** A rotor striking a canopy at speed costs at least this impact (m/s):
+ *  about 9 hull per strike (collisionDamage). */
+export const HELI_ROTOR_STRIKE = 8;
+/** Flooding of a ditched aircraft (hull per second) and a wreck's sink rate. */
+export const HELI_FLOOD_DPS = 3;
+export const HELI_WRECK_SINK = 0.8;
+
+/** Tree volume per unit of scale, from the authored models (2.5 to 4 m
+ *  tall, crowns 0.7 to 1.5 m in half-width at scale 1): crown from 30 %
+ *  of the height to the top. */
+export const TREE_HEIGHT = 3;
+export const TREE_CROWN = 0.95;
+const TREE_CROWN_BASE = 0.3;
+
+/** True when an aircraft with its skids at (x, y, z) touches tree `t`:
+ *  the airframe (a HELI_RADIUS cylinder HELI_BODY_H tall) against the
+ *  trunk or the crown, or the rotor disc against the crown. */
+export function heliTreeContact(t: TreeLike, x: number, y: number, z: number): boolean {
+  if (t.hp <= 0 || (t.type !== 'tree_oak' && t.type !== 'tree_pine')) return false;
+  const h = TREE_HEIGHT * t.scale, top = t.y + h, crownLo = t.y + h * TREE_CROWN_BASE;
+  const crown = TREE_CROWN * t.scale * (t.type === 'tree_pine' ? 0.9 : 1);
+  const d = Math.hypot(t.x - x, t.z - z);
+  const overlap = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 && b0 < a1;
+  if (d < TRUNK * t.scale + HELI_RADIUS && overlap(y, y + HELI_BODY_H, t.y, top)) return true;
+  if (d < crown + HELI_RADIUS && overlap(y, y + HELI_BODY_H, crownLo, top)) return true;
+  const ry = y + HELI_ROTOR_Y;
+  return d < crown + HELI_ROTOR && ry > crownLo && ry < top;
+}
+
+/** Any tree an aircraft at (x, y, z) touches (the world's treesNear). */
+function heliTreeHit(world: VehicleWorld, x: number, y: number, z: number): boolean {
+  if (!world.treesNear) return false;
+  for (const t of world.treesNear(x, z, TREE_CROWN * 10 + HELI_ROTOR)) if (heliTreeContact(t, x, y, z)) return true;
+  return false;
+}
+
+/** Hull a ditched aircraft loses to flooding over dt (0 otherwise). */
+export const floodDamage = (s: VehicleState, dt: number): number => (s.ditched && !s.sunk ? HELI_FLOOD_DPS * dt : 0);
 /** Height above the surface where structures and trunks still matter. */
 const HELI_LOW = 3;
 /** Engine spool rate (rpm/s) and the rotor's run-down without a pilot. */
@@ -738,7 +790,17 @@ function stepHeli(
 ): number {
   const floorAt = (x: number, z: number): number => Math.max(world.heightAt(x, z), waterAt(world, x, z));
   const piloted = s.occupants.length > 0;
-  const powered = piloted && (s.fuel ?? 0) > 0;
+  if (s.ditched && (input.hull ?? 1) <= 0) {
+    // A flooded wreck goes down to the seabed (the owner removes it).
+    const bed = world.heightAt(s.x, s.z);
+    s.vx = s.vz = s.vy = s.yawRate = 0;
+    s.rpm = 0;
+    s.y = Math.max(bed, s.y - HELI_WRECK_SINK * dt);
+    if (s.y <= bed + 1e-6) s.sunk = true;
+    return 0;
+  }
+  // A ditched engine is flooded: no power and no restart.
+  const powered = piloted && (s.fuel ?? 0) > 0 && !s.ditched;
   if (powered) s.fuel = Math.max(0, (s.fuel ?? 0) - fuelBurnRate(s, input) * dt);
   const power = effectsOf(input).power;
   const airborne = !s.grounded;
@@ -809,6 +871,19 @@ function stepHeli(
     nx = s.x;
     nz = s.z;
   }
+  // Trees at any height: the airframe against trunk and crown, the rotor
+  // disc against the crown. Moving into one stops it; at speed, or with the
+  // rotor turning, it is a strike. Already inside (never from the pad rule)
+  // it may move out freely.
+  if ((nx !== s.x || nz !== s.z || ny !== s.y) && heliTreeHit(world, nx, ny, nz) && !heliTreeHit(world, s.x, s.y, s.z)) {
+    const speed = Math.hypot(s.vx, s.vy, s.vz);
+    impact = Math.max(impact, speed, speed > 0.5 && rpm > 0.5 ? HELI_ROTOR_STRIKE : 0);
+    s.vx = s.vz = 0;
+    if (s.vy < 0 || ny > s.y) s.vy = 0;
+    nx = s.x;
+    nz = s.z;
+    ny = s.y;
+  }
   // On the skids without climb input it stays on the surface as it slides
   // (a slope or a settling landing never lifts it off by a hair).
   if (!airborne && s.vy <= 0) ny = Math.min(ny, floorAt(nx, nz));
@@ -821,6 +896,8 @@ function stepHeli(
     ny = floor;
     s.vy = 0;
     s.grounded = true;
+    // Down on the sea (not a shoal it can stand on): ditched.
+    if (world.heightAt(nx, nz) < waterAt(world, nx, nz) - 0.2) s.ditched = true;
   } else s.grounded = false;
   s.x = nx;
   s.z = nz;

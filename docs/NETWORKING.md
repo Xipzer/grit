@@ -171,6 +171,19 @@ disc dry, within 0.9 m of relief and clear of tree canopies, structures and
 other hulls. The client estimates rotor speed for rendering (pilot and fuel:
 running; pilot, dry, airborne: windmilling).
 
+Trees block aircraft at any height (`heliTreeContact`, shared through
+`VehicleWorld.treesNear`): a tree is a trunk plus a crown from 30 % of its
+height to the top (3 m per unit of scale, crown 0.95 m per unit; from the
+authored models). The airframe strikes trunk and crown, the rotor disc the
+crown; moving into one stops the aircraft and costs collisionDamage of the
+speed, at least a rotor strike (8 m/s, 9 hull) with the rotor turning.
+Down on open sea an aircraft is ditched (`VehicleState.ditched`, saved; the
+client derives it from the pose: grounded over water): the engine is
+flooded for good, the hull floods at 3 hull/s without hit events, and the
+flooding wreck (`cause: 'flood'`, everyone thrown out) sinks at 0.8 m/s and
+is removed on the seabed (`sunk`), from the fleet, the save and the owner
+list.
+
 Passenger seats (`hasPassengerSeat`): the minicopter's bench and the
 motorboat's stern bench (`seatPoint`, 0.62 m behind the helm) take a second
 player's E. The passenger's movement INPUT never drives, and a boat passenger

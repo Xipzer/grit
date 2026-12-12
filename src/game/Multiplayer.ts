@@ -9,6 +9,7 @@ import type { StructureMaterial } from '../world/structureMaterials';
 import type { MoveWorld } from './movement';
 import { Vehicle, type SeaFrame } from './Vehicle';
 import { hasPassengerSeat, hullCondition, HULL_CONDITION_LABEL } from './vehicles';
+import { WATER_LEVEL } from '../world/terrain';
 
 const VEHICLE_NAMES: Record<string, string> = {
   raft: 'Raft', skiff: 'Steam Skiff', motorboat: 'Motorboat', buggy: 'Dune Buggy', motorcycle: 'Motorcycle', minicopter: 'Minicopter',
@@ -475,6 +476,9 @@ export class Multiplayer {
         hull.seatPassenger = r.passenger === this.net.playerId;
       }
       if (hull.kind === 'minicopter') {
+        // Ditched is derived from the pose (down on open water), as the
+        // server's own rule: no wire field.
+        hull.state.ditched = r.grounded && this.opts.world.heightAt(r.x, r.z) < WATER_LEVEL - 0.2;
         // The wire has no rotor speed: an engine with a pilot and fuel runs
         // at flight RPM, a piloted dry rotor in the air windmills.
         hull.state.rpm = r.driver && r.fuel > 0 ? 1 : r.driver && !r.grounded && r.hp > 0 ? 0.9 : 0;
@@ -775,7 +779,8 @@ export class Multiplayer {
         // Only the shooter, the rider and an ejected rider hear about it.
         const me = this.net.playerId, p = e.payload;
         const hull = `${p.wrecked ? 'wrecked' : `hull ${p.hp}/40 · ${HULL_CONDITION_LABEL[hullCondition(Number(p.hp), 40)]}`}`;
-        if (p.ejected === me) this.hooks.toast('Your vehicle was wrecked. A Repair Kit (E) patches it.', { kind: 'damage' });
+        if (p.cause === 'flood' && (p.ejected === me || p.ejectedPassenger === me)) this.hooks.toast('Flooded: the minicopter is sinking. Swim clear.', { kind: 'damage' });
+        else if (p.ejected === me) this.hooks.toast('Your vehicle was wrecked. A Repair Kit (E) patches it.', { kind: 'damage' });
         else if (p.by === me) this.hooks.toast(`Hit ${String(p.kind)} · ${hull}`, { kind: 'good' });
         else if (this.net.raftId === p.id) this.hooks.toast(`${p.cause === 'collision' ? 'Crash' : 'Under fire'} · ${hull}`, { kind: 'damage' });
         break;

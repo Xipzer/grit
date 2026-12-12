@@ -13,7 +13,7 @@ import { WORLD_EXTENT } from '../world/worldgen';
 import { seaSwell, WATER_SURFACE_OFFSET } from '../world/water';
 import {
   VehicleState, VehicleKind, VehicleInput, VehicleWorld, createVehicleState, stepVehicle, raftSites,
-  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, seatPoint, collisionDamage, fuelBurnRate, hullCondition, HULL_CONDITION_EFFECTS, HULL_CONDITION_LABEL, type HullCondition, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
+  isPoweredBoat, boatTank, usesFuel, isAircraft, heliPadProblem, vehicleObstacleRadius, heliSeat, seatPoint, collisionDamage, floodDamage, fuelBurnRate, hullCondition, HULL_CONDITION_EFFECTS, HULL_CONDITION_LABEL, type HullCondition, HELI_THRUST, HELI_DRAG, HELI_TILT, RAFT_SEAT, BOARD_RANGE, raftExit, withinBoardReach, landSpec, hullRadius,
 } from './vehicles';
 export { RAFT_RADIUS, RAFT_SEAT, BOARD_RANGE } from './vehicles';
 
@@ -751,6 +751,7 @@ export class Vehicles {
       heightAt: (px, pz) => this.world.heightAt(px, pz),
       vehicleBlocked: (px, pz, r) => this.world.vehicleBlocked(px, pz, r, id),
       vehicleContact: (px, pz, r) => this.world.vehicleContact(px, pz, r, id),
+      treesNear: (px, pz, r) => this.world.objectsNear(px, pz, r),
     } : this.world;
     const v = new Vehicle(id, x, z, heading, this.assets, vworld, state.kind);
     Object.assign(v.state, state, { occupants: [...state.occupants] });
@@ -774,8 +775,9 @@ export class Vehicles {
     if (this.boardT < 1) this.boardT = Math.min(1, this.boardT + dt / BOARD_EASE);
     for (const v of [...this.list]) {
       const o = this.world.objectById(v.id);
-      // A hull whose world object is gone (removed by tooling) goes too.
-      if (!o) {
+      // A hull whose world object is gone (removed by tooling), or a ditched
+      // wreck that reached the seabed, goes too.
+      if (!o || v.state.sunk) {
         const wasAboard = this.boarded === v;
         this.remove(v);
         this.onDestroyed?.(v, wasAboard);
@@ -799,6 +801,8 @@ export class Vehicles {
       // applies to every kind): the minicopter's falls and every driven
       // hull's hard crashes; the wreck check above runs on the next frame.
       if (!v.wrecked && (isAircraft(v.kind) || v.state.occupants.length)) o.hp = Math.max(0, o.hp - collisionDamage(impact));
+      // A ditched aircraft floods (then sinks once wrecked).
+      if (!v.wrecked) o.hp = Math.max(0, o.hp - floodDamage(v.state, dt));
       // Keep the WorldObject (collision + raycast) on the live state.
       o.x = v.state.x;
       o.y = landSpec(v.kind) || isAircraft(v.kind) ? v.state.y : v.state.y + WATER_SURFACE_OFFSET - RAFT_DRAFT;
