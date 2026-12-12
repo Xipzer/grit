@@ -14,7 +14,9 @@ import {
   HORSE_FED_DRAIN, HORSE_FED_MAX, HORSE_FEED, HORSE_FEED_HP, HORSE_TAME_FEEDS,
   GALLOP_RESUME, MOUNT_STAMINA_MAX, HorseBreed, breedAt, breedOf, mountSpec,
 } from './horses';
-import type { Placed } from '../world/World';
+import { placedFootprint, type MovePlaced } from './movement';
+
+interface Solid { minX: number; maxX: number; minZ: number; maxZ: number; y0: number; y1: number }
 
 /**
  * Fauna layer manager (roadmap 1.6).
@@ -173,8 +175,8 @@ export class CreatureManager {
   private torch = false;
   /** Lit campfires near the player this frame. */
   private fires: { x: number; z: number }[] = [];
-  /** Placed structures by cell, rebuilt lazily once per frame. */
-  private cells: Map<string, Placed[]> | null = null;
+  /** Solid placed structures, rebuilt lazily once per frame. */
+  private pieces: Solid[] | null = null;
   private env: CreatureEnv;
   private levels = new Map<string, AlertLevel>();
   private voiceT = new Map<string, number>();
@@ -308,37 +310,50 @@ export class CreatureManager {
     return best;
   }
 
-  /** Does a placed structure (wall, door, frame) fill (x, z) at feet y for
-   *  a body h tall? Walls are thin slabs on one cell edge, as the raycast. */
-  private solidAt(x: number, z: number, y: number, h: number): boolean {
-    if (!this.cells) {
-      this.cells = new Map();
-      for (const p of this.world.placedList()) {
-        const k = `${p.x},${p.z}`;
-        const list = this.cells.get(k);
-        if (list) list.push(p); else this.cells.set(k, [p]);
+  /** Walls, closed doors and stations as boxes (the footprint movement and
+   *  the aim raycast use), rebuilt lazily once per frame. Slabs
+   *  (foundations, roofs) do not block. */
+  private solids(): Solid[] {
+    if (!this.pieces) {
+      this.pieces = [];
+      for (const p of this.world.placedList() as MovePlaced[]) {
+        const h = this.world.placedHeight(p.type, p.id);
+        if (h < 0.5) continue;
+        this.pieces.push({ ...placedFootprint(p), y0: p.y, y1: p.y + h });
       }
     }
-    if (this.cells.size === 0) return false;
+    return this.pieces;
+  }
+
+  /** Does a structure fill (x, z) for a body with feet at y, h tall? */
+  private solidAt(x: number, z: number, y: number, h: number): boolean {
     const R = 0.3;
-    for (let cx = Math.floor(x - R); cx <= Math.floor(x + R); cx++) {
-      for (let cz = Math.floor(z - R); cz <= Math.floor(z + R); cz++) {
-        const list = this.cells.get(`${cx},${cz}`);
-        if (!list) continue;
-        for (const p of list) {
-          const ph = this.world.placedHeight(p.type, p.id);
-          if (ph < 0.5 || p.y > y + h || p.y + ph < y + 0.3) continue;
-          let minx = p.x, maxx = p.x + 1, minz = p.z, maxz = p.z + 1;
-          const edge = p.edge ?? -1;
-          if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
-            if (edge === 0) maxz = p.z + 0.18;
-            else if (edge === 2) minz = p.z + 0.82;
-            else if (edge === 1) minx = p.x + 0.82;
-            else maxx = p.x + 0.18;
-          }
-          if (x + R > minx && x - R < maxx && z + R > minz && z - R < maxz) return true;
+    for (const b of this.solids()) {
+      if (y + h <= b.y0 || y >= b.y1 - 0.05) continue;
+      if (x + R > b.minX && x - R < b.maxX && z + R > b.minZ && z - R < b.maxZ) return true;
+    }
+    return false;
+  }
+
+  /** Does a wall or closed door stand between two points at height y? An
+   *  exact segment test: the sight line's slack near the target must not
+   *  let a wall beside the player through. */
+  private screened(ax: number, az: number, bx: number, bz: number, y: number): boolean {
+    const dx = bx - ax, dz = bz - az;
+    for (const b of this.solids()) {
+      if (y < b.y0 || y > b.y1) continue;
+      let t0 = 0, t1 = 1, hit = true;
+      for (const [o, d, mn, mx] of [[ax, dx, b.minX, b.maxX], [az, dz, b.minZ, b.maxZ]]) {
+        if (Math.abs(d) < 1e-9) {
+          if (o < mn || o > mx) { hit = false; break; }
+          continue;
         }
+        let u = (mn - o) / d, v = (mx - o) / d;
+        if (u > v) [u, v] = [v, u];
+        t0 = Math.max(t0, u); t1 = Math.min(t1, v);
+        if (t0 > t1) { hit = false; break; }
       }
+      if (hit) return true;
     }
     return false;
   }
@@ -350,6 +365,7 @@ export class CreatureManager {
     const d = Math.hypot(dx, dy, dz);
     if (d < 0.5) return true;
     // Bodies never block: a pack mate does not hide the player.
+    if (this.screened(ax, az, bx, bz, (ay + by) / 2)) return false;
     const h = this.world.raycast(ax, ay, az, dx / d, dy / d, dz / d, d, { ignoreCreatures: true });
     return !h || h.dist >= d - 0.6;
   }
@@ -582,7 +598,7 @@ export class CreatureManager {
     this.noiseQ.length = 0;
     this.env.night = night;
     // Flames this frame: lit campfires around the player, plus the torch.
-    this.cells = null;
+    this.pieces = null;
     this.fires.length = 0;
     for (const p of this.world.placedList()) {
       if (p.type !== 'campfire' || !((p.extra?.lit ?? 0) > 0)) continue;

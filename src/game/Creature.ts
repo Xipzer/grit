@@ -530,7 +530,7 @@ export class Creature {
     this.move(dt, player, dist, env);
     this.paceClip();
     this.mixer?.update(dt);
-    this.present();
+    this.present(env);
   }
 
   /** Sight origin: roughly head height for the body plan. */
@@ -562,7 +562,7 @@ export class Creature {
    * windup squash and a strike stretch. Presentation only - positions, hit
    * timing and AI state are unchanged.
    */
-  private present(): void {
+  private present(env: CreatureEnv | null = null): void {
     const p = this.proto.scale;
     const ground = !this.species.fly && !this.species.water;
     let sy = 1;
@@ -622,11 +622,15 @@ export class Creature {
     if (bob) g.position.y += bob;
     if (ground && lunge) {
       // Along the heading, scaled by body size; undone before the next move.
+      // A lunge never pokes the body into a wall.
       const m = lunge * this.species.size;
-      this.lungeX = Math.sin(g.rotation.y) * m;
-      this.lungeZ = Math.cos(g.rotation.y) * m;
-      g.position.x += this.lungeX;
-      g.position.z += this.lungeZ;
+      const lx = Math.sin(g.rotation.y) * m, lz = Math.cos(g.rotation.y) * m;
+      if (!env?.solid(g.position.x + lx, g.position.z + lz, this.y, this.species.size)) {
+        this.lungeX = lx;
+        this.lungeZ = lz;
+        g.position.x += lx;
+        g.position.z += lz;
+      }
     }
     sy *= 1 - 0.08 * f;
     sxz *= 1 + 0.05 * f;
@@ -834,8 +838,10 @@ export class Creature {
         const ox = gp.x, oz = gp.z;
         const annex = radTown(this.seed);
         const near = annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35;
+        // A body already inside a piece (built around it) may walk out.
+        const stuck = env.solid(gp.x, gp.z, this.y, s.size);
         const free = (x: number, z: number): boolean =>
-          !env.solid(x, z, this.y, s.size) &&
+          (stuck || !env.solid(x, z, this.y, s.size)) &&
           !(near && annex!.panels.some(p => overlapsPanel(p, x, this.y, z, 0.3, s.size)));
         if (free(nx, gp.z)) gp.x = nx;
         if (free(gp.x, nz)) gp.z = nz;
