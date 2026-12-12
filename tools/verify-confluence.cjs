@@ -85,6 +85,7 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
 
 (async () => {
   const browser = await puppeteer.launch({
+    headless: true, // never a visible window
     executablePath: process.env.CHROME_PATH || process.env.HOME + '/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome',
     args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
   });
@@ -344,7 +345,6 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
       const mp = await ctx.newPage();
       await mp.setViewport({ width: 1280, height: 720 });
       mp.on('pageerror', (e) => pageErrors.push('online: ' + e.message));
-      await mp.bringToFront(); // pointer input goes to the front tab
       await mp.goto(preview(`?menu=0&fresh=1&seed=123&name=Ann&server=ws://127.0.0.1:${server.address().port}`));
       await mp.waitForFunction('window.__game?.multiplayer?.net.lastSnapshot?.tick > 0', { polling: 100, timeout: 90000 });
       const id = await mp.evaluate(() => { window.__game.render = () => {}; return window.__game.multiplayer.net.playerId; });

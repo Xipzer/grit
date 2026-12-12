@@ -25,6 +25,7 @@ const OUT = process.argv[2] || '/tmp/opencode/grit-confluence-net';
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const clock = setInterval(() => game.tick(), 50);
   const browser = await puppeteer.launch({
+    headless: true, // never a visible window
     executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,
     args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
   });

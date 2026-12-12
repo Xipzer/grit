@@ -63,6 +63,7 @@ const draw = () => g.render();
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await puppeteer.launch({
+    headless: true, // never a visible window
     executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`,
     args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
   });
