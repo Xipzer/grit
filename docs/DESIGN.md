@@ -184,31 +184,46 @@ pipeline; three.js FBXLoader is the fallback if Blender is not installed.
 
 ### AI
 
-- One decision layer for solo and server (`src/game/creatureBrain.ts`):
-  an awareness meter (0..1) drives `idle/patrol → alert (stop, face,
-  growl or bark) → stalk (pack hunters circle in) → pursue (a straight
-  run) → attack (windup, strike at the midpoint) → search the last known
-  spot → return home`. Passive species go `alert → flee`; a badly hurt
-  predator flees too.
-- **Senses:** sight is a range with a field of view and a line of sight
-  (terrain, trees, rocks and structures block it). Close and centred fills
-  the meter in a blink; the edge of sight takes seconds. A still player is
-  seen at 75% range, a sprinting one at 130%. Anything inside a short
-  "feel" radius is noticed with no cone. Night shortens diurnal sight and
-  stretches nocturnal sight. Hearing needs no sight line: footsteps (walk
-  4 m, sprint 12 m), harvesting 22 m, melee 10 m, gunshots 50 m, scaled
-  per species. A heard noise gives a position to investigate, not
-  certainty. Bows and the blowpipe are quiet.
-- **Giving up:** out of sight past the species' memory the hunter searches
-  the last known spot, then walks home. A leash and a patience timer end
-  chases dragged too far from the territory or that never land a bite.
+- One decision layer for solo and server (`src/game/creatureBrain.ts`).
+  Design goal: predators are readable and escapable. A suspicion meter
+  fills, then `idle/patrol → alert (stop, face, bark) → stalk (pack
+  hunters circle in, growling) → pursue (a straight run) → attack (windup,
+  strike at the midpoint) → search the last known spot → return home`.
+  Passive species go `alert → flee`; a badly hurt predator flees too.
+- **Seeing is not attacking** (sight vs aggro, as in Veloren). A wolf sees
+  30 m in daylight (75% against a still player, 130% against a sprinting
+  one, 115% at night) but only commits inside 16 m; further out it
+  watches, barks and growls, and the player can back away.
+- **Suspicion takes time:** the meter fills in 0.5 s point blank and
+  1.5 s at the edge of sight, through a field of view and a line of sight
+  (terrain, trees, rocks and walls block it). A short "feel" radius works
+  in any direction, but not through a wall.
+- **Hearing** needs no sight line: footsteps (walk 4 m, sprint 12 m),
+  harvesting 22 m, melee 10 m, gunshots 50 m, scaled per species. A noise
+  gives a position to investigate, never certainty. Bows are quiet and
+  the blowpipe silent.
+- **Escape and forgiveness:** a hunt ends when the player gets 40 m away,
+  when it has been out of sight for 4 s and a short search finds nothing,
+  past a leash from home, or after a patience timer. A wolf that gave up
+  will not start a new hunt for 15 s unless it is hit.
+- **Fire:** wolves, foxes, cats and bats will not hunt a player standing by
+  a lit campfire or holding a torch; they circle outside the firelight and
+  back off from any flame within 6 m.
+- **Walls:** creatures cannot walk through placed structures and nothing
+  bites without a clear line, so a walled-in player is safe.
 - **Pack behavior:** wolves spawn and hunt as a pack. The first to commit
-  howls the pack in; mates within 40 m join without seeing the player.
+  howls; at most two mates within 40 m answer, without seeing the player.
   Bats swarm.
-- **Player feedback:** positional (HRTF) growls, barks, howls, snarls and
-  yelps, synthesized per species; a detection indicator around the
-  crosshair (filling while a creature decides, `?` when alerted, `!` while
-  hunting) and a DETECTED call-out when a hunt starts.
+- **Attacks read:** species whose GLB only has a walk cycle as "attack"
+  (wolf) stand in their idle pose, coil back during the windup and lunge
+  out at the strike; the lunge is presentation only and never drifts the
+  body.
+- **Night:** wolves see further (115%) and keep hunting; diurnal prey and
+  hunters see less (45%). A calm pack 25-90 m out howls now and then.
+- **Player feedback:** positional (HRTF) barks, growls (watching, stalking
+  and chasing), howls, snarls, yelps and whines, synthesized per species; a detection indicator around
+  the crosshair (filling while a creature decides, `?` when alerted, `!`
+  while hunting) and a DETECTED call-out when a hunt starts.
 - **Day/night activity:** each species has an activity curve (bats and
   wolves peak at night, eagles by day).
 - **Damage:** melee and ranged hit creatures; they drop loot on death

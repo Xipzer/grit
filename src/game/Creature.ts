@@ -4,7 +4,7 @@ import { WATER_LEVEL, terrainHeight } from '../world/terrain';
 import { Species } from './creatures';
 import {
   Brain, Mode, Noise, Senses, Steer, ThinkCtx,
-  createBrain, hurt as brainHurt, perceive, sensesOf, setMode, steer, think,
+  createBrain, hurt as brainHurt, perceive, sensesOf, setMode, steer, think, thinkCtx,
 } from './creatureBrain';
 
 /**
@@ -65,12 +65,18 @@ export interface CreatureEnv {
   noises: readonly Noise[];
   /** Clear sight line between two points (terrain, trees, structures). */
   los: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
+  /** Nearest flame (lit campfire, or the player's lit torch) to (x, z). */
+  fire: (x: number, z: number) => { x: number; z: number; d: number } | null;
+  /** The player stands by a fire or carries a lit torch. */
+  targetFire: boolean;
+  /** A placed structure occupies (x, z) at feet height y for a body this tall. */
+  solid: (x: number, z: number, y: number, h: number) => boolean;
 }
 
 export type CreatureState = Mode;
 
 const STEER: Steer = { x: 0, z: 0, speed: 0, face: false };
-const CTX: ThinkCtx = { x: 0, z: 0, dist: 0, tx: 0, tz: 0, hpFrac: 1, fly: false, rand: Math.random };
+const CTX: ThinkCtx = thinkCtx();
 
 function wrapAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -118,6 +124,10 @@ export class Creature {
   /** Ground speed this frame (drives the stride rate and the gallop bob). */
   private speedNow = 0;
   private gait = 0;
+  /** Attack lunge applied to the body this frame (removed before the next
+   *  move, so it never drifts the creature). */
+  private lungeX = 0;
+  private lungeZ = 0;
   private dtNow = 1 / 60;
   /** 0..1 windup toward the next strike on the player (0 when not attacking). */
   get windup(): number {
@@ -279,6 +289,7 @@ export class Creature {
     this.paceClip();
     this.mixer?.update(dt);
     if (this.state === 'dead') this.deadT += dt;
+    this.lungeX = this.lungeZ = 0; // the snapshot position is absolute
     this.present();
   }
 
@@ -334,6 +345,10 @@ export class Creature {
         if (this.species.water) return c.swim ?? c.idle ?? null;
         return c.move ?? c.idle ?? null;
       case 'attack':
+        // Several GLBs list their walk cycle as the attack (wolf): legs
+        // walking on the spot read as nothing. Stand them in the idle pose
+        // and let the procedural coil and lunge carry the strike.
+        if (!this.species.fly && !this.species.water && c.attack && c.attack === c.move) return c.idle ?? c.attack;
         return c.attack ?? (this.species.fly ? c.fly : c.move) ?? c.idle ?? null;
       case 'flee':
         if (this.species.fly) return c.fly ?? c.idle ?? null;
@@ -460,6 +475,9 @@ export class Creature {
   update(dt: number, player: PlayerInfo, env: CreatureEnv): void {
     this.hitT += dt;
     this.dtNow = dt;
+    this.group.position.x -= this.lungeX;
+    this.group.position.z -= this.lungeZ;
+    this.lungeX = this.lungeZ = 0;
     if (this.state === 'dead') {
       this.deadT += dt;
       this.mixer?.update(dt);
@@ -494,17 +512,22 @@ export class Creature {
     CTX.tx = player.pos.x; CTX.tz = player.pos.z;
     CTX.hpFrac = this.hp / this.hp0;
     CTX.fly = !!s.fly;
+    const fire = env.fire(gp.x, gp.z);
+    CTX.fireD = fire ? fire.d : Infinity;
+    CTX.fireX = fire ? fire.x : 0;
+    CTX.fireZ = fire ? fire.z : 0;
+    CTX.targetFire = env.targetFire;
     const before = b.mode;
     think(b, s, this.senses, CTX, dt);
     if (b.mode !== before) this.playStateClip(b.mode);
 
     for (const e of b.events) {
       if (e === 'alert') this.alerted = true;
-      else if (e === 'strike') this.strike(player, dx, dz, dist);
+      else if (e === 'strike') this.strike(player, env, dx, dz, dist);
     }
 
     // ---- movement ---------------------------------------------------------
-    this.move(dt, player, dist);
+    this.move(dt, player, dist, env);
     this.paceClip();
     this.mixer?.update(dt);
     this.present();
@@ -517,12 +540,14 @@ export class Creature {
     return this.y + this.species.size * 0.8;
   }
 
-  /** The attack's strike beat: lands if the player is still in reach and no
-   *  rad-town panel screens it. */
-  private strike(player: PlayerInfo, dx: number, dz: number, dist: number): void {
+  /** The attack's strike beat: lands if the player is still in reach, in
+   *  sight (nothing bites through a wall) and no rad-town panel screens it. */
+  private strike(player: PlayerInfo, env: CreatureEnv, dx: number, dz: number, dist: number): void {
     const s = this.species;
     const gp = this.group.position;
     if (player.absent) return;
+    const eye = this.eyeY();
+    if (!env.los(gp.x, eye, gp.z, player.pos.x, player.pos.y + 1, player.pos.z)) return;
     const annex = radTown(this.seed);
     const screened = dist < s.attackRange * 1.4 && annex && Math.abs(gp.x - annex.x) < 35 && Math.abs(gp.z - annex.z) < 35 &&
       annex.panels.some(p => panelHit(p, gp.x, this.y + 0.8, gp.z, dx, player.pos.y - this.y, dz, 1));
@@ -544,6 +569,7 @@ export class Creature {
     let sxz = 1;
     let pitch = 0;
     let bob = 0;
+    let lunge = 0;
     const st = this.state;
     if (st === 'idle') {
       const b = Math.sin(this.t * 2.2);
@@ -561,14 +587,20 @@ export class Creature {
     } else if (st === 'attack') {
       const half = Math.max(0.2, this.species.attackInterval * 0.5);
       if (!this.hitDealt) {
+        // Coil: crouch, nose down, weight shifted back.
         const k = Math.min(1, this.attackT / half);
         sy = 1 - 0.12 * k;
         sxz = 1 + 0.08 * k;
-        pitch = 0.12 * k; // coil down before the lunge
+        pitch = 0.12 * k;
+        lunge = -0.15 * k;
       } else {
-        sy = 1.1;
-        sxz = 0.95;
-        pitch = -0.18 * Math.max(0, 1 - (this.attackT - half) / 0.25);
+        // Strike: spring forward and up, then settle back over 0.3 s.
+        const u = Math.min(1, (this.attackT - half) / 0.3);
+        const out = Math.sin(Math.PI * u);
+        sy = 1 + 0.1 * out;
+        sxz = 1 - 0.05 * out;
+        pitch = -0.22 * out;
+        lunge = 0.5 * out - 0.15 * (1 - u);
       }
     }
     if (ground && this.speedNow > 3.5 && (st === 'pursue' || st === 'flee')) {
@@ -588,6 +620,14 @@ export class Creature {
     g.rotation.x = -0.2 * f + (ground ? pitch : 0);
     g.rotation.z = 0;
     if (bob) g.position.y += bob;
+    if (ground && lunge) {
+      // Along the heading, scaled by body size; undone before the next move.
+      const m = lunge * this.species.size;
+      this.lungeX = Math.sin(g.rotation.y) * m;
+      this.lungeZ = Math.cos(g.rotation.y) * m;
+      g.position.x += this.lungeX;
+      g.position.z += this.lungeZ;
+    }
     sy *= 1 - 0.08 * f;
     sxz *= 1 + 0.05 * f;
     g.scale.set(p * sxz, p * sy, p * sxz);
@@ -687,7 +727,7 @@ export class Creature {
     g.scale.set(p * sxz, p * sy, p * sxz);
   }
 
-  private move(dt: number, player: PlayerInfo, dist: number): void {
+  private move(dt: number, player: PlayerInfo, dist: number, env: CreatureEnv): void {
     const s = this.species;
     const gp = this.group.position;
     const st = this.state;
@@ -788,14 +828,17 @@ export class Creature {
     if (w.speed > 0 && wd > 0.05) {
       const step = Math.min(wd, w.speed * dt);
       const nx = gp.x + (wx / wd) * step, nz = gp.z + (wz / wd) * step;
-      // Land animals stop at deep water (a swimmer escapes, as in Rust).
+      // Land animals stop at deep water (a swimmer escapes), at rad-town
+      // panels and at placed walls: they slide along, never through.
       if (terrainHeight(nx, nz, this.seed) >= WATER_LEVEL - 0.5) {
         const ox = gp.x, oz = gp.z;
         const annex = radTown(this.seed);
-        if (annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35) {
-          if (!annex.panels.some(p => overlapsPanel(p, nx, this.y, gp.z, 0.3, s.size))) gp.x = nx;
-          if (!annex.panels.some(p => overlapsPanel(p, gp.x, this.y, nz, 0.3, s.size))) gp.z = nz;
-        } else { gp.x = nx; gp.z = nz; }
+        const near = annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35;
+        const free = (x: number, z: number): boolean =>
+          !env.solid(x, z, this.y, s.size) &&
+          !(near && annex!.panels.some(p => overlapsPanel(p, x, this.y, z, 0.3, s.size)));
+        if (free(nx, gp.z)) gp.x = nx;
+        if (free(gp.x, nz)) gp.z = nz;
         moved = Math.hypot(gp.x - ox, gp.z - oz);
       }
     }

@@ -1084,6 +1084,7 @@ export class Simulation {
     // One swing per swing time of the held tool, like the browser's timed
     // swing: a client cannot mine faster by spamming the intent.
     if (p.harvestCooldown > 0) return 'swing in progress';
+    // A real swing carries: nearby fauna hear the work.
     this.noises.push({ x: p.ms.x, z: p.ms.z, r: NOISE_R.harvest, kind: 'harvest' });
     const objs = this.world.objectsNear(p.ms.x, p.ms.z, 3);
     let best: (typeof objs)[number] | null = null;

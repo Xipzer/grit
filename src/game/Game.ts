@@ -2661,6 +2661,7 @@ export class Game {
         this.player.inWater,
         moving,
         this.survival.dead,
+        this.inventory.selectedId() === 'torch',
       );
       // A ridden horse follows the rider; a dead one drops the mount.
       if (this.mountedId) {
