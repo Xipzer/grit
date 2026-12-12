@@ -314,7 +314,7 @@ export const ITEMS: Record<string, ItemDef> = {
   cow_pen: I({ id: 'cow_pen', name: 'Cow Pen', icon: '🐄', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'cow_pen', desc: '300 wood + 30 cloth. Feed for milk; breeds.' }),
   sheep_pen: I({ id: 'sheep_pen', name: 'Sheep Pen', icon: '🐑', max: 5, kind: 'building', rarity: 'uncommon', placeable: 'sheep_pen', desc: '300 wood + 30 cloth. Feed for wool; breeds.' }),
   torch: I({ id: 'torch', name: 'Torch', icon: '🕯️', max: 10, kind: 'tool', rarity: 'common', desc: '25 wood + 5 cloth. Light in the dark.' }),
-  sleeping_bag: I({ id: 'sleeping_bag', name: 'Sleeping Bag', icon: '🛏️', max: 1, kind: 'building', rarity: 'rare', desc: '30 cloth. (Skip to next morning — coming soon.)' }),
+  sleeping_bag: I({ id: 'sleeping_bag', name: 'Sleeping Bag', icon: '🛏️', max: 1, kind: 'building', rarity: 'rare', placeable: 'sleeping_bag', desc: '30 cloth. Right-click on open ground or a foundation. After a death you wake at your newest bag.' }),
 };
 
 export const item = (id: string): ItemDef => ITEMS[id];

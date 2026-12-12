@@ -190,7 +190,11 @@ export function resolveAnchor(
 
   if (kind === 'wall' || kind === 'door') {
     if (p.type === 'foundation') {
-      const e = top ? nearestEdge(player.x, player.z, p.x, p.z) : edgeFromNormal(hit.nx, hit.nz);
+      // From outside, the edge facing the player. From inside the cell the
+      // player is nearest no edge in particular: the aimed spot picks it.
+      const inside = player.x >= p.x && player.x < p.x + 1 && player.z >= p.z && player.z < p.z + 1;
+      const e = !top ? edgeFromNormal(hit.nx, hit.nz)
+        : inside ? nearestEdge(hit.x, hit.z, p.x, p.z) : nearestEdge(player.x, player.z, p.x, p.z);
       return { x: p.x, z: p.z, level, edge: e, y: p.y };
     }
     if (p.type === 'wall' || p.type === 'door') {

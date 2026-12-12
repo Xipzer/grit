@@ -655,7 +655,11 @@ export class Game {
       door: () => this.multiplayer ? this.multiplayer.door() : null,
       nearDoor: () => this.multiplayer?.nearDoor(this.player.yaw) ?? null,
       onDoorAction: (op, payload) => this.multiplayer?.doorAction(op, payload),
-      onInventoryIntent: (op, payload) => this.multiplayer?.net.inventoryIntent(op, payload),
+      onInventoryIntent: (op, payload) => {
+        if (!this.multiplayer) return false;
+        this.multiplayer.net.inventoryIntent(op, payload);
+        return true;
+      },
       onBagOp: (op) => this.bagOp(op),
       container: () => this.containerView(),
       graphics: () => this.graphics,
@@ -1098,6 +1102,9 @@ export class Game {
       if (locked) {
         this.overlay.classList.add('hidden');
         startAudio();
+        // A lock requested on closing one menu can land after the next one
+        // opened (Q then Tab): hand the cursor back to that panel.
+        this.syncPointer();
       } else if (!this.menus.open && !this.chatPanel?.active && !this.worldMap?.active) this.overlay.classList.remove('hidden');
     };
 
@@ -2025,6 +2032,13 @@ export class Game {
     return true;
   }
 
+  /** The newest placed sleeping bag still standing (placement order is kept
+   *  through saves), or null to wake at the world spawn. */
+  private respawnBag(): Placed | null {
+    const bags = this.world.placedList().filter((p) => p.type === 'sleeping_bag');
+    return bags[bags.length - 1] ?? null;
+  }
+
   /**
    * E next to a server campfire opens the cooking panel (the server checks
    * the fire again on every cook).
@@ -2078,7 +2092,7 @@ export class Game {
       this.hud.toast('Inventory full');
       return false;
     }
-    this.hud.toast(`Cooked ${item(id).name}`, { item: id });
+    this.hud.toast(`${item(id).name} ready`, { item: id });
     return true;
   }
 
@@ -2796,8 +2810,10 @@ export class Game {
             this.survival.respawn();
             this.vehicles.release();
             this.carts.pushing = null;
-            this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
-            this.hud.toast('You died. Respawning at spawn.');
+            const bag = this.respawnBag();
+            if (bag) this.player.spawn(bag.x + 0.5, bag.y + this.world.placedHeight(bag.type), bag.z + 0.5);
+            else this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
+            this.hud.toast(bag ? 'You died. Waking at your sleeping bag.' : 'You died. Respawning at spawn.');
             this.reportDeath('You', 'the wild');
           }
         }

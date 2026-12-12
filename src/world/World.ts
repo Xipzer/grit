@@ -5,6 +5,7 @@ import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { hash2, valueNoise2 } from './noise';
 import { vehicleObstacleRadius } from '../game/vehicles';
+import { placedFootprint } from '../game/movement';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import {
   DamageKind, StructureMaterial,
@@ -1254,6 +1255,16 @@ export class World {
         g.add(light);
         break;
       }
+      case 'sleeping_bag': {
+        // A padded bag with a rolled pillow end.
+        const cloth = new THREE.MeshStandardMaterial({ color: 0x4f6a3a, roughness: 0.95 });
+        box(0.62, 0.08, 0.95, cloth, 0.04);
+        const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.6, 8), cloth);
+        roll.rotation.z = Math.PI / 2;
+        roll.position.set(0, 0.1, -0.38);
+        g.add(roll);
+        break;
+      }
       case 'snare_trap': {
         // A low ring of bent stakes with a cord noose.
         const wood = this.placedMat('wood');
@@ -1646,16 +1657,9 @@ export class World {
       // the door so it can be closed.
       if (opts.ignoreOpenDoors && p.type === 'door' && p.extra?.open) continue;
       const h = this.placedHeight(p.type);
-      let minx = p.x, maxx = p.x + 1;
-      let minz = p.z, maxz = p.z + 1;
-      const edge = p.edge ?? -1;
-      // Walls/doors are a thin slab on one cell edge.
-      if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
-        if (edge === 0) maxz = p.z + 0.18;
-        else if (edge === 2) minz = p.z + 0.82;
-        else if (edge === 1) minx = p.x + 0.82;
-        else maxx = p.x + 0.18;
-      }
+      // Walls/doors are a thin slab on one cell edge, the same box movement uses.
+      const f = placedFootprint(p);
+      const minx = f.minX, maxx = f.maxX, minz = f.minZ, maxz = f.maxZ;
       const miny = p.y, maxy = p.y + h;
       // The 0.3 m reach floor is for the eye; a projectile step starts at
       // the bullet, and a thin wall just ahead must not be skipped.
@@ -1714,6 +1718,7 @@ export class World {
       case 'campfire':
         return 0.5;
       case 'snare_trap':
+      case 'sleeping_bag':
         return 0.15;
       case 'workbench1':
       case 'workbench2':

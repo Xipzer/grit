@@ -38,6 +38,26 @@ export interface MovePlaced {
   y: number;
   z: number;
   type: string;
+  /** Wall/door edge 0..3 (N, E, S, W); missing or -1 is a full-cell piece.
+   *  Dedicated-server pieces have no edge and keep the full cell. */
+  edge?: number;
+}
+
+/** Wall/door slab thickness on its cell edge (matches the aim raycast). */
+export const EDGE_SLAB = 0.18;
+
+/** Horizontal footprint of a placed piece: the whole cell, or a thin slab on
+ *  one edge for an edge-keyed wall or door. */
+export function placedFootprint(p: MovePlaced): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  let minX = p.x, maxX = p.x + 1, minZ = p.z, maxZ = p.z + 1;
+  const edge = p.edge ?? -1;
+  if ((p.type === 'wall' || p.type === 'door') && edge >= 0) {
+    if (edge === 0) maxZ = p.z + EDGE_SLAB;
+    else if (edge === 2) minZ = p.z + 1 - EDGE_SLAB;
+    else if (edge === 1) minX = p.x + 1 - EDGE_SLAB;
+    else maxX = p.x + EDGE_SLAB;
+  }
+  return { minX, maxX, minZ, maxZ };
 }
 
 export interface MoveWorld {
@@ -191,8 +211,9 @@ export function stepMovement(
       const ph = world.placedHeight(p.type, p.id);
       if (ph < 0.1) continue;
       const top = p.y + ph;
-      if (s.x < p.x - HALF_WIDTH || s.x > p.x + 1 + HALF_WIDTH) continue;
-      if (s.z < p.z - HALF_WIDTH || s.z > p.z + 1 + HALF_WIDTH) continue;
+      const f = placedFootprint(p);
+      if (s.x < f.minX - HALF_WIDTH || s.x > f.maxX + HALF_WIDTH) continue;
+      if (s.z < f.minZ - HALF_WIDTH || s.z > f.maxZ + HALF_WIDTH) continue;
       if (top < s.y) continue;
       const crossed = top <= prevY + 0.05; // fell through the top this step
       const stepOnto = top - s.y <= 0.25; // low slab: walk up onto it
@@ -283,8 +304,9 @@ function pushOutOfPlaced(s: MoveState, world: MoveWorld): void {
     if (h < 0.5) continue; // foundations/roofs: step over
     if (Math.abs(p.x + 0.5 - s.x) > 2 || Math.abs(p.z + 0.5 - s.z) > 2) continue;
     if (s.y + PLAYER_HEIGHT <= p.y || s.y >= p.y + h - 0.05) continue;
-    const cx = Math.max(p.x, Math.min(s.x, p.x + 1));
-    const cz = Math.max(p.z, Math.min(s.z, p.z + 1));
+    const f = placedFootprint(p);
+    const cx = Math.max(f.minX, Math.min(s.x, f.maxX));
+    const cz = Math.max(f.minZ, Math.min(s.z, f.maxZ));
     const dx = s.x - cx;
     const dz = s.z - cz;
     const d2 = dx * dx + dz * dz;
@@ -295,11 +317,12 @@ function pushOutOfPlaced(s: MoveState, world: MoveWorld): void {
       s.x = cx + (dx / d) * r;
       s.z = cz + (dz / d) * r;
     } else {
-      // Centered inside the cell: push out along the shallower axis.
-      const px = Math.min(s.x - p.x, p.x + 1 - s.x);
-      const pz = Math.min(s.z - p.z, p.z + 1 - s.z);
-      if (px < pz) s.x = s.x < p.x + 0.5 ? p.x - r : p.x + 1 + r;
-      else s.z = s.z < p.z + 0.5 ? p.z - r : p.z + 1 + r;
+      // Centered inside the footprint: push out along the shallower axis.
+      const px = Math.min(s.x - f.minX, f.maxX - s.x);
+      const pz = Math.min(s.z - f.minZ, f.maxZ - s.z);
+      const midX = (f.minX + f.maxX) / 2, midZ = (f.minZ + f.maxZ) / 2;
+      if (px < pz) s.x = s.x < midX ? f.minX - r : f.maxX + r;
+      else s.z = s.z < midZ ? f.minZ - r : f.maxZ + r;
     }
   }
 }

@@ -88,6 +88,7 @@ The default spawn on this seed is inland. To measure the same journey from the d
 | Armour | `verify-armour` | hide 1/4, bone 1/3 and metal 1/2 mitigation of every hit (rounded down), a real creature hit is mitigated with the vest and not without it, toggling twice is one layer, sets swap, no protection without the item, worn state round-trips through save/load |
 | Inventory | `verify-inventory-crafting` | stacking across slots, overflow leftover, partial remove, atomic pay, swap, hotbar selection bounds, serialize/load clamping |
 | Crafting | `verify-inventory-crafting`, `verify-research` | hands recipe, workbench tier gate, blueprint book gate, furnace smelting, book assembly grants the permanent unlock, disabled rows do nothing, research progress/pause/completion |
+| Cross-system chains | `verify-confluence` | replayed with real keys and clicks on a fresh survivor: solo click-swap and the Wear button in the inventory panel, a placed hut can be entered through its open door and closed from inside, the shut door blocks, a pursuing wolf neither walks nor bites through the walls (and still bites outside), a placed sleeping bag is the respawn point before and after a reload (world spawn once it is gone), the cook receipt names the meal once; online, the Q panel affords recipes from the server's counts and the inventory panel shows the bag's layout, with click-swap and drag both moving on the server receipt after Q then Tab. See docs/CONFLUENCE-AUDIT.md |
 | Building / placement | `verify-building`, `building-test`, `mechanics-test`, `verify-vertical-world` | right-click placement, Too close / Cell occupied, floor-Y snapping on uneven terrain with float/raise clamps, mountables on foundation floors with save/restore, structure HP + mesh removal, campfire burn-down/relight, sapling growth, placed heights, wall collision, door E toggle with swing/save round trip; multi-storey floor support, clearance under an upper wall, buried pieces |
 | Weapons | `verify-weapons`, `verify-tiers` | magazine drain, semi/auto cadence, pellets, reload timing + reserve, dry click, bow draw, melee swing, projectiles, ADS, every tier gun/melee |
 | Damage model | `damage-test` | distance falloff, headshot multipliers + body-plan regions, sprint-to-fire stagger, sprint spread |
@@ -138,7 +139,7 @@ The matrix above lists what is asserted. This table is the domain-level audit be
 | Memory / long play | `verify-soak` | 10 min of real play under churn with a forced-GC heap gate and object caps. GPU texture retention under churn is measured, not yet gated (see gaps). |
 
 Gaps the audit surfaced, worth a lane:
-- **Creatures ignore placed structures.** `Creature.move` only collides with rad-town panels, so walls do not shelter the player: a pursued wolf started east of a placed wall, crossed it (x 4.0 -> 0.0) and killed the player. Owner: creatures/world.
+- **Creatures ignore placed structures.** Closed for solo worlds: ground creatures collide with walls, closed doors and stations, and a strike needs a clear line past them (`verify-confluence`). The dedicated server's `SimCreatures` still walk through structures. Owner: multiplayer.
 - **Underwater state is untested.** Camera, fog and horizon switch on submersion (`Game.frame`, `SUBMERGED_HOR`) but no battery asserts them.
 - **Reconnect/resume is only probed.** The resume path is real but unregistered.
 - **Renderer textures are retained under churn.** `verify-soak` measured the texture count climbing to ~3.5k over 10 minutes (chunk churn + creature spawn/kill): +1 per creature that is never released, a one-time +112 on the first creature death, and further growth with streaming. The heap and every other counter stay flat, so this is GPU-side retention, not a JS leak. Owner: creatures/world. Once fixed, tighten `CAPS.textures` in `verify-soak`.
@@ -166,6 +167,8 @@ run them:
 - `verify-weapon-poses.cjs` — captures first-person viewmodel poses.
 - `perf-probe.cjs`, `fp-probe.cjs`, `ui-shots.cjs`, `world-map-shot.cjs` — probes and screenshots.
 - `net-load.cjs` — multiplayer load test (`--bots N`), not a pass/fail battery.
+- `item-sources-probe.mjs` — every recipe, meal and page ingredient with its sources, plus items nothing produces or consumes (`node --import ./server/resolve-ts.cjs tools/item-sources-probe.mjs`).
+- `confluence-probe.cjs`, `confluence-net-probe.cjs` — the human-flow walk behind docs/CONFLUENCE-AUDIT.md: one screenshot and one JSON line of secondary effects per step, solo and online.
 
 ## Writing a battery
 

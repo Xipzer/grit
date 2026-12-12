@@ -134,8 +134,9 @@ export class Menus {
       nearDoor?: () => number | null;
       onDoorAction?: (op: string, payload?: Record<string, unknown>) => void;
       /** Dedicated session: inventory intents go to the server, and the
-       *  panel renders the authoritative counts. */
-      onInventoryIntent?: (op: string, payload?: Record<string, unknown>) => void;
+       *  panel renders the authoritative counts. Returns false in a solo
+       *  world, where the panel edits the local bag itself. */
+      onInventoryIntent?: (op: string, payload?: Record<string, unknown>) => boolean;
       /** Carry out an inventory-panel operation (solo or through the server). */
       onBagOp?: (op: BagOp) => void;
       /** The container open beside the bag, if any. */
@@ -598,11 +599,20 @@ export class Menus {
     const id = this.inventory.slots[i];
     box.innerHTML = id
       ? this.detailHtml(id, `Slot ${i + 1} / ${this.inventory.size} &middot; x${this.inventory.counts[i]}<br>${i < this.inventory.hotbar ? 'Hotbar' : 'Backpack'}`)
+        + this.equipButton(id, this.inventory)
       : `<span class="id-empty">Empty slot ${i + 1}</span>`;
   }
 
-  private recipeStock(id: string, recipe?: Recipe): number {
-    const counts = recipe?.smelt ? this.opts.smeltCounts?.() : undefined;
+  /** Wear/Remove for any armour set, wherever its detail is shown. */
+  private equipButton(id: string, inv: { equippedArmour: string | null }): string {
+    if (item(id).kind !== 'armour') return '';
+    return ` <button data-equip="${id}">${inv.equippedArmour === id ? 'Remove' : 'Wear'}</button>`;
+  }
+
+  /** Online, crafting and smelting both pay from the server's counts, so
+   *  every recipe is judged against them; solo reads the local bag. */
+  private recipeStock(id: string, _recipe?: Recipe): number {
+    const counts = this.opts.smeltCounts?.();
     return counts ? counts[id] ?? 0 : this.inventory.count(id);
   }
 
@@ -1174,8 +1184,9 @@ export class Menus {
   }
 
   private equip(id: string): void {
-    if (this.opts.onInventoryIntent) this.opts.onInventoryIntent('equip', { item: id });
-    else this.inventory.setWorn(this.inventory.equippedArmour === id ? null : (id as Armour));
+    if (!this.opts.onInventoryIntent?.('equip', { item: id })) {
+      this.inventory.setWorn(this.inventory.equippedArmour === id ? null : (id as Armour));
+    }
     this.renderInv();
   }
 
@@ -1367,10 +1378,8 @@ export class Menus {
     if (i < 0) return '<span class="id-empty">Backpack empty -- gather or craft something to carry</span>';
     const id = inv.slots[i];
     if (!id) return `<span class="id-empty">Empty slot ${i + 1}</span>`;
-    const equip = id === 'hide_vest'
-      ? ` <button data-equip="hide_vest">${inv.equippedArmour ? 'Remove' : 'Wear'}</button>`
-      : '';
-    return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`) + equip;
+    return this.detailHtml(id, `Slot ${i + 1} / ${inv.size} &middot; x${inv.counts[i]}<br>${i < inv.hotbar ? 'Hotbar' : 'Backpack'}`)
+      + this.equipButton(id, inv);
   }
 
   // ------------------------------------------------------------ clan
