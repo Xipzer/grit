@@ -14,6 +14,8 @@ export interface MapPanelHooks {
   setWaypoints(list: Waypoint[]): void;
   /** Parked and known vehicles (the parking indicator). */
   vehicles?(): VehicleMarker[];
+  /** Where the player last died (online: their dropped bag). */
+  death?(): { x: number; z: number; label: string } | null;
 }
 
 /** A vehicle on the map. `parked`: free to board; `occupied`: someone
@@ -636,6 +638,31 @@ export class MapPanel {
       ctx.fillStyle = '#0c0e11';
       ctx.font = '700 9px Rajdhani, sans-serif';
       ctx.fillText(String(w.id), x, y - 10);
+    }
+
+    // Where the player last died: a red cross with its label.
+    const death = this.hooks.death?.();
+    if (death) {
+      const x = this.worldToPxX(death.x);
+      const y = this.worldToPxZ(death.z);
+      if (inView(x, y)) {
+        ctx.save();
+        ctx.shadowColor = '#e06050';
+        ctx.shadowBlur = 8;
+        ctx.strokeStyle = '#e06050';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x - 5, y - 5); ctx.lineTo(x + 5, y + 5);
+        ctx.moveTo(x + 5, y - 5); ctx.lineTo(x - 5, y + 5);
+        ctx.stroke();
+        ctx.restore();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(255, 190, 180, 0.9)';
+        ctx.font = '600 10px Rajdhani, sans-serif';
+        ctx.fillText(death.label, x + 9, y + 3);
+        ctx.textAlign = 'center';
+      }
     }
 
     // The player: a white arrow facing the view direction. Off the map

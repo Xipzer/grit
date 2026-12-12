@@ -182,6 +182,23 @@ async function until(fn) {
     assert(Math.hypot(bite.fx - a.p.ms.x, bite.fz - a.p.ms.z) < 4, 'source is the biting creature beside its victim');
     wolf.hp = 0; wolf.dead = true; wolf.deadUntil = game.sim.tick + 1;
     console.log('PASS: creature bites carry their source point for the damage-direction arc.');
+
+    // 5. Death screen data: the victim's death event says where it fell and
+    // how long the server holds it; the existing respawn action wakes it
+    // early (the server still decides).
+    Object.assign(a.p.ms, { x: a.p.ms.x + 2, z: a.p.ms.z });
+    a.p.inventory = { wood: 7 }; a.p.inventoryRevision++;
+    game.sim['kill'](a.p, null, 'Wolf');
+    await until(() => a.events.some(e => e.type === 'death' && e.payload.id === a.p.id && e.payload.byName === 'Wolf'));
+    const fellAt = a.events.filter(e => e.type === "death" && e.payload.id === a.p.id).at(-1).payload;
+    assert.equal(fellAt.respawnIn, 3);
+    assert(Math.hypot(fellAt.x - a.p.ms.x, fellAt.z - a.p.ms.z) < 0.01, 'death names where the victim fell');
+    assert(Number.isSafeInteger(fellAt.bag), "items dropped in a bag");
+    const woke = a.events.length;
+    a.net.sendAction('respawn', {});
+    await until(() => a.events.slice(woke).some(e => e.type === 'respawn' && e.payload.id === a.p.id));
+    assert.equal(a.p.dead, false);
+    console.log('PASS: death events carry the fall point and hold time; the respawn action wakes the victim early.');
   } finally {
     for (const net of clients) net.close();
     clearInterval(clock); server.close();

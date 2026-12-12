@@ -18,6 +18,7 @@ import { TouchControls } from '../ui/TouchControls';
 import { Character } from './Character';
 import { Interact, type TargetInfo } from './Interact';
 import { ThreatOverlay } from '../ui/ThreatOverlay';
+import { DeathScreen, formatAlive } from '../ui/DeathScreen';
 import { Inventory, type Armour } from './Inventory';
 import { planSmelt } from './smelting';
 import { COOK_BY_ID } from './cooking';
@@ -301,6 +302,15 @@ export class Game {
   groundBags!: GroundBags;
   /** Creature awareness markers and damage-direction arcs. */
   threats!: ThreatOverlay;
+  /** Death screen (online) and recap card (solo). */
+  deathScreen!: DeathScreen;
+  /** Seconds of play in this life (since the last spawn). */
+  lifeT = 0;
+  /** The last creature that hurt us, for the death cause. */
+  private lastHurt: { name: string; at: number } | null = null;
+  /** Where we last died, on the compass and map until reached or expired. */
+  deathMark: { x: number; z: number; label: string; ttl: number; bag: boolean } | null = null;
+  private deathLabel = '';
   private threatV = new THREE.Vector3();
   /** The storage box open beside the bag: a solo placed box or a server id. */
   container: { solo?: Placed; netId?: number } | null = null;
@@ -609,6 +619,8 @@ export class Game {
     this.input = new Input(canvas);
     this.hud = new Hud();
     this.threats = new ThreatOverlay();
+    this.deathScreen = new DeathScreen();
+    this.deathScreen.onWakeNow = () => { this.multiplayer?.net.sendAction('respawn', {}); };
     this.hud.captionsEnabled = this.accessibility.captions;
     this.pad = new PadController(this.input, {
       mode: () => this.padMode(),
@@ -714,6 +726,7 @@ export class Game {
       base: () => this.baseMarker(),
       mates: () => this.multiplayer?.mateMarkers() ?? [],
       waypoints: () => this.waypoints,
+      death: () => this.deathMark,
       setWaypoints: (list) => this.setWaypoints(list),
       vehicles: () => this.multiplayer ? this.multiplayer.vehicleMarkers()
         : this.vehicles.list.map((v) => ({ id: v.id, kind: v.kind, name: v.name, x: v.state.x, z: v.state.z,
@@ -1085,6 +1098,7 @@ export class Game {
     this.creatures.onPlayerHit = (dmg, x, y, z) => {
       if (this.sandbox) return;
       const taken = this.survival.damage(dmg, this.inventory.equippedArmour);
+      this.lastHurt = { name: this.creatureNameNear(x, z), at: this.lifeT };
       this.character.playHurt(x < this.player.pos.x ? -1 : 1);
       this.hud.damageFlash();
       this.threats.damageFrom(x, z, taken);
@@ -1416,11 +1430,13 @@ export class Game {
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
           onDeath: (name, byName) => this.reportDeath(name, byName),
-          onRespawn: () => this.survival.respawn(),
+          onRespawn: () => this.onNetRespawn(),
+          onLocalDeath: (d) => this.onNetDeath(d),
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
           onLocalDamage: (dmg, from) => {
+            if (from) this.lastHurt = { name: this.creatureNameNear(from.x, from.z), at: this.lifeT };
             this.character.playHurt();
             this.hud.damageFlash();
             if (from) this.threats.damageFrom(from.x, from.z, dmg);
@@ -2808,14 +2824,23 @@ export class Game {
             // The server owns death and respawn; its `respawn` event resets
             // the local stats (the player entity follows the snapshot).
           } else {
+            const deathCause = this.deathCause();
             this.survival.respawn();
             this.vehicles.release();
             this.carts.pushing = null;
+            // What happened, read before anything resets.
+            const fell = { x: this.player.pos.x, z: this.player.pos.z };
+            const alive = this.lifeT;
             const bag = this.respawnBag();
             if (bag) this.player.spawn(bag.x + 0.5, bag.y + this.world.placedHeight(bag.type), bag.z + 0.5);
             else this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
+            const dist = Math.hypot(this.player.pos.x - fell.x, this.player.pos.z - fell.z);
+            this.deathScreen.recap({ cause: deathCause, alive, woke: { at: bag ? 'bag' : 'spawn', dist } });
+            this.markDeath(fell.x, fell.z, false);
+            this.lifeT = 0;
+            this.lastHurt = null;
             this.hud.toast(bag ? 'You died. Waking at your sleeping bag.' : 'You died. Respawning at spawn.');
-            this.reportDeath('You', 'the wild');
+            this.reportDeath('You', deathCause.startsWith('Killed by ') ? deathCause.slice(10) : 'the wild');
           }
         }
       }
@@ -3025,6 +3050,7 @@ export class Game {
       this.inRadiation,
     );
     this.updateThreats(dt, playing);
+    this.updateDeath(dt, playing);
     this.hud.updateResearch(this.research);
     // First-steps tips only advance while the player is actually playing,
     // so a paused menu does not burn through them.
@@ -3338,6 +3364,72 @@ export class Game {
     this.audio.applyVolumes(this.audioSettings);
   }
 
+  /** The server killed us: hold the death screen until it wakes us. */
+  onNetDeath(d: { byName: string; bag: number | null; dropped: Record<string, number>; x?: number; z?: number; respawnIn?: number }): void {
+    const fell = { x: d.x ?? this.player.pos.x, z: d.z ?? this.player.pos.z };
+    const hasBag = d.bag !== null && Object.values(d.dropped).some((n) => n > 0);
+    this.deathScreen.show({
+      cause: d.byName && d.byName !== 'the wild' ? `Killed by ${d.byName}` : this.deathCause(),
+      alive: this.lifeT,
+      respawnIn: d.respawnIn ?? 3,
+      bag: hasBag ? { dist: Math.hypot(fell.x - this.player.pos.x, fell.z - this.player.pos.z), ttl: 300 } : null,
+    });
+    this.markDeath(fell.x, fell.z, hasBag);
+  }
+
+  /** The server woke us. */
+  onNetRespawn(): void {
+    this.survival.respawn();
+    this.deathScreen.hide();
+    this.lifeT = 0;
+    this.lastHurt = null;
+  }
+
+  /** Name of the creature nearest a hit point ('' when none is close). */
+  private creatureNameNear(x: number, z: number): string {
+    let best = '', bestD = 4;
+    for (const c of this.world.creatures.values()) {
+      const d = Math.hypot(c.x - x, c.z - z);
+      if (d < bestD) { best = c.name; bestD = d; }
+    }
+    return best;
+  }
+
+  /** Why the player died, from the last hurt and the stats at death. */
+  deathCause(): string {
+    const s = this.survival.stats;
+    if (this.lastHurt && this.lastHurt.name && this.lifeT - this.lastHurt.at < 10) return `Killed by ${this.lastHurt.name}`;
+    if (s.bleeding) return 'Bled out';
+    if (s.thirst <= 0) return 'Died of thirst';
+    if (s.hunger <= 0) return 'Starved';
+    if (s.temp < 20) return 'Froze to death';
+    return 'Died in the wild';
+  }
+
+  /** Pin where we fell: online the dropped bag (5 min), solo 10 min. */
+  private markDeath(x: number, z: number, bag: boolean): void {
+    this.deathMark = { x, z, label: bag ? 'Your bag' : 'Death', ttl: bag ? 300 : 600, bag };
+    this.deathLabel = '';
+  }
+
+  /** Death screen countdown, life timer and the death marker. */
+  private updateDeath(dt: number, playing: boolean): void {
+    this.deathScreen.update(dt);
+    if (playing && !this.survival.dead && !this.sandbox) this.lifeT += dt;
+    const m = this.deathMark;
+    if (m) {
+      m.ttl -= dt;
+      const back = !this.survival.dead && Math.hypot(m.x - this.player.pos.x, m.z - this.player.pos.z) < 4;
+      if (m.ttl <= 0 || (back && !this.deathScreen.active)) this.deathMark = null;
+      else m.label = m.bag ? `Your bag · ${formatAlive(m.ttl)}` : 'Death';
+    }
+    const label = this.deathMark ? this.deathMark.label : '';
+    if (label !== this.deathLabel) {
+      this.deathLabel = label;
+      this.hud.setDeathMarker(this.deathMark ? { x: this.deathMark.x, z: this.deathMark.z, label } : null);
+    }
+  }
+
   /** Awareness eyes / edge pings and damage arcs, for this frame. */
   private updateThreats(dt: number, playing: boolean): void {
     this.threats.enabled = this.accessibility.threatCues && playing && !this.survival.dead;
@@ -3395,6 +3487,7 @@ export class Game {
   /** What the controller drives right now. */
   padMode(): PadMode {
     if (this.menus.padCaptureActive) return 'capture';
+    if (this.deathScreen?.active) return 'menu';
     if (this.menus.open || this.chatPanel?.active) return 'menu';
     if (this.worldMap?.active) return 'map';
     if (!this.input.locked) return 'pause';
@@ -3403,6 +3496,7 @@ export class Game {
 
   /** The panel the D-pad moves focus in: the open menu, or the pause screen. */
   private padNavRoot(): HTMLElement | null {
+    if (this.deathScreen?.active) return this.deathScreen.el;
     if (this.menus.open) return document.querySelector<HTMLElement>('.menu:not(.hidden)');
     if (!this.input.locked) return this.overlay.classList.contains('hidden') ? null : this.overlay;
     return null;
