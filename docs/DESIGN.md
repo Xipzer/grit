@@ -214,8 +214,14 @@ pipeline; three.js FBXLoader is the fallback if Blender is not installed.
 - **Pack behavior:** wolves spawn and hunt as a pack. The first to commit
   howls; at most two mates within 40 m answer, without seeing the player.
   Bats swarm.
-- **Player feedback:** positional (HRTF) barks, growls, howls, snarls,
-  yelps and whines, synthesized per species; a detection indicator around
+- **Attacks read:** species whose GLB only has a walk cycle as "attack"
+  (wolf) stand in their idle pose, coil back during the windup and lunge
+  out at the strike; the lunge is presentation only and never drifts the
+  body.
+- **Night:** wolves see further (115%) and keep hunting; diurnal prey and
+  hunters see less (45%). A calm pack 25-90 m out howls now and then.
+- **Player feedback:** positional (HRTF) barks, growls (watching, stalking
+  and chasing), howls, snarls, yelps and whines, synthesized per species; a detection indicator around
   the crosshair (filling while a creature decides, `?` when alerted, `!`
   while hunting) and a DETECTED call-out when a hunt starts.
 - **Day/night activity:** each species has an activity curve (bats and

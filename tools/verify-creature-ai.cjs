@@ -21,7 +21,7 @@
 //   - one wolf committing calls its pack: two mates that never saw the
 //     player join (no more), and the caller howls
 //   - a passive species seeing the player flees instead of pursuing
-//   - escape: breaking line of sight -> search the last known spot ->
+//   - escape: breaking line of sight (it growls while it runs) -> search the last known spot ->
 //     return home -> idle; 40 m away ends the hunt, and a wolf that gave up
 //     forgives the player for a while unless provoked; a leash ends a chase
 //     dragged too far from home
@@ -30,8 +30,11 @@
 //   - fire: no hunt on a player by a lit campfire, wolves back off from the
 //     flame, a held torch drives them off
 //   - walls: no walking or biting through a ring of walls; it gives up
+//   - night: wolves still hunt in the dark, prey sees less, and a calm pack
+//     out in the dark howls
 //   - a nocturnal species has a shorter day sight radius and hunts at night
-//   - the attack is telegraphed (windup) and the hit lands at the midpoint
+//   - the attack reads: idle stance (not the walk cycle), a coil, a lunge
+//     at the strike and no drift; the hit lands at the midpoint
 //   - HUD: the detection indicator shows the creature at its bearing while
 //     it decides, turns to "?" when alerted and "!" when hunting, the
 //     DETECTED call-out fires once, and the indicator clears when it is over
@@ -410,6 +413,7 @@ const r2 = (v) => +v.toFixed(2);
     if (!c) return { ok: false, error: 'no wolf proto' };
     for (let i = 0; i < 900 && state(c) !== 'pursue'; i++) g.update(DT);
     const pursuing = state(c) === 'pursue';
+    g.audio.voiceLog.length = 0;
     const lastX = g.player.pos.x, lastZ = g.player.pos.z;
     // The player vanishes from sight 25 m behind the wolf (40 m up: out of
     // sight and reach, but inside the give-up range on the ground).
@@ -428,9 +432,11 @@ const r2 = (v) => +v.toFixed(2);
     const fromHome = Math.hypot(c.group.position.x - s.x, c.group.position.z - s.z);
     const want = ['pursue', 'search', 'return', 'idle'];
     const memory = c.senses.memory;
+    // It growls while it runs the player down.
+    const growls = g.audio.voiceLog.filter((v) => v.cue === 'growl').length;
     return { ok: pursuing && want.every((m, i) => order[i] === m) && Math.abs(searchAt / 60 - memory) < 0.6 &&
-        nearLast < 4 && fromHome < 3.5,
-      order, searchAfter: r2(searchAt / 60), memory, nearLastKnown: r2(nearLast), fromHome: r2(fromHome),
+        nearLast < 4 && fromHome < 3.5 && growls >= 1,
+      order, growls, searchAfter: r2(searchAt / 60), memory, nearLastKnown: r2(nearLast), fromHome: r2(fromHome),
       seconds: r2(t / 60) };
   `);
 
@@ -633,6 +639,59 @@ const r2 = (v) => +v.toFixed(2);
     } finally {
       for (const id of ids) g.world.removePlaced(id);
     }
+  `);
+
+  await run('night: wolves still hunt in the dark, prey sees less, and a calm pack 40 m out howls', `
+    clear(); home(); setClock(0.9);
+    // A wolf 12 m out notices and commits at night.
+    const s = spot(12);
+    const w = place('wolf', s.x, s.z);
+    let hunted = false;
+    for (let i = 0; i < 300 && !hunted; i++) { g.update(DT); if (HUNTING.has(state(w))) hunted = true; }
+    // A zebra 6 m out by night does not even notice a still player.
+    clear(); home();
+    const z = place('zebra', spot(6).x, spot(6).z);
+    let zebraMax = 0;
+    for (let i = 0; i < 240; i++) { g.update(DT); zebraMax = Math.max(zebraMax, z.brain.awareness); }
+    const preyCalm = (state(z) === 'idle' || state(z) === 'wander') && zebraMax < 0.3;
+    // A calm wolf 40 m away (out of sight) howls within the next minute.
+    clear(); home();
+    const far = spot(40);
+    if (!far) return { ok: false, error: 'no spot at 40 m' };
+    const lone = place('wolf', far.x, far.z, 'away');
+    g.audio.voiceLog.length = 0;
+    let howl = null, t = 0;
+    for (; t < 60 * 60 && !howl; t++) {
+      if (state(lone) === 'idle' || state(lone) === 'wander') faceAway(lone);
+      g.update(DT);
+      howl = g.audio.voiceLog.find((v) => v.cue === 'howl');
+    }
+    const calm = state(lone) === 'idle' || state(lone) === 'wander';
+    setClock(0.4);
+    return { ok: hunted && preyCalm && !!howl && calm && Math.hypot(howl.x - lone.group.position.x, howl.z - lone.group.position.z) < 3,
+      wolfHuntsAtNight: hunted, wolfNightSight: r2(w.senses.sight * w.senses.nightSight), zebraMax: r2(zebraMax), preyCalm,
+      howlAfter: howl && r2(t / 60), wolfStayedCalm: calm };
+  `);
+
+  await run('attack reads: idle stance (not the walk cycle), coils back, lunges out at the strike, settles with no drift', `
+    clear(); home(); setClock(0.4);
+    const c = place('wolf', 1.2, 0);
+    for (let t = 0; t < 900 && state(c) !== 'attack'; t++) g.update(DT);
+    const clip = c.current;
+    const fx = () => Math.sin(c.group.rotation.y), fz = () => Math.cos(c.group.rotation.y);
+    const base = () => ({ x: c.group.position.x - c.lungeX, z: c.group.position.z - c.lungeZ });
+    const b0 = base();
+    let coil = 0, out = 0, maxDrift = 0;
+    for (let i = 0; i < 58 && state(c) === 'attack'; i++) {
+      g.update(DT);
+      const along = c.lungeX * fx() + c.lungeZ * fz();
+      if (!c.hitDealt) coil = Math.min(coil, along); else out = Math.max(out, along);
+      const b = base();
+      maxDrift = Math.max(maxDrift, Math.hypot(b.x - b0.x, b.z - b0.z));
+    }
+    const size = c.species.size;
+    return { ok: clip === c.species.clips.idle && clip !== c.species.clips.move && coil < -0.1 * size && out > 0.35 * size && maxDrift < 0.05,
+      clip, walkClip: c.species.clips.move, coil: r2(coil), lunge: r2(out), size, baseDrift: r2(maxDrift) };
   `);
 
   await run('nocturnal: shorter day sight, hunts at night', `

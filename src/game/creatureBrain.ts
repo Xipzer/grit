@@ -562,6 +562,7 @@ export function think(b: Brain, sp: Species, s: Senses, c: ThinkCtx, dt: number)
     }
     case 'pursue': {
       b.huntT += dt;
+      growl(b, dt, 2.2);
       if (c.dist > s.giveUp || fromHome > s.leash || b.huntT > s.patience) giveUp(b, s);
       else if (!mayHunt(s, c)) {
         // The player reached a fire: hold off and circle at a distance.

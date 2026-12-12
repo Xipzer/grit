@@ -144,6 +144,8 @@ export class CreatureManager {
   private voiceT = new Map<string, number>();
   private clock = 0;
   private remoteMode0 = new Map<string, Mode>();
+  /** Seconds to the next night howl from a calm pack out in the dark. */
+  private nightHowlT = 12 + Math.random() * 20;
   private refV = new THREE.Vector3();
   private fwdV = { x: 0, z: 0 };
 
@@ -556,6 +558,7 @@ export class CreatureManager {
       if (c.deadDone) this.despawn(c.id);
     }
     this.separate();
+    if (night) this.nightHowl(dt);
     this.emitLevels();
 
     // Raycast refs for the world.
@@ -758,6 +761,28 @@ export class CreatureManager {
     this.voiceT.set(c.id, this.clock);
     const p = c.group.position;
     this.onVoice(cue, c.species.id, c.id, p.x, p.y + c.species.size * 0.7, p.z);
+  }
+
+  /**
+   * At night a calm pack somewhere out in the dark howls now and then (25-90
+   * m from the player): the woods sound inhabited and the player learns
+   * where the wolves are before they are seen.
+   */
+  private nightHowl(dt: number): void {
+    this.nightHowlT -= dt;
+    if (this.nightHowlT > 0) return;
+    this.nightHowlT = 35 + Math.random() * 35;
+    const p = this.player.pos;
+    let best: Creature | null = null, bd = Infinity;
+    for (const l of this.live.values()) {
+      const c = l.c;
+      if (!c.species.pack || c.species.passive) continue;
+      if (c.state !== 'idle' && c.state !== 'wander') continue;
+      const d = Math.hypot(c.group.position.x - p.x, c.group.position.z - p.z);
+      if (d >= 25 && d <= 90 && d < bd) { bd = d; best = c; }
+    }
+    if (best) this.voice(best, 'howl', true);
+    else this.nightHowlT = 5; // nobody in range yet: try again soon
   }
 
   /** Mouth position of a live creature (a voice follows its body). */

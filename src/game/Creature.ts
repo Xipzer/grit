@@ -122,6 +122,10 @@ export class Creature {
   /** Ground speed this frame (drives the stride rate and the gallop bob). */
   private speedNow = 0;
   private gait = 0;
+  /** Attack lunge applied to the body this frame (removed before the next
+   *  move, so it never drifts the creature). */
+  private lungeX = 0;
+  private lungeZ = 0;
   private dtNow = 1 / 60;
   /** 0..1 windup toward the next strike on the player (0 when not attacking). */
   get windup(): number {
@@ -259,6 +263,7 @@ export class Creature {
     this.paceClip();
     this.mixer?.update(dt);
     if (this.state === 'dead') this.deadT += dt;
+    this.lungeX = this.lungeZ = 0; // the snapshot position is absolute
     this.present();
   }
 
@@ -314,6 +319,10 @@ export class Creature {
         if (this.species.water) return c.swim ?? c.idle ?? null;
         return c.move ?? c.idle ?? null;
       case 'attack':
+        // Several GLBs list their walk cycle as the attack (wolf): legs
+        // walking on the spot read as nothing. Stand them in the idle pose
+        // and let the procedural coil and lunge carry the strike.
+        if (!this.species.fly && !this.species.water && c.attack && c.attack === c.move) return c.idle ?? c.attack;
         return c.attack ?? (this.species.fly ? c.fly : c.move) ?? c.idle ?? null;
       case 'flee':
         if (this.species.fly) return c.fly ?? c.idle ?? null;
@@ -440,6 +449,9 @@ export class Creature {
   update(dt: number, player: PlayerInfo, env: CreatureEnv): void {
     this.hitT += dt;
     this.dtNow = dt;
+    this.group.position.x -= this.lungeX;
+    this.group.position.z -= this.lungeZ;
+    this.lungeX = this.lungeZ = 0;
     if (this.state === 'dead') {
       this.deadT += dt;
       this.mixer?.update(dt);
@@ -531,6 +543,7 @@ export class Creature {
     let sxz = 1;
     let pitch = 0;
     let bob = 0;
+    let lunge = 0;
     const st = this.state;
     if (st === 'idle') {
       const b = Math.sin(this.t * 2.2);
@@ -548,14 +561,20 @@ export class Creature {
     } else if (st === 'attack') {
       const half = Math.max(0.2, this.species.attackInterval * 0.5);
       if (!this.hitDealt) {
+        // Coil: crouch, nose down, weight shifted back.
         const k = Math.min(1, this.attackT / half);
         sy = 1 - 0.12 * k;
         sxz = 1 + 0.08 * k;
-        pitch = 0.12 * k; // coil down before the lunge
+        pitch = 0.12 * k;
+        lunge = -0.15 * k;
       } else {
-        sy = 1.1;
-        sxz = 0.95;
-        pitch = -0.18 * Math.max(0, 1 - (this.attackT - half) / 0.25);
+        // Strike: spring forward and up, then settle back over 0.3 s.
+        const u = Math.min(1, (this.attackT - half) / 0.3);
+        const out = Math.sin(Math.PI * u);
+        sy = 1 + 0.1 * out;
+        sxz = 1 - 0.05 * out;
+        pitch = -0.22 * out;
+        lunge = 0.5 * out - 0.15 * (1 - u);
       }
     }
     if (ground && this.speedNow > 3.5 && (st === 'pursue' || st === 'flee')) {
@@ -575,6 +594,14 @@ export class Creature {
     g.rotation.x = -0.2 * f + (ground ? pitch : 0);
     g.rotation.z = 0;
     if (bob) g.position.y += bob;
+    if (ground && lunge) {
+      // Along the heading, scaled by body size; undone before the next move.
+      const m = lunge * this.species.size;
+      this.lungeX = Math.sin(g.rotation.y) * m;
+      this.lungeZ = Math.cos(g.rotation.y) * m;
+      g.position.x += this.lungeX;
+      g.position.z += this.lungeZ;
+    }
     sy *= 1 - 0.08 * f;
     sxz *= 1 + 0.05 * f;
     g.scale.set(p * sxz, p * sy, p * sxz);
