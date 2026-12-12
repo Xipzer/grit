@@ -314,8 +314,8 @@ and `split` (stack layout) and `equip` (armour). None of them can change
 counts: the server validates slots and item references against its own
 counts, tracks the worn armour, and acks with the same counts plus
 `equippedArmour`. A client may rearrange its view, but only the server can
-create, consume or transfer an item. Consumable use (eating, bandages) is a
-later authority slice and stays local for now.
+create, consume or transfer an item. Consumables go through `ACTION consume`
+(see Survival below).
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
 duplicate suppression, validated intents and reconnect recovery.
@@ -327,6 +327,23 @@ sends `move` and only applies after the receipt, the armour button sends
 each receipt (`Inventory.applyCounts`); it is never mirrored eagerly from a
 snapshot, because replacing it mid-frame would change the held item and start
 a holster the player did not ask for.
+
+**Survival and consumables.** The server owns hunger, thirst, temperature,
+wounds and radiation. `Simulation` runs the browser's own `advanceStats`
+(`src/game/Survival.ts`) at 4 Hz with the server clock, its own campfires
+(5 m), the radiation field and the player's water state; weather is
+presentation, so the server uses its neutral temperature offset. Health is
+the one authoritative `SimPlayer.health`, so PvP, creature and exposure damage
+share it, and starving or freezing to death is a normal server death (bag,
+`death` event with `byName: exposure`). A private `stats` event carries the
+numbers once a second; a dedicated client displays them instead of running its
+own model and resets on its own `respawn` event. `ACTION consume {item}` eats a
+food (`CONSUME_FOOD` or a campfire meal from `COOK_BY_ID`), uses a bandage or
+medical kit (a bandage cannot close a heavy wound) or, with `item: 'water'`,
+drinks while standing in water. The server checks the bag, the need and the
+wound, charges one item and answers with a private receipt
+(`action: consume, ok, reason, item, effect, stats, inventory`) kept as the
+last inventory action for reconnect replay. Cooking stays solo-only.
 
 **Raiding upkeep.** The server decays placed structures at 4 Hz with the
 browser's own rate (`decayPerSecond`, scaled by base size) and material
@@ -538,3 +555,39 @@ the next step: assign chunks to worker processes, hand players across region
 boundaries, and keep interest local to each region. Snapshot delta encoding
 (only changed fields, cell batching) is the other lever for the stacked
 worst case. Both are laid out in `docs/ROADMAP.md` Phase 2.3.
+
+### Sharding plan (not built)
+
+Not needed yet: one process holds 128 players at a tick p95 well inside the
+50 ms budget (table above), so sharding is a capacity plan, not a fix. The
+shape it would take, in the order it would be built:
+
+1. **Region map.** A pure `regionOf(chunkX, chunkZ)` over the finite island
+   (strips of chunks along x, sized by measured player density). Both the
+   gateway and the workers compute it, so ownership never needs a message.
+2. **Gateway and workers.** `GameServer` stays the only socket owner and
+   becomes the gateway: sessions, handshake, rate limits and reconnect stay
+   there. Each region runs one `Simulation` in a `worker_threads` worker that
+   owns the players, placed structures, creatures, bags and depleted nodes
+   whose positions fall in its region. INPUT and ACTION frames are forwarded
+   to the owning worker by player id; snapshots come back already encoded.
+3. **Shared, region-free state.** The clock, clans and their boxes, shops'
+   listings and the wipe live in the gateway and are pushed to workers as
+   small updates; actions that touch them (`clan`, `shop` listing ops) run
+   in the gateway, which already owns the private receipt path.
+4. **Boundary handoff.** A player crossing a region edge is frozen for one
+   tick, serialised with the `ReconnectCache` shape (inventory, stats, last
+   receipts, ack counters, history ring) and adopted by the neighbour; the
+   gateway swaps its routing entry. Seats release before the handoff, as on
+   disconnect.
+5. **Cross-region interest.** Each worker publishes a read-only ghost list
+   (players, placed, creatures within `INTEREST_CHUNKS` of its edge) to its
+   neighbours every tick, so snapshots and lag-compensated shots see across
+   the line. Damage to a ghost is forwarded to the owner as an action.
+6. **Persistence.** Each worker serialises its region; the gateway merges the
+   parts into the existing `SimulationSave` shape, so a save made sharded
+   still loads unsharded and the reverse.
+
+The unknowns to measure first are handoff latency, ghost bandwidth at a
+busy edge, and whether a shot across the edge (step 5) stays inside the
+250 ms rewind window. Until then the single process is the supported shape.

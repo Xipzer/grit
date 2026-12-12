@@ -3,6 +3,8 @@ import { BUTTON, ENTITY_FLAG } from '../protocol.ts';
 import type { InputCmd } from '../protocol.ts';
 import { createMoveState, stepMovement } from '../../game/movement.ts';
 import type { MoveState } from '../../game/movement.ts';
+import { freshStats } from '../../game/Survival.ts';
+import type { Stats } from '../../game/Survival.ts';
 import { SimWorld } from './SimWorld.ts';
 
 export interface SimPlayer {
@@ -16,6 +18,8 @@ export interface SimPlayer {
   pitch: number;
   health: number;
   stamina: number;
+  /** Survival stats (hunger, thirst, temperature, wounds, radiation). */
+  stats: Stats;
   inventory: Record<string, number>;
   inventoryRevision: number;
   lastSmelt: Record<string, unknown> | null;
@@ -99,6 +103,7 @@ export function createSimPlayer(
     pitch: 0,
     health: 100,
     stamina: 100,
+    stats: freshStats(),
     inventory: { rock: 1 },
     inventoryRevision: 0,
     lastSmelt: null,

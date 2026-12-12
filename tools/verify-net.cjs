@@ -454,7 +454,7 @@ function near(a, b, eps = 1e-6) {
     a.renderTick = seenTick - 50; // claims a world 2.5 s old
     for (let i = 0; i < 6; i++) sim.step();
     sim.applyAction(a.id, { actionId: 3, type: 'shoot', payload: {} });
-    check('rewind is clamped (no 2.5 s old hits)', b.health === hp1, `${hp1} -> ${b.health}`);
+    check('rewind is clamped (no 2.5 s old hits)', b.health >= hp1, `${hp1} -> ${b.health}`);
 
     // Death drops a bag; E (harvest) next to it loots it.
     b.inventory = { ammo_9: 30, wood: 5 };
@@ -499,6 +499,67 @@ function near(a, b, eps = 1e-6) {
     sim2.world.addPlaced('wall', st.x + 3, st.z, p2.id);
     check('new ids do not collide after restore', new Set([...sim2.world.allPlaced()].map((q) => q.id)).size === sim2.world.placedCount());
     check('save for another seed is refused', !new Simulation(999, {}).load(saved));
+  }
+
+  console.log('survival and consumables');
+  {
+    const { advanceStats, freshStats } = await import(path.join(ROOT, 'src/game/Survival.ts'));
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const p = sim.addPlayer('survivor');
+    // Same model as solo: 1 s of the server tick matches advanceStats.
+    const ref = freshStats();
+    const ctx = { inWater: p.ms.inWater, nearFire: false, sprinting: false, moving: false,
+      timeOfDay: sim.timeOfDay, radiation: 0, tempMod: 0 };
+    for (let i = 0; i < 4; i++) advanceStats(ref, 0.25, ctx);
+    for (let i = 0; i < 20; i++) sim.step();
+    check('server hunger/thirst follow the shared model',
+      near(p.stats.hunger, ref.hunger, 1e-6) && near(p.stats.thirst, ref.thirst, 1e-6),
+      `${p.stats.hunger}/${p.stats.thirst} vs ${ref.hunger}/${ref.thirst}`);
+    const statEvents = sim.events.filter((e) => e.type === 'stats' && e.to === p.id);
+    check('stats reach only their player once a second', statEvents.length === 1
+      && near(statEvents[0].payload.hunger, Math.round(p.stats.hunger * 10) / 10));
+
+    const use = (actionId, item) => {
+      sim.applyAction(p.id, { actionId, type: 'consume', payload: { item } });
+      return sim.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+    };
+    // Food: charged once, effect applied, receipt carries the bag.
+    p.stats.hunger = 30; p.inventory = { cooked_meat: 2 }; p.inventoryRevision++;
+    const ate = use(1, 'cooked_meat');
+    check('eating charges one item and restores hunger', ate.ok && p.inventory.cooked_meat === 1
+      && near(p.stats.hunger, 90) && ate.inventory.cooked_meat === 1 && ate.effect.hunger === 60);
+    p.stats.hunger = 100;
+    const full = use(2, 'cooked_meat');
+    check('a full player is refused and pays nothing', !full.ok && full.reason === 'Not hungry' && p.inventory.cooked_meat === 1);
+    const forged = use(3, 'hearty_stew');
+    check('an item not in the bag is refused', !forged.ok && /^No /.test(forged.reason));
+    const notFood = use(4, 'rock');
+    check('a non-consumable is refused', !notFood.ok);
+    // Wounds: a bandage cannot close a heavy wound, a medical kit can.
+    p.inventory = { bandage: 1, medical_kit: 1 }; p.inventoryRevision++;
+    p.stats.bleeding = 2; p.health = 50;
+    const weak = use(5, 'bandage');
+    check('a bandage cannot close a heavy wound', !weak.ok && p.inventory.bandage === 1 && p.stats.bleeding === 2);
+    const kit = use(6, 'medical_kit');
+    check('a medical kit stops bleeding and heals 40', kit.ok && p.stats.bleeding === 0
+      && near(p.health, 90) && (p.inventory.medical_kit ?? 0) === 0);
+    // Water: only standing in water.
+    p.stats.thirst = 20;
+    const dry = use(7, 'water');
+    check('drinking needs water', !dry.ok && dry.reason === 'Stand in water to drink' && p.stats.thirst === 20);
+    p.ms.inWater = true;
+    const wet = use(8, 'water');
+    check('drinking in water restores thirst', wet.ok && near(p.stats.thirst, 80));
+    p.ms.inWater = false;
+    // Exposure kills on the server, with a death event and a bag.
+    p.inventory = { wood: 5 }; p.inventoryRevision++;
+    p.health = 0.1; p.stats.hunger = 0; p.stats.thirst = 0;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('starvation kills on the server', p.dead
+      && sim.events.some((e) => e.type === 'death' && e.payload.id === p.id && e.payload.byName === 'exposure'));
+    while (p.dead) sim.step();
+    check('respawn resets the survival stats', p.stats.hunger > 99.9 && p.stats.thirst > 99.9 && p.health > 99.9,
+      `${p.stats.hunger}/${p.stats.thirst}/${p.health}`);
   }
 
   console.log('server sessions');

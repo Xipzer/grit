@@ -29,6 +29,7 @@ import type { Shop, ShopSave, ShopResult } from './shop.ts';
 import { craft, inventoryIntent } from './craft.ts';
 import { decayPlaced, repairPlaced } from './raid.ts';
 import { guardMovement } from './anticheat.ts';
+import { consume, resetStats, stepStats } from './consume.ts';
 import { CURRENT_GENERATION, selectGeneration } from '../../world/generation.ts';
 import { advanceTimeOfDay, isNight } from '../../world/dayCycle.ts';
 import {
@@ -39,6 +40,7 @@ import type { Vec3 } from './raycast.ts';
 import { ITEMS } from '../../game/items.ts';
 import { SPECIES_INDEX } from '../../game/creatures.ts';
 import { recipeById } from '../../game/recipes.ts';
+import { radiationRateAt } from '../../world/terrain.ts';
 import type { MoveObj } from '../../game/movement.ts';
 
 export interface SimEvent {
@@ -244,6 +246,7 @@ export class Simulation {
     p.ms.vz = 0;
     p.health = 100;
     p.stamina = 100;
+    resetStats(p);
     p.dead = false;
     p.inventory = { rock: 1 };
     p.inventoryRevision++;
@@ -333,6 +336,46 @@ export class Simulation {
           type: 'structureHit',
           payload: { id: gone.id, by: 0, destroyed: true, hp: 0, decay: true },
           to: 'all',
+        });
+      }
+    }
+    // Survival: the shared model at 4 Hz over the server's own placed fires.
+    if (this.tick % 5 === 0) {
+      const dt = 5 / TICK_RATE;
+      const fires: [number, number][] = [];
+      for (const s of this.world.allPlaced()) if (s.type === 'campfire') fires.push([s.x + 0.5, s.z + 0.5]);
+      for (const p of this.players.values()) {
+        if (p.dead) continue;
+        const nearFire = fires.some(([fx, fz]) => Math.hypot(fx - p.ms.x, fz - p.ms.z) <= 5);
+        const ctx = {
+          inWater: p.ms.inWater,
+          nearFire,
+          sprinting: p.ms.sprinting,
+          moving: Math.hypot(p.ms.vx, p.ms.vz) > 0.1,
+          timeOfDay: this.timeOfDay,
+          radiation: radiationRateAt(p.ms.x, p.ms.y, p.ms.z, this.seed),
+          // Weather is browser presentation; the server model uses its
+          // neutral temperature offset.
+          tempMod: 0,
+        };
+        if (stepStats(p, dt, ctx)) this.kill(p, null, 'exposure');
+      }
+    }
+    // Stats reach each client once a second (private, like a receipt).
+    if (this.tick % TICK_RATE === 0) {
+      for (const p of this.players.values()) {
+        this.events.push({
+          type: 'stats',
+          payload: {
+            health: Math.round(p.health * 10) / 10,
+            hunger: Math.round(p.stats.hunger * 10) / 10,
+            thirst: Math.round(p.stats.thirst * 10) / 10,
+            temp: Math.round(p.stats.temp * 10) / 10,
+            bleeding: p.stats.bleeding,
+            radiation: Math.round(p.stats.radiation * 10) / 10,
+            stamina: Math.round(Math.min(p.stamina, 100 - p.stats.radiation)),
+          },
+          to: p.id,
         });
       }
     }
@@ -584,6 +627,15 @@ export class Simulation {
         this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
         break;
       }
+      case 'consume': {
+        const result = consume(p, cmd.payload?.item);
+        p.lastInventoryAction = {
+          action: 'consume', actionId: cmd.actionId, ok: result.reason === null,
+          ...result, inventory: { ...p.inventory },
+        };
+        this.events.push({ type: 'action', to: id, recipient: p, payload: p.lastInventoryAction });
+        break;
+      }
       case 'respawn':
         if (p.dead) this.respawn(p);
         ok();
@@ -738,6 +790,7 @@ export class Simulation {
     if (target.dead) return;
     if (target.clan && attacker.clan && target.clan === attacker.clan) return; // friendly fire off
     target.health = clamp(target.health - dmg, 0, 100);
+    target.stats.health = target.health;
     this.events.push({
       type: 'hit',
       payload: { target: target.id, by: attacker.id, dmg, health: target.health },
@@ -750,6 +803,7 @@ export class Simulation {
   private damageFromCreature(target: SimPlayer, dmg: number, speciesName: string): void {
     if (target.dead) return;
     target.health = clamp(target.health - dmg, 0, 100);
+    target.stats.health = target.health;
     this.events.push({
       type: 'hit',
       payload: { target: target.id, by: 0, dmg, health: target.health, from: speciesName },
@@ -762,6 +816,7 @@ export class Simulation {
     this.rafts.release(victim);
     victim.dead = true;
     victim.health = 0;
+    victim.stats.health = 0;
     victim.deaths++;
     if (killer) killer.kills++;
     victim.respawnTick = this.tick + RESPAWN_SECONDS * TICK_RATE;

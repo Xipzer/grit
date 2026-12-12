@@ -18,6 +18,7 @@ import { Interpolator } from './interpolation';
 import { withinBoardReach } from '../game/vehicles';
 import { placedTypeAt } from './placedTypes';
 import { ENTITY_KIND } from './protocol';
+import type { Stats } from '../game/Survival';
 
 export interface ClientInput {
   forward: number;
@@ -72,6 +73,8 @@ export class NetClient {
   lastSnapshot: Snapshot | null = null;
   /** Server-owned day/night phase from the latest `time` event. */
   serverTimeOfDay: number | null = null;
+  /** Server-owned survival stats from the latest `stats` event. */
+  serverStats: Stats | null = null;
   /** Private count mirror. Never used to authorise a server transaction. */
   inventory: Record<string, number> = {};
   /** Confirmed by a snapshot, never set optimistically on E. */
@@ -113,6 +116,7 @@ export class NetClient {
     ws.onclose = (event) => {
       this.lastSnapshot = null;
       this.serverTimeOfDay = null;
+      this.serverStats = null;
       this.inventory = {};
       this.raftId = 0;
       this.predictor = null;
@@ -216,6 +220,11 @@ export class NetClient {
   /** The hull this player drives, from the latest snapshot. */
   boardedHull(): Snapshot['rafts'][number] | undefined {
     return this.raftId ? this.lastSnapshot?.rafts.find((r) => r.id === this.raftId) : undefined;
+  }
+
+  /** Ask the server to use a consumable (or drink water at `water`). */
+  consume(item: string): number {
+    return this.sendAction('consume', { item });
   }
 
   /** True if E targets a hull (even if the server refuses the seat). */
@@ -330,12 +339,27 @@ export class NetClient {
           const t = Number(e.payload.timeOfDay);
           if (Number.isFinite(t)) this.serverTimeOfDay = ((t % 1) + 1) % 1;
         }
+        if (e.type === 'stats') {
+          // One authoritative stat block; every field is range-checked.
+          const raw = e.payload as Partial<Stats>;
+          const num = (v: unknown, max: number): number =>
+            typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 0;
+          this.serverStats = {
+            health: num(raw.health, 100),
+            hunger: num(raw.hunger, 100),
+            thirst: num(raw.thirst, 100),
+            temp: num(raw.temp, 50),
+            stamina: num(raw.stamina, 100),
+            bleeding: num(raw.bleeding, 2),
+            radiation: num(raw.radiation, 40),
+          };
+        }
         if (e.type === 'action') {
           if ((e.payload.action === 'smelt' || e.payload.action === 'openContainer'
             || e.payload.action === 'clan' || e.payload.action === 'shop' || e.payload.action === 'door'
             || e.payload.action === 'craft' || e.payload.action === 'inventory'
             || e.payload.action === 'repair' || e.payload.action === 'vehicle'
-            || e.payload.action === 'loot')
+            || e.payload.action === 'loot' || e.payload.action === 'consume')
             && e.payload.inventory) {
             this.inventory = e.payload.inventory as Record<string, number>;
           }

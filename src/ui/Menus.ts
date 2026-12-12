@@ -844,9 +844,13 @@ export class Menus {
 
   /** The server answered an inventory intent: apply a validated swap. */
   inventoryAck(p: Record<string, unknown>): void {
-    const pending = this.pendingSwap;
-    this.pendingSwap = null;
-    if (pending && p.op === 'move' && p.ok) this.inventory.swap(pending[0], pending[1]);
+    // Only a layout receipt settles a pending swap; other bag receipts
+    // (craft, consume, repair) just re-render.
+    if (p.action === 'inventory') {
+      const pending = this.pendingSwap;
+      this.pendingSwap = null;
+      if (pending && p.op === 'move' && p.ok) this.inventory.swap(pending[0], pending[1]);
+    }
     if (this.open === 'inv') this.renderInv();
   }
 

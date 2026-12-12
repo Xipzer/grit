@@ -25,6 +25,7 @@ import { Audio, HarvestSound } from './Audio';
 import { Weather, WEATHER_GLYPH } from './Weather';
 import { workbenchLevelAt, furnaceAt, Recipe, SMELT_BATCH_LIMIT } from './recipes';
 import { item, ITEMS } from './items';
+import { isConsumable } from './consumables';
 import { Research, BLUEPRINTS, blueprintById, blueprintForTier, bookForItem } from './blueprints';
 import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
@@ -1225,7 +1226,7 @@ export class Game {
             const fix = this.inventory.selectedId() === 'repair_kit' ? (net.boardedHull() ?? net.nearestRaft()) : undefined;
             if (fix && fix.hp < RAFT_HP) net.repairVehicle(fix.id);
             else if (net.raftId) net.useRaft(); // exit wins even with a bandage selected
-            else if (!this.interact.useMedical() && !net.useRaft()) {
+            else if (!this.consumeRemote() && !net.useRaft()) {
               // Containers and wearables are server-owned; other targets harvest.
               if (!this.interact.remoteInteract() && !this.useWearableRemote() && !this.interact.useArmour()) {
                 // A door within reach opens/closes with E; the O panel keeps
@@ -1308,6 +1309,7 @@ export class Game {
           onCreatures: (list, dt) => this.creatures.syncRemote(list, dt),
           onChat: (from, name, text, channel) => this.receiveChat(from, name, text, channel),
           onDeath: (name, byName) => this.reportDeath(name, byName),
+          onRespawn: () => this.survival.respawn(),
           onRoster: () => this.refreshPlayers(),
           onShot: (x, z) => this.captionAt('shot', 'Gunshot', x, z, 250),
           toast: (t, o) => this.hud.toast(t, o),
@@ -1550,6 +1552,9 @@ export class Game {
     if (this.menus.open === 'inv' || this.menus.open === 'craft') this.menus.refresh();
     // The server committed a craft: that counts as the first craft too.
     if (p.ok && !p.recovered && p.action === 'craft') this.hud.onboarding.event('craft');
+    if (p.ok && !p.recovered && p.action === 'consume') {
+      this.hud.onboarding.event(p.item === 'water' || p.item === 'milk' ? 'drink' : 'eat');
+    }
   }
 
   /** E on a wearable in a dedicated session: the server decides the equip. */
@@ -1557,6 +1562,17 @@ export class Game {
     const sel = this.inventory.selectedId();
     if (!this.multiplayer || !sel || item(sel).kind !== 'armour') return false;
     this.multiplayer.net.inventoryIntent('equip', { item: sel });
+    return true;
+  }
+
+  /**
+   * E with a consumable selected in a dedicated session: the server checks the
+   * bag, the wound and the water, applies the effect and sends the receipt.
+   */
+  private consumeRemote(): boolean {
+    const sel = this.inventory.selectedId();
+    if (!this.multiplayer || !sel || !isConsumable(sel)) return false;
+    this.multiplayer.net.consume(sel);
     return true;
   }
 
@@ -2148,6 +2164,7 @@ export class Game {
       });
       if (this.input.consumeReload()) {
         if (this.weapon.kind === 'gun') this.weapon.startReload();
+        else if (this.multiplayer) this.multiplayer.net.consume('water');
         else this.interact.drink();
       }
       const threat = this.creatures.threat(this.player.pos.x, this.player.pos.z, this.input.yaw);
@@ -2219,23 +2236,35 @@ export class Game {
           this.hud.toast('Radiation: leave the hot zone to recover stamina');
         }
         this.inRadiation = irradiated;
-        this.survival.update(dt, {
-          radiation: dose,
-          inWater: this.player.inWater,
-          nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
-          sprinting,
-          moving,
-          timeOfDay: this.timeOfDay,
-          tempMod: this.weather.profile.tempMod,
-        });
+        const serverStats = this.multiplayer?.net.serverStats;
+        if (serverStats) {
+          // Dedicated session: the server runs the same model and sends its
+          // stats once a second; the browser only displays them.
+          Object.assign(this.survival.stats, serverStats);
+        } else {
+          this.survival.update(dt, {
+            radiation: dose,
+            inWater: this.player.inWater,
+            nearFire: this.world.nearLitFire(this.player.pos.x, this.player.pos.z),
+            sprinting,
+            moving,
+            timeOfDay: this.timeOfDay,
+            tempMod: this.weather.profile.tempMod,
+          });
+        }
 
         if (this.survival.dead) {
-          this.survival.respawn();
-          this.vehicles.release();
-          this.carts.pushing = null;
-          this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
-          this.hud.toast('You died. Respawning at spawn.');
-          this.reportDeath('You', 'the wild');
+          if (this.multiplayer) {
+            // The server owns death and respawn; its `respawn` event resets
+            // the local stats (the player entity follows the snapshot).
+          } else {
+            this.survival.respawn();
+            this.vehicles.release();
+            this.carts.pushing = null;
+            this.player.spawn(this.spawnPoint.x, this.spawnPoint.y, this.spawnPoint.z);
+            this.hud.toast('You died. Respawning at spawn.');
+            this.reportDeath('You', 'the wild');
+          }
         }
       }
     }
