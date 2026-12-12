@@ -396,7 +396,10 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.graphics.resolutionScale);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = this.graphics.shadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // three r187 removed PCFSoftShadowMap and swaps in PCFShadowMap on the
+    // first shadow render. Ask for it directly: same image, and shaders
+    // compiled before that first render (the load warm-up) get the right key.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.post = new PostFX(this.renderer);
     this.post.set('ao', this.graphics.ssao);
     this.post.set('bloom', this.graphics.bloom);
@@ -1446,8 +1449,56 @@ export class Game {
         pressKey: (code) => this.tapKey(code),
       });
     }
+    this.warmupGpu();
     this.start();
   }
+
+  /**
+   * Compile every streamed world material and upload its textures before the
+   * first frame, so the first chunk that brings a new model does not stall a
+   * frame on a shader compile or a texture upload (see World.warmupObjects).
+   * Cost lands once at load; `warmupMs` is kept for the profilers.
+   */
+  warmupMs = 0;
+  /** Resolves once every warm-up program is linked (profilers, tests). */
+  warmupDone: Promise<void> = Promise.resolve();
+  private warmupGpu(): void {
+    const t0 = performance.now();
+    const { group, textures } = this.world.warmupObjects();
+    for (const t of textures) this.renderer.initTexture(t);
+    // Compile against the target the world really renders into, so the
+    // programs carry its colour space; with KHR_parallel_shader_compile the
+    // driver links them in the background and the first frames do not wait.
+    this.camera.updateMatrixWorld();
+    const prev = this.renderer.getRenderTarget();
+    // Geometry buffers upload on first draw, not on compile: draw the
+    // stand-ins once with one cheap override material into a 1x1 target so
+    // every vertex/index buffer is on the GPU before a chunk needs it.
+    const uploadScene = new THREE.Scene();
+    uploadScene.overrideMaterial = new THREE.MeshBasicMaterial();
+    uploadScene.add(group);
+    const tiny = new THREE.WebGLRenderTarget(1, 1);
+    this.renderer.setRenderTarget(tiny);
+    this.renderer.render(uploadScene, this.camera);
+    uploadScene.remove(group);
+    tiny.dispose();
+    uploadScene.overrideMaterial.dispose();
+    this.renderer.setRenderTarget(this.post.sceneTarget);
+    // compileAsync issues every compile and link up front, so with
+    // KHR_parallel_shader_compile the driver works on them in parallel.
+    this.warmupDone = this.renderer.compileAsync(group, this.camera, this.scene).then(() => {});
+    this.renderer.setRenderTarget(prev);
+    // Then one real frame with the stand-ins, still at load: ANGLE does
+    // per-program, per-vertex-layout work on a program's first draw, which
+    // a compile alone does not trigger (the monument camp still cost ~50 ms
+    // without it). Doing it here, not when the link promise settles, keeps
+    // that cost out of play at a load-dependent moment.
+    this.warmDraw = group;
+    this.render();
+    this.warmupMs = performance.now() - t0;
+  }
+  /** Stand-ins drawn by the next render() (see warmupGpu), then disposed. */
+  private warmDraw: THREE.Group | null = null;
 
   /** Select a hotbar slot (digit key or a tap on the hotbar). */
   selectHotbar(i: number): void {
@@ -2372,8 +2423,15 @@ export class Game {
     if (this.character.held && !this.character.paddle.root.visible) {
       this.character.held.visible = !this.carts.pushing && !this.character.switching && !this.character.inDoorAction;
     }
+    const warm = this.warmDraw;
+    if (warm) this.scene.add(warm);
     // Post draws the world; unsupported contexts keep the direct path.
     if (!this.post.render(this.scene, this.camera)) this.renderer.render(this.scene, this.camera);
+    if (warm) {
+      this.scene.remove(warm);
+      for (const o of warm.children) (o as THREE.InstancedMesh).dispose();
+      this.warmDraw = null;
+    }
     // While pushing, hands have already rendered with the cart. The normal
     // item stays up to date so parking/switching needs no re-equip snapshot.
     if (this.carts.pushing) return;

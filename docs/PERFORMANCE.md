@@ -1,5 +1,88 @@
 # GRIT — Performance
 
+## Streaming spikes after the terrain workers (Dec 2026)
+
+Profiled on master `44282c8` with the worker-terrain build. The shore route
+(`tools/shore-town-profile.cjs`) still had three spikes in the same place on
+every run, all in the render submit, not in `update()`:
+
+| Route frame | What streams in | Submit | Cause |
+|---:|---|---:|---|
+| 61 | first crates, barrels, boulder | 40-70 ms | shader compile + 9 texture uploads |
+| 149 | rad-town annex panels | 29-57 ms | shader compile |
+| 253 | monument camp (tent, fence, bench, fire pit) | 93-148 ms | 2 shader compiles + 4 geometry and 4 texture uploads |
+
+Found by recording, per frame, new programs (`renderer.info.programs`), new
+geometries and textures, and which batches were created during the route.
+
+**Fix 1: warm every streamed world material at load.**
+`World.warmupObjects()` builds one zero-scale instance per catalog model, in
+exactly the instance-colour variants the batcher creates (trees, props,
+willows and the annex are tinted; grass, decoration and monument pieces are
+not). `Game.warmupGpu()` uploads their textures, draws them once with a cheap
+override material into a 1x1 target (geometry buffers upload on first draw,
+not on compile), issues `compileAsync` for the real target so the driver can
+link in parallel, then draws them inside one real frame. That last step is
+needed because ANGLE does per-program, per-vertex-layout work on a
+program's first draw; without it the camp still cost ~50 ms.
+
+Two traps found on the way. `renderer.compile()` keys programs on the
+canvas colour space, but the world renders into the linear post target. And
+the game asked for `PCFShadowMap`'s removed sibling `PCFSoftShadowMap`, which
+three r187 silently replaces with `PCFShadowMap` on the first shadow render.
+Anything compiled before that frame was keyed for the wrong shadow type and
+compiled again later. The game now asks for `PCFShadowMap` directly: same
+image, correct keys.
+
+**Fix 2: grass, decoration and chunk objects on the workers too.** With the
+terrain gone, a chunk build was still ~7.5 ms, ~6 ms of it the grass and
+decoration scatter and object placement: pure functions of (seed, chunk).
+They moved to `src/world/scatter.ts` (World keeps `generateGrass` and
+`generateDecoration` as wrappers) and run in the terrain worker. The worker
+generates objects with no saved damage; World applies `objHp` on arrival the
+same way `generateChunkObjects` does, so ids, order and hp are identical.
+`tools/verify-terrain-prefetch.cjs` checks that: it hashes every resident
+chunk (terrain bytes, every source instance matrix and colour, the object
+list) on the shore route with workers and with `Worker` removed, and
+rebuilds a damaged chunk from a worker result. Same hashes; 43 of the
+route's chunks came from the workers.
+
+Shore route, 3 runs per build interleaved (before, after, before, ...) with
+both builds served side by side, median per metric. The host was at load
+22-27 with a dozen other agent sessions driving Chrome, so frame intervals
+are noisy; the CPU and spike numbers are the robust ones.
+
+| | Before | After |
+|---|---:|---:|
+| Max frame (per run) | 169 / 159 / 172 ms | **41 / 77 / 77 ms** |
+| The three repeatable spikes above | every run | **gone** |
+| `update()`, p95 | 9.1 ms | **1.8 ms** |
+| Chunk build, p50 / p95 | 7.3 / 10.9 ms | **0.8 / 1.7 ms** |
+| Frame interval, p95 / p99 | 27.9 / 37.7 ms | 26.4 / 35.1 ms |
+| Frames over 20 ms (of 480) | 87 | 63 |
+| Resident terrain hash | 1942324535 | 1942324535 |
+
+The remaining over-budget frames land at different positions on each run and
+carry no build, compile or upload, so they are host contention, not work the
+game does.
+
+**Load cost.** The warm-up moves work to load instead of play: 2.6-3.1 s at
+load (47-48 programs), while the first frame drops from ~670 ms to ~40 ms
+because it no longer compiles the spawn view's shaders. Net load to first
+frame is about 0.5-1 s longer on this loaded host. That is the trade:
+one longer load against 100-200 ms hitches the first time each model streams
+in.
+
+Matched captures, before vs after build, same poses: world pixels differ by
+0.084 / 0.191 / 1.947% (spawn / forest / coast) against same-build controls
+of 0.082 / 0.185 / 1.633% (coast is animated water; its controls have ranged
+0.6-1.6% across sessions). The vitals panel is excluded: its idle fade runs
+on wall-clock time.
+
+`post-effects-test`, `verify-world` 10/10, `verify-jungle` 10/10,
+`batch-test`, `worldgen-test` 17/17, `mechanics-test` 28/28,
+`verify-menu-sandbox` 14/14 and `verify-terrain-prefetch` pass.
+
 ## Terrain on worker threads (shore route, Dec 2026)
 
 Measured on master `076578a` with both profilers before touching anything.
