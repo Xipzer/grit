@@ -1,5 +1,63 @@
 # GRIT — Performance
 
+## Reflection pass gate and one matrix update per frame (Dec 2026)
+
+Profiled master `1b45bf3` (headless, real GPU, 1440x810). The planar water
+reflection was drawn every frame, inland too: about a quarter of the draw
+calls (`reflectionOff` in `tools/frame-breakdown.cjs`: 413 to 304 at spawn).
+GPU timer queries (`EXT_disjoint_timer_query_webgl2`) put the whole frame at
+1.6-2.5 ms of GPU time, so the pass is cheap on the GPU; its cost is CPU,
+about 1 ms per frame (minimum of 240 calls).
+
+**Gate.** The water shader mixes the mirror in only within 210 m of the
+camera and not at all from below the surface. `World.waterMayShow()` keeps
+the lowest terrain height of every 8 m cell of each chunk (0.04 ms per chunk
+build) and asks whether any cell that dips below the highest swell crest,
+within that range, meets the view frustum. A chunk that is not resident
+counts as open water. When nothing qualifies, or the eye is underwater,
+`renderReflection` returns early. The frame water comes into view draws the
+mirror again, so it is never stale on screen.
+
+The gate is conservative: rivers and ponds are common, and water behind a
+hill still counts. It skipped 9 of 24 headings at a typical inland spot, 5
+of 30 random land views, and 0 of 21 points on the shore route.
+
+**One matrix update.** The scene was drawn up to three times a frame
+(mirror, world, viewmodel) and three.js walked all 1500-2300 objects to
+update world matrices before each pass. `Game.render()` now updates them
+once, after the cart pose and held item are set, and turns auto-update off
+for the passes. The mirror now also sees this frame's cart pose instead of
+last frame's.
+
+Measured interleaved, before/after builds served side by side, 4 runs each.
+Another session was running a 48-thread synthetic CPU load for most of
+this, so wall-clock medians were meaningless (render() p50 swung between 4 and
+80 ms). The table uses the minimum over 240 frames per pose, which is the
+cost when the thread is not preempted, and GPU timer queries.
+
+| Pose | render() CPU, min | GPU time, p50 |
+|---|---:|---:|
+| spawn | 2.45 -> **1.95 ms** | 2.21 -> 2.21 ms |
+| forest | 2.90 -> **2.30 ms** | 2.06 -> 2.05 ms |
+| coast (mirror drawn) | 2.45 -> **1.75 ms** | 1.58 -> 1.59 ms |
+| inland spot, 24-heading turn | mirror skipped on 9 | 2.46 -> 2.38 ms |
+
+A second run at load 60-80 moved the same way (forest 5.2 -> 2.6, coast
+4.0 -> 2.2 ms). On headings where the gate skips, the mirror's ~1 ms CPU
+(0.85-1.2 ms min) also goes.
+
+`tools/verify-reflection-gate.cjs` fills the mirror with magenta, draws one
+frame with the gate and one with the pass forced on, and requires them to
+match to within one level (SwiftShader's own frame-to-frame noise near the
+horizon). It covers spawn, forest, the coast facing out and in, a full turn
+on the coast, and a full turn at a seeded inland spot where the gate both
+skips and renders. With the gate forced to always skip it fails on
+4000-76000 pixels, up to 99 levels.
+
+Matched captures, before vs after build: 0.085 / 0.168 / 0.310% of world
+pixels differ (spawn / forest / coast) against same-build controls of
+0.109 / 0.158 / 0.355%.
+
 ## Streaming spikes after the terrain workers (Dec 2026)
 
 Profiled on master `44282c8` with the worker-terrain build. The shore route

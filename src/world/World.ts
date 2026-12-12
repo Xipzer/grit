@@ -162,6 +162,33 @@ export interface Hit {
   creature?: CreatureRef;
 }
 
+const WATER_CELL = 8;
+const WATER_CELLS = CHUNK / WATER_CELL;
+// Longest triangle edge reach on the terrain lattice (1.6 m legacy diagonal).
+const WATER_REACH = 2.5;
+
+/** Lowest vertex height near each WATER_CELL square of a chunk. Any point
+ *  of the surface lies in a triangle whose corners are within WATER_REACH
+ *  of it, so a vertex counts for every cell within that reach and the cell
+ *  value bounds the true surface minimum over the cell (also on the legacy
+ *  1.6 m lattice). */
+function cellMinHeights(pos: THREE.BufferAttribute, cx: number, cz: number): Float32Array {
+  const out = new Float32Array(WATER_CELLS * WATER_CELLS).fill(Infinity);
+  const x0 = cx * CHUNK, z0 = cz * CHUNK, last = WATER_CELLS - 1;
+  const cell = (l: number): number => Math.max(0, Math.min(last, Math.floor(l / WATER_CELL)));
+  for (let v = 0; v < pos.count; v++) {
+    const lx = pos.getX(v) - x0, lz = pos.getZ(v) - z0, y = pos.getY(v);
+    const i1 = cell(lx + WATER_REACH), j1 = cell(lz + WATER_REACH);
+    for (let j = cell(lz - WATER_REACH); j <= j1; j++) {
+      for (let i = cell(lx - WATER_REACH); i <= i1; i++) {
+        const k = j * WATER_CELLS + i;
+        if (y < out[k]) out[k] = y;
+      }
+    }
+  }
+  return out;
+}
+
 interface Chunk {
   cx: number;
   cz: number;
@@ -179,6 +206,8 @@ interface Chunk {
   casters: THREE.InstancedMesh[];
   /** Bounds of the solid layer. */
   solidSphere: THREE.Sphere | null;
+  /** Lowest terrain height per WATER_CELL square, row-major (see waterMayShow). */
+  cellMinY: Float32Array | null;
   /** True once the chunk left the near ring; it returns only after the
    *  hysteresis band, so the far-LOD swap cannot flicker at the boundary. */
   lodFar: boolean;
@@ -427,6 +456,47 @@ export class World {
     return this.chunks.get(this.key(cx, cz));
   }
 
+  private waterBox = new THREE.Box3();
+  /**
+   * Can a water pixel show within `radius` of (x, z) inside `frustum`? The
+   * sea is one plane, and terrain is opaque and drawn first, so water shows
+   * only over 8 m cells whose terrain dips below `top` (the highest swell
+   * crest). Each such cell is tested as the slab [bottom, top]. A chunk with
+   * no resident terrain counts as open water. Used to skip the reflection
+   * pass when no reflected pixel can reach the screen.
+   */
+  waterMayShow(frustum: THREE.Frustum, x: number, z: number, radius: number, bottom: number, top: number): boolean {
+    const box = this.waterBox;
+    const x0 = Math.floor((x - radius) / CHUNK), x1 = Math.floor((x + radius) / CHUNK);
+    const z0 = Math.floor((z - radius) / CHUNK), z1 = Math.floor((z + radius) / CHUNK);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const nx = Math.max(cx * CHUNK, Math.min(x, (cx + 1) * CHUNK));
+        const nz = Math.max(cz * CHUNK, Math.min(z, (cz + 1) * CHUNK));
+        if ((nx - x) ** 2 + (nz - z) ** 2 > radius * radius) continue;
+        box.min.set(cx * CHUNK, bottom, cz * CHUNK);
+        box.max.set((cx + 1) * CHUNK, top, (cz + 1) * CHUNK);
+        const cells = this.chunks.get(this.key(cx, cz))?.cellMinY;
+        if (!cells) {
+          if (frustum.intersectsBox(box)) return true;
+          continue;
+        }
+        // A river or a pond marks only its own cells, not the whole chunk.
+        if (!frustum.intersectsBox(box)) continue;
+        for (let j = 0; j < WATER_CELLS; j++) {
+          for (let i = 0; i < WATER_CELLS; i++) {
+            if (cells[j * WATER_CELLS + i] > top) continue;
+            const x0 = cx * CHUNK + i * WATER_CELL, z0 = cz * CHUNK + j * WATER_CELL;
+            box.min.set(x0, bottom, z0);
+            box.max.set(x0 + WATER_CELL, top, z0 + WATER_CELL);
+            if (frustum.intersectsBox(box)) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   /**
    * Rebuild the cross-chunk batches for this frame's view. Draw calls drop
    * from one per model per chunk to one per model per batch.
@@ -599,10 +669,11 @@ export class World {
     let c = this.chunks.get(k);
     if (c) return c;
 
-    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, lodFar: false, dirty: false };
+    c = { cx, cz, mesh: null, group: new THREE.Group(), objects: new Map(), detail: [], detailSphere: null, shells: [], shellSphere: null, casters: [], solidSphere: null, cellMinY: null, lodFar: false, dirty: false };
 
     const pre = this.terrainPrefetch?.take(cx, cz);
     const geo = buildTerrainGeometry(cx, cz, this.seed, this.terrainAssets!, pre?.arrays);
+    c.cellMinY = cellMinHeights(geo.getAttribute('position') as THREE.BufferAttribute, cx, cz);
     c.mesh = new THREE.Mesh(geo, this.terrainMat);
     c.mesh.receiveShadow = true;
     scene.add(c.mesh);
