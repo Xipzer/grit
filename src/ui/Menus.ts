@@ -1147,7 +1147,9 @@ export class Menus {
 
     const body = this.craftEl.querySelector('.menu-body')!;
     const offset = body.querySelector('.craft-list')?.scrollTop ?? 0;
-    body.innerHTML = html;
+    // Patched in place (online the counts push while the player clicks
+    // Craft): the button under the pointer and the pad focus survive.
+    morphInto(body, html);
     this.applyCraftFilter();
     this.restoreSearchFocus();
     if (this.inspectedRecipe) this.showCraftDetail(this.inspectedRecipe);
@@ -1232,7 +1234,7 @@ export class Menus {
     </div>
     ${lit ? '' : '<p class="bp-guide">The fire is out. Right-click it with 5 wood to relight.</p>'}
     <div class="tier">Cook a meal</div>${rows}`;
-    this.cookEl.querySelector('.menu-body')!.innerHTML = html;
+    morphInto(this.cookEl.querySelector('.menu-body')!, html);
   }
 
   private renderInv(): void {
@@ -1319,7 +1321,9 @@ export class Menus {
     html += `<div class="item-detail">${this.invDetailDefault(view)}</div>
     ${this.stackControls(view)}
     <div class="inv-legend"><span class="l-hot">Hotbar</span><span class="l-cur">Equipped</span><span class="l-sel">Selected</span></div>`;
-    this.invEl.querySelector('.menu-body')!.innerHTML = html;
+    // Patched in place: a count push mid-drag keeps the drag source, the
+    // focused slot (keyboard or pad) and a half-typed search or box name.
+    morphInto(this.invEl.querySelector('.menu-body')!, html);
     this.restoreSearchFocus();
     if (this.kbRefocus && this.kbFocus) {
       this.kbRefocus = false;
@@ -1590,7 +1594,7 @@ export class Menus {
         </section></div>`;
       }
     }
-    this.doorEl.querySelector('.menu-body')!.innerHTML = html;
+    morphInto(this.doorEl.querySelector('.menu-body')!, html);
   }
 
   // ------------------------------------------------------------ settings

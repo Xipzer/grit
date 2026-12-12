@@ -28,17 +28,30 @@ function morphChildren(from: Node, to: Node): void {
   for (let i = have.length - 1; i >= want.length; i--) from.removeChild(have[i]);
 }
 
+/** Attributes that name what a control acts on: an element whose
+ *  identity changed is another control, rebuilt rather than relabelled (a
+ *  kept Buy / Craft / Cook button must never switch to another target). */
+const IDENTITY = ['data-item', 'data-listing', 'data-recipe', 'data-smelt-batch', 'data-cook', 'data-cook-row', 'id'];
+
+/** Classes the UI adds at runtime (controller focus, a drag in flight, a
+ *  one-shot animation) that rendered markup never carries: a patch keeps
+ *  them, or a server push mid-drag would drop the drag source and the pad
+ *  focus ring. */
+const TRANSIENT = ['pad-focus', 'drag-src', 'drag-over', 'ping'];
+
 function sameKind(a: Node, b: Node): boolean {
   if (a.nodeType !== b.nodeType) return false;
   if (a.nodeType !== Node.ELEMENT_NODE) return true;
   const ea = a as Element, eb = b as Element;
-  // A row for another item or listing is another row: rebuild it, never
-  // relabel it (a kept Buy button must never switch to another listing).
-  return ea.tagName === eb.tagName && ea.getAttribute('data-item') === eb.getAttribute('data-item')
-    && ea.getAttribute('data-listing') === eb.getAttribute('data-listing');
+  return ea.tagName === eb.tagName && IDENTITY.every((k) => ea.getAttribute(k) === eb.getAttribute(k));
 }
 
 function syncAttributes(a: Element, b: Element): void {
+  const keep = TRANSIENT.filter((c) => a.classList.contains(c));
   for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
   for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  for (const c of keep) a.classList.add(c);
+  // A form control's live state follows the markup only where the player
+  // has not touched it (the browser's dirty-value rule does the rest).
+  if (a instanceof HTMLButtonElement && b instanceof HTMLButtonElement) a.disabled = b.disabled;
 }

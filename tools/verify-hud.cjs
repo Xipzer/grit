@@ -2320,6 +2320,50 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     return { ok: kept && noRelabel, kept, noRelabel };
   `);
 
+  await run('panels patch in place: craft, cook, door and inventory keep their nodes across a redraw; pad focus survives; a drag survives a count push', `
+    ${invH}
+    ${padH}
+    plug(); neutral();
+    reset(); put(0, 'rock', 1); put(7, 'wood', 300); put(8, 'stone', 40);
+    g.menus.close(); g.container = null;
+    $('#overlay').classList.add('hidden'); g.input.locked = true;
+    const kept = {};
+    for (const which of ['craft', 'cook', 'door', 'inv']) {
+      g.menus.close(); g.menus.toggle(which);
+      const root = document.querySelector('#menu-' + which + ' .menu-body');
+      const els = [...root.querySelectorAll('button, .inv-slot, input, h2')].slice(0, 6);
+      g.menus.refresh(); g.menus.refresh();
+      kept[which] = els.length > 0 && els.every((el) => el.isConnected && root.contains(el));
+    }
+    // Controller focus on a Craft button survives a push redraw.
+    g.menus.close(); g.toggleMenu('craft'); steps(1);
+    const craftBtn = $('#menu-craft button[data-recipe]:not([disabled])');
+    window.__glyphs.setInputDevice('pad');
+    g.padNav.mark(craftBtn);
+    g.menus.refresh(); steps(1);
+    const padKept = g.padNav.current === craftBtn && craftBtn.classList.contains('pad-focus');
+    // Inventory: an online count push lands mid-drag; the drag continues
+    // from the same node and the drop still merges.
+    g.closeMenu(); openInv();
+    const src = slotEl(7), dst = slotEl(9);
+    const c0 = centre(src), c1 = centre(dst);
+    const o = { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'mouse', button: 0, buttons: 1 };
+    src.dispatchEvent(new PointerEvent('pointerdown', { ...o, clientX: c0.x, clientY: c0.y }));
+    window.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: c0.x + 30, clientY: c0.y + 20 }));
+    inv.counts[8] = 41;                       // the server's counts moved
+    g.menus.refresh();
+    const midDrag = src.isConnected && src.classList.contains('drag-src') && slotEl(8).textContent.includes('41');
+    dst.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: c1.x, clientY: c1.y }));
+    dst.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0, clientX: c1.x, clientY: c1.y }));
+    const dropped = inv.slots[9] === 'wood' && inv.counts[9] === 300 && inv.slots[7] === null && !document.querySelector('.inv-slot.drag-src');
+    // A slot that changed item is relabelled for screen readers.
+    const label = slotEl(9).getAttribute('aria-label');
+    g.menus.close();
+    plug(false); window.__glyphs.setInputDevice('kbm');
+    return { ok: Object.values(kept).every(Boolean) && padKept && midDrag && dropped && /Wood times 300/.test(label),
+      kept, padKept, midDrag, dropped, label };
+  `);
+
   // Reload last: a fresh page must restore this device's waypoints (junk
   // entries dropped, duplicate ids made unique, coordinates clamped).
   await page.evaluate(() => localStorage.setItem('grit-waypoints-v1', JSON.stringify([
