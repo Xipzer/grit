@@ -29,8 +29,9 @@ export const RARE: Record<string, [number, string][]> = {
   airdrop: [[0.4, 'page_2'], [0.25, 'page_3'], [0.18, 'book_2'], [0.1, 'book_3']],
 };
 
-/** Containers opened as one loot roll instead of being harvested. */
-export const LOOT_ONLY: ReadonlySet<string> = new Set(['barrel', 'crate', 'milcrate', 'ammo']);
+/** Containers opened as one loot roll instead of being harvested. An
+ *  airdrop is one too: no tool harvests it, so E is how a player opens it. */
+export const LOOT_ONLY: ReadonlySet<string> = new Set(['barrel', 'crate', 'milcrate', 'ammo', 'airdrop']);
 
 const rand = (a: number, b: number, random = Math.random): number => a + Math.floor(random() * (b - a + 1));
 
