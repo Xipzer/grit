@@ -70,19 +70,29 @@ async function until(fn) {
     console.log(`PASS: both clients follow the server clock (${a.net.serverTimeOfDay.toFixed(3)}).`);
 
     // 1c. Nocturnal sight follows the server clock: a cat 8 m away is ignored
-    // by day and pursued at night (aggro 10 -> 4 by day, 15 at night).
+    // by day and hunted at night (sight 10: 4 m by day, 15 m at night). It
+    // notices, stares for its reaction time, then commits, so allow 2 s.
+    const { MODE_LIST } = await import('../src/game/creatureBrain.ts');
     const night = { x: Math.floor(a.p.ms.x) + 8, z: Math.floor(a.p.ms.z) };
     const cat = game.sim.creatures.spawnAt('cat', night.x, night.z);
     assert(cat);
     Object.assign(a.p.ms, { x: night.x + 8, z: night.z });
     game.sim.timeOfDay = 0.25; // day
-    for (let i = 0; i < 4; i++) { game.tick(); await delay(60); }
+    for (let i = 0; i < 40; i++) { game.tick(); await delay(5); }
     assert.equal(cat.chasing, false, 'nocturnal creature chased in daylight');
+    assert(cat.brain.awareness < 0.3, 'nocturnal creature noticed prey in daylight');
     game.sim.timeOfDay = 0.75; // night
-    for (let i = 0; i < 4; i++) { game.tick(); await delay(60); }
+    let ticks = 0;
+    for (; ticks < 40 && !cat.chasing; ticks++) { game.tick(); await delay(5); }
     assert.equal(cat.chasing, true, 'nocturnal creature ignored prey at night');
+    // The hunt reaches the client: the snapshot carries the AI mode.
+    await until(() => {
+      const e = seen(a, cat.id);
+      const m = e && P.creatureMode(e.flags);
+      return m !== undefined && ['stalk', 'pursue', 'attack'].includes(MODE_LIST[m]);
+    });
     cat.hp = 0; cat.dead = true; cat.deadUntil = game.sim.tick + 1;
-    console.log('PASS: the server clock drives fauna sight (cat ignores by day, hunts at night).');
+    console.log(`PASS: the server clock drives fauna sight (cat ignores by day, hunts at night after ${(ticks / 20).toFixed(2)} s, mode on the wire).`);
 
     // 2. One client damages a server-owned creature: applied once, seen by both.
     const cx = Math.floor(a.p.ms.x) + 6, cz = Math.floor(a.p.ms.z);
@@ -90,13 +100,17 @@ async function until(fn) {
     assert(cow && SPECIES_BY_ID.cow.hp === 60);
     await until(() => seen(a, cow.id) && seen(b, cow.id));
     // Stand 2 m away and aim at the body centre (the server raycasts it).
-    Object.assign(a.p.ms, { x: cx + 2, z: cz });
-    const eye = a.p.ms.y + 1.62;
-    const target = { x: cx, y: game.sim.world.heightAt(cx, cz) + 0.8, z: cz };
-    const dx = target.x - a.p.ms.x, dy = target.y - eye, dz = target.z - a.p.ms.z;
-    const horiz = Math.hypot(dx, dz);
-    a.p.yaw = Math.atan2(-dx, -dz);
-    a.p.pitch = Math.atan2(dy, horiz);
+    // A cow runs once it notices or is hurt, so the fixture walks up to its
+    // current spot before every shot.
+    const aimAtCow = () => {
+      Object.assign(a.p.ms, { x: cow.x + 2, z: cow.z });
+      const eye = a.p.ms.y + 1.62;
+      const target = { x: cow.x, y: game.sim.world.heightAt(cow.x, cow.z) + 0.8, z: cow.z };
+      const dx = target.x - a.p.ms.x, dy = target.y - eye, dz = target.z - a.p.ms.z;
+      a.p.yaw = Math.atan2(-dx, -dz);
+      a.p.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    };
+    aimAtCow();
     a.p.fireCooldown = 0; // no input stream in this harness to decay it
     const shot = await receipt(a, a.net.sendAction('shoot'));
     assert(shot.ok);
@@ -114,6 +128,7 @@ async function until(fn) {
     const bagsBefore = game.sim.bags.size;
     while (!cow.dead) {
       a.p.fireCooldown = 0;
+      aimAtCow();
       await receipt(a, a.net.sendAction('shoot'));
       if (!cow.dead) await delay(60);
     }

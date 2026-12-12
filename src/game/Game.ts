@@ -30,6 +30,7 @@ import { setHeldProtos } from './Tools';
 import { Weapon } from './Weapon';
 import { Projectiles } from './Projectiles';
 import { CreatureManager } from './CreatureManager';
+import { NOISE_R } from './creatureBrain';
 import { Airdrop } from './Airdrop';
 import { Power, BATTERY_CAPACITY } from './power';
 import { Upkeep } from './upkeep';
@@ -742,6 +743,8 @@ export class Game {
       // Particle kinds 'leaf'/'spark' have no sound of their own: leaf reads
       // as wood, spark as metal.
       this.audio.harvest(kind === 'leaf' ? 'wood' : kind === 'spark' ? 'metal' : kind as HarvestSound);
+      // Chopping and mining carry: nearby fauna hear the work.
+      this.creatures.noise(x, y, z, NOISE_R.harvest, 'harvest');
       if (o.type === 'tree_oak' || o.type === 'tree_pine') {
         this.particles.burst(x, y + 0.5, z, 'leaf');
       }
@@ -879,10 +882,13 @@ export class Game {
       this.particles.burst(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 'spark');
       this.character.playFire();
       if (this.weapon.kind === 'gun') this.character.playMuzzleFlash();
-      // Gunshots are loud: creatures within 40 m hear it. The blowpipe is
-      // silent (roadmap 1.7), so it never spooks the jungle.
+      // Gunshots are loud: fauna hear them across NOISE_R.shot (scaled by
+      // each species' hearing). A bow string only carries a few metres and
+      // the blowpipe is silent, so it never spooks the jungle (roadmap 1.7).
       if (this.weapon.id !== 'blowpipe') {
-        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z, 40);
+        const gun = this.weapon.kind === 'gun';
+        this.creatures.noise(shots[0].origin.x, shots[0].origin.y, shots[0].origin.z,
+          gun ? NOISE_R.shot : NOISE_R.melee, gun ? 'shot' : 'other');
       }
     };
     this.weapon.onDryClick = () => this.audio.emptyClick();
@@ -968,6 +974,7 @@ export class Game {
       this.showDamageNumber(x, y + 0.35, z, dmg, kind);
       // Melee contact also lands a wet thump under the marker tick.
       this.audio.meleeImpact(res === 'kill');
+      this.creatures.noise(x, y, z, NOISE_R.melee, 'melee');
       if (res === 'kill') this.particles.burst(x, y, z, 'blood');
     };
     this.creatures.onCreatureHit = (x, y, z) => {
@@ -975,6 +982,11 @@ export class Game {
     };
     // Caption cue: a hostile creature noticed the player.
     this.creatures.onAlert = (name, x, z) => this.captionAt(`alert:${name}`, `${name} alerted`, x, z, 80);
+    // Detection indicator: every change in how a creature regards the
+    // player (noticing, alerted, hunting, calm again).
+    this.creatures.onAlertState = (e) => this.hud.creatureAlert(e.id, e.level, e.prev);
+    // Growls, barks, howls and snarls, placed where the creature is.
+    this.creatures.onVoice = (cue, species, id, x, y, z) => this.audio.creatureVoice(cue, species, id, x, y, z);
     this.creatures.onDrops = (items, x, y, z) => {
       for (const [it, n] of items) {
         const left = this.inventory.add(it, n);
@@ -2188,9 +2200,13 @@ export class Game {
         dt,
         this.player.pos.x, this.player.pos.y, this.player.pos.z,
         this.timeOfDay > 0.5,
-        sprinting,
+        sprinting && this.player.sprinting,
         this.player.inWater,
+        moving,
+        this.survival.dead,
       );
+      this.audio.setListener(this.camera);
+      this.audio.trackVoices((id) => this.creatures.voicePos(id));
 
       // Footsteps: accumulate ground distance, fire a biome-appropriate
       // slice every ~2.2 m (louder when sprinting, quiet on snow).
@@ -2203,6 +2219,11 @@ export class Game {
           const surface: 'grass' | 'dirt' | 'stone' =
             biome === 'forest' || biome === 'jungle' ? 'dirt' : biome === 'desert' || biome === 'rock' ? 'stone' : 'grass';
           this.audio.footstep(surface, (biome === 'snow' ? 0.45 : 1) * (hSpeed > 7 ? 1.3 : 1));
+          // Footfalls carry: a sprint is heard three times as far as a walk,
+          // snow muffles both.
+          const loud = hSpeed > 7 ? NOISE_R.sprint : NOISE_R.step;
+          this.creatures.noise(this.player.pos.x, this.player.pos.y, this.player.pos.z,
+            loud * (biome === 'snow' ? 0.6 : 1), hSpeed > 7 ? 'sprint' : 'step');
         }
       } else {
         this.stepAcc = 0;
@@ -2406,6 +2427,10 @@ export class Game {
       this.inRadiation,
     );
     this.hud.updateResearch(this.research);
+    // Detection indicator: who has noticed the player, and from where.
+    this.hud.setDetection(playing && !this.survival.dead
+      ? this.creatures.detection(this.player.pos.x, this.player.pos.z, this.input.yaw)
+      : []);
     // First-steps tips only advance while the player is actually playing,
     // so a paused menu does not burn through them.
     if (playing) {

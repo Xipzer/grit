@@ -494,6 +494,105 @@ export class Hud {
     };
   }
 
+  // ------------------------------------------------------------ detection
+
+  private detectEl: HTMLElement | null = null;
+  private detectPips: HTMLElement[] = [];
+  private detectBanner: HTMLElement | null = null;
+  private static readonly DETECT_RING = 62;
+
+  /**
+   * Detection indicator: one pip per creature that has noticed the player,
+   * on a ring around the crosshair at its bearing. A filling arc while it is
+   * still making up its mind, an amber "?" once it is alerted, a pulsing red
+   * "!" while it hunts. `list` is the creature manager's detection().
+   */
+  setDetection(list: readonly { id: string; name: string; level: string; awareness: number; bearing: number; dist: number }[]): void {
+    if (!this.detectEl) {
+      if (!list.length) return;
+      this.ensureDetectStyles();
+      const box = document.createElement('div');
+      box.id = 'detect';
+      box.setAttribute('aria-hidden', 'true');
+      (document.getElementById('hud') ?? document.body).appendChild(box);
+      this.detectEl = box;
+    }
+    while (this.detectPips.length < list.length) {
+      const el = document.createElement('div');
+      el.className = 'det';
+      el.innerHTML = '<span class="det-arc"></span><b class="det-glyph"></b>';
+      this.detectEl.appendChild(el);
+      this.detectPips.push(el);
+    }
+    this.detectPips.forEach((el, i) => {
+      const d = list[i];
+      if (!d) {
+        if (!el.hidden) el.hidden = true;
+        return;
+      }
+      el.hidden = false;
+      el.dataset.id = d.id;
+      el.dataset.level = d.level;
+      el.dataset.bearing = String(Math.round((d.bearing * 180) / Math.PI));
+      el.title = d.name;
+      // Closer creatures sit a little further in, so the ring reads depth.
+      const r = Hud.DETECT_RING + Math.min(26, d.dist * 0.5);
+      el.style.transform = `rotate(${d.bearing.toFixed(3)}rad) translateY(-${r.toFixed(0)}px)`;
+      el.style.setProperty('--fill', `${Math.round(Math.max(0.06, Math.min(1, d.awareness)) * 360)}deg`);
+      const glyph = el.lastElementChild as HTMLElement;
+      const g = d.level === 'hostile' ? '!' : d.level === 'alert' ? '?' : '';
+      if (glyph.textContent !== g) glyph.textContent = g;
+      // Keep the glyph upright whatever the bearing.
+      glyph.style.transform = `rotate(${(-d.bearing).toFixed(3)}rad)`;
+    });
+  }
+
+  /** A creature's attitude changed: a short "DETECTED" call-out when one
+   *  starts hunting the player. */
+  creatureAlert(id: string, level: string, prev: string): void {
+    if (level !== 'hostile' || prev === 'hostile') return;
+    this.ensureDetectStyles();
+    if (!this.detectBanner) {
+      const el = document.createElement('div');
+      el.id = 'detect-banner';
+      el.setAttribute('role', 'status');
+      (document.getElementById('hud') ?? document.body).appendChild(el);
+      this.detectBanner = el;
+    }
+    this.detectBanner.textContent = 'DETECTED';
+    this.detectBanner.dataset.id = id;
+    this.replay(this.detectBanner, 'on', 1800);
+  }
+
+  private ensureDetectStyles(): void {
+    if (document.getElementById('detect-css')) return;
+    const st = document.createElement('style');
+    st.id = 'detect-css';
+    st.textContent = `
+#detect{position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;z-index:5}
+#detect .det{position:absolute;left:-13px;top:-13px;width:26px;height:26px;transform-origin:13px 13px;transition:opacity .2s}
+#detect .det[hidden]{display:none}
+#detect .det-arc{position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(var(--det-c) var(--fill), rgba(255,255,255,.12) var(--fill));
+  -webkit-mask:radial-gradient(circle, transparent 8px, #000 9px);mask:radial-gradient(circle, transparent 8px, #000 9px);
+  filter:drop-shadow(0 0 3px rgba(0,0,0,.7))}
+#detect .det::before{content:'';position:absolute;left:50%;top:-7px;margin-left:-5px;border:5px solid transparent;
+  border-bottom:7px solid var(--det-c);filter:drop-shadow(0 0 2px rgba(0,0,0,.8))}
+#detect .det-glyph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font:800 15px/1 var(--font);color:var(--det-c);text-shadow:0 1px 2px #000}
+#detect .det[data-level="noticing"]{--det-c:#f3e3b0;opacity:.85}
+#detect .det[data-level="alert"]{--det-c:#ffb347}
+#detect .det[data-level="hostile"]{--det-c:var(--threat,#e06050)}
+#detect .det[data-level="hostile"] .det-arc{animation:det-pulse .7s ease-in-out infinite}
+@keyframes det-pulse{50%{filter:drop-shadow(0 0 7px rgba(var(--threat-rgb,224,96,80),.9))}}
+#detect-banner{position:absolute;left:50%;top:calc(50% - 128px);transform:translateX(-50%);pointer-events:none;
+  font:800 13px/1 var(--font);letter-spacing:.32em;padding:5px 10px 5px 14px;color:var(--threat-soft,#ffb0a8);
+  background:rgba(20,8,6,.55);box-shadow:inset 3px 0 0 var(--threat,#e06050);opacity:0}
+#detect-banner.on{animation:det-banner 1.8s ease-out forwards}
+@keyframes det-banner{0%{opacity:0;transform:translateX(-50%) scale(1.25)}10%{opacity:1;transform:translateX(-50%) scale(1)}75%{opacity:1}100%{opacity:0}}`;
+    document.head.appendChild(st);
+  }
+
   /** The damage-number stylesheet, injected once. */
   private ensureDamageStyles(): void {
     if (document.getElementById('damage-number-css')) return;

@@ -184,12 +184,31 @@ pipeline; three.js FBXLoader is the fallback if Blender is not installed.
 
 ### AI
 
-- Per-creature state machine: `idle/wander → alert (saw/heard the
-  player) → pursue → attack → flee (low HP) → rest`.
-- **Senses:** sight cone + radius, hearing radius for gunshots and
-  harvesting (a gunshot draws predators — guns are loud, spears are not).
-- **Pack behavior:** wolves spawn and hunt as a pack, coordinating on one
-  target; bats swarm.
+- One decision layer for solo and server (`src/game/creatureBrain.ts`):
+  an awareness meter (0..1) drives `idle/patrol → alert (stop, face,
+  growl or bark) → stalk (pack hunters circle in) → pursue (a straight
+  run) → attack (windup, strike at the midpoint) → search the last known
+  spot → return home`. Passive species go `alert → flee`; a badly hurt
+  predator flees too.
+- **Senses:** sight is a range with a field of view and a line of sight
+  (terrain, trees, rocks and structures block it). Close and centred fills
+  the meter in a blink; the edge of sight takes seconds. A still player is
+  seen at 75% range, a sprinting one at 130%. Anything inside a short
+  "feel" radius is noticed with no cone. Night shortens diurnal sight and
+  stretches nocturnal sight. Hearing needs no sight line: footsteps (walk
+  4 m, sprint 12 m), harvesting 22 m, melee 10 m, gunshots 50 m, scaled
+  per species. A heard noise gives a position to investigate, not
+  certainty. Bows and the blowpipe are quiet.
+- **Giving up:** out of sight past the species' memory the hunter searches
+  the last known spot, then walks home. A leash and a patience timer end
+  chases dragged too far from the territory or that never land a bite.
+- **Pack behavior:** wolves spawn and hunt as a pack. The first to commit
+  howls the pack in; mates within 40 m join without seeing the player.
+  Bats swarm.
+- **Player feedback:** positional (HRTF) growls, barks, howls, snarls and
+  yelps, synthesized per species; a detection indicator around the
+  crosshair (filling while a creature decides, `?` when alerted, `!` while
+  hunting) and a DETECTED call-out when a hunt starts.
 - **Day/night activity:** each species has an activity curve (bats and
   wolves peak at night, eagles by day).
 - **Damage:** melee and ranged hit creatures; they drop loot on death

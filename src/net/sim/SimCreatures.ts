@@ -8,6 +8,10 @@
  */
 import { SPECIES_BY_ID, spawnForChunk } from '../../game/creatures.ts';
 import type { Species } from '../../game/creatures.ts';
+import {
+  callIn, createBrain, hurt, isHostile, perceive, sensesOf, steer, think, wireMode,
+} from '../../game/creatureBrain.ts';
+import type { Brain, Noise, Steer, ThinkCtx } from '../../game/creatureBrain.ts';
 import { CHUNK, WATER_LEVEL, terrainHeight } from '../../world/terrain.ts';
 import { SpatialGrid } from '../Interest.ts';
 
@@ -21,10 +25,15 @@ export const MAX_CREATURES = 256;
 /** A dead creature stays in snapshots this long so clients play the death. */
 const DEAD_TICKS = 30;
 const TICK_DT = 1 / 20;
+/** Pack mates within this range answer a call (m). */
+const PACK_R = 40;
+const STEER: Steer = { x: 0, z: 0, speed: 0, face: false };
+const CTX: ThinkCtx = { x: 0, z: 0, dist: 0, tx: 0, tz: 0, hpFrac: 1, fly: false, rand: Math.random };
+const NO_NOISE: Noise[] = [];
 
 export interface CreaturePlayer {
   id: number;
-  ms: { x: number; y: number; z: number };
+  ms: { x: number; y: number; z: number; vx?: number; vz?: number; sprinting?: boolean };
   dead: boolean;
 }
 
@@ -39,12 +48,13 @@ export interface SimCreature {
   heading: number;
   hp: number;
   maxHp: number;
-  attackCd: number;
-  /** AI state this tick: true while pursuing a player (test/observability). */
+  /** AI state this tick: true while hunting a player (stalk, pursue,
+   *  attack; test/observability). */
   chasing: boolean;
-  wanderX: number;
-  wanderZ: number;
-  wanderT: number;
+  /** Shared decision layer (awareness, mode, memory). */
+  brain: Brain;
+  /** Player this creature is watching or hunting (0 none). */
+  target: number;
   dead: boolean;
   deadUntil: number;
 }
@@ -53,6 +63,8 @@ export interface CreatureHost {
   /** Server-owned day/night phase: nocturnal species hunt after dusk. */
   night: boolean;
   players(): Iterable<CreaturePlayer>;
+  /** Noises players made this tick (shots, harvesting, footfalls). */
+  noises?: readonly Noise[];
   /** A creature's attack landed on a player. */
   attackPlayer(targetId: number, dmg: number, speciesName: string): void;
 }
@@ -106,8 +118,8 @@ export class SimCreatures {
     const c: SimCreature = {
       id, species: sp.id, x, z, y: this.spawnY(sp, x, z),
       homeX: x, homeZ: z, heading: 0,
-      hp: sp.hp, maxHp: sp.hp, attackCd: 0, chasing: false,
-      wanderX: x, wanderZ: z, wanderT: 0, dead: false, deadUntil: 0,
+      hp: sp.hp, maxHp: sp.hp, chasing: false,
+      brain: createBrain(x, z), target: 0, dead: false, deadUntil: 0,
     };
     this.byId.set(id, c);
     this.grid.set(id, x, z);
@@ -147,11 +159,23 @@ export class SimCreatures {
     this.grid.delete(id);
   }
 
+  /** Heightfield line of sight (the server has no foliage colliders). */
+  private los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const d = Math.hypot(bx - ax, bz - az);
+    const n = Math.ceil(d / 1.5);
+    for (let i = 1; i < n; i++) {
+      const k = i / n;
+      if (terrainHeight(ax + (bx - ax) * k, az + (bz - az) * k, this.seed) > ay + (by - ay) * k) return false;
+    }
+    return true;
+  }
+
   /** Advance AI, attacks and dead-creature expiry one server tick. */
   step(host: CreatureHost): void {
     this.tick++;
     const dt = TICK_DT;
     const players = [...host.players()].filter((p) => !p.dead);
+    const noises = host.noises ?? NO_NOISE;
     for (const c of this.byId.values()) {
       if (c.dead) {
         if (this.tick >= c.deadUntil) this.remove(c.id);
@@ -159,52 +183,71 @@ export class SimCreatures {
       }
       const sp = SPECIES_BY_ID[c.species];
       if (!sp) continue;
-      let target: CreaturePlayer | null = null;
-      let best = Infinity;
-      for (const p of players) {
-        const d = Math.hypot(p.ms.x - c.x, p.ms.z - c.z);
-        if (d < best) { best = d; target = p; }
+      const s = sensesOf(sp);
+      const b = c.brain;
+      // Keep the player it is already dealing with; otherwise watch the
+      // nearest one.
+      let target = b.mode !== 'idle' && b.mode !== 'wander' ? players.find((p) => p.id === c.target) ?? null : null;
+      if (!target) {
+        let best = Infinity;
+        for (const p of players) {
+          const d = Math.hypot(p.ms.x - c.x, p.ms.z - c.z);
+          if (d < best) { best = d; target = p; }
+        }
       }
-      // Same sight rule as solo: night stretches nocturnal senses and
-      // shortens diurnal ones; passive species with no aggro never chase.
-      const aggro = sp.aggro * (host.night
-        ? (sp.nocturnal ? 1.5 : 0.45)
-        : (sp.nocturnal ? 0.4 : 1));
-      const chasing = !!target && aggro > 0 && best <= aggro && !sp.passive;
-      c.chasing = chasing;
-      if (chasing && target) {
-        const dx = target.ms.x - c.x, dz = target.ms.z - c.z;
-        const d = Math.hypot(dx, dz) || 1;
-        c.heading = Math.atan2(dx, dz);
-        if (best > sp.attackRange) {
-          const nx = c.x + (dx / d) * sp.speed * dt;
-          const nz = c.z + (dz / d) * sp.speed * dt;
-          this.moveTo(c, nx, nz);
-        } else if (!sp.passive) {
-          c.attackCd -= dt;
-          if (c.attackCd <= 0) {
-            host.attackPlayer(target.id, sp.damage, sp.name);
-            c.attackCd = sp.attackInterval;
-          }
+      c.target = target ? target.id : 0;
+      const tx = target ? target.ms.x : c.x, tz = target ? target.ms.z : c.z;
+      const dx = tx - c.x, dz = tz - c.z;
+      const dist = target ? Math.hypot(dx, dz) : Infinity;
+      const eye = c.y + sp.size * 0.8;
+      const moving = target ? Math.hypot(target.ms.vx ?? 0, target.ms.vz ?? 0) > 1 : false;
+      perceive(b, sp, s, {
+        dx, dy: target ? target.ms.y + 1.2 - eye : 0, dz,
+        fx: Math.sin(c.heading), fz: Math.cos(c.heading),
+        night: host.night,
+        motion: target?.ms.sprinting ? 2 : moving ? 1 : 0,
+        los: () => !target || this.los(c.x, eye, c.z, tx, target.ms.y + 1.2, tz),
+        noises,
+        x: c.x, z: c.z,
+        none: !target,
+      }, dt);
+      CTX.x = c.x; CTX.z = c.z; CTX.dist = dist; CTX.tx = tx; CTX.tz = tz;
+      CTX.hpFrac = c.hp / c.maxHp; CTX.fly = !!sp.fly;
+      think(b, sp, s, CTX, dt);
+      for (const e of b.events) {
+        if (e === 'strike' && target && dist < sp.attackRange * 1.4) {
+          host.attackPlayer(target.id, sp.damage, sp.name);
+        } else if (e === 'call' && sp.pack) {
+          this.callPack(c, sp.id);
         }
-      } else {
-        // Wander near home at a walking pace.
-        c.wanderT -= dt;
-        if (c.wanderT <= 0) {
-          const a = Math.random() * Math.PI * 2;
-          const r = 2 + Math.random() * 6;
-          c.wanderX = c.homeX + Math.cos(a) * r;
-          c.wanderZ = c.homeZ + Math.sin(a) * r;
-          c.wanderT = 3 + Math.random() * 4;
-        }
-        const dx = c.wanderX - c.x, dz = c.wanderZ - c.z;
-        const d = Math.hypot(dx, dz);
-        if (d > 0.5) {
-          c.heading = Math.atan2(dx, dz);
-          this.moveTo(c, c.x + (dx / d) * sp.speed * 0.35 * dt, c.z + (dz / d) * sp.speed * 0.35 * dt);
-        }
+      }
+      b.events.length = 0;
+      c.chasing = isHostile(b.mode);
+      const w = steer(b, sp, s, CTX, STEER);
+      const wx = w.x - c.x, wz = w.z - c.z;
+      const wd = Math.hypot(wx, wz);
+      if (w.speed > 0 && wd > 0.05) {
+        const stepLen = Math.min(wd, w.speed * dt);
+        this.moveTo(c, c.x + (wx / wd) * stepLen, c.z + (wz / wd) * stepLen);
+        c.heading = Math.atan2(wx, wz);
+      } else if (w.face && wd > 0.05) {
+        c.heading = Math.atan2(wx, wz);
       }
       this.grid.set(c.id, c.x, c.z);
+    }
+  }
+
+  /** Wire mode for the snapshot flags. */
+  modeOf(c: SimCreature): number {
+    return wireMode(c.brain.mode);
+  }
+
+  private callPack(c: SimCreature, species: string): void {
+    for (const o of this.byId.values()) {
+      if (o === c || o.dead || o.species !== species) continue;
+      if (Math.hypot(o.x - c.x, o.z - c.z) > PACK_R) continue;
+      o.target = c.target;
+      callIn(o.brain, c.brain.lastX, c.brain.lastZ, 0.25 + Math.random() * 0.4);
     }
   }
 
@@ -222,11 +265,24 @@ export class SimCreatures {
    * creature and its rolled drops on the killing blow. Drops are rolled here
    * exactly once because the creature turns dead in the same call.
    */
-  damage(id: number, dmg: number): { creature: SimCreature; killed: boolean; drops: Record<string, number> } | null {
+  damage(
+    id: number, dmg: number, from?: { id: number; x: number; z: number },
+  ): { creature: SimCreature; killed: boolean; drops: Record<string, number> } | null {
     const c = this.byId.get(id);
     if (!c || c.dead || dmg <= 0) return null;
     c.hp = Math.max(0, c.hp - dmg);
-    if (c.hp > 0) return { creature: c, killed: false, drops: {} };
+    if (c.hp > 0) {
+      const sp = SPECIES_BY_ID[c.species];
+      if (sp && from) {
+        // The shooter becomes the target: hunters turn on them, prey runs.
+        c.target = from.id;
+        hurt(c.brain, sp, sensesOf(sp), from.x, from.z, c.hp / c.maxHp);
+        if (c.brain.events.includes('call') && sp.pack) this.callPack(c, sp.id);
+        c.brain.events.length = 0;
+      }
+      return { creature: c, killed: false, drops: {} };
+    }
+    c.brain.mode = 'dead';
     c.dead = true;
     c.deadUntil = this.tick + DEAD_TICKS;
     const sp = SPECIES_BY_ID[c.species];
