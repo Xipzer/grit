@@ -12,7 +12,7 @@ const CHROME = process.env.CHROME_BIN || (fs.existsSync(pp.executablePath())
 const base = new URL(process.env.GRIT_URL);
 if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local preview required');
 (async () => {
-  const b = await pp.launch({ executablePath: CHROME, args: ['--no-sandbox','--enable-unsafe-swiftshader'] });
+  const b = await pp.launch({ headless: true, executablePath: CHROME, args: ['--no-sandbox','--enable-unsafe-swiftshader'] });
   try {
     const p = await b.newPage();
     await p.evaluateOnNewDocument(() => { window.requestAnimationFrame = () => 0; });
