@@ -2364,6 +2364,27 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
       kept, padKept, midDrag, dropped, label };
   `);
 
+  await run('panels: a control whose enabled state changes is a fresh node that matches the markup; unchanged controls are kept', `
+    ${invH}
+    g.menus.close(); reset(); put(0, 'rock', 1);
+    g.menus.toggle('craft');
+    const q = () => document.querySelector('#menu-craft button[data-recipe="campfire"]');
+    const before = q();
+    const refresh = (n) => { inv.slots[7] = n ? 'wood' : null; inv.counts[7] = n; g.menus.refresh(); };
+    refresh(0);
+    const offNode = q();
+    const off = offNode.disabled;
+    refresh(500);
+    const onNode = q();
+    const on = !onNode.disabled && onNode !== offNode && !offNode.isConnected;
+    refresh(500);
+    const kept = q() === onNode;           // nothing changed: same node
+    refresh(0);
+    const offAgain = q().disabled && q() !== onNode;
+    g.menus.close(); reset();
+    return { ok: off && on && kept && offAgain, off, on, kept, offAgain, firstSame: before === offNode };
+  `);
+
   // Reload last: a fresh page must restore this device's waypoints (junk
   // entries dropped, duplicate ids made unique, coordinates clamped).
   await page.evaluate(() => localStorage.setItem('grit-waypoints-v1', JSON.stringify([

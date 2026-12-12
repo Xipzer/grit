@@ -43,7 +43,20 @@ function sameKind(a: Node, b: Node): boolean {
   if (a.nodeType !== b.nodeType) return false;
   if (a.nodeType !== Node.ELEMENT_NODE) return true;
   const ea = a as Element, eb = b as Element;
-  return ea.tagName === eb.tagName && IDENTITY.every((k) => ea.getAttribute(k) === eb.getAttribute(k));
+  if (ea.tagName !== eb.tagName || !IDENTITY.every((k) => ea.getAttribute(k) === eb.getAttribute(k))) return false;
+  // A control is kept only while it is the same control in the same state:
+  // any change to what it does or whether it can be used (a data-* target,
+  // disabled, type, value) gives a fresh node, so its enabled state always
+  // is the freshly rendered markup, never a patched leftover.
+  if (CONTROLS.has(ea.tagName)) return controlKey(ea) === controlKey(eb);
+  return true;
+}
+
+const CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'OPTION', 'TEXTAREA']);
+const COSMETIC = new Set(['class', 'title', 'style', 'aria-label', 'aria-pressed', 'aria-selected']);
+
+function controlKey(el: Element): string {
+  return [...el.attributes].filter((x) => !COSMETIC.has(x.name)).map((x) => `${x.name}=${x.value}`).sort().join('&');
 }
 
 function syncAttributes(a: Element, b: Element): void {
@@ -51,7 +64,4 @@ function syncAttributes(a: Element, b: Element): void {
   for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
   for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
   for (const c of keep) a.classList.add(c);
-  // A form control's live state follows the markup only where the player
-  // has not touched it (the browser's dirty-value rule does the rest).
-  if (a instanceof HTMLButtonElement && b instanceof HTMLButtonElement) a.disabled = b.disabled;
 }
