@@ -295,6 +295,18 @@ const placeWb = (type) => {
       g.inventory.count('page_2') === 0 && g.inventory.count('book_2') === 1 };
   `);
 
+  await run('menu: tier-3 page shortfall names the DNA source', `
+    clearInv(); g.research.books.clear(); g.research.cancel();
+    g.research.books.add('bp1'); g.research.books.add('bp2');
+    g.inventory.add('fragment', 40); g.inventory.add('metal_fragment', 400); g.inventory.add('scrap', 25);
+    g.menus.toggle('craft');
+    const row = document.querySelector('button[data-research="bp3"]')?.closest('.recipe');
+    const guide = row?.querySelector('.r-guide')?.textContent || '';
+    const disabled = row?.querySelector('button[data-research]')?.disabled;
+    g.menus.close();
+    return { ok: disabled === true && /2 DNA Sample \\(hunt creatures\\)/.test(guide) && !/Fragment|Scrap|Metal/.test(guide), guide };
+  `);
+
   console.log('\n=== SUMMARY ===');
   const bad = results.filter((r) => !r.ok);
   console.log(bad.length === 0 ? 'all checks passed (' + results.length + ')' : 'FAILED: ' + JSON.stringify(bad));
