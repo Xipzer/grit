@@ -8,7 +8,9 @@ const OUT = process.argv[2] || '/tmp/opencode/creature-shots';
 const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 'skeleton', 'cow'];
 
 (async () => {
-  const browser = await pp.launch({ executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
+  const browser = await pp.launch({
+    headless: true, // never open a window (house rule)
+    executablePath: process.env.CHROME_PATH || `${process.env.HOME}/.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome`, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
   try {
     fs.mkdirSync(OUT, { recursive: true });
     const page = await browser.newPage();
