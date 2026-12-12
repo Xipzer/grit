@@ -32,8 +32,10 @@ function sameKind(a: Node, b: Node): boolean {
   if (a.nodeType !== b.nodeType) return false;
   if (a.nodeType !== Node.ELEMENT_NODE) return true;
   const ea = a as Element, eb = b as Element;
-  // A row for another item is another row: rebuild it, never relabel it.
-  return ea.tagName === eb.tagName && ea.getAttribute('data-item') === eb.getAttribute('data-item');
+  // A row for another item or listing is another row: rebuild it, never
+  // relabel it (a kept Buy button must never switch to another listing).
+  return ea.tagName === eb.tagName && ea.getAttribute('data-item') === eb.getAttribute('data-item')
+    && ea.getAttribute('data-listing') === eb.getAttribute('data-listing');
 }
 
 function syncAttributes(a: Element, b: Element): void {

@@ -1521,7 +1521,7 @@ export class Menus {
         </section>
         <section class="clan-card">
           <div class="clan-card-head"><h3>Listings</h3><span class="clan-chip">${listings.length}</span></div>
-          ${listings.length ? listings.map((l) => `<div class="clan-item shop-listing">
+          ${listings.length ? listings.map((l) => `<div class="clan-item shop-listing" data-listing="${l.id}">
             <span class="clan-ico">${iconHtml(l.item)}</span>
             <span class="clan-item-name">${item(l.item).name} &times;${l.count}</span>
             <span class="clan-item-count">${l.price} scrap</span>
@@ -1542,7 +1542,9 @@ export class Menus {
         </section></div>`;
       }
     }
-    this.shopEl.querySelector('.menu-body')!.innerHTML = html;
+    // Patched in place: browse receipts and snapshot reach updates redraw
+    // this panel while the player is clicking Buy / Collect / List.
+    morphInto(this.shopEl.querySelector('.menu-body')!, html);
   }
 
   // ------------------------------------------------------------ door
