@@ -17,6 +17,35 @@ const FOCUSABLE = [
   '[data-pad-focus]',
 ].join(',');
 
+/**
+ * The control nearest `from` toward `dir`, by on-screen centre, weighting
+ * sideways drift so rows and columns feel straight. Shared by the pad
+ * navigator and the inventory's arrow keys.
+ */
+export function nearestInDirection(from: HTMLElement, candidates: HTMLElement[], dir: NavDir): HTMLElement | null {
+  const a = from.getBoundingClientRect();
+  const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+  const ahead: { el: HTMLElement; along: number; perp: number }[] = [];
+  for (const el of candidates) {
+    if (el === from) continue;
+    const r = el.getBoundingClientRect();
+    const dx = r.left + r.width / 2 - ax, dy = r.top + r.height / 2 - ay;
+    const along = dir === 'right' ? dx : dir === 'left' ? -dx : dir === 'down' ? dy : -dy;
+    const perp = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
+    if (along > 2) ahead.push({ el, along, perp });
+  }
+  if (!ahead.length) return null;
+  if (dir === 'up' || dir === 'down') {
+    // Up/down visits the next row first, then the closest control in it,
+    // so a short header row between two grids (a box's Rename / Loot all)
+    // is never skipped for the grid behind it.
+    const row = Math.min(...ahead.map((c) => c.along));
+    const inRow = ahead.filter((c) => c.along <= row + 14);
+    return inRow.reduce((b, c) => (c.perp < b.perp ? c : b)).el;
+  }
+  return ahead.reduce((b, c) => (c.along + c.perp * 2.5 < b.along + b.perp * 2.5 ? c : b)).el;
+}
+
 export class PadNav {
   current: HTMLElement | null = null;
   private currentKey = '';
@@ -30,8 +59,11 @@ export class PadNav {
     });
   }
 
-  /** Identity that survives a re-render of the same control. */
+  /** Identity that survives a re-render of the same control. A control
+   *  can name it (`data-pad-key`: an inventory slot is its grid and index,
+   *  whatever it holds, so a split or quick-move keeps the focus there). */
   private keyOf(el: HTMLElement): string {
+    if (el.dataset.padKey) return `key:${el.dataset.padKey}`;
     const data = Object.entries(el.dataset).filter(([k]) => k !== 'rel').map(([k, v]) => `${k}=${v}`).sort().join('&');
     return `${el.tagName}#${el.id}|${data}|${el.textContent?.trim().slice(0, 24) ?? ''}`;
   }
@@ -58,20 +90,7 @@ export class PadNav {
     if (dir === 'left' || dir === 'right') {
       if (this.adjust(from, dir === 'right' ? 1 : -1)) return true;
     }
-    const a = from.getBoundingClientRect();
-    const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
-    let best: HTMLElement | null = null;
-    let bestScore = Infinity;
-    for (const el of this.candidates(root)) {
-      if (el === from) continue;
-      const r = el.getBoundingClientRect();
-      const dx = r.left + r.width / 2 - ax, dy = r.top + r.height / 2 - ay;
-      const along = dir === 'right' ? dx : dir === 'left' ? -dx : dir === 'down' ? dy : -dy;
-      const perp = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
-      if (along <= 2) continue;
-      const score = along + perp * 2.5;
-      if (score < bestScore) { bestScore = score; best = el; }
-    }
+    const best = nearestInDirection(from, this.candidates(root), dir);
     if (!best) return false;
     this.mark(best);
     return true;

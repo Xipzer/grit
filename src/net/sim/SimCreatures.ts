@@ -42,6 +42,8 @@ export interface SimCreature {
   attackCd: number;
   /** AI state this tick: true while pursuing a player (test/observability). */
   chasing: boolean;
+  /** Who it is chasing (0: nobody). Per-recipient HUD awareness reads it. */
+  chaseTarget: number;
   wanderX: number;
   wanderZ: number;
   wanderT: number;
@@ -54,7 +56,7 @@ export interface CreatureHost {
   night: boolean;
   players(): Iterable<CreaturePlayer>;
   /** A creature's attack landed on a player. */
-  attackPlayer(targetId: number, dmg: number, speciesName: string): void;
+  attackPlayer(targetId: number, dmg: number, speciesName: string, fromX?: number, fromZ?: number): void;
 }
 
 /** Roll a dead species' drops (same table and odds as the solo manager). */
@@ -106,7 +108,7 @@ export class SimCreatures {
     const c: SimCreature = {
       id, species: sp.id, x, z, y: this.spawnY(sp, x, z),
       homeX: x, homeZ: z, heading: 0,
-      hp: sp.hp, maxHp: sp.hp, attackCd: 0, chasing: false,
+      hp: sp.hp, maxHp: sp.hp, attackCd: 0, chasing: false, chaseTarget: 0,
       wanderX: x, wanderZ: z, wanderT: 0, dead: false, deadUntil: 0,
     };
     this.byId.set(id, c);
@@ -172,6 +174,7 @@ export class SimCreatures {
         : (sp.nocturnal ? 0.4 : 1));
       const chasing = !!target && aggro > 0 && best <= aggro && !sp.passive;
       c.chasing = chasing;
+      c.chaseTarget = chasing && target ? target.id : 0;
       if (chasing && target) {
         const dx = target.ms.x - c.x, dz = target.ms.z - c.z;
         const d = Math.hypot(dx, dz) || 1;
@@ -183,7 +186,7 @@ export class SimCreatures {
         } else if (!sp.passive) {
           c.attackCd -= dt;
           if (c.attackCd <= 0) {
-            host.attackPlayer(target.id, sp.damage, sp.name);
+            host.attackPlayer(target.id, sp.damage, sp.name, c.x, c.z);
             c.attackCd = sp.attackInterval;
           }
         }

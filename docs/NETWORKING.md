@@ -333,6 +333,16 @@ crosshair rests on one (`BoxPeeks`, src/game/storageBox.ts): its refusals do
 not toast, it never replaces `lastInventoryAction` (so reconnect recovery
 still replays the last real action), and an answer older than 4 s shows as
 "last seen".
+
+**Threat cues.** Creature snapshot flag bit 3 (`CREATURE_AWARE`, bits 0-2
+stay the hp high bits) is set per recipient: only in the snapshot of the
+player a creature is hunting (`SimCreature.chaseTarget`). The browser feeds
+that bit to the same awareness tracker the solo AI drives (src/game/
+awareness.ts) and never infers awareness itself. `hit` events carry `fx/fz`,
+the attacker's position (creature or player), so the victim's HUD can draw a
+damage-direction arc; when absent the client falls back to the attacker it
+sees. `tools/verify-net-creatures.cjs` checks the bit is per recipient and
+leaves hp intact, and that a creature bite names its source.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,
 duplicate suppression, validated intents, reconnect recovery, drop (merge,

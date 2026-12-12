@@ -168,6 +168,61 @@
 
       /* ============================================================ HUD */
       #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; font-family: var(--font); }
+      /* Threat cues (src/ui/ThreatOverlay.ts): above the world and HUD
+         frame, below menus. Positions are screen px, sizes follow the scale. */
+      .sr-only {
+        position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+      }
+      /* Keyboard focus on a slot reads like the controller's focus. */
+      .inv-slot:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+      #threat-layer { position: fixed; inset: 0; pointer-events: none; z-index: 11; }
+      #threat-layer.off { display: none; }
+      .aw-mark {
+        position: absolute; width: calc(22px * var(--ui-scale, 1)); height: calc(13px * var(--ui-scale, 1));
+        transform: translate(-50%, -100%);
+        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+        --aw-c: var(--amber);
+      }
+      .aw-mark svg { display: block; width: 100%; height: 100%; overflow: visible; }
+      .aw-mark .lid { fill: rgba(10, 12, 16, 0.55); stroke: var(--aw-c); stroke-width: 1.8; }
+      .aw-mark .pupil { fill: var(--aw-c); transition: r 0.3s ease; }
+      .aw-mark[data-level="suspicious"] { --aw-c: rgba(255, 255, 255, 0.85); }
+      .aw-mark[data-level="suspicious"] .pupil { fill: none; stroke: var(--aw-c); stroke-width: 1.4; r: 2.2; }
+      .aw-mark[data-level="alerted"] { --aw-c: var(--amber); }
+      .aw-mark[data-level="hunting"] { --aw-c: var(--threat); }
+      .aw-mark[data-level="calm"] { --aw-c: var(--muted); }
+      .aw-mark[data-level="calm"] .lid { d: path("M1 7C5 6 19 6 23 7C19 8 5 8 1 7Z"); transition: d 0.4s ease; }
+      .aw-mark[data-level="calm"] .pupil { r: 0; }
+      .aw-mark.ping { animation: aw-ping 0.6s ease-out; }
+      @keyframes aw-ping { 0% { scale: 1.9; } 60% { scale: 0.92; } 100% { scale: 1; } }
+      /* Off-screen: chevron on the edge pointing at the creature, eye beside it. */
+      .aw-mark.edge {
+        width: calc(26px * var(--ui-scale, 1)); height: calc(26px * var(--ui-scale, 1)); transform: translate(-50%, -50%);
+        border-radius: 50%; background: rgba(10, 12, 16, 0.55); box-shadow: inset 0 0 0 1.5px var(--aw-c);
+      }
+      .aw-mark.edge svg:first-child {
+        position: absolute; inset: -9px; width: auto; height: auto;
+        rotate: var(--aw-rot, 0deg);
+      }
+      .aw-mark.edge svg:first-child path { fill: none; stroke: var(--aw-c); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transform: translateY(-7px) scale(0.45); transform-origin: 10px 10px; }
+      .aw-mark.edge svg:last-child { position: absolute; left: 18%; top: 28%; width: 64%; height: 44%; }
+      /* Damage direction: arcs on a ring round the crosshair. */
+      .dmg-ring { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+      .dmg-arc { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+      .dmg-arc i {
+        position: absolute; left: calc(-46px * var(--ui-scale, 1)); top: calc(-128px * var(--ui-scale, 1));
+        width: calc(92px * var(--ui-scale, 1)); height: calc(26px * var(--ui-scale, 1));
+        border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+        border-top: calc(6px * var(--ui-scale, 1)) solid rgba(var(--threat-rgb), 0.95);
+        filter: drop-shadow(0 0 6px rgba(var(--threat-rgb), 0.8));
+        -webkit-mask: linear-gradient(90deg, transparent, #000 25%, #000 75%, transparent);
+        mask: linear-gradient(90deg, transparent, #000 25%, #000 75%, transparent);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .aw-mark.ping { animation: none; }
+        .aw-mark .pupil, .aw-mark .lid { transition: none; }
+      }
       #vignette {
         position: absolute; inset: 0;
         background: radial-gradient(ellipse at center, transparent 48%, rgba(0, 0, 0, 0.34) 82%, rgba(0, 0, 0, 0.55) 100%);
@@ -1853,7 +1908,7 @@
         <div class="ci-row" id="ci-thirst"><div class="bar-fill"></div><span class="ci-ico"><svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor"><path d="M7 1.5C7 1.5 3.3 5.7 3.3 8.4a3.7 3.7 0 0 0 7.4 0C10.7 5.7 7 1.5 7 1.5Z"/></svg></span><span class="ci-label">THIRST</span><span class="ci-val">100</span></div>
         <div class="ci-row" id="ci-temp"><div class="bar-fill"></div><span class="ci-ico"><svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor"><path d="M5.6 2.4a1.9 1.9 0 0 1 3.8 0v4.6a3.3 3.3 0 1 1-3.8 0Z"/></svg></span><span class="ci-label">TEMP</span><span class="ci-val">20&deg;</span></div>
       </div>
-      <div id="toasts"></div>
+      <div id="toasts" role="status" aria-live="polite"></div>
       <div id="captions" aria-live="polite"></div>
       <!-- Social corner: chat log + line (bottom left), kill feed and
            online players (top right). Filled by ui/Chat.ts. -->
@@ -1889,7 +1944,7 @@
 
     <div id="menu-craft" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
     <div id="menu-cook" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
-    <div id="menu-inv" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
+    <div id="menu-inv" class="menu hidden" tabindex="-1" role="dialog" aria-label="Inventory"><div class="menu-body"></div><div id="inv-live" class="sr-only" role="status" aria-live="polite"></div></div>
     <div id="menu-clan" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
     <div id="menu-shop" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
     <div id="menu-door" class="menu hidden" tabindex="-1"><div class="menu-body"></div></div>
