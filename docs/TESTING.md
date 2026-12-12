@@ -161,6 +161,7 @@ run them:
 - `verify-weapon-poses.cjs` — captures first-person viewmodel poses.
 - `perf-probe.cjs`, `fp-probe.cjs`, `ui-shots.cjs`, `world-map-shot.cjs` — probes and screenshots.
 - `net-load.cjs` — multiplayer load test (`--bots N`), not a pass/fail battery.
+- `item-sources-probe.mjs` — every recipe, meal and page ingredient with its sources, plus items nothing produces or consumes (`node --import ./server/resolve-ts.cjs tools/item-sources-probe.mjs`).
 - `confluence-probe.cjs`, `confluence-net-probe.cjs` — the human-flow walk behind docs/CONFLUENCE-AUDIT.md: one screenshot and one JSON line of secondary effects per step, solo and online.
 
 ## Writing a battery

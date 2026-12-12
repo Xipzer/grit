@@ -55,6 +55,39 @@ stands on the edge the wall takes (`verify-building`, `building-test`,
 | G | Book gate online | The blueprint-book gate is client-side online (documented in NETWORKING.md). A book that reaches the bag online other than from a container roll, for example a trade, does not grant the unlock. | Multiplayer |
 | H | Onboarding hint | "Press Q to craft · a campfire needs 100 wood" was still shown after the first craft with 200+ wood in the bag (`05-door-toggle.jpg`). Not investigated. | HUD |
 
+## Against a Rust first hour
+
+The integration lane's reference flow, link by link. "Solo" is the browser
+world; "online" is a dedicated server.
+
+| Rust link | GRIT equivalent | Holds? |
+| --- | --- | --- |
+| Spawn on the beach with a rock and a torch | Solo: inland, rock only. Online: a new join gets a pistol, 40 ammo, 100 wood and 100 stone on the server, but the client shows a rock until its first receipt; a respawn online gets a rock. | Partly: see R1, R2 |
+| Gather wood and stone with the rock | Solo: hold LMB, per-hit drops. Online: E only, 10 items when the node breaks; LMB gives the client phantom items. | Solo yes; online no (open A) |
+| Spear, building plan, tool cupboard, door, lock | Spear 300 wood; build mode (V) replaces the plan; door 300 wood; online doors take a lock code (O). No tool cupboard: no building privilege and no upkeep store. | No TC: see R3 |
+| 2x1 starter base, TC, furnace, box, sleeping bag | Base now enterable and shelters from fauna; furnace yes; sleeping bag now solo; no box. | Box missing (open B) |
+| Smelt metal, cook meat, store loot | Smelt and cook commit and match their receipts; no storage. | Storage missing |
+| Workbench, scrap runs, hunting, PvP, raids | Workbench 1 reachable (100 smelted fragments); scrap from barrels and crates; every ground species reacts; PvP, raids, clans and trade posts online. | Yes |
+
+Every recipe ingredient, campfire meal input and blueprint page cost has a
+reachable source (`tools/item-sources-probe.mjs`). Every ground species
+reacts to a sprinting player: the 10 passive ones flee, the 7 hostile ones
+alert, pursue and attack. Gated craft rows always name the missing step
+(workbench level, furnace, or the blueprint book), so no tier gate blocks
+silently.
+
+### Broken links, by how early a new player meets them
+
+| # | When | Link | Reproduction | Owner |
+| --- | --- | --- | --- | --- |
+| R1 | 2.5 to 7 min | The first night kills a new survivor | Solo, `?fresh=1&seed=123`, do nothing near spawn. Night falls 150 s in; body temperature reaches 4 and health drains from 95 to 0 between 180 s and 420 s; the player dies before the first dawn. Spawn gives no torch and the only warmth is a 100-wood campfire. In Rust the first night is dark, not lethal. | Design decision for Xipz |
+| R2 | First minute online | Start kit and bag disagree | Join a server: the hotbar shows a rock; the server holds a pistol, 40 ammo, 100 wood and 100 stone. Hold LMB on a tree: the hotbar gains wood the server never grants (open A). After a death the server kit is a rock. | Multiplayer |
+| R3 | First base | No tool cupboard | There is no building privilege and no upkeep store, so decay runs on every piece while you play: about 25 minutes for a wood foundation, 8 for a sleeping bag (open C). | Design |
+| R4 | First loot | Nowhere to store it | No storage item exists in solo (`__iconList` has no box). Online, the clan box is the only storage and the player's bag lives only in a 5-minute in-memory reconnect window (`ReconnectCache`) keyed to the browser tab: close the tab or wait 5 minutes and the bag is gone; a server restart drops every bag and clan box (`Simulation.save()` keeps structures, nodes, trade posts and the fleet only). The base survives; the progress carried in it does not. | Multiplayer / design |
+| R5 | First death online | No way back to the base | Online death drops the bag as loot and respawns at the world spawn with a rock; sleeping bags are refused by the server (open D). Solo now wakes at the bag with the inventory. | Multiplayer |
+| R6 | Workbench 2 and 3 | Promised items with no source | The shotgun ("Workbench 2") and sniper ("Workbench 3") have no recipe and no loot entry, and shotgun shells have no source: only the sandbox kit holds them. | Weapons |
+| R7 | First furnace | Outputs with no use | The furnace smelts sulfur ore into sulfur that no recipe consumes. Wool ("cloth and bedding"), eggs and slime gel are dropped or produced and also unused. | Content |
+
 ## Chains that held
 
 Measured in the same walk, nothing to fix:
