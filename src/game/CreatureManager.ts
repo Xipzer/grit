@@ -1103,13 +1103,15 @@ export class CreatureManager {
     return Math.round(this.tamed.get(id)?.hp ?? 0);
   }
 
-  /** Save payload for every tamed horse. */
+  /** Save payload for every tamed horse. Mounts restored from a save wait in
+   *  tamedPending until their model loads; an autosave or tab close in that
+   *  window must keep them, so they are written back as they were read. */
   serializeTamed(): TamedSave[] {
-    return [...this.tamed.values()].map((t) => ({
+    return [...this.tamed.values()].map((t): TamedSave => ({
       x: t.x, y: t.y, z: t.z, heading: t.heading, hp: t.hp,
       species: t.species, maxHp: t.maxHp, breed: t.breed,
       saddle: t.saddle, fed: Math.round(t.fed), stamina: Math.round(t.stamina),
-    }));
+    })).concat(this.tamedPending.map((s) => ({ ...s })));
   }
 
   /** Queue saved horses; they appear as soon as the horse proto loads. */

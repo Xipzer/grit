@@ -34,6 +34,7 @@ const BATTERIES = [
   'verify-save-load',
   'verify-save-compat',
   'verify-save-migration',
+  'verify-terrain-prefetch',
   'verify-hud',
   'verify-onboarding',
   'verify-mobile-input',
