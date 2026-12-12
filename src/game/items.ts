@@ -131,7 +131,7 @@ export const ITEMS: Record<string, ItemDef> = {
   slime_gel: I({ id: 'slime_gel', name: 'Slime Gel', icon: '🟢', max: 50, kind: 'resource', rarity: 'uncommon', desc: 'From slimes. Sticky and strange.' }),
   feather: I({ id: 'feather', name: 'Feather', icon: '🪶', max: 50, kind: 'resource', rarity: 'common', desc: 'From birds and chicks.' }),
   egg: I({ id: 'egg', name: 'Egg', icon: '🥚', max: 20, kind: 'resource', rarity: 'uncommon', desc: 'From chicks and birds.' }),
-  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare. The key to the fauna layer.' }),
+  dna: I({ id: 'dna', name: 'DNA Sample', icon: '🧬', max: 20, kind: 'resource', rarity: 'epic', desc: 'Rare drop from hunted creatures. Tier 3 research needs it.' }),
 
   // ---- livestock & farming (roadmap 1.4) ----
   milk: I({ id: 'milk', name: 'Milk', icon: '🥛', max: 20, kind: 'consumable', rarity: 'uncommon', desc: 'From cows. Drink (E): +25 thirst, +10 hunger, +5 health.' }),

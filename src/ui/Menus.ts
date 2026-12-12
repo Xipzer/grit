@@ -13,6 +13,14 @@ import type { AudioSettings } from '../game/audioSettings';
 import { PALETTES, UI_SCALE_MAX, UI_SCALE_MIN, type AccessibilitySettings, type PaletteId } from '../game/accessibility';
 import { PAD_BINDS, padButtonLabel, type GamepadSettings, type PadAction } from '../game/gamepadSettings';
 
+/** Research-only materials and where they come from. DNA has a single
+ *  source, so a Tier 3 page shortfall must name it. */
+const RESEARCH_SOURCE: Record<string, string> = {
+  fragment: 'loot or creatures',
+  scrap: 'loot',
+  dna: 'hunt creatures',
+};
+
 /**
  * The pause menus: Q = crafting (tiered, workbench/furnace aware, with
  * the blueprint research tree on top), Tab = inventory (24 slots,
@@ -672,9 +680,9 @@ export class Menus {
         })
         .join(' ');
 
-    const shortage = (cost: Record<string, number>, have = (id: string) => inv.count(id)): string => Object.entries(cost)
+    const shortage = (cost: Record<string, number>, have = (id: string) => inv.count(id), where: Record<string, string> = {}): string => Object.entries(cost)
       .filter(([id, n]) => have(id) < n)
-      .map(([id, n]) => `${n - have(id)} ${item(id).name}`).join(' + ');
+      .map(([id, n]) => `${n - have(id)} ${item(id).name}${where[id] ? ` (${where[id]})` : ''}`).join(' + ');
 
     const row = (r: Recipe, tag: string): string => {
       const def = item(r.id);
@@ -773,7 +781,7 @@ export class Menus {
       } else {
         status = `page ${held}/${bp.pages} · ${Math.round(bp.pageTime)}s each`;
         if (!nearWb) status += ' · Stand near a placed workbench';
-        if (!can.ok) status += ` · Gather ${shortage(bp.pageCost)}`;
+        if (!can.ok) status += ` · Gather ${shortage(bp.pageCost, undefined, RESEARCH_SOURCE)}`;
         const enabled = nearWb && can.ok;
         action = `<button data-research="${bp.id}" ${enabled ? '' : 'disabled'}>Research</button>`;
         if (!enabled) dim = true;

@@ -21,7 +21,7 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
       await p.waitForFunction('window.__game', { polling: 100, timeout: 90000 });
     };
     await load(true);
-    console.log(JSON.stringify(await p.evaluate(() => {
+    console.log(JSON.stringify(await p.evaluate(async () => {
       const g = window.__game, i = g.inventory, a = g.interact, r = g.research;
       const check = (ok, why) => { if (!ok) throw Error(why); };
       const books = () => r.bookList().join();
@@ -115,6 +115,7 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
           const before = i.count(id); aim(o);
           dice([], () => { for (let t = 0; t < 8 && i.count(id) === before; ++t) a.tickHarvest(0.25); });
           if (i.count(id) === before) { g.input.harvestHeld = false; return { reached: i.count(id), blocked: slotsLeft() === 0 ? 'inventory full' : 'no gain' }; }
+          counts[type] = (counts[type] || 0) + 1;
         }
         g.input.harvestHeld = false;
         return { reached: i.count(id), blocked: null };
@@ -199,11 +200,106 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
           }
         }
       }
+      const tier2 = { ...counts, lootForScrap, containers, wb2Slots, wb2State, wb2Ready, wb2ClickErr, woodG, metalG, tier2Book, tier2Craft, capacity };
+
+      // ================= tier 3 =================
+      // WB3 (2000 wood / 2000 metal / 100 scrap), four tier-3 pages
+      // (160 fragments / 1600 metal / 100 scrap / 8 DNA, 4 x 360 s), book_3,
+      // then a tier-3 craft. DNA has one source: creature kills.
+      const tier3 = { start: { ...counts, containers }, tool: i.slots[i.selected] };
+      if (tier2Craft) {
+        keep.add('fireaxe'); keep.add('book_2'); keep.add('dna');
+        const smeltTo = n => {
+          while (i.count('metal_fragment') < n) {
+            const ore = harvestCapped('metal','metal_ore',Math.min(100, n - i.count('metal_fragment')));
+            if (ore.blocked) return ore.blocked;
+            for (let k = 0; k < 10 && i.count('metal_ore') > 0; ++k) click('smelt-batch','metal_fragment');
+          }
+          return null;
+        };
+        const c0 = containers;
+        lootUntil(() => i.count('scrap') >= 100);
+        tier3.wb3Containers = containers - c0;
+        tier3.wb3Wood = harvestCapped('tree_oak','wood',2000).blocked;
+        tier3.wb3Metal = smeltTo(2000);
+        tier3.wb3Slots = i.slots.filter(Boolean).length;
+        g.menus.toggle('craft');
+        const b3 = document.querySelector('button[data-recipe="workbench3"]');
+        tier3.wb3Enabled = !!b3 && !b3.disabled; g.menus.close();
+        if (tier3.wb3Enabled) place('workbench3', 6);
+
+        // Everything else for the pages first, so the bench shows what is
+        // still missing when DNA is the only shortfall.
+        const f0 = containers;
+        lootUntil(() => i.count('fragment') >= 170 && i.count('scrap') >= 110);
+        tier3.pageContainers = containers - f0;
+        tier3.pageMetal = smeltTo(1650);
+        g.menus.toggle('craft');
+        const bp3Row = document.querySelector('button[data-research="bp3"]')?.closest('.recipe');
+        tier3.dnaGuide = bp3Row?.querySelector('.r-guide')?.textContent ?? 'missing';
+        tier3.dnaGuideButton = bp3Row?.querySelector('button[data-research]')?.disabled;
+        g.menus.close();
+        check(i.count('dna') === 0 && tier3.dnaGuideButton === true && /DNA Sample \(hunt creatures\)/.test(tier3.dnaGuide), `bp3 shortfall must name the DNA source: ${tier3.dnaGuide}`);
+
+        // DNA: walk the real spawn tables chunk by chunk outward from spawn
+        // and kill every land creature once; drops use the real roll with a
+        // seeded generator. Counts kills and chunks cleared, not walking.
+        await new Promise((res, rej) => {
+          const t0 = Date.now();
+          const poll = () => window.__species.every(s => s.water || g.creatures.protos.has(s.id)) ? res() : Date.now() - t0 > 90000 ? rej(Error(`creature protos: missing ${window.__species.filter(s => !s.water && !g.creatures.protos.has(s.id)).map(s => s.id)}`)) : setTimeout(poll, 200);
+          poll();
+        });
+        const S = Object.fromEntries(window.__species.map(s => [s.id, s]));
+        let seed = 7;
+        const rng = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+        const hunt = { kills: 0, chunks: 0, skippedWater: 0, bySpecies: {} };
+        const pcx = Math.floor(g.player.pos.x / 64), pcz = Math.floor(g.player.pos.z / 64);
+        outer: for (let ring = 0; ring < 40; ++ring) {
+          for (let dx = -ring; dx <= ring; ++dx) for (let dz = -ring; dz <= ring; ++dz) {
+            if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+            hunt.chunks++;
+            for (const sp of window.__spawnForChunk(pcx + dx, pcz + dz, g.seed)) {
+              if (S[sp.species].water) { hunt.skippedWater++; continue; }
+              const x = g.player.pos.x + 12, z = g.player.pos.z;
+              const id = g.creatures.spawnAt(sp.species, x, z);
+              check(id, `spawn ${sp.species}`);
+              const old = Math.random; Math.random = rng;
+              let res;
+              try { res = g.creatures.damage(id, 1e6, x, g.world.heightAt(x, z) + 0.5, z); } finally { Math.random = old; }
+              check(res === 'kill', `kill ${sp.species}`);
+              hunt.kills++; hunt.bySpecies[sp.species] = (hunt.bySpecies[sp.species] || 0) + 1;
+              for (let k = 0; k < 4; ++k) g.creatures.update(0.5, g.player.pos.x, g.player.pos.y, g.player.pos.z);
+              for (const slot of [...i.slots.filter(Boolean)]) if (!keep.has(slot)) i.remove(slot, i.count(slot));
+              if (i.count('dna') >= 8) break outer;
+            }
+          }
+        }
+        hunt.dna = i.count('dna');
+        tier3.hunt = hunt;
+
+        tier3.research = [];
+        for (let page = 1; page <= 4; ++page) {
+          g.menus.toggle('craft');
+          const rb = document.querySelector('button[data-research="bp3"]');
+          const st = { page, disabled: rb ? rb.disabled : 'missing', frag: i.count('fragment'), metal: i.count('metal_fragment'), scrap: i.count('scrap'), dna: i.count('dna') };
+          if (rb && !rb.disabled) { rb.click(); g.menus.close(); let t = 0; while (i.count('page_3') < page && t < 4000) { g.update(0.25); t++; } st.seconds = t / 4; }
+          else { g.menus.close(); tier3.research.push(st); break; }
+          tier3.research.push(st);
+        }
+        g.menus.toggle('craft');
+        const bk = document.querySelector('button[data-recipe="book_3"]');
+        if (bk && !bk.disabled) bk.click();
+        g.menus.close();
+        tier3.book = books() === 'bp1,bp2,bp3';
+        if (tier3.book) {
+          harvestCapped('tree_oak','wood',300); smeltTo(800);
+          click('recipe','katana');
+          tier3.craft = i.count('katana') === 1;
+        }
+        tier3.end = { ...counts, containers };
+      }
       g.save();
-      return {
-        tier1,
-        tier2: { ...counts, lootForScrap, containers, wb2Slots, wb2State, wb2Ready, wb2ClickErr, woodG, metalG, tier2Book, tier2Craft, capacity },
-      };
+      return { tier1, tier2, tier3 };
     }), null, 1));
     await load(false);
     await p.evaluate(() => {
@@ -211,6 +307,6 @@ if (!['localhost', '127.0.0.1'].includes(base.hostname)) throw Error('Local prev
       const saved = [...JSON.parse(localStorage.getItem(g.saveKey)).research.books].sort().join();
       if (g.research.bookList().sort().join() !== saved) throw Error(`reload parity ${saved} vs ${g.research.bookList()}`);
     });
-    console.log('PASS: tier 1 and tier 2 route (fresh survival, no grants)');
+    console.log('PASS: tier 1 to tier 3 route (fresh survival, no grants)');
   } finally { await b.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});
