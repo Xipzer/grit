@@ -1350,6 +1350,141 @@ const findFlat = () => {
       walk, swim, back: +back.toFixed(3) };
   `);
 
+  await run('loco: idle < walk < run for every family, each family carries its own way', `
+    const flat = findFlat();
+    const fams = [['pistol', 'ammo_9'], ['uzi', 'ammo_9'], ['rifle', 'ammo_556'], ['shotgun', 'ammo_12'], ['bow', 'arrow'],
+      ['machete'], ['knife'], ['sledge'], ['stone_hatchet']];
+    const phase = (keys, n) => {
+      teleport(flat.x, flat.z);
+      g.input.yaw = 0; g.input.pitch = 0;
+      for (const k of keys) g.input.keys.add(k);
+      steps(20);
+      const mn = new T.Vector3(1e9, 1e9, 1e9), mx = new T.Vector3(-1e9, -1e9, -1e9), mean = new T.Vector3();
+      for (let i = 0; i < n; i++) { steps(1); const p = g.character.held.position; mn.min(p); mx.max(p); mean.addScaledVector(p, 1 / n); }
+      g.input.keys.clear();
+      const sp = mx.sub(mn);
+      return { x: +sp.x.toFixed(4), y: +sp.y.toFixed(4), z: +sp.z.toFixed(4), m: +sp.length().toFixed(4), mean };
+    };
+    const out = {};
+    for (const [id, ammo] of fams) {
+      arm(id, ammo ? [ammo, 5] : undefined);
+      teleport(flat.x, flat.z); steps(40);
+      const idle = phase([], 120), walk = phase(['KeyW'], 60), run = phase(['KeyW', 'ShiftLeft'], 60);
+      out[id] = { fam: g.character.locoFamily(), idle: idle.m, walk, run: run.m,
+        runDy: +(run.mean.y - idle.mean.y).toFixed(3) };
+    }
+    const v = Object.values(out);
+    const famSet = new Set(v.map((r) => r.fam));
+    const ordered = v.every((r) => r.idle < r.walk.m && r.walk.m < r.run);
+    const o = out;
+    const distinct = o.sledge.walk.y > o.stone_hatchet.walk.y * 1.3 && o.pistol.walk.m < o.rifle.walk.m &&
+      o.knife.walk.z > o.stone_hatchet.walk.z && o.sledge.runDy > o.stone_hatchet.runDy + 0.03 &&
+      o.machete.walk.x > o.knife.walk.x;
+    const slim = {};
+    for (const [k, r] of Object.entries(out)) slim[k] = { fam: r.fam, idle: r.idle, walk: r.walk.m, wy: r.walk.y, wz: r.walk.z, run: r.run, runDy: r.runDy };
+    return { ok: famSet.size === 9 && ordered && distinct, ordered, distinct, out: slim };
+  `);
+
+  await run('swim: guns ride high with a stroking free hand, tread in place, aim takes it back', `
+    const x = 24, z = 396;
+    const into = (id, ammo) => {
+      arm(id, ammo ? [ammo, 10] : undefined);
+      g.player.pos.set(x, ground(x, z), z); g.player.vel.set(0, 0, 0);
+      g.input.yaw = 0; g.input.pitch = -0.12;
+      steps(60);
+      const dry = { y: g.character.held.position.y, q: g.character.held.quaternion.clone() };
+      g.input.keys.add('KeyS');
+      for (let i = 0; i < 400 && g.player.pos.z < z + 12; i++) steps(1);
+      return dry;
+    };
+    const ch = g.character;
+    const lLocal = () => ch.group.worldToLocal(ch.body.gripWorld('l', new T.Vector3()));
+    const span = (n) => {
+      const mn = new T.Vector3(1e9, 1e9, 1e9), mx = new T.Vector3(-1e9, -1e9, -1e9);
+      let y = 0;
+      for (let i = 0; i < n; i++) { steps(1); const p = lLocal(); mn.min(p); mx.max(p); y += ch.held.position.y / n; }
+      return { x: +(mx.x - mn.x).toFixed(3), z: +(mx.z - mn.z).toFixed(3), y };
+    };
+    const dry = into('rifle', 'ammo_556');
+    const wet = g.player.inWater;
+    const stroke = span(70);
+    g.input.keys.clear();
+    steps(40);
+    const tread = span(90);
+    const treading = ch.treadK > 0.5 && ch.strokeK < 0.05 && g.player.inWater;
+    mdown(2); steps(30);
+    const aimBack = ch.wetCarry < 0.1;
+    mup(2); steps(30);
+    const rifle = { lift: +(stroke.y - dry.y).toFixed(3), stroke: [stroke.x, stroke.z], tread: [tread.x, tread.z], treading, aimBack };
+    const bdry = into('bow', 'arrow');
+    steps(40);
+    const bowRoll = 2 * Math.acos(Math.min(1, Math.abs(ch.held.quaternion.dot(bdry.q))));
+    const bowLift = ch.held.position.y - bdry.y;
+    g.input.keys.clear();
+    for (let i = 0; i < 400 && g.player.inWater; i++) { g.input.keys.add('KeyW'); steps(1); }
+    g.input.keys.clear();
+    steps(40);
+    const ashore = !g.player.inWater && ch.wetCarry < 0.05;
+    return { ok: wet && rifle.lift > 0.03 && stroke.z > 0.12 && tread.x > 0.05 && treading && aimBack &&
+      bowRoll > 0.3 && bowLift > 0.02 && ashore,
+      rifle, bow: { roll: +bowRoll.toFixed(3), lift: +bowLift.toFixed(3) }, ashore };
+  `);
+
+  await run('climb: each class stows its item for the reach; a high ledge is grabbed above the eyes', `
+    const flat = findFlat();
+    const ch = g.character;
+    const out = {};
+    for (const [id, ammo] of [['pistol', 'ammo_9'], ['rifle', 'ammo_556'], ['bow', 'arrow'], ['sledge'], ['machete']]) {
+      arm(id, ammo ? [ammo, 5] : undefined);
+      teleport(flat.x, flat.z); g.input.yaw = 0; g.input.pitch = 0;
+      steps(40);
+      const restP = ch.held.position.clone(), restQ = ch.held.quaternion.clone();
+      g.input.keys.add('Space'); steps(2); g.input.keys.delete('Space');
+      let best = 0, dy = 0, ang = 0;
+      for (let i = 0; i < 40; i++) {
+        steps(1);
+        if (ch.climbK > best) {
+          best = ch.climbK; dy = ch.held.position.y - restP.y;
+          ang = 2 * Math.acos(Math.min(1, Math.abs(ch.held.quaternion.dot(restQ))));
+        }
+      }
+      steps(80);
+      out[id] = { k: +best.toFixed(2), dy: +dy.toFixed(3), ang: +ang.toFixed(3),
+        settled: +ch.held.position.distanceTo(restP).toFixed(4) };
+    }
+    const stowed = Object.values(out).every((r) => r.k > 0.5 && r.ang > 0.12 && r.settled < 0.01) &&
+      out.sledge.dy > 0 && out.rifle.dy < 0;
+    // Real high ledge: a deck ~1 m up, run and jump onto it.
+    arm('pistol', ['ammo_9', 10]);
+    teleport(flat.x, flat.z); g.input.yaw = 0; steps(10);
+    const x = Math.floor(flat.x), z = Math.floor(flat.z) - 3, y = ground(x + 0.5, z + 0.5) + 0.85;
+    const ids = ['vault-hi-a', 'vault-hi-b', 'vault-hi-c'];
+    ids.forEach((id, i) => g.world.setPlaced({ id, type: 'foundation', x, z: z - i, y }));
+    g.player.pos.x = x + 0.5;
+    const eyeY = () => ch.camToWorld.elements[13];
+    let hiPeak = -1e9, vaulted = false, high = 0, onTop = false;
+    g.input.keys.add('KeyW');
+    for (let i = 0; i < 110; i++) {
+      if (i === 6) g.input.keys.add('Space');
+      if (i === 10) g.input.keys.delete('Space');
+      steps(1);
+      if (ch.vaultT < 1) { vaulted = true; high = Math.max(high, ch.vaultHigh);
+        if (g.player.onGround && g.player.pos.y - ground(g.player.pos.x, g.player.pos.z) > 0.8) onTop = true;
+        hiPeak = Math.max(hiPeak, ch.body.gripWorld('l', new T.Vector3()).y - eyeY()); }
+    }
+    g.input.keys.clear();
+    steps(40);
+    ids.forEach((id) => g.world.removePlaced(id));
+    // Low plant for comparison: same rig, direct trigger with a low rise.
+    teleport(flat.x, flat.z); steps(30);
+    ch.playVault(0.4);
+    let loPeak = -1e9;
+    for (let i = 0; i < 30; i++) { steps(1); loPeak = Math.max(loPeak, ch.body.gripWorld('l', new T.Vector3()).y - eyeY()); }
+    steps(30);
+    return { ok: stowed && vaulted && onTop && high > 0.5 && hiPeak > loPeak + 0.2,
+      stowed, vaulted, onTop, high: +high.toFixed(2), hiPeak: +hiPeak.toFixed(3), loPeak: +loPeak.toFixed(3), out };
+  `);
+
   // ------------------------------------------------------------------ report
   const failed = results.filter((r) => !r.ok);
   console.log('\n=== SUMMARY ===');

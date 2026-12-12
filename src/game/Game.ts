@@ -2157,7 +2157,7 @@ export class Game {
       // or slab) reads as a vault: both hands plant and push.
       // A hard landing from a real drop tucks and rolls the viewmodel.
       if (this.player.onGround) {
-        if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault();
+        if (this.airborne && this.player.pos.y - this.lastFeetY > 0.35) this.character.playVault(this.player.pos.y - this.lastFeetY);
         // A flat jump lands at JUMP_SPEED (8.4 m/s); only real drops roll.
         else if (this.airborne && this.fallV < -11) this.character.playLand((-this.fallV - 11) / 8 + 0.35);
         this.airborne = false;
