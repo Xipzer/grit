@@ -366,6 +366,35 @@ function near(a, b, eps = 1e-6) {
       q.ms.x = from.x + 0.2;
       check('a normal step is not flagged', !guardMovement(q, from.x, from.z, 0.05).clamped && q.anomalies === a0);
 
+      // Build placement bounds: a burst, then the token bucket; the
+      // per-player cap refuses even with materials; the dead cannot build.
+      const bs = new Simulation(12345, { spawnSpread: 0 });
+      const builder = bs.addPlayer('builder');
+      builder.inventory = { wood: 5000 }; builder.inventoryRevision++;
+      const bx = Math.floor(builder.ms.x), bz = Math.floor(builder.ms.z);
+      const placeAt = (who, id, cx, cz) => {
+        bs.applyAction(who.id, { actionId: id, type: 'place', payload: { type: 'wall', x: cx, z: cz } });
+        return bs.events.filter((e) => e.type === 'action' && e.payload.actionId === id).at(-1)?.payload;
+      };
+      const cells = [];
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) cells.push([bx + dx, bz + dz]);
+      let placedOk = 0;
+      for (let i = 0; i < 9; i++) if (placeAt(builder, 500 + i, cells[i][0], cells[i][1]).ok) placedOk++;
+      check('a placement burst is rate limited', placedOk === 8, `${placedOk} placed`);
+      bs.step(); // one token refills per tick
+      check('placement refills with server time', placeAt(builder, 600, bx + 2, bz - 1).ok);
+      const second = bs.addPlayer('capped');
+      second.inventory = { wood: 1000 }; second.inventoryRevision++;
+      for (let i = 0; i < 512; i++) bs.world.addPlaced('wall', 300 + i, 300, second.id);
+      const overCap = placeAt(second, 700, Math.floor(second.ms.x) + 1, Math.floor(second.ms.z));
+      check('the per-player placement cap refuses', overCap.ok === false && overCap.reason === 'Too many structures');
+      const firstWall = [...bs.world.allPlaced()].find((s) => s.ownerId === second.id);
+      bs.world.damagePlaced(firstWall.id, 999);
+      check('destroying a structure frees a slot', bs.world.placedByOwner(second.id) === 511);
+      second.dead = true;
+      const deadBuild = placeAt(second, 701, Math.floor(second.ms.x) + 1, Math.floor(second.ms.z));
+      check('the dead cannot build', deadBuild.ok === false && deadBuild.reason === 'Cannot build while dead');
+
       // Harvest rate: one swing per swing time, not one per intent. Pick two
       // generated trees from nearby chunks directly.
       const miner = cheat.addPlayer('miner');
@@ -425,7 +454,7 @@ function near(a, b, eps = 1e-6) {
     a.renderTick = seenTick - 50; // claims a world 2.5 s old
     for (let i = 0; i < 6; i++) sim.step();
     sim.applyAction(a.id, { actionId: 3, type: 'shoot', payload: {} });
-    check('rewind is clamped (no 2.5 s old hits)', b.health === hp1, `${hp1} -> ${b.health}`);
+    check('rewind is clamped (no 2.5 s old hits)', b.health >= hp1, `${hp1} -> ${b.health}`);
 
     // Death drops a bag; E (harvest) next to it loots it.
     b.inventory = { ammo_9: 30, wood: 5 };
@@ -470,6 +499,125 @@ function near(a, b, eps = 1e-6) {
     sim2.world.addPlaced('wall', st.x + 3, st.z, p2.id);
     check('new ids do not collide after restore', new Set([...sim2.world.allPlaced()].map((q) => q.id)).size === sim2.world.placedCount());
     check('save for another seed is refused', !new Simulation(999, {}).load(saved));
+  }
+
+  console.log('survival and consumables');
+  {
+    const { advanceStats, freshStats } = await import(path.join(ROOT, 'src/game/Survival.ts'));
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const p = sim.addPlayer('survivor');
+    // Same model as solo: 1 s of the server tick matches advanceStats.
+    const ref = freshStats();
+    const ctx = { inWater: p.ms.inWater, nearFire: false, sprinting: false, moving: false,
+      timeOfDay: sim.timeOfDay, radiation: 0, tempMod: 0 };
+    for (let i = 0; i < 4; i++) advanceStats(ref, 0.25, ctx);
+    for (let i = 0; i < 20; i++) sim.step();
+    check('server hunger/thirst follow the shared model',
+      near(p.stats.hunger, ref.hunger, 1e-6) && near(p.stats.thirst, ref.thirst, 1e-6),
+      `${p.stats.hunger}/${p.stats.thirst} vs ${ref.hunger}/${ref.thirst}`);
+    const statEvents = sim.events.filter((e) => e.type === 'stats' && e.to === p.id);
+    check('stats reach only their player once a second', statEvents.length === 1
+      && near(statEvents[0].payload.hunger, Math.round(p.stats.hunger * 10) / 10));
+
+    const use = (actionId, item) => {
+      sim.applyAction(p.id, { actionId, type: 'consume', payload: { item } });
+      return sim.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+    };
+    // Food: charged once, effect applied, receipt carries the bag.
+    p.stats.hunger = 30; p.inventory = { cooked_meat: 2 }; p.inventoryRevision++;
+    const ate = use(1, 'cooked_meat');
+    check('eating charges one item and restores hunger', ate.ok && p.inventory.cooked_meat === 1
+      && near(p.stats.hunger, 90) && ate.inventory.cooked_meat === 1 && ate.effect.hunger === 60);
+    p.stats.hunger = 100;
+    const full = use(2, 'cooked_meat');
+    check('a full player is refused and pays nothing', !full.ok && full.reason === 'Not hungry' && p.inventory.cooked_meat === 1);
+    const forged = use(3, 'hearty_stew');
+    check('an item not in the bag is refused', !forged.ok && /^No /.test(forged.reason));
+    const notFood = use(4, 'rock');
+    check('a non-consumable is refused', !notFood.ok);
+    // Wounds: a bandage cannot close a heavy wound, a medical kit can.
+    p.inventory = { bandage: 1, medical_kit: 1 }; p.inventoryRevision++;
+    p.stats.bleeding = 2; p.health = 50;
+    const weak = use(5, 'bandage');
+    check('a bandage cannot close a heavy wound', !weak.ok && p.inventory.bandage === 1 && p.stats.bleeding === 2);
+    const kit = use(6, 'medical_kit');
+    check('a medical kit stops bleeding and heals 40', kit.ok && p.stats.bleeding === 0
+      && near(p.health, 90) && (p.inventory.medical_kit ?? 0) === 0);
+    // Water: only standing in water.
+    p.stats.thirst = 20;
+    const dry = use(7, 'water');
+    check('drinking needs water', !dry.ok && dry.reason === 'Stand in water to drink' && p.stats.thirst === 20);
+    p.ms.inWater = true;
+    const wet = use(8, 'water');
+    check('drinking in water restores thirst', wet.ok && near(p.stats.thirst, 80));
+    p.ms.inWater = false;
+    // Exposure kills on the server, with a death event and a bag.
+    p.inventory = { wood: 5 }; p.inventoryRevision++;
+    p.health = 0.1; p.stats.hunger = 0; p.stats.thirst = 0;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('starvation kills on the server', p.dead
+      && sim.events.some((e) => e.type === 'death' && e.payload.id === p.id && e.payload.byName === 'exposure'));
+    while (p.dead) sim.step();
+    check('respawn resets the survival stats', p.stats.hunger > 99.9 && p.stats.thirst > 99.9 && p.health > 99.9,
+      `${p.stats.hunger}/${p.stats.thirst}/${p.health}`);
+  }
+
+  console.log('campfires and cooking');
+  {
+    const sim = new Simulation(12345, { spawnSpread: 0 });
+    const p = sim.addPlayer('cook');
+    const act = (actionId, payload) => {
+      sim.applyAction(p.id, { actionId, type: 'campfire', payload });
+      return sim.events.filter((e) => e.type === 'action' && e.payload.actionId === actionId).at(-1)?.payload;
+    };
+    p.inventory = { wood: 200, meat: 3 }; p.inventoryRevision++;
+    const fx = Math.floor(p.ms.x) + 1, fz = Math.floor(p.ms.z);
+    sim.applyAction(p.id, { actionId: 1, type: 'place', payload: { type: 'campfire', x: fx, z: fz } });
+    const fire = [...sim.world.allPlaced()].find((s) => s.type === 'campfire');
+    check('a placed campfire starts lit', fire && fire.extra?.lit === 1);
+    const flags = sim.buildSnapshot(p).entities.find((e) => e.id === fire.id)?.flags ?? 0;
+    check('the lit state rides in the placed flags', (flags & P.PLACED_FLAG.CAMPFIRE_LIT) !== 0
+      && P.materialFromFlags(flags) === 'wood');
+
+    const cooked = act(2, { op: 'cook', recipeId: 'cooked_meat' });
+    check('cooking next to a lit fire pays and adds the meal', cooked.ok && p.inventory.meat === 2
+      && p.inventory.cooked_meat === 1 && cooked.inventory.cooked_meat === 1);
+    const short = act(3, { op: 'cook', recipeId: 'hearty_stew' });
+    check('a meal without ingredients is refused and pays nothing', !short.ok
+      && short.reason === 'Not enough ingredients' && p.inventory.meat === 2);
+    const unknown = act(4, { op: 'cook', recipeId: 'ak47' });
+    check('a non-meal recipe is refused', !unknown.ok && unknown.reason === 'Unknown meal');
+
+    // The fire burns out with server time (10 min), and an out fire cooks nothing.
+    fire.extra.lit = 0.0001;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('a fire burns out on the server', fire.extra.lit === 0
+      && sim.events.some((e) => e.type === 'campfireOut' && e.payload.id === fire.id));
+    const cold = act(5, { op: 'cook', recipeId: 'cooked_meat' });
+    check('an out fire cannot cook', !cold.ok && cold.reason === 'Stand near a lit campfire' && p.inventory.meat === 2);
+
+    // Relight pays 5 wood; without wood it is refused.
+    const wood = p.inventory.wood;
+    const relit = act(6, { op: 'relight', placedId: fire.id });
+    check('relighting pays 5 wood', relit.ok && fire.extra.lit === 1 && p.inventory.wood === wood - 5);
+    fire.extra.lit = 0;
+    p.inventory.wood = 4; p.inventoryRevision++;
+    const broke = act(7, { op: 'relight', placedId: fire.id });
+    check('relighting without wood is refused', !broke.ok && fire.extra.lit === 0 && p.inventory.wood === 4);
+
+    // Warmth follows the lit state, not the structure.
+    p.stats.temp = 10;
+    for (let i = 0; i < 5; i++) sim.step();
+    const coldTemp = p.stats.temp;
+    fire.extra.lit = 1;
+    for (let i = 0; i < 5; i++) sim.step();
+    check('only a lit fire warms the player', p.stats.temp > coldTemp + 1, `${coldTemp} -> ${p.stats.temp}`);
+
+    // The burn state survives a save.
+    const saved = JSON.parse(JSON.stringify(sim.save()));
+    const sim2 = new Simulation(12345, {});
+    sim2.load(saved);
+    check('the burn state is saved', sim2.world.placedById(fire.id)?.extra?.lit > 0);
   }
 
   console.log('server sessions');

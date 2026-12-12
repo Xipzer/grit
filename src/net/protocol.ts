@@ -79,12 +79,19 @@ export const PLACED_FLAG = {
   MATERIAL_MASK: 0x03,
   DOOR_OPEN: 1 << 2,
   DOOR_LOCKED: 1 << 3,
+  /** Campfires reuse bit 2 (flags are per type): the fire is burning. */
+  CAMPFIRE_LIT: 1 << 2,
 } as const;
 
-export function placedFlags(material: StructureMaterial, door?: { open?: boolean; locked?: boolean }): number {
+export function placedFlags(
+  material: StructureMaterial,
+  door?: { open?: boolean; locked?: boolean },
+  campfireLit = false,
+): number {
   let flags = Math.max(0, STRUCTURE_MATERIAL_LIST.indexOf(material));
   if (door?.open) flags |= PLACED_FLAG.DOOR_OPEN;
   if (door?.locked) flags |= PLACED_FLAG.DOOR_LOCKED;
+  if (campfireLit) flags |= PLACED_FLAG.CAMPFIRE_LIT;
   return flags;
 }
 

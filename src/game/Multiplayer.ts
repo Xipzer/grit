@@ -32,6 +32,8 @@ export interface MultiplayerHooks {
   onChat?(from: number, name: string, text: string, channel: 'global' | 'local'): void;
   /** Someone died: victim name and killer name ("the wild" for fauna). */
   onDeath?(name: string, byName: string): void;
+  /** The server respawned this player: reset local survival presentation. */
+  onRespawn?(): void;
   /** The online roster or its clan tags changed. */
   onRoster?(): void;
   /** Another player fired at (x, z): for the gunshot caption. */
@@ -696,6 +698,9 @@ export class Multiplayer {
       case 'death':
         this.hooks.onDeath?.(String(e.payload.name ?? 'Someone'), String(e.payload.byName ?? 'the wild'));
         break;
+      case 'respawn':
+        if (Number(e.payload.id) === this.net.playerId) this.hooks.onRespawn?.();
+        break;
       case 'shot':
         if (Number(e.payload.id) !== this.net.playerId) {
           this.hooks.onShot?.(Number(e.payload.x), Number(e.payload.z), String(e.payload.weapon ?? ''));
@@ -750,7 +755,9 @@ export class Multiplayer {
         else if (e.payload.action === 'clan') this.clanReceipt(e.payload);
         else if (e.payload.action === 'shop') this.shopReceipt(e.payload);
         else if (e.payload.action === 'door') this.doorReceipt(e.payload);
-        else if (e.payload.action === 'craft' || e.payload.action === 'inventory' || e.payload.action === 'vehicle') this.bagReceipt(e.payload);
+        else if (e.payload.action === 'craft' || e.payload.action === 'inventory' || e.payload.action === 'vehicle'
+          || e.payload.action === 'consume' || e.payload.action === 'repair'
+          || e.payload.action === 'campfire') this.bagReceipt(e.payload);
         else if (!e.payload.ok) this.hooks.toast(String(e.payload.reason ?? 'Action failed'), { kind: 'damage' });
         else if (e.payload.action === 'smelt') this.hooks.toast(`${e.payload.recovered ? 'Last smelt' : 'Smelted'}: ${e.payload.produced} × ${e.payload.recipeId}`, { kind: 'good' });
         else if (e.payload.action === 'boardRaft') this.hooks.toast(this.boardHint());
@@ -941,6 +948,13 @@ export class Multiplayer {
       this.hooks.toast(`Dropped ${p.dropped[1]} ${p.dropped[0]}`);
     } else if (p.action === 'repair') {
       this.hooks.toast(`Repaired: ${Math.round(Number(p.hp))}/${Math.round(Number(p.maxHp))}`, { kind: 'good' });
+    } else if (p.action === 'campfire') {
+      this.hooks.toast(p.op === 'relight' ? 'Campfire relit' : `Cooked ${String(p.recipeId)}`, { kind: 'good' });
+    } else if (p.action === 'consume') {
+      const eff = (p.effect ?? {}) as Record<string, number>;
+      const parts = Object.entries(eff).filter(([, n]) => n > 0).map(([k, n]) => `+${Math.round(n)} ${k}`);
+      const what = p.item === 'water' ? 'Drank water' : `Used ${String(p.item)}`;
+      this.hooks.toast(parts.length ? `${what} (${parts.join(', ')})` : what, { kind: 'good' });
     }
   }
 
