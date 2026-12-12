@@ -967,6 +967,8 @@ export class Simulation {
         id: victim.id, name: victim.name, by: killer?.id ?? 0,
         byName: killer?.name ?? byName ?? 'the wild',
         dropped, bag: bag ? bag.id : null,
+        // Where the bag lies and when the server wakes the victim (HUD).
+        x: victim.ms.x, z: victim.ms.z, respawnIn: RESPAWN_SECONDS,
       },
       to: 'all',
     });

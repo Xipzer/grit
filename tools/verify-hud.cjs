@@ -37,6 +37,8 @@
 //   - threat cues (creature awareness eye / edge ping, damage-direction
 //     arcs), inventory keyboard + screen-reader access, controller focus
 //     order
+//   - death: solo recap and online death screen, the death marker, and
+//     onboarding tips that retire once done
 //
 // Usage: node tools/verify-hud.cjs
 // Requires: npm run build && npm run preview (port 4173) running.
@@ -2178,6 +2180,121 @@ const bar = (id) => document.querySelector('#ci-' + id + ' .bar-fill');
     g.groundBags.load([]);
     return { ok: bagFirst && kept && boxFirst && tookKept && controls && nameField, bagFirst, kept, boxFirst, tookKept, visited, controls, nameField,
       cur: g.padNav.current && g.padNav.current.outerHTML.slice(0, 80) };
+  `);
+
+  // ---- Death: cause, recap / death screen, death marker; onboarding H ------
+  const deathH = `
+    const playD = () => { g.menus.close(); $('#overlay').classList.add('hidden'); g.input.locked = true; g.input.pitch = 0; };
+    const clearBags = () => { for (const q of [...g.world.placedList()]) if (q.type === 'sleeping_bag') g.world.removePlaced(q.id); };
+    const killBy = (stats) => { Object.assign(g.survival.stats, { health: 0.01, hunger: 80, thirst: 80, temp: 28, bleeding: 0 }, stats); steps(1); };
+  `;
+
+  await run('death (solo): recap names the cause and where you woke; a red death mark on compass and map until you walk back', `
+    ${deathH}
+    playD();
+    clearBags();
+    g.survival.respawn();
+    // A sleeping bag 30 m away: death by thirst far from it.
+    const p = g.player.pos;
+    const bx = Math.floor(p.x) + 30, bz = Math.floor(p.z);
+    g.world.setPlaced({ id: g.world.placedKey(bx, bz), type: 'sleeping_bag', x: bx, y: g.world.heightAt(bx + 0.5, bz + 0.5), z: bz });
+    g.lifeT = 125;
+    const fell = { x: p.x, z: p.z };
+    killBy({ thirst: 0 });
+    const st = g.deathScreen.state();
+    const recap = st.mode === 'recap' && /You died/.test(st.recap) && st.recap.includes('Died of thirst')
+      && /Survived 2:0[0-9]/.test(st.recap) && /Woke at your sleeping bag · 3\\d m from where you fell/.test(st.recap);
+    const woke = Math.hypot(p.x - bx - 0.5, p.z - bz - 0.5) < 0.1 && g.survival.stats.health === 100;
+    const noBlock = !g.deathScreen.active && g.padMode() === 'play';
+    steps(1);
+    const pip = $('#compass-wp .c-wp.c-death');
+    const pipOk = !!pip && /^Death · 3\\d m$/.test(pip.title);
+    const mapOk = g.deathMark && Math.hypot(g.deathMark.x - fell.x, g.deathMark.z - fell.z) < 0.01;
+    // The card fades; the mark stays until we walk back to it.
+    steps(60 * 8);
+    const faded = g.deathScreen.state().mode === 'none';
+    const stillMarked = !!$('#compass-wp .c-wp.c-death');
+    g.player.spawn(fell.x + 1, g.world.heightAt(fell.x + 1, fell.z), fell.z); steps(2);
+    const cleared = !$('#compass-wp .c-wp.c-death') && g.deathMark === null;
+    // A creature kill names the creature.
+    g.creatures.setEnabled(true);
+    const wolf = g.creatures.spawnAt('wolf', p.x + 2, p.z);
+    steps(1);
+    const ref = g.world.creatures.get(wolf);
+    g.survival.stats.health = 5;
+    g.creatures.onPlayerHit(30, ref ? ref.x : p.x + 2, p.y + 0.5, ref ? ref.z : p.z);
+    steps(1);
+    // A bite to exactly 0 HP kills on that frame (no regen back from 0).
+    const byWolf = g.deathScreen.state().recap.includes('Killed by Wolf') && g.survival.stats.health === 100;
+    g.creatures['despawn'](wolf);
+    clearBags();
+    g.deathMark = null; steps(1);
+    return { ok: recap && woke && noBlock && pipOk && !!mapOk && faded && stillMarked && cleared && byWolf,
+      recap, woke, noBlock, pipOk, mapOk: !!mapOk, faded, stillMarked, cleared, byWolf, text: st.recap, pip: pip && pip.title };
+  `);
+
+  await run('death (online): the screen holds while the server does, names the killer and the bag, wakes now on Space or pad A, closes on respawn', `
+    ${deathH}
+    ${padH}
+    playD();
+    const realMp = g.multiplayer;
+    const sent = [];
+    g.multiplayer = { net: { sendAction: (t, pl) => { sent.push(t); return 1; } } };
+    g.lifeT = 61;
+    const p = g.player.pos;
+    g.onNetDeath({ byName: 'Bob', bag: 40001, dropped: { wood: 20 }, x: p.x + 3, z: p.z, respawnIn: 3 });
+    const st = g.deathScreen.state();
+    const shown = !$('#death-screen').classList.contains('hidden') && st.mode === 'screen' && st.cause === 'Killed by Bob'
+      && st.facts.includes('Survived1:01') && st.facts.includes('In a bag where you fell') && st.count === 'Waking in 3';
+    const dialog = $('#death-screen').getAttribute('role') === 'alertdialog';
+    g.deathScreen.update(1.2);
+    const ticking = g.deathScreen.state().count === 'Waking in 2';
+    const marked = g.deathMark && g.deathMark.bag && g.deathMark.label === 'Your bag';
+    // Controller: the screen is a menu for the pad and A presses Wake now.
+    const padMenu = g.padMode() === 'menu' && g.padNav.ensure(g.padNavRoot()) === $('#death-screen .death-wake');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true }));
+    const spaced = sent.filter((t) => t === 'respawn').length === 1 && g.deathScreen.state().count === 'Waking…';
+    // A respawn that never needed the key: the wild, no bag.
+    g.onNetRespawn();
+    const closed = $('#death-screen').classList.contains('hidden') && !g.deathScreen.active && g.lifeT === 0;
+    Object.assign(g.survival.stats, { health: 0, thirst: 80, hunger: 0, bleeding: 0 });
+    g.onNetDeath({ byName: 'the wild', bag: null, dropped: {}, respawnIn: 3 });
+    const wild = g.deathScreen.state().cause === 'Starved' && g.deathScreen.state().facts.includes('Nothing was dropped');
+    $('#death-screen .death-wake').click();
+    const clicked = sent.filter((t) => t === 'respawn').length === 2;
+    g.onNetRespawn();
+    g.multiplayer = realMp;
+    g.deathMark = null; steps(1);
+    return { ok: shown && dialog && ticking && !!marked && padMenu && spaced && closed && wild && clicked,
+      shown, dialog, ticking, marked: !!marked, padMenu, spaced, closed, wild, clicked, st };
+  `);
+
+  await run('onboarding: a queued or showing tip retires once the player has done it (audit H)', `
+    const ob = g.hud.onboarding;
+    const tip = () => ({ on: $('#tip') ? $('#tip').classList.contains('on') : null, text: ($('.onb-tip.on, #tip.on') || {}).textContent || '' });
+    const host = document.querySelector('[class*="tip"].on') ;
+    ob.reset();
+    const ctx = { hunger: 100, thirst: 100, inWater: false, hasFood: false };
+    ob.update(4, ctx);              // the harvest tip comes up
+    ob.event('harvest');
+    ob.update(0.1, ctx);            // stale: it fades now
+    ob.update(0.5, ctx);
+    const harvestRetired = !ob['showing'] || ob['showing'] !== 'tip-harvest';
+    ob.update(0.1, ctx);            // the craft tip shows
+    const craftShown = ob['showing'] === 'tip-craft';
+    ob.event('craft');               // crafted while it is on screen
+    ob.update(0.1, ctx);
+    ob.update(0.5, ctx);
+    const craftRetired = ob['showing'] !== 'tip-craft';
+    // Queued and done before its turn: never shown.
+    ob.reset();
+    ob.update(4, ctx);              // harvest tip showing
+    ob.event('harvest'); ob.event('craft'); ob.event('build');
+    for (let i = 0; i < 20; i++) ob.update(0.5, ctx);
+    const neverShown = !ob.tipsSeen.includes('tip-craft') && !ob.tipsSeen.includes('tip-build');
+    ob.reset();
+    return { ok: harvestRetired && craftShown && craftRetired && neverShown,
+      harvestRetired, craftShown, craftRetired, neverShown, seen: ob.tipsSeen };
   `);
 
   // Reload last: a fresh page must restore this device's waypoints (junk

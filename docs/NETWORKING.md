@@ -430,7 +430,10 @@ brain, online the creature mode the server packs into snapshot flag bits
 `onAlertState`. The HUD (src/ui/ThreatOverlay.ts) draws, never decides.
 `hit` events carry `fx/fz`, the attacker's position (creature or player),
 so the victim's HUD can draw a damage-direction arc; when absent the client
-falls back to the attacker it sees. `tools/verify-net-creatures.cjs` checks
+falls back to the attacker it sees. The `death` event also carries `x/z`
+(where the victim fell, so its bag can be marked) and `respawnIn` (seconds
+the server holds the victim), which the death screen counts down; its "Wake
+now" sends the existing `respawn` action. `tools/verify-net-creatures.cjs` checks
 that a creature bite names its source.
 `tools/verify-net-inventory.cjs` covers two clients crafting independently,
 the pre-ack mirror, over-cost and forged refusals, the workbench gate,

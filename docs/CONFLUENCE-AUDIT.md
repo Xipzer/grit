@@ -53,7 +53,7 @@ stands on the edge the wall takes (`verify-building`, `building-test`,
 | E | Server fauna and structures | `SimCreatures` still walks through walls online (fix 2 is solo). | Multiplayer |
 | F | Furnace fuel | The furnace smelts with no fuel (10 ore to 10 fragments, 0 wood spent). The campfire burns 10 minutes and relights for 5 wood. | Design |
 | G | Book gate online | The blueprint-book gate is client-side online (documented in NETWORKING.md). A book that reaches the bag online other than from a container roll, for example a trade, does not grant the unlock. | Multiplayer |
-| H | Onboarding hint | "Press Q to craft · a campfire needs 100 wood" was still shown after the first craft with 200+ wood in the bag (`05-door-toggle.jpg`). Not investigated. | HUD |
+| H | Onboarding hint | Fixed on `hud`: starter-chain tips (gather, craft, build) now go stale once the player has done that step: a queued one is dropped unseen and one on screen leaves at once. The craft tip queued after the first harvest used to run its full seven seconds after the first craft. Need tips (eat, drink) recur and are unchanged. | HUD (done) |
 
 ## Against a Rust first hour
 

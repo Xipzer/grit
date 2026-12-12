@@ -300,6 +300,7 @@ export class Hud {
   setWaypoints(list: { x: number; z: number; label: string }[]): void {
     this.waypoints = list.slice(0, 12);
     this.wpWrap.innerHTML = '';
+    if (this.deathEl) this.wpWrap.appendChild(this.deathEl);
     this.wpEls = this.waypoints.map((w) => {
       const el = document.createElement('div');
       el.className = 'c-wp';
@@ -368,9 +369,35 @@ export class Hud {
     }
   }
 
+  /** Where the player last died (and, online, their dropped bag). */
+  private death: { x: number; z: number; label: string } | null = null;
+  private deathEl: HTMLElement | null = null;
+
+  /** Pin (or clear) the death marker on the compass. */
+  setDeathMarker(m: { x: number; z: number; label: string } | null): void {
+    this.death = m;
+    if (!m) { this.deathEl?.remove(); this.deathEl = null; return; }
+    if (!this.deathEl) {
+      this.deathEl = document.createElement('div');
+      this.deathEl.className = 'c-wp c-death';
+      this.wpWrap.appendChild(this.deathEl);
+    }
+    this.deathEl.title = m.label;
+  }
+
   /** Per-frame placement of the waypoint pips (heading is 0..360). */
   private updateWaypointPips(heading: number, pos: { x: number; z: number }): void {
     const max = Math.max(10, this.compassHalf - 8);
+    if (this.death && this.deathEl) {
+      const d = this.death;
+      const raw = angleDelta(bearingTo(pos.x, pos.z, d.x, d.z), heading) * Hud.PX_PER_DEG;
+      const clamped = Math.max(-max, Math.min(max, raw));
+      this.deathEl.style.left = `${this.compassHalf + clamped}px`;
+      this.deathEl.classList.toggle('edge', Math.abs(raw) > max);
+      if (Math.abs(raw) > max) this.deathEl.dataset.side = raw < 0 ? 'l' : 'r';
+      else delete this.deathEl.dataset.side;
+      this.deathEl.title = `${d.label} · ${Math.round(Math.hypot(d.x - pos.x, d.z - pos.z))} m`;
+    }
     for (let i = 0; i < this.waypoints.length; i++) {
       const w = this.waypoints[i];
       const el = this.wpEls[i];

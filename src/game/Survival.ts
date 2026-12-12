@@ -66,7 +66,8 @@ export function advanceStats(s: Stats, dt: number, ctx: SurvivalCtx): void {
   if (s.temp < 20) dmg += 0.5 * (1 - s.temp / 20);
   if (dmg > 0) {
     s.health = clamp(s.health - dmg * dt, 0, 100);
-  } else if (s.hunger > 50 && s.thirst > 50) {
+  } else if (s.hunger > 50 && s.thirst > 50 && s.health > 0) {
+    // (A lethal hit earlier in the frame stays lethal: no regen from 0.)
     s.health = clamp(s.health + dt, 0, 100);
   }
 }

@@ -45,6 +45,8 @@ export interface MultiplayerHooks {
   /** Another player fired at (x, z): for the gunshot caption. */
   onShot?(x: number, z: number, weapon: string): void;
   toast(text: string, opts?: { kind?: 'damage' | 'good' }): void;
+  /** We died: the server's death event for this player. */
+  onLocalDeath?(d: { byName: string; bag: number | null; dropped: Record<string, number>; x?: number; z?: number; respawnIn?: number }): void;
   /** We were hit; `from` is where it came from (world x/z), when known. */
   onLocalDamage?(dmg: number, from?: { x: number; z: number }): void;
 }
@@ -701,6 +703,15 @@ export class Multiplayer {
       }
       case 'death':
         this.hooks.onDeath?.(String(e.payload.name ?? 'Someone'), String(e.payload.byName ?? 'the wild'));
+        if (Number(e.payload.id) === this.net.playerId) {
+          const n = (v: unknown): number | undefined => (Number.isFinite(Number(v)) && v !== null && v !== undefined ? Number(v) : undefined);
+          this.hooks.onLocalDeath?.({
+            byName: String(e.payload.byName ?? 'the wild'),
+            bag: n(e.payload.bag) ?? null,
+            dropped: (e.payload.dropped ?? {}) as Record<string, number>,
+            x: n(e.payload.x), z: n(e.payload.z), respawnIn: n(e.payload.respawnIn),
+          });
+        }
         break;
       case 'respawn':
         if (Number(e.payload.id) === this.net.playerId) this.hooks.onRespawn?.();

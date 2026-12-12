@@ -33,6 +33,10 @@ interface TipDef {
   id: string;
   text: (ctx: OnboardingCtx) => string;
   when: (ctx: OnboardingCtx, state: Onboarding, t: number) => boolean;
+  /** The advice no longer applies (the player already did that step of the
+   *  starter chain): drop it from the queue, or retire it if on screen.
+   *  Need tips (eat, drink) recur, so they never go stale. */
+  stale?: (ctx: OnboardingCtx, state: Onboarding) => boolean;
 }
 
 const OBJECTIVES: { id: StarterEvent; label: string }[] = [
@@ -55,16 +59,21 @@ const TIPS: TipDef[] = [
     id: 'tip-harvest',
     text: () => 'Hold <kbd>LMB</kbd> on a tree or rock to gather materials',
     when: (_c, _s, t) => t > 3,
+    stale: (_c, s) => s.isDone('harvest'),
   },
   {
     id: 'tip-craft',
     text: () => 'Press <kbd>Q</kbd> to craft · a campfire needs 100 wood',
     when: (_c, s) => s.isDone('harvest'),
+    // Shown after the first harvest, it used to stay up after the first
+    // craft too (CONFLUENCE-AUDIT H).
+    stale: (_c, s) => s.isDone('craft'),
   },
   {
     id: 'tip-build',
     text: () => `Press ${key('build')} for build mode · <kbd>RMB</kbd> places the piece`,
     when: (_c, s) => s.isDone('craft'),
+    stale: (_c, s) => s.isDone('build'),
   },
   {
     id: 'tip-eat',
@@ -197,14 +206,19 @@ export class Onboarding {
       }
     }
 
-    // Queue newly eligible tips (each at most once per save).
+    // Queue newly eligible tips (each at most once per save); queued tips
+    // that went stale are dropped unseen.
     for (const tip of TIPS) {
       if (this.seen.has(tip.id) || this.queue.includes(tip.id) || this.showing === tip.id) continue;
-      if (tip.when(ctx, this, this.t)) this.queue.push(tip.id);
+      if (tip.when(ctx, this, this.t) && !tip.stale?.(ctx, this)) this.queue.push(tip.id);
     }
+    this.queue = this.queue.filter((id) => !TIPS.find((d) => d.id === id)?.stale?.(ctx, this));
 
-    // Show / fade the current tip.
+    // Show / fade the current tip. A tip that went stale on screen leaves
+    // now rather than finishing its seven seconds.
     if (this.showing) {
+      const def = TIPS.find((d) => d.id === this.showing);
+      if (def?.stale?.(ctx, this)) this.showT = TIP_MS + TIP_FADE_MS;
       this.showT += dt * 1000;
       if (this.showT > TIP_MS + TIP_FADE_MS) {
         this.showing = null;

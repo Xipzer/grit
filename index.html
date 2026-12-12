@@ -1842,6 +1842,54 @@
         border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
       .c-wp.edge[data-side="l"] { border-right: 7px solid #f0c060; }
       .c-wp.edge[data-side="r"] { border-left: 7px solid #f0c060; }
+      /* Where you last died: a red cross on the tape (edge arrows in red). */
+      .c-wp.c-death { width: 10px; height: 10px; margin-left: -5px; top: 1px; transform: none; box-shadow: none; background:
+        linear-gradient(45deg, transparent 40%, var(--threat) 40% 60%, transparent 60%),
+        linear-gradient(-45deg, transparent 40%, var(--threat) 40% 60%, transparent 60%);
+        filter: drop-shadow(0 0 3px rgba(var(--threat-rgb), 0.9)); }
+      .c-wp.c-death.edge { width: 0; height: 0; background: none; filter: none; }
+      .c-wp.c-death.edge[data-side="l"] { border-right-color: var(--threat); }
+      .c-wp.c-death.edge[data-side="r"] { border-left-color: var(--threat); }
+      /* Death screen (online, while the server holds you) and the solo recap. */
+      #death-screen {
+        position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
+        background: radial-gradient(ellipse at center, rgba(40, 6, 4, 0.55), rgba(6, 4, 4, 0.92));
+        font-family: var(--font); animation: death-in 0.6s ease-out;
+      }
+      #death-screen.hidden { display: none; }
+      @keyframes death-in { from { opacity: 0; } to { opacity: 1; } }
+      .death-plate {
+        zoom: var(--ui-scale, 1); min-width: 360px; max-width: 520px; padding: 26px 30px 22px;
+        background: rgba(10, 12, 16, 0.86); clip-path: var(--cut-md, polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px));
+        box-shadow: inset 3px 0 0 var(--threat), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
+      .death-kicker { font-size: 9px; font-weight: 700; letter-spacing: 0.32em; text-transform: uppercase; color: var(--muted); }
+      #death-title { margin: 4px 0 2px; font-size: 40px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: var(--threat-soft); }
+      .death-cause { font-size: 15px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #fff; }
+      .death-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 16px 0 18px; font-size: 12px; }
+      .death-facts dt { font-size: 9px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); padding-top: 2px; }
+      .death-facts dd { margin: 0; color: rgba(255, 255, 255, 0.85); }
+      .death-foot { display: flex; align-items: center; gap: 14px; }
+      .death-count { flex: 1; font-size: 11px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); }
+      .death-wake {
+        padding: 7px 14px; border: 0; cursor: pointer; clip-path: var(--cut-sm);
+        background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+        color: #fff; font: 700 10px/1.4 var(--font); letter-spacing: 0.18em; text-transform: uppercase;
+      }
+      .death-wake:hover, .death-wake.pad-focus, .death-wake:focus-visible { background: var(--amber); color: #0c0e11; }
+      .death-wake kbd { margin-left: 6px; padding: 0 4px; font: inherit; box-shadow: inset 0 0 0 1px currentColor; }
+      body.touch .death-wake kbd { display: none; }
+      #death-recap {
+        position: fixed; left: 50%; top: 22%; z-index: 12; transform: translate(-50%, -6px); opacity: 0; pointer-events: none;
+        display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 22px;
+        background: rgba(12, 8, 8, 0.72); box-shadow: inset 0 3px 0 var(--threat); clip-path: var(--cut-sm);
+        font-family: var(--font); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: rgba(255, 255, 255, 0.8);
+        transition: opacity 0.35s ease, transform 0.35s ease; zoom: var(--ui-scale, 1);
+      }
+      #death-recap.on { opacity: 1; transform: translate(-50%, 0); }
+      #death-recap.out { opacity: 0; }
+      #death-recap b { font-size: 18px; letter-spacing: 0.22em; color: var(--threat-soft); }
+      #death-recap .dr-cause { color: #fff; font-weight: 700; }
       @media (max-width: 600px) {
         .menu-shell { padding: 22px 18px 18px; }
         .menu-shell .brand h1 { font-size: 44px; letter-spacing: 0.26em; }
