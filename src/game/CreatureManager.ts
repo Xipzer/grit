@@ -5,7 +5,43 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { World } from '../world/World';
 import { CHUNK } from '../world/terrain';
 import { SPECIES, SPECIES_BY_ID, Species, Spawn, spawnForChunk, headKind } from './creatures';
-import { Creature, CreatureProto, NoiseEvent } from './Creature';
+import { Creature, CreatureProto, NoiseEvent, StructureQuery } from './Creature';
+import { placedFootprint, type MovePlaced } from './movement';
+
+interface SolidPiece { minX: number; maxX: number; minZ: number; maxZ: number; y0: number; y1: number }
+
+/** Walls, closed doors and stations as boxes for creature movement and the
+ *  line a strike must cross. Slabs (foundations, roofs) do not block. */
+function structureQuery(pieces: SolidPiece[]): StructureQuery {
+  return {
+    blocks(x, y, z, r, h) {
+      for (const b of pieces) {
+        if (y + h <= b.y0 || y >= b.y1 - 0.05) continue;
+        if (x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ) return true;
+      }
+      return false;
+    },
+    screens(ax, az, bx, bz, y) {
+      const dx = bx - ax, dz = bz - az;
+      for (const b of pieces) {
+        if (y < b.y0 || y > b.y1) continue;
+        // 2D slab test of the segment against the box.
+        let t0 = 0, t1 = 1;
+        const axes: [number, number, number, number][] = [[ax, dx, b.minX, b.maxX], [az, dz, b.minZ, b.maxZ]];
+        let hit = true;
+        for (const [o, d, mn, mx] of axes) {
+          if (Math.abs(d) < 1e-9) { if (o < mn || o > mx) { hit = false; break; } continue; }
+          let a = (mn - o) / d, c = (mx - o) / d;
+          if (a > c) [a, c] = [c, a];
+          t0 = Math.max(t0, a); t1 = Math.min(t1, c);
+          if (t0 > t1) { hit = false; break; }
+        }
+        if (hit) return true;
+      }
+      return false;
+    },
+  };
+}
 
 /**
  * Fauna layer manager (roadmap 1.6).
@@ -384,8 +420,16 @@ export class CreatureManager {
     this.streamChunks(px, pz);
     this.spawnPending();
 
+    const pieces: SolidPiece[] = [];
+    for (const p of this.world.placedList() as MovePlaced[]) {
+      const h = this.world.placedHeight(p.type, p.id);
+      if (h < 0.5) continue;
+      pieces.push({ ...placedFootprint(p), y0: p.y, y1: p.y + h });
+    }
+    const structures = pieces.length ? structureQuery(pieces) : null;
+
     for (const l of this.live.values()) {
-      l.c.update(dt, this.player, night, this.noiseEv);
+      l.c.update(dt, this.player, night, this.noiseEv, structures);
       if (l.c.alerted) {
         l.c.alerted = false;
         const p = l.c.group.position;

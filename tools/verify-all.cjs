@@ -28,6 +28,7 @@ const BATTERIES = [
   'verify-survival',
   'verify-inventory-crafting',
   'starter-journey-test',
+  'verify-confluence',
   'verify-batch-smelt',
   'verify-building',
   'verify-save-load',

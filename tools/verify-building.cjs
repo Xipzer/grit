@@ -106,7 +106,9 @@ const placeAt = (x, z) => { aimGround(x, z); steps(1); rmb(); steps(1); };
   await run('placement: "Too close" when the cell overlaps the player', `
     const before = placedCount();
     select('wall', 3);
-    // Straight down at the feet: the cell is the player's own cell.
+    // Straight down at the feet: the cell is the player's own cell. Walls
+    // are a slab on the nearest edge, so stand on that (north) edge.
+    g.player.pos.z = Math.floor(g.player.pos.z) + 0.1;
     g.input.pitch = -1.55; g.input.yaw = 0;
     steps(1); rmb(); steps(1);
     const after = placedCount();

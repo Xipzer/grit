@@ -57,6 +57,15 @@ export interface NoiseEvent {
   r: number;
 }
 
+/** Placed structures a ground creature must respect (solo worlds). */
+export interface StructureQuery {
+  /** A body of radius `r` with feet at `y` and height `h` overlaps a wall,
+   *  closed door or station at (x, z). */
+  blocks(x: number, y: number, z: number, r: number, h: number): boolean;
+  /** A wall or closed door stands between two points at height `y`. */
+  screens(ax: number, az: number, bx: number, bz: number, y: number): boolean;
+}
+
 export type CreatureState =
   | 'idle' | 'wander' | 'alert' | 'pursue' | 'attack' | 'flee' | 'dead';
 
@@ -98,6 +107,7 @@ export class Creature {
   /** -1/+1: which side the last hit came from (body falls away from it). */
   private hitSide = 1;
   private deathBaseY = 0;
+  private structures: StructureQuery | null = null;
   private onHit: (dmg: number, x: number, y: number, z: number) => void;
 
   constructor(
@@ -384,7 +394,8 @@ export class Creature {
     this.playStateClip(state);
   }
 
-  update(dt: number, player: PlayerInfo, night: boolean, noise: NoiseEvent | null): void {
+  update(dt: number, player: PlayerInfo, night: boolean, noise: NoiseEvent | null, structures: StructureQuery | null = null): void {
+    this.structures = structures;
     this.hitT += dt;
     if (this.state === 'dead') {
       this.deadT += dt;
@@ -432,7 +443,8 @@ export class Creature {
         const annex = radTown(this.seed);
         const screened = dist < s.attackRange * 1.4 && annex && Math.abs(gp.x - annex.x) < 35 && Math.abs(gp.z - annex.z) < 35 &&
           annex.panels.some(p => panelHit(p, gp.x, this.y + 0.8, gp.z, dx, player.pos.y - this.y, dz, 1));
-        if (dist < s.attackRange * 1.4 && !screened) {
+        const walled = !s.fly && !!this.structures?.screens(gp.x, gp.z, player.pos.x, player.pos.z, Math.max(this.y, player.pos.y) + 0.8);
+        if (dist < s.attackRange * 1.4 && !screened && !walled) {
           this.onHit(s.damage, gp.x, gp.y + 1, gp.z);
         }
       }
@@ -701,10 +713,14 @@ export class Creature {
     if (speed > 0) {
       const nx = gp.x + dir.x * speed * dt, nz = gp.z + dir.z * speed * dt;
       const annex = radTown(this.seed);
-      if (annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35) {
-        if (!annex.panels.some(p => overlapsPanel(p, nx, this.y, gp.z, 0.3, s.size))) gp.x = nx;
-        if (!annex.panels.some(p => overlapsPanel(p, gp.x, this.y, nz, 0.3, s.size))) gp.z = nz;
-      } else { gp.x = nx; gp.z = nz; }
+      const nearAnnex = !!annex && Math.abs(nx - annex.x) < 35 && Math.abs(nz - annex.z) < 35;
+      const built = (x: number, z: number): boolean => !!this.structures?.blocks(x, this.y, z, 0.3, s.size);
+      // A body already inside a piece (built around it) may walk out.
+      const stuck = built(gp.x, gp.z);
+      const solid = (x: number, z: number): boolean =>
+        (nearAnnex && annex!.panels.some(p => overlapsPanel(p, x, this.y, z, 0.3, s.size))) || (!stuck && built(x, z));
+      if (!solid(nx, gp.z)) gp.x = nx;
+      if (!solid(gp.x, nz)) gp.z = nz;
       const targetRot = Math.atan2(dir.x, dir.z);
       let dRot = targetRot - this.group.rotation.y;
       while (dRot > Math.PI) dRot -= Math.PI * 2;

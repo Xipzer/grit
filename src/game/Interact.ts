@@ -744,7 +744,7 @@ export class Interact {
     if (!v.ok) return v.reason ?? 'Cannot place';
     const h = this.world.placedHeight(kind);
     if (this.carts?.blocksBuild(a.x,a.y,a.z,h)) return 'Handcart in the way';
-    if (h >= 0.5 && this.player.overlapsCell(a.x, a.y, a.z, h)) return 'Too close';
+    if (h >= 0.5 && this.player.overlapsCell(a.x, a.y, a.z, h, kind, a.edge)) return 'Too close';
     return undefined;
   }
 

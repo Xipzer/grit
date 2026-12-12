@@ -130,7 +130,9 @@ as wood.
 - **Temperature**: drifts toward 30° by day, 10° at night; 40° near a
   lit campfire. Below 20°: −0.5 hp/s (cold).
 - **Stamina**: sprinting drains it; regenerates when resting.
-- Death: respawn at spawn with your inventory (v0.2 is forgiving).
+- Death: respawn with your inventory (v0.2 is forgiving), at your newest
+  placed sleeping bag, or at the world spawn when none is standing. Solo
+  only for now: the dedicated server does not place sleeping bags.
 
 ## Creatures & enemies (non-human)
 
