@@ -9,6 +9,9 @@
     "pig": { "shade": ["#ffffff", "#e8bdb6"] },
     "sheep": { "shade": ["#ffffff", "#e8e4da"] },
     "horse": { "shade": ["#ffffff", "#c9a184"] },
-    "redfox": { "shade": ["#ffffff", "#c0561c"] }
+    "redfox": { "shade": ["#ffffff", "#c0561c"] },
+    "dog": { "shade": ["#ffffff", "#b98a5e"] },
+    "cat": { "shade": ["#ffffff", "#a8a29a"] },
+    "pug": { "shade": ["#ffffff", "#8a6a4a"] }
   }
 }

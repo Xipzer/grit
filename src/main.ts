@@ -25,6 +25,7 @@ import { diveSite, siteGuard } from './world/diveSite';import { CROPS, PENS, cro
 import * as vehicleSim from './game/vehicles';
 import { WATER_LEVEL } from './world/terrain';
 import { discoverServerWorld } from './net/worldIdentity';
+import { setInputDevice, inputDevice, glyph, localizePrompt } from './game/glyphs';
 
 // Debug hook for headless tooling (marker meshes, Vector3, ...).
 (window as unknown as Record<string, unknown>).__THREE = THREE;
@@ -40,6 +41,11 @@ if (params.get('fresh') === '1') {
     const suffix = params.get('server') ? '-network' : '';
     localStorage.removeItem('grit-save-v1' + suffix);
     localStorage.removeItem('grit-save-v1-sandbox' + suffix);
+    // First-steps progress belongs to the save it was earned in.
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('grit-onboarding-v1:')) localStorage.removeItem(k);
+    }
     if (suffix) {
       localStorage.removeItem('grit-save-v1-network-g2');
       localStorage.removeItem('grit-save-v1-sandbox-network-g2');
@@ -179,6 +185,8 @@ function build(assets: Assets, seed: number): void {
   // Vehicles (Naval Update) for headless verification: the isomorphic sim
   // (stepVehicle, raftSites, tuning) and the sea surface height.
   (window as unknown as Record<string, unknown>).__vehicles = { ...vehicleSim, WATER_LEVEL };
+  // Prompt device switching for headless verification.
+  (window as unknown as Record<string, unknown>).__glyphs = { setInputDevice, inputDevice, glyph, localizePrompt };
   // After the first play the overlay becomes a plain resume screen: the
   // overlay's own click handler re-locks the pointer (Game wires it).
   const grid = overlay.querySelector('.controls-grid');
@@ -189,8 +197,9 @@ function build(assets: Assets, seed: number): void {
       <h1>PAUSED</h1>
       <div class="tagline">GRIT // Survival sandbox</div>
     </div>
-    <div class="resume-hint">Click to resume</div>
+    <div class="resume-hint" data-pad-focus>Click to resume</div>
     <button id="settings-btn" type="button">Graphics settings</button>
+    <button id="map-btn" type="button">World map (M)</button>
     ${gridHtml}
   `;
 }

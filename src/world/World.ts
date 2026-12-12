@@ -5,6 +5,7 @@ import { markerMesh } from './diveMarker';
 import { CHUNK, WATER_LEVEL, terrainHeight, terrainSlope, terrainNormal, biomeAt, shoreSandAt, Biome } from './terrain';
 import { worldFor, landMaskAt } from './worldgen';
 import { hash2, valueNoise2 } from './noise';
+import { vehicleObstacleRadius } from '../game/vehicles';
 import { buildTerrainGeometry, makeTerrainMaterial } from './meshing';
 import {
   DamageKind, StructureMaterial,
@@ -82,6 +83,10 @@ export interface Placed {
     fuel?: number;
     /** Stored energy in kJ (battery, roadmap 1.3). */
     charge?: number;
+    /** Snare trap: 1 while armed, the caught species and its rolled loot. */
+    armed?: number;
+    catch?: string;
+    loot?: [string, number][];
     /** Crop plot: planted crop and harvest count. */
     seed?: string;
     harvests?: number;
@@ -172,7 +177,7 @@ interface Chunk {
  *  indestructible for now). */
 export const PLACED_HP: Record<string, number> = {
   foundation: 15, wall: 15, roof: 15, door: 10,
-  campfire: 10, workbench1: 30, workbench2: 40, workbench3: 50,
+  campfire: 10, snare_trap: 8, workbench1: 30, workbench2: 40, workbench3: 50,
   furnace: 30, generator: 40, recycler: 30, battery: 25, sleeping_bag: 5,
 };
 
@@ -1110,9 +1115,8 @@ export class World {
     }
     for (const o of this.objectsNear(x, z, radius + 4)) {
       if (o.id === ignoreId || o.hp <= 0) continue;
-      const r = o.type === 'tree_oak' || o.type === 'tree_pine'
-        ? 0.45 * o.scale
-        : o.radius * o.scale;
+      const r = vehicleObstacleRadius(o);
+      if (r === null) continue;
       const dx = x - o.x, dz = z - o.z;
       const d = Math.hypot(dx, dz);
       const depth = r + radius - d;
@@ -1387,6 +1391,23 @@ export class World {
         light.position.y = 0.55;
         light.name = 'light';
         g.add(light);
+        break;
+      }
+      case 'snare_trap': {
+        // A low ring of bent stakes with a cord noose.
+        const wood = this.placedMat('wood');
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2;
+          const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.02, 0.24, 5), wood);
+          stake.position.set(Math.cos(a) * 0.28, 0.12, Math.sin(a) * 0.28);
+          stake.rotation.z = Math.cos(a) * 0.4;
+          stake.rotation.x = -Math.sin(a) * 0.4;
+          g.add(stake);
+        }
+        const noose = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.01, 4, 14), wood);
+        noose.rotation.x = Math.PI / 2;
+        noose.position.y = 0.11;
+        g.add(noose);
         break;
       }
       case 'workbench1':
@@ -1813,6 +1834,8 @@ export class World {
         return 0.12;
       case 'campfire':
         return 0.5;
+      case 'snare_trap':
+        return 0.15;
       case 'workbench1':
       case 'workbench2':
       case 'workbench3':

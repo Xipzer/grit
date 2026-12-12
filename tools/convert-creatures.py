@@ -17,6 +17,9 @@ import mathutils
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from blender_gpu import use_cycles_gpu  # noqa: E402
+
 argv = sys.argv
 idx = argv.index('--')
 manifest_path = argv[idx + 1]
@@ -132,8 +135,7 @@ def bake_color(obj, image, corner_colors, shade=None):
         poly.material_index = 0
 
     scene = bpy.context.scene
-    scene.render.engine = 'CYCLES'
-    scene.cycles.device = 'CPU'
+    use_cycles_gpu(scene)
     scene.cycles.samples = 1
     scene.render.bake.margin = 8
     bpy.ops.object.select_all(action='DESELECT')

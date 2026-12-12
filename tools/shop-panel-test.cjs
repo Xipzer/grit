@@ -9,6 +9,29 @@ const { listen } = require('./raft-test-server.cjs');
 const preview = require('./preview-url.cjs');
 const out = process.argv[2] || '/tmp/opencode/grit-shop-panel';
 const until = (p, fn, ...args) => p.waitForFunction(fn, { polling: 50, timeout: 15000 }, ...args);
+// The panel re-renders its whole body on every snapshot/receipt, replacing the
+// nodes. Puppeteer resolves an element and then clicks it, so a render between
+// the two throws "Node is detached from document". Re-query right before each
+// interaction and retry once after a short settle; the assertions are unchanged.
+const DETACHED = /detached from document|Execution context was destroyed|Cannot find context/i;
+const act = async (p, selector, fn) => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const el = await p.$(selector);
+      if (!el) throw new Error('missing ' + selector);
+      return await fn(el);
+    } catch (e) {
+      if (attempt >= 1 || !DETACHED.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 100)); // let the re-render land
+    }
+  }
+};
+const click = (p, selector) => act(p, selector, (el) => el.click());
+const type = (p, selector, text) => act(p, selector, async (el) => {
+  await el.click({ clickCount: 3 }); // select what is there, so a retry replaces it
+  await el.type(text);
+});
+const select = (p, selector, value) => act(p, selector, (el) => el.select(value));
 
 (async () => {
   fs.mkdirSync(out, { recursive: true });
@@ -59,23 +82,23 @@ const until = (p, fn, ...args) => p.waitForFunction(fn, { polling: 50, timeout: 
     await a.p.keyboard.press('KeyB');
     await b.p.keyboard.press('KeyB');
     await until(a.p, () => document.querySelector('#shop-item')?.options.length > 0);
-    await a.p.select('#shop-item', 'wood');
-    await a.p.type('#shop-count', '10');
-    await a.p.type('#shop-price', '3');
-    await a.p.click('button[data-shop="list"]');
+    await select(a.p, '#shop-item', 'wood');
+    await type(a.p, '#shop-count', '10');
+    await type(a.p, '#shop-price', '3');
+    await click(a.p, 'button[data-shop="list"]');
     await until(a.p, () => document.querySelector('.shop-listing'));
     console.log('listed 10 wood for 3 scrap');
-    await b.p.click('button[data-shop="browse"]');
+    await click(b.p, 'button[data-shop="browse"]');
     await until(b.p, () => document.querySelector('.shop-listing'));
     await shot(a.p, 'shop-owner');
-    await b.p.click('.shop-listing button[data-shop="buy"]');
+    await click(b.p, '.shop-listing button[data-shop="buy"]');
     await until(b.p, () => document.querySelector('.shop-wallet b')?.textContent.includes('3'));
     assert.equal(b.sim.inventory.scrap, 17);
     console.log('Bob bought the listing; post holds 3 scrap');
     await shot(b.p, 'shop-buyer');
-    await a.p.click('button[data-shop="browse"]');
+    await click(a.p, 'button[data-shop="browse"]');
     await until(a.p, () => document.querySelector('.shop-wallet b')?.textContent.includes('3'));
-    await a.p.click('button[data-shop="collect"]');
+    await click(a.p, 'button[data-shop="collect"]');
     await until(a.p, () => document.querySelector('.shop-wallet b')?.textContent.includes('0'));
     assert.equal(a.sim.inventory.scrap, 3);
     console.log('Alice collected 3 scrap');

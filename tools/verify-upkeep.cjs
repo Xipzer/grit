@@ -3,6 +3,7 @@
 // Checks:
 //   - decay scales with base size and is capped
 //   - placed structures lose hp over time and decay to nothing
+//   - stone and metal resist decay more than wood
 //   - repair restores hp and consumes the right material
 //   - a fuelled generator halves nearby decay, then runs dry
 //   - a fuelled recycler turns scrap into metal fragments
@@ -102,6 +103,20 @@ const hpOf = (p, max) => (p.extra && p.extra.hp !== undefined ? p.extra.hp : max
     g.upkeep.update(60);
     const loss2 = 15 - hpOf(w, 15);
     return { ok: loss2 > loss1 * 2, loss1: +loss1.toFixed(3), loss2: +loss2.toFixed(3), structures: g.world.placedList().length };
+  `);
+
+  await run('decay: stone and metal resist decay more than wood', `
+    clearPlaced();
+    const trial = (material) => {
+      clearPlaced();
+      const w = place('wall', 20, 20, { hp: 15, material });
+      g.upkeep.update(60);
+      return 15 - hpOf(w, 15);
+    };
+    const wood = trial('wood'), stone = trial('stone'), metal = trial('metal');
+    // resistedDamage: decay resistance is 1 / 0.8 / 0.6 (structureMaterials).
+    return { ok: wood > 0 && Math.abs(stone / wood - 0.8) < 1e-9 && Math.abs(metal / wood - 0.6) < 1e-9,
+      wood: +wood.toFixed(4), stone: +stone.toFixed(4), metal: +metal.toFixed(4) };
   `);
 
   await run('decay: a structure decays to nothing and is removed', `

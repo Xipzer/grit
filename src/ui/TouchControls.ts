@@ -10,6 +10,7 @@
  */
 import type { Input } from '../game/Input';
 import { codeFor, keyLabel } from '../game/keybinds';
+import { currentUiScale } from '../game/accessibility';
 
 export interface TouchControlHooks {
   /** Tap a hotbar slot. */
@@ -120,7 +121,8 @@ export class TouchControls {
       const dy = clamp((e.clientY - this.stickOrigin.y) / STICK_RADIUS) * STICK_RADIUS;
       this.input.stickX = dx / STICK_RADIUS;
       this.input.stickY = -dy / STICK_RADIUS;
-      this.knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      const k = currentUiScale();
+      this.knob.style.transform = `translate(${dx / k}px, ${dy / k}px)`;
     } else {
       this.input.lookBy(e.clientX - t.x, e.clientY - t.y, LOOK_SENSITIVITY);
       t.x = e.clientX;
@@ -150,8 +152,10 @@ export class TouchControls {
   }
 
   private placeStick(x: number, y: number): void {
-    this.stick.style.left = `${x}px`;
-    this.stick.style.top = `${y}px`;
+    // #touch zooms with the UI scale: convert screen px into its own px.
+    const k = currentUiScale();
+    this.stick.style.left = `${x / k}px`;
+    this.stick.style.top = `${y / k}px`;
     this.stick.style.bottom = 'auto';
     this.stick.classList.add('active');
   }

@@ -50,6 +50,8 @@ const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 
           c.attackT = state === 'attack' ? 0.05 : 0;
           c.hitDealt = false;
           c.playStateClip(state);
+          // Side-on pose so before/after shots are matched regardless of AI facing.
+          c.group.rotation.y = Math.PI / 2;
           c.mixer.update(state === 'attack' ? 0.12 : 0.4);
           if (c.present) c.present();
           g.render();

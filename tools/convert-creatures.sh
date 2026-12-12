@@ -55,7 +55,9 @@ fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null,
 console.log(`manifest: ${manifest.length} models`);
 EOF
 
-"$BLENDER" -b -P tools/convert-creatures.py -- "$OUT/manifest.json" 2>&1 | grep -E 'GRIT_CREATURE_REPORT' | sed 's/^GRIT_CREATURE_REPORT //' > "$OUT/blender-report.json" || true
+"$BLENDER" -b -P tools/convert-creatures.py -- "$OUT/manifest.json" > "$OUT/blender.log" 2>&1 || true
+grep -E 'GRIT_CYCLES_DEVICE' "$OUT/blender.log" | sort -u || true
+grep -E 'GRIT_CREATURE_REPORT' "$OUT/blender.log" | sed 's/^GRIT_CREATURE_REPORT //' > "$OUT/blender-report.json" || true
 [ -s "$OUT/blender-report.json" ] || echo "no blender report"
 
 node - "$OUT" <<'EOF'
