@@ -68,7 +68,7 @@ const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 
             aimY = (box.min.y + box.max.y) / 2;
             // Second pass frames the posed body (a perched eagle folds its wings).
             const sz = box.getSize(new T.Vector3());
-            dist = Math.max(1.4, Math.min(7, Math.max(sz.x, sz.y, sz.z) * 2.4));
+            dist = Math.max(1.2, Math.min(40, Math.max(sz.x, sz.y, sz.z) * 2.2));
           }
           g.render();
           return true;

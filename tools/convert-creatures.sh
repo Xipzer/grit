@@ -36,6 +36,7 @@ for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
         tint: species.tint,
         shade: species.shade,
         colors: species.colors,
+        basemap: species.basemap,
         tile: species.tile ?? config.tile,
         resolution: config.resolution,
       };
