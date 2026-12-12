@@ -80,7 +80,20 @@ const clearCell = (r0, r1) => {
   return null;
 };
 const DX = [0, 1, 0, -1], DZ = [-1, 0, 1, 0];
-const stand = (x, z, y) => { g.player.spawn(x, Math.max(ground(x, z), y ?? -Infinity), z); tick(3); };
+// Chunk streaming is budgeted by wall-clock time, so a busy machine builds
+// fewer chunks per tick. Tick until every chunk in range exists, so a check
+// starts from the same world however fast the frames ran.
+const settle = () => {
+  const C = 64, R = g.renderDist, p0 = g.player.pos;
+  const missing = () => {
+    const pcx = Math.floor(p0.x / C), pcz = Math.floor(p0.z / C);
+    for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++)
+      if (dx * dx + dz * dz <= R * R && !w.getChunk(pcx + dx, pcz + dz)) return true;
+    return false;
+  };
+  for (let i = 0; i < 900 && missing(); i++) tick(1);
+};
+const stand = (x, z, y) => { g.player.spawn(x, Math.max(ground(x, z), y ?? -Infinity), z); settle(); tick(3); };
 const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2);
 `;
 
@@ -98,11 +111,21 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
   await page.evaluateOnNewDocument(() => {
     window.requestAnimationFrame = () => 1;
     window.cancelAnimationFrame = () => {};
+    // Creature brains roll Math.random (wander targets, idle holds, flee
+    // distances). Seed it so the same ticks replay the same hunt on a quiet
+    // or a busy machine (mulberry32).
+    let s = 0x6a09e667;
+    Math.random = () => {
+      s = (s + 0x6d2b79f5) | 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
   });
 
   const boot = async (url) => {
-    await page.goto(url, { waitUntil: 'load', timeout: 60000 });
-    await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
+    await page.goto(url, { waitUntil: 'load', timeout: 120000 });
+    await page.waitForFunction('!!window.__game', { timeout: 300000, polling: 100 });
     // Fauna stays on (the wolf checks need real AI) but nothing streams in:
     // only the creatures a check places exist.
     await page.evaluate(() => {
@@ -110,6 +133,14 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
       g.input.locked = true;
       g.creatures.spawnPending = () => {};
       for (let i = 0; i < 60; i++) g.update(1 / 30);
+      // Finish streaming the view (wall-clock budgeted, see settle in H).
+      const R = g.renderDist, p = g.player.pos, cx = Math.floor(p.x / 64), cz = Math.floor(p.z / 64);
+      const missing = () => {
+        for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++)
+          if (dx * dx + dz * dz <= R * R && !g.world.getChunk(cx + dx, cz + dz)) return true;
+        return false;
+      };
+      for (let i = 0; i < 900 && missing(); i++) g.update(1 / 30);
     });
   };
   await boot(URL);
@@ -359,12 +390,26 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
       results.push({ name, ok });
       console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 400));
     };
+    // Under a busy machine the page load and world boot are the slow part,
+    // not the server: wait for each phase on its own budget (the same ones
+    // the solo page uses) and name the phase that ran out instead of
+    // throwing out of the battery.
+    const phases = {};
+    const phase = async (label, fn) => {
+      const t0 = Date.now();
+      try { return await fn(); } finally { phases[label] = Date.now() - t0; }
+    };
     try {
       const mp = await ctx.newPage();
       await mp.setViewport({ width: 1280, height: 720 });
       mp.on('pageerror', (e) => pageErrors.push('online: ' + e.message));
-      await mp.goto(preview(`?menu=0&fresh=1&seed=123&name=Ann&server=ws://127.0.0.1:${server.address().port}`));
-      await mp.waitForFunction('window.__game?.multiplayer?.net.lastSnapshot?.tick > 0', { polling: 100, timeout: 90000 });
+      await phase('load', () => mp.goto(preview(`?menu=0&fresh=1&seed=123&name=Ann&server=ws://127.0.0.1:${server.address().port}`),
+        { waitUntil: 'load', timeout: 120000 }));
+      // Boot runs in real time and was measured at 26-39 s with every core
+      // busy, one outlier at 129 s; how fast it boots is not asserted here.
+      await phase('boot', () => mp.waitForFunction('!!window.__game', { timeout: 300000, polling: 100 }));
+      await phase('snapshot', () => mp.waitForFunction('window.__game?.multiplayer?.net.lastSnapshot?.tick > 0', { polling: 100, timeout: 90000 }));
+      console.log('online phases (ms): ' + JSON.stringify(phases));
       const id = await mp.evaluate(() => { window.__game.render = () => {}; return window.__game.multiplayer.net.playerId; });
       const sim = game.sim.players.get(id);
       // Server-side counts the local bag has not seen yet (no receipt so far).
@@ -373,7 +418,7 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
       const afford = await mp.waitForFunction(() => {
         const b = document.querySelector('button[data-recipe="bandage"]');
         return b && !b.disabled;
-      }, { polling: 100, timeout: 15000 }).then(() => true, () => false);
+      }, { polling: 100, timeout: 30000 }).then(() => true, () => false);
       record('craft online: the Q panel affords a recipe the server bag can pay', afford,
         { server: sim.inventory.cloth, local: await mp.evaluate(() => window.__game.inventory.count('cloth')) });
 
@@ -382,11 +427,11 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
       else {
         for (let k = 0; k < 2; k++) {
           await mp.click('button[data-recipe="bandage"]');
-          await mp.waitForFunction((n) => window.__game.inventory.count('bandage') === n, { polling: 50, timeout: 10000 }, k + 1);
+          await mp.waitForFunction((n) => window.__game.inventory.count('bandage') === n, { polling: 50, timeout: 30000 }, k + 1);
         }
         await mp.keyboard.press('KeyQ');
         await mp.keyboard.press('Tab');
-        await mp.waitForFunction(() => window.__game.menus.open === 'inv', { polling: 50, timeout: 5000 });
+        await mp.waitForFunction(() => window.__game.menus.open === 'inv', { polling: 50, timeout: 30000 });
         // What the panel shows and what the bag holds, slot by slot.
         const layout = () => mp.evaluate(() => ({
           panel: [...document.querySelectorAll('#menu-inv .inv-slot')].slice(0, 12)
@@ -396,7 +441,7 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
         const same = (l) => l.panel.every((it, i) => it === (l.bag[i] || null));
         const moved = (i) => mp.waitForFunction((i) => window.__game.inventory.slots[i] === 'bandage'
           && document.querySelector(`#menu-inv .inv-slot[data-slot="${i}"] [data-item]`)?.dataset.item === 'bandage',
-        { polling: 50, timeout: 5000 }, i).then(() => true, () => false);
+        { polling: 50, timeout: 30000 }, i).then(() => true, () => false);
         const centre = async (i) => {
           const bb = await (await mp.$(`#menu-inv .inv-slot[data-slot="${i}"]`)).boundingBox();
           return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 };
@@ -422,6 +467,8 @@ const fromCentre = (f) => +Math.hypot(p.x - f.x - .5, p.z - f.z - .5).toFixed(2)
         record(name, same(before) && clickedOk && same(clicked) && freeCursor && draggedOk && same(dragged) && sim.inventory.bandage === 2,
           { a, layoutMatches: same(before), clickedOk, freeCursor, draggedOk, dragged: dragged.bag.slice(0, 9) });
       }
+    } catch (e) {
+      record('online: the loopback session ran to the end', false, { error: String(e && e.message || e).slice(0, 200), phases });
     } finally {
       clearInterval(clock);
       await ctx.close();

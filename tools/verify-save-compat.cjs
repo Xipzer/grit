@@ -48,12 +48,23 @@ const record = (name, detail) => {
   console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  ' + JSON.stringify(detail).slice(0, 400));
 };
 
-async function withSave(browser, data, body) {
+// opts.hold: a URL regex whose requests are held back (a slow model) while
+// opts.before runs; they are released before body runs.
+async function withSave(browser, data, body, opts = {}) {
   const ctx = await browser.createBrowserContext();
   const errors = [];
   try {
     const page = await ctx.newPage();
     await page.setViewport({ width: 1280, height: 720 });
+    const held = [];
+    let holding = !!opts.hold;
+    if (opts.hold) {
+      await page.setRequestInterception(true);
+      page.on('request', (r) => {
+        if (holding && opts.hold.test(r.url())) held.push(r);
+        else r.continue();
+      });
+    }
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('response', (r) => {
       const url = r.url();
@@ -70,7 +81,13 @@ async function withSave(browser, data, body) {
     await page.evaluate((k, raw) => localStorage.setItem(k, raw), KEY, JSON.stringify(data));
     await page.goto(preview(`?menu=0&seed=${data.seed}&time=12`), { waitUntil: 'load', timeout: 60000 });
     await page.waitForFunction('!!window.__game', { timeout: 120000, polling: 100 });
-    const detail = await page.evaluate(body, data);
+    let before = null;
+    if (opts.hold) {
+      before = await page.evaluate(opts.before, data);
+      holding = false;
+      for (const r of held.splice(0)) r.continue();
+    }
+    const detail = await page.evaluate(body, data, before);
     detail.pageErrors = errors;
     if (errors.length) detail.ok = false;
     return detail;
@@ -291,6 +308,82 @@ async function withSave(browser, data, body) {
       checks.ids = new Set(ids).size === ids.length && ids.includes('motorcycle:4') && ids.includes('motorboat:5');
       return { ok: Object.values(checks).every(Boolean), checks,
         hulls: ids, cart, remainder };
+    }));
+
+    // ----------------- newest persisted data: mounts, ground bags, box, hull states
+    const newest = fixture('new-persisted-1b45bf3.json');
+    record('mounts, ground bags, a storage box and hull damage states load and re-save', await withSave(browser, newest, async (d) => {
+      const g = window.__game;
+      // Mount models stream in after boot; restored mounts spawn with them
+      // on the next fauna update (which runs only in play).
+      for (let i = 0; i < 1200 && !(g.creatures.protos.has('horse') && g.creatures.protos.has('goat')); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      g.input.locked = true;
+      for (let i = 0; i < 5; i++) g.update(1 / 60);
+      const tamed = g.creatures.tamedList();
+      const horse = tamed.find((t) => t.species === 'horse'), goat = tamed.find((t) => t.species === 'goat');
+      const savedHorse = d.mounts.find((m) => m.species === 'horse');
+      const bags = g.groundBags.bags.map((b) => b.items);
+      const boxSaved = d.placed.find((q) => q.type === 'storage_box');
+      const box = g.world.placedList().find((q) => q.id === boxSaved.id);
+      const cond = (kind) => g.vehicles.list.find((v) => v.kind === kind);
+      const buggy = cond('buggy'), moto = cond('motorcycle');
+      g.save();
+      const again = JSON.parse(localStorage.getItem(g.saveKey));
+      const checks = {
+        mounts: tamed.length === 2 && !!horse && !!goat,
+        horse: !!horse && horse.breed === 'chestnut' && horse.saddle === true && Math.hypot(horse.x - savedHorse.x, horse.z - savedHorse.z) < 0.5,
+        hpWithinMax: tamed.every((t) => t.hp <= t.maxHp),
+        goat: !!goat && goat.saddle === false,
+        bags: bags.length === 2 && bags.some((i) => i.wood === 40) && bags.some((i) => i.scrap === 7),
+        box: !!box && box.extra?.label === 'QA stash' && box.extra.box.slots[0] === 'stone' && box.extra.box.counts[0] === 90 &&
+          box.extra.box.slots[3] === 'metal_fragment' && box.extra.box.counts[3] === 25,
+        worn: !!buggy && buggy.condition === 'worn',
+        critical: !!moto && moto.condition === 'critical',
+        resavedMounts: (again.mounts ?? []).length === 2 && again.mounts.some((m) => m.species === 'horse' && m.saddle === true),
+        resavedBags: (again.groundBags ?? []).length === 2,
+        resavedBox: JSON.stringify(again.placed.find((q) => q.id === boxSaved.id)?.extra) === JSON.stringify(boxSaved.extra),
+        resavedHulls: JSON.stringify(again.vehicles.hulls.map((h) => [h.id, h.hp])) === JSON.stringify(d.vehicles.hulls.map((h) => [h.id, h.hp])),
+      };
+      return { ok: Object.values(checks).every(Boolean), checks,
+        tamed: tamed.map((t) => `${t.species}/${t.breed || '-'} hp${t.hp}/${t.maxHp}${t.saddle ? ' saddle' : ''}`),
+        hulls: [buggy && buggy.condition, moto && moto.condition] };
+    }));
+
+    // The mount models stream in after the save is read: an autosave in that
+    // window must not drop the tamed mounts it has not spawned yet.
+    record('mounts survive an autosave written before their models load', await withSave(browser, newest, async (d, before) => {
+      const g = window.__game;
+      // Mount models stream in after boot; restored mounts spawn with them.
+      for (let i = 0; i < 1200 && !(g.creatures.protos.has('horse') && g.creatures.protos.has('goat')); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 5; i++) g.update(1 / 60);
+      g.save();
+      const after = JSON.parse(localStorage.getItem(g.saveKey)).mounts ?? [];
+      const checks = {
+        modelsWereHeld: before.held,
+        autosaveKept: before.autosaved === 2,
+        unloadSaveKept: before.unloadSaved === 2,
+        spawnedAfter: g.creatures.tamedList().length === 2,
+        finalSave: after.length === 2,
+      };
+      return { ok: Object.values(checks).every(Boolean), checks, before, after: after.length };
+    }, {
+      hold: /assets\/models\/creatures\/(horse|sheep)\.glb/,
+      before: () => {
+        const g = window.__game;
+        const held = !g.creatures.protos.has('horse') && !g.creatures.protos.has('goat');
+        g.input.locked = true;
+        // Six seconds of play: the 5 s autosave fires.
+        for (let i = 0; i < 360; i++) g.update(1 / 60);
+        const autosaved = (JSON.parse(localStorage.getItem(g.saveKey)).mounts ?? []).length;
+        // Closing the tab now saves too (beforeunload).
+        window.dispatchEvent(new Event('beforeunload'));
+        const unloadSaved = (JSON.parse(localStorage.getItem(g.saveKey)).mounts ?? []).length;
+        return { held, autosaved, unloadSaved };
+      },
     }));
   } finally {
     await browser.close();
