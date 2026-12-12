@@ -1168,26 +1168,8 @@ export class Menus {
 
   // ------------------------------------------------------------ inventory
 
-  /** Counts the server owns, laid out in the local slot frame for display. */
-  private mirrorInv(): Inventory {
-    const counts = this.opts.smeltCounts?.();
-    if (!counts) return this.inventory;
-    const inv = new Inventory(this.inventory.size);
-    for (const [id, n] of Object.entries(counts)) inv.add(id, n);
-    inv.setSelected(this.inventory.selected);
-    if (this.inventory.equippedArmour) inv.setWorn(this.inventory.equippedArmour);
-    return inv;
-  }
-
-  /** The server answered an inventory intent: apply a validated swap. */
-  inventoryAck(p: Record<string, unknown>): void {
-    // Only a layout receipt settles a pending swap; other bag receipts
-    // (craft, consume, repair) just re-render.
-    if (p.action === 'inventory') {
-      const pending = this.pendingSwap;
-      this.pendingSwap = null;
-      if (pending && p.op === 'move' && p.ok) this.inventory.swap(pending[0], pending[1]);
-    }
+  /** The server answered an inventory intent: the Game already applied it. */
+  inventoryAck(_p: Record<string, unknown>): void {
     if (this.open === 'inv') this.renderInv();
   }
 

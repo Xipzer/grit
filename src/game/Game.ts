@@ -107,7 +107,6 @@ const SAVE_KEY = 'grit-save-v1';
 const EXIT_VIEW_SECONDS = 0.35;
 /** Ground speed multiplier while riding a tamed horse (walk 1.6x,
  *  gallop 1.6x: a canter beats the player's sprint). */
-const MOUNT_SPEED = 1.6;
 
 // Sky night-patch + fog stops (night -> day). The daytime sky itself is the
 // Preetham scattering model from the three.js Sky addon.

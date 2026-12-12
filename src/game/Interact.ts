@@ -90,16 +90,6 @@ export interface TargetInfo {
   preview?: BoxPreview & { stale?: boolean };
 }
 
-/** Mount actions Interact needs: Game owns the riding state. */
-export interface MountsApi {
-  /** Id of the horse being ridden, or null. */
-  mounted(): string | null;
-  isTamed(id: string): boolean;
-  /** Feed wheat to a wild horse: feed count and whether it tamed. */
-  feed(id: string): { fed: number; tamed: boolean } | null;
-  /** Mount a tamed horse, or dismount the current one. */
-  toggle(id: string): boolean;
-}
 
 /** Mount actions Interact needs: Game owns the riding state. */
 export interface MountsApi {
