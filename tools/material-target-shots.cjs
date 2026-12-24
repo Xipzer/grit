@@ -1,7 +1,7 @@
 // GRIT_URL=<preview> node tools/material-target-shots.cjs <local output dir>
 // Aims at damaged wood, stone and metal structures and captures the target
 // readout at 480x640 and 1440x810.
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const dir = process.argv[2] || '/tmp/opencode/grit-material-target';

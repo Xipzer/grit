@@ -16,7 +16,7 @@
 // Requires: npm run build + a preview (GRIT_URL or :4173).
 
 const assert = require('node:assert/strict');
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs');
 
 const H = `

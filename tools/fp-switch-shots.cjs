@@ -1,6 +1,6 @@
 // Matched switch/holster transitions: same spot, item order and frame list.
 // Usage: node tools/fp-switch-shots.cjs [outDir]
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');

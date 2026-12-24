@@ -2,7 +2,7 @@
 // pose for each species, so before/after differ only by styling.
 // Usage: node tools/creature-shots.cjs <outDir> [species ...]
 const fs = require('node:fs');
-const pp = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const pp = require('./puppeteer.cjs');
 const url = require('./preview-url.cjs')('?menu=0&fresh=1&seed=123&time=12');
 const OUT = process.argv[2] || '/tmp/opencode/creature-shots';
 const SPECIES = process.argv.slice(3).length ? process.argv.slice(3) : ['wolf', 'skeleton', 'cow'];

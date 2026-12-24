@@ -1,6 +1,6 @@
 // GRIT_URL=<preview> node tools/menu-panels-shots.cjs <local output dir>
 // Matched crafting, research and inventory panel frames at 480x640/1440x810.
-const puppeteer = require('/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const fs = require('node:fs');
 const dir = process.argv[2] || '/tmp/opencode/grit-menu-panels';
 (async () => {

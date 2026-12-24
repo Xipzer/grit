@@ -37,7 +37,7 @@ const SEED = 12345;
     const fixture = await listen(SEED); server = fixture.server;
     fixture.game.sim.world.spawn = () => ({ x: spot.x, z: spot.z, y: spot.h });
 
-    const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+    const puppeteer = require('./puppeteer.cjs');
     browser = await puppeteer.launch({
       executablePath: process.env.CHROME_PATH || path.join(os.homedir(), '.cache/puppeteer/chrome/linux-133.0.6943.141/chrome-linux64/chrome'),
       args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--mute-audio'],

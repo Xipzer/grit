@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const puppeteer = require(process.env.PUPPETEER_PATH || '/home/xipz/WebstormProjects/DogeX_Migration/node_modules/puppeteer');
+const puppeteer = require('./puppeteer.cjs');
 const { listen } = require('./raft-test-server.cjs');
 const preview = require('./preview-url.cjs');
 const out = process.argv[2] || '/tmp/opencode/grit-shop-panel';
